@@ -28,6 +28,17 @@ Repo: github.com/Heizdoobert/Light-Story · prod: `rwnzsmmfvsetfcnkjoxt`
 |---|---|---|
 | `202604200001_mvp_init.sql` (3124 dòng) | `create policy "profiles_select_own_or_staff"` chạy lần 2 mà policy đã tồn tại → `42710 policy already exists`. Policy này được create ở line 215, drop+recreate ở 454/462 & 572/580 — có 1 lần create thiếu `drop policy if exists` trước đó | **chưa sửa** — file gốc đã deploy, cần duyệt cách sửa (thêm `drop policy if exists` trước mỗi create, hay để CI `db push`-drift như hiện prod) |
 
+## Merge preview (7f1ca4d) — 30/11, commit 76dd0f3
+- 33 conflict đã giải: 30 file lấy preview (mới hơn), 3 file merge tay:
+  - `ci.yml`: cấu trúc preview (ui-unit→security→e2e→full-stack) + giữ job `backend-supabase` (migration hygiene + ledger)
+  - `workers/kv-worker/src/routes/stories.ts`: cấu trúc preview (`sbGetWithCount` + cache) + list query dùng `stories_with_tags`
+  - `20261105000001`: lấy fix `DO $$ EXCEPTION WHEN undefined_function` của preview (bền hơn fix của mình)
+- **FIX post-merge break** (preview mới thêm `20261108000001` giả sử `stories.tags` còn cột text — đã drop từ `20261020000001`):
+  - `mv_story_catalog_search`: `tag_list` + search_tsv 'C' → join `story_tags`/`tags`
+  - `touch_updated_at`: bỏ so sánh `old.tags`
+- **VERIFY local sau merge**: `supabase start` CHAIN=GREEN + anon eval **5/5 PASS** (view 200, tags array, RLS archived-hidden, control `stories.tags`→400)
+- Dọn: xóa `probe-prod-schema.yml` (mục đích đạt — schema lấy từ git history; CI DNS-block)
+
 ## Trạng thái deploy (cập nhật 30/11)
 - **BẰNG CHỨNG LOCAL (ground truth)**: Supabase CLI 3.4.0 + docker Postgres thật.
   - `supabase start` trên DB mới: **CHAIN=GREEN** — toàn bộ migration (gốc + 5 fix) chạy sạch.
