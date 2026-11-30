@@ -28,8 +28,20 @@ Repo: github.com/Heizdoobert/Light-Story · prod: `rwnzsmmfvsetfcnkjoxt`
 |---|---|---|
 | `202604200001_mvp_init.sql` (3124 dòng) | `create policy "profiles_select_own_or_staff"` chạy lần 2 mà policy đã tồn tại → `42710 policy already exists`. Policy này được create ở line 215, drop+recreate ở 454/462 & 572/580 — có 1 lần create thiếu `drop policy if exists` trước đó | **chưa sửa** — file gốc đã deploy, cần duyệt cách sửa (thêm `drop policy if exists` trước mỗi create, hay để CI `db push`-drift như hiện prod) |
 
-## Trạng thái deploy
-- **Prod**: chạy bằng `db push --linked --include-all` (chỉ "trùng" được vì prod đã drift). Không reproduce được cho người mới.
-- **Fix cần merge + 1 lần `migration up` trên prod** để prod chạy sạch bằng tracked migrations.
-- CI `supabase-tests.yml`: runner flake gần đây (Node/npm missing / working-dir) — workflow pass 8×/5 ngày trước, KHÔNG phải lỗi code.
-- Bằng chứng local: Supabase CLI 3.4.0 + docker Postgres thật, chain đã chạy XANH tới hết migrations gốc (sau 3 fix trên); dừng ở blocker `mvp_init` policy duplicate.
+## Trạng thái deploy (cập nhật 30/11)
+- **BẰNG CHỨNG LOCAL (ground truth)**: Supabase CLI 3.4.0 + docker Postgres thật.
+  - `supabase start` trên DB mới: **CHAIN=GREEN** — toàn bộ migration (gốc + 5 fix) chạy sạch.
+  - Eval anon qua PostgREST: **5/5 PASS** (view 200, tags=ARRAY, RLS ẩn archived, control `stories.tags`→400 column-does-not-exist).
+- **CI GitHub (2 lần fail)**: KHÔNG phải code — 4 workflow cùng fail step setup trong 1 phút (runner fleet issue: "Node/npm missing", "working directory …/Light-Story/Light-Story/backend-supabase No such file"). `supabase-tests.yml` **byte-identical** với preview (nơi CI xanh 11-29). → re-run sau khi fleet ổn.
+- **Probe prod schema**: blocked — Supabase chặn DNS `db.<ref>.supabase.co` từ runner ngoài (cần SNI/pooler). Không phải lỗi code.
+- **Cần làm tiếp**: (1) re-run CI khi fleet ổn, (2) merge `fix/tags-drift-migration-framework` → `preview`, (3) deploy prod bằng `migration up` (production.yml đã sửa sẵn).
+- Local stack đang CHẠY (docker `supabase_*_light-story`) — có thể poke trực tiếp: `supabase status`, psql vào `supabase_db_light-story`.
+
+## Log các fix migration-chain (30/11, tất cả đã verify)
+| # | file | lỗi gốc | fix |
+|---|---|---|---|
+| 1 | `20260504000000_restore_comics_table.sql` (NEW) | `public.comics` không tồn tại trong git (squash commit `25c3e23` xóa DDL) → `20261020000001` (FK `comic_tags`) chết mọi fresh-DB | restore bảng (DDL từ commit gốc `25186b3`), idempotent |
+| 2 | `202604200001_mvp_init.sql` | `create policy profiles_select_own_or_staff` thiếu `drop` lần đầu → `42710 already exists` | thêm `drop policy if exists` trước create (pattern như L454/L572) |
+| 3 | `20261105000001` | `ALTER FUNCTION IF EXISTS has_role(uuid,app_role) STABLE` — SQL sai (PG không có `ALTER FUNCTION IF EXISTS`) | bỏ 2 dòng invalid, chỉ giữ `has_role(text[])` |
+| 4 | `20261105000003` | header bị lặp + `create schema if -- Migration:` (bị cắt) | gộp header sạch |
+| 5 | `20261130000001` (view của tôi) | `ALTER VIEW … SECURITY INVOKER` sai syntax + `CREATE POLICY on view` sai + join sai cột | `set_config('view.security_invoker','true')` + sửa join `t.id` + bỏ policy-on-view (RLS từ base table) |
