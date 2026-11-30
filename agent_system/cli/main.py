@@ -50,18 +50,22 @@ from agent_system.skills.registry import SkillRegistry
 
 
 def _read_input(file_arg: str | None = None) -> str:
+    # Đọc input từ: chuỗi JSON inline, đường dẫn file, hoặc stdin (nếu là '-' hoặc pipe)
     """Read input from inline JSON string, file path, or stdin if '-' or piped."""
     if not file_arg:
+        # Không truyền tham số: nếu stdin có dữ liệu pipe vào thì đọc, ngược lại trả chuỗi rỗng
         if not sys.stdin.isatty():
             return sys.stdin.read()
         return ""
 
     stripped = file_arg.strip()
+    # Nếu chuỗi bắt đầu bằng { hoặc [ thì coi như JSON inline, trả về nguyên văn
     if (stripped.startswith("{") and stripped.endswith("}")) or (
         stripped.startswith("[") and stripped.endswith("]")
     ):
         return file_arg
 
+    # Ngược lại coi là đường dẫn file
     if file_arg != "-":
         try:
             p = Path(file_arg)
@@ -72,7 +76,7 @@ def _read_input(file_arg: str | None = None) -> str:
         sys.stderr.write(f"Error: File '{file_arg}' not found.\n")
         sys.exit(1)
 
-    # If stdin has data piped into it or file_arg == "-"
+    # file_arg == '-' hoặc stdin có dữ liệu pipe: đọc từ stdin
     if not sys.stdin.isatty() or file_arg == "-":
         return sys.stdin.read()
 
@@ -80,15 +84,18 @@ def _read_input(file_arg: str | None = None) -> str:
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
+    # Lập kế hoạch bằng A* hoặc MCTS từ mô hình trạng thái + tập action
     """Execute A* or MCTS planning from state model."""
     initial_raw = _read_input(args.initial)
     if not initial_raw:
         sys.stderr.write("Error: Missing initial state JSON (--initial or stdin).\n")
         return 1
 
+    # Parse trạng thái ban đầu thành StateNode
     init_dict = json.loads(initial_raw)
     initial_state = StateNode(state_id="init", attributes=init_dict)
 
+    # Gom tập action: từ --actions hoặc từ plugin của project hiện tại
     action_defs: list[ActionDefinition] = []
     if args.actions:
         actions_raw = _read_input(args.actions)
@@ -107,7 +114,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             for a in actions_data
         ]
     else:
-        # Fallback to actions provided by project plugin if available
+        # Fallback: lấy action từ plugin nếu project có đăng ký
         try:
             registry = PluginRegistry(allowed_roots=[Path.cwd()])
             plugin = registry.load_plugin(Path.cwd())
@@ -122,18 +129,22 @@ def cmd_plan(args: argparse.Namespace) -> int:
         )
         return 1
 
+    # Xây mô hình chuyển trạng thái từ tập action
     model = StateMachineTransitionModel(action_defs)
     goal_key = args.goal_key
     goal_val: Any = True
+    # goal-value có thể là JSON (số, bool, object) hoặc chuỗi thường
     if args.goal_value is not None:
         try:
             goal_val = json.loads(args.goal_value)
         except (json.JSONDecodeError, TypeError):
             goal_val = args.goal_value
 
+    # Hàm kiểm tra trạng thái đã đạt goal chưa
     def is_goal(state: StateNode) -> bool:
         return state.get(goal_key) == goal_val
 
+    # Chọn thuật toán: MCTS (mô phỏng ngẫu nhiên) hoặc A* (tìm đường tối ưu)
     planner: AStarPlanner | MCTSPlanner
     if args.method == "mcts":
         planner = MCTSPlanner(model, max_rollout_depth=args.max_depth)
@@ -146,6 +157,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         sys.stderr.write("Planning failed: No valid path found to goal.\n")
         return 1
 
+    # In kết quả dạng JSON: các bước cần thực hiện để đạt goal
     output = {
         "plan_id": plan.plan_id,
         "goal_id": plan.goal_id,
@@ -161,12 +173,14 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 
 def cmd_critic(args: argparse.Namespace) -> int:
+    # Đánh giá artifact (code/JSON/markdown/manifest) qua các critic đã đăng ký
     """Evaluate an artifact through registered critics."""
     content = _read_input(args.file)
     if not content:
         sys.stderr.write("Error: No artifact content provided to evaluate.\n")
         return 1
 
+    # Tự động nhận diện ngôn ngữ từ phần mở rộng file hoặc nội dung, trừ khi user chỉ định --language
     lang = getattr(args, "language", "auto")
     if lang == "auto":
         fname = (args.file or "").lower()
@@ -187,6 +201,7 @@ def cmd_critic(args: argparse.Namespace) -> int:
         else:
             lang = "python"
 
+    # Chọn critic phù hợp với ngôn ngữ đã nhận diện
     engine = CriticEngine()
     if lang == "python":
         engine.register_critic(PythonAstCritic(require_type_annotations=args.strict))
@@ -199,6 +214,7 @@ def cmd_critic(args: argparse.Namespace) -> int:
     else:
         engine.register_critic(PythonAstCritic())
 
+    # Chạy đánh giá và in kết quả JSON: verdict (pass/reject), điểm, diagnostics kèm fix gợi ý
     report = engine.evaluate(content, context={"language": lang})
 
     output = {
@@ -222,17 +238,21 @@ def cmd_critic(args: argparse.Namespace) -> int:
 
 
 def cmd_reflect(args: argparse.Namespace) -> int:
+    # Tự phản chiếu và tự vá code: chạy critic, nếu fail thì vá và lặp lại tối đa max_iterations lần
     """Execute in-memory self-reflection and auto-repair."""
     content = _read_input(args.file)
     if not content:
         sys.stderr.write("Error: No artifact provided to reflect and patch.\n")
         return 1
 
+    # Critic kiểm tra code Python (bật strict nếu user yêu cầu bắt buộc type annotation)
     engine = CriticEngine([PythonAstCritic(require_type_annotations=args.strict)])
+    # Reflector điều phối vòng lặp: đánh giá -> vá -> đánh giá lại cho tới khi pass hoặc hết vòng
     reflector = SelfReflector(engine, custom_patcher=default_patcher(), max_iterations=args.max_iterations)
 
     res = reflector.reflect_and_patch(content, context={"language": "python"})
 
+    # --output-code: in thẳng code đã vá; ngược lại in báo cáo JSON
     if args.output_code:
         sys.stdout.write(res.final_artifact + "\n")
     else:
@@ -249,14 +269,17 @@ def cmd_reflect(args: argparse.Namespace) -> int:
 
 
 def cmd_memory(args: argparse.Namespace) -> int:
+    # Các thao tác với bộ nhớ: index tài liệu, tìm kiếm ngữ nghĩa (BM25), ghi/đọc recovery recipe
     """Memory operations (semantic search, indexing, recovery recipes)."""
     if args.memory_action == "index":
+        # Lưu tài liệu vào bộ nhớ ngữ nghĩa theo category để tìm kiếm về sau
         mem = SemanticMemory()
         mem.index_document(args.id, args.content, category=args.category)
         sys.stdout.write(f"Indexed document '{args.id}' into category '{args.category}'.\n")
         return 0
 
     elif args.memory_action == "search":
+        # Tìm kiếm BM25 trong bộ nhớ ngữ nghĩa, trả top_k kết quả liên quan nhất
         mem = SemanticMemory()
         results = mem.search(args.query, category=args.category, top_k=args.top_k)
         output = [
@@ -272,12 +295,14 @@ def cmd_memory(args: argparse.Namespace) -> int:
         return 0
 
     elif args.memory_action == "recipe-record":
+        # Lưu recipe khắc phục lỗi (key -> cách sửa) vào bộ nhớ tình huống
         episodic = EpisodicMemory()
         episodic.record_recipe(args.key, args.recipe)
         sys.stdout.write(f"Recorded recovery recipe for '{args.key}'.\n")
         return 0
 
     elif args.memory_action == "recipe-get":
+        # Tra recipe đã lưu theo key; trả lỗi nếu chưa có
         episodic = EpisodicMemory()
         rec = episodic.lookup_recipe(args.key)
         if not rec:
@@ -291,12 +316,15 @@ def cmd_memory(args: argparse.Namespace) -> int:
 
 
 def cmd_skill(args: argparse.Namespace) -> int:
+    # Quản lý skill động: list / get / inject (đưa nội dung skill vào context của agent)
     """Dynamic skill management commands."""
+    # Chỉ cho phép đọc skill trong thư mục được phép (chống path traversal)
     allowed_dir = Path(args.root_dir).resolve() if args.root_dir else Path.cwd()
     registry = SkillRegistry(allowed_roots=[allowed_dir])
     registry.scan_directory(allowed_dir)
 
     if args.skill_action == "list":
+        # Liệt kê toàn bộ skill đã scan được
         skills = registry.list_skills()
         sys.stdout.write(json.dumps(skills, indent=2) + "\n")
         return 0
@@ -317,6 +345,7 @@ def cmd_skill(args: argparse.Namespace) -> int:
         return 0
 
     elif args.skill_action == "inject":
+        # Ghép nội dung nhiều skill (phân cách bởi dấu phẩy) thành context, giới hạn max_bytes
         names = [s.strip() for s in args.names.split(",") if s.strip()]
         ctx = registry.build_skill_context(names, max_bytes=args.max_bytes)
         sys.stdout.write(ctx + "\n")
@@ -327,6 +356,7 @@ def cmd_skill(args: argparse.Namespace) -> int:
 
 
 def cmd_session(args: argparse.Namespace) -> int:
+    # Quản lý session: list / get / set / delete — lưu trạng thái giữa các lần chạy CLI
     """Session state inspection and manipulation."""
     mgr = SessionManager()
 
@@ -360,6 +390,7 @@ def cmd_session(args: argparse.Namespace) -> int:
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
+    # Quét codebase, trích xuất manifest: ngôn ngữ, tech stack, test framework, build commands, rules
     """Scan codebase and output structured manifest."""
     root_path = Path(args.root or ".").resolve()
     scanner = CodebaseScanner(root_path=root_path)
@@ -388,9 +419,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    # Khởi tạo cấu hình SDK cho project: tương tác hoặc tự động (--auto) bằng cách scan codebase
     """Bootstrap project SDK configuration interactively or via auto-scan."""
     root_dir = args.root or args.target_dir or "."
     if args.auto:
+        # Chế độ tự động: scan codebase rồi ingest toàn bộ vào SDK, không hỏi
         scanner = CodebaseScanner(root_path=root_dir)
         manifest = scanner.scan()
         ingester = KnowledgeIngester(root_path=root_dir)
@@ -452,15 +485,19 @@ def cmd_install(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
+    # Báo cáo sức khỏe hệ thống: memory DB, embeddings, MCP client, flow-task bridge
+    # Exit code 1 nếu có check fail (dùng được trong CI/script)
     """Print a health report; exit 1 when a required check fails."""
     from agent_system import doctor
 
     report = doctor.run()
+    # --json in JSON thuần; mặc định in bản render dễ đọc
     sys.stdout.write(json.dumps(report, indent=2) + "\n" if args.json else doctor.render(report))
     return 0 if report["ok"] else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
+    # Xây dựng CLI: mỗi subcommand gắn với một hàm cmd_* qua set_defaults(func=...)
     parser = argparse.ArgumentParser(
         prog="agent-system",
         description="Cognitive Agent Framework CLI: Reasoning, Reflection, Memory & Skills",
@@ -674,6 +711,7 @@ def cmd_metrics(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Điểm vào CLI: không có tham số thì chạy wizard thiết lập lần đầu (nếu interactive) rồi in help
     effective_args = sys.argv[1:] if argv is None else list(argv)
     if not effective_args:
         # Bare root invocation: check if interactive first-time setup is needed
@@ -685,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
 
+    # Parse tham số và gọi hàm xử lý tương ứng (đã gắn qua set_defaults)
     parser = build_parser()
     args = parser.parse_args(argv)
     if hasattr(args, "func"):
