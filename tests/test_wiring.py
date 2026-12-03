@@ -35,10 +35,13 @@ def test_flow_tools_call_flow_task(tmp_path, monkeypatch):
     if not _fake_flow(tmp_path, monkeypatch):
         return
     d = CognitiveToolsDispatcher(root_path=tmp_path)
-    assert d.dispatch("flow_task_submit", {"message": "do x"}) == "ran: enqueue do x"
-    assert d.dispatch("flow_task_submit", {"message": "do x", "model": "gemini-3.8-flash-high"}) == "ran: enqueue do x --model gemini-3.8-flash-high"
+    # the human gate: no user OK -> refuses, flow-task is never called
+    assert d.dispatch("flow_task_submit", {"message": "do x"}).startswith("awaiting your OK")
+    assert d.dispatch("flow_task_submit", {"message": "do x", "confirmed": True}) == "ran: enqueue do x --confirm"
+    assert d.dispatch("flow_task_submit", {"message": "do x", "model": "gemini-3.8-flash-high", "confirmed": True}) == "ran: enqueue do x --model gemini-3.8-flash-high --confirm"
     assert d.dispatch("flow_task_status", {"task_id": "42"}) == "ran: status 42"
     assert d.dispatch("flow_task_submit", {"message": " "}).startswith("error")
+    assert d.dispatch("flow_task_submit", {"message": " "}).startswith("error: empty message")
 
 
 def test_flow_missing_is_a_message_not_a_crash(monkeypatch, tmp_path):
@@ -61,8 +64,11 @@ def test_flow_plan_tools_pass_goal_model_and_ids(tmp_path, monkeypatch):
     if not _fake_flow(tmp_path, monkeypatch):
         return
     d = CognitiveToolsDispatcher(root_path=tmp_path)
+    # drafting is allowed without confirmation (nothing runs yet); the user sees the plan first
     assert d.dispatch("flow_plan_create", {"goal": "build x", "model": "gpt-oss-120b-medium"}) == "ran: plan build x --model gpt-oss-120b-medium"
     assert d.dispatch("flow_plan_create", {"goal": "build x"}) == "ran: plan build x"
-    assert d.dispatch("flow_plan_approve", {"plan_id": "p1"}) == "ran: approve p1"
+    # the human gate: no user OK -> refuses, flow-task is never called
+    assert d.dispatch("flow_plan_approve", {"plan_id": "p1"}).startswith("awaiting your OK")
+    assert d.dispatch("flow_plan_approve", {"plan_id": "p1", "confirmed": True}) == "ran: approve p1 --confirm"
     assert d.dispatch("flow_plan_status", {"plan_id": "p1"}) == "ran: status p1"
     assert d.dispatch("flow_plan_create", {"goal": " "}).startswith("error")

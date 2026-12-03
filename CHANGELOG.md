@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Flow-task human gate in MCP** — `flow_task_submit` and `flow_plan_approve` refuse without `confirmed=true` (the agent must ask the user for model + OK first) and pass `--confirm` to the CLI; `flow_task_status`/`flow_plan_create`/`flow_plan_status` unchanged. Pairs with the flow-task `--confirm`/`FLOW_ASK_USER` gate.
+- **Flexible flow-task model selection (Close_workflow)** — model defaults no longer hardcoded: `FLOW_CODE_MODEL`, `FLOW_GENERAL_MODEL`, `FLOW_AGY_MODEL`, `FLOW_POLICY=off` (config.toml keys `code_model`/`general_model`/`agy_model`/`policy`/`ask_user`); e.g. `qwen3.8:27B-256K` needs no code change. `flow-task doctor` reports the model settings in effect.
+
 ### Changed
 - **Python floor: 3.9 → 3.14** (`requires-python >=3.14`, F-009). Codebase modernized: 397 pyupgrade fixes (`list[X]`/`dict[X]`/`X | None`, `enum.StrEnum` for `CriticStatus`). CI now runs lint + mypy + tests on Python 3.14.
   - ⚠️ **Breaking:** Python 3.9–3.13 can no longer install/run this package.

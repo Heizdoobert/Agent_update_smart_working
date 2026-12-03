@@ -164,12 +164,13 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "flow_task_submit",
-        "description": "Queue a task for the FLOW task engine listener (gated, logged to Grafana). Pass your own model id: the engine picks the worker from it (Gemini Flash caller -> GPT-OSS 120B does the work). Returns a task id.",
+        "description": "Queue a task for the FLOW task engine listener (gated, logged to Grafana). HUMAN GATE: first ask the user which model to use and get their OK, THEN call this with confirmed=true (pass the user's model id). Without confirmed=true this tool refuses. Returns a task id.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "message": {"type": "string", "description": "Task description."},
-                "model": {"type": "string", "description": "Your own exact model id (e.g. gemini-3.8-flash-high)."},
+                "model": {"type": "string", "description": "The model the user confirmed (e.g. qwen3.8:27B-256K, gemini-3.8-flash-high)."},
+                "confirmed": {"type": "boolean", "description": "true only AFTER the user asked was answered and the user said OK. Never set it without that user OK."},
             },
             "required": ["message"],
         },
@@ -197,10 +198,13 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "flow_plan_approve",
-        "description": "Run an approved plan in the background: parallel sub-agents in isolated git worktrees, retries on 503, evidence report. Only call after the user approved.",
+        "description": "Run an approved plan in the background: parallel sub-agents in isolated git worktrees, retries on 503, evidence report. HUMAN GATE: show the plan to the user, get their explicit OK, THEN call with confirmed=true. Without confirmed=true this tool refuses.",
         "inputSchema": {
             "type": "object",
-            "properties": {"plan_id": {"type": "string"}},
+            "properties": {
+                "plan_id": {"type": "string"},
+                "confirmed": {"type": "boolean", "description": "true only AFTER the user saw the plan and said OK. Never set it without that user OK."},
+            },
             "required": ["plan_id"],
         },
     },
@@ -420,8 +424,13 @@ class CognitiveToolsDispatcher:
 
     def _tool_flow_task_submit(self, args: dict[str, Any]) -> str:
         message = str(args.get("message", "")).strip()
+        if not message:
+            return "error: empty message"
+        if args.get("confirmed") is not True:
+            return ("awaiting your OK: ask the user which model to use and get their explicit confirmation, "
+                    "then call flow_task_submit again with confirmed=true (and the user's model id)")
         model = str(args.get("model", "")).strip()
-        return flow.run("enqueue", message, *(["--model", model] if model else [])) if message else "error: empty message"
+        return flow.run("enqueue", message, *(["--model", model] if model else []), "--confirm")
 
     def _tool_flow_task_status(self, args: dict[str, Any]) -> str:
         return flow.run("status", str(args.get("task_id", "")))
@@ -434,7 +443,10 @@ class CognitiveToolsDispatcher:
         return flow.run("plan", goal, *(["--model", model] if model else []), timeout=400)
 
     def _tool_flow_plan_approve(self, args: dict[str, Any]) -> str:
-        return flow.run("approve", str(args.get("plan_id", "")))
+        if args.get("confirmed") is not True:
+            return ("awaiting your OK: show the plan to the user, get their explicit approval, "
+                    "then call flow_plan_approve again with confirmed=true")
+        return flow.run("approve", str(args.get("plan_id", "")), "--confirm")
 
     def _tool_flow_plan_status(self, args: dict[str, Any]) -> str:
         return flow.run("status", str(args.get("plan_id", "")))
