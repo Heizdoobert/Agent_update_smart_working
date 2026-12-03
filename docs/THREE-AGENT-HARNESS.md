@@ -1,6 +1,6 @@
 # THREE-AGENT HARNESS — fused with Agent_system + standing rules
 
-Status: **DRAFT — chờ DUYỆT trước khi chạy code**. This file is the harness contract for this repo.
+Status: **DUYỆT (user-confirmed 01/12 — hard rule, no skip)**. This file is the harness contract for this repo.
 Source: "Three Agents Around One Prompt" (Anthropic-style 3-agent harness: Planner / Generator / Evaluator) + Huy's standing rules (12-step, DUYET gates, 40% compact handoff, ollama-lan only) + Agent_system engine (A*/MCTS planner, CriticEngine, memory, FLOW bridge).
 
 ## 1. Roles → where they run HERE
@@ -33,6 +33,7 @@ THREE-AGENT HARNESS — {repo}
 
 ## 3. Standing rules that OVERRIDE the image (non-negotiable)
 
+0. **The mix is the DEFAULT — hard rule, NO SKIP** (user-confirmed 01/12): every non-trivial task runs on three-agent harness + Agent_system engine + AHE/ollama-lan qwen (local). Small tasks may use the light 12-step form — but rule 2 (DUYỆT gate) applies unconditionally to ALL code changes, no exceptions.
 1. **12-step sequence is law.** The harness is the execution shape; the 12 steps are the order. Depth scales, sequence never changes.
 2. **DUYET gates.** Step 7 (plan/contract) requires explicit "duyệt" before any Generator work. "xác nhận/chạy lại/apply" = execute. Never self-approve.
 3. **Evaluator independence.** The Evaluator runs in a separate context from the Generator; its verdict is recorded like an external Evaluator and is never rewritten into "pass" by the side that built.
