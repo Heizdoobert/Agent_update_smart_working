@@ -46,10 +46,22 @@ def unpack(blob: bytes) -> list[float]:
 
 
 def cosine(a: list[float], b: list[float]) -> float:
-    """Cosine similarity: numpy dot over float32 when available, else Pure-Python (zero-dependency fallback)."""
+    """True cosine similarity in [−1, 1].
+
+    Both backends normalize the vectors first, so the result is identical
+    whether or not the input is pre-normalized (real arctic-embed output IS
+    normalized, so this is a no-op there; unnormalized input — e.g. test fakes
+    or future embedders — still gets a correct cosine instead of a raw dot).
+    """
     if _np is not None:
         try:
-            return float(_np.dot(_np.asarray(a, dtype=_np.float32), _np.asarray(b, dtype=_np.float32)))
+            va = _np.asarray(a, dtype=_np.float32)
+            vb = _np.asarray(b, dtype=_np.float32)
+            na = float(_np.linalg.norm(va))
+            nb = float(_np.linalg.norm(vb))
+            if na and nb:
+                return float(_np.dot(va / na, vb / nb))
+            return 0.0
         except (TypeError, ValueError):
             pass
     dot = sum(x * y for x, y in zip(a, b))
