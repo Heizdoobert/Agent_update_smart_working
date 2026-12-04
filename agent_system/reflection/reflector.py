@@ -80,9 +80,12 @@ class SelfReflector:
         if self.semantic is None:
             return None
         issue_key = self.issue_key or _issue_key_from_report(report)
-        content = StructuralTruncator.truncate_text(
+        # INSIGHT_MAX_CHARS is a CHARACTER budget (see ContextBudget); use the
+        # char-based clamp so the stored length matches the documented semantics
+        # instead of the byte-based truncate_text().
+        content = StructuralTruncator.truncate_chars(
             _build_insight(report, success, message),
-            max_bytes=ContextBudget.INSIGHT_MAX_CHARS,
+            max_chars=ContextBudget.INSIGHT_MAX_CHARS,
         )
         insight_id = f"reflect-{hashlib.sha256(content.encode('utf-8')).hexdigest()[:10]}"
         self.semantic.index_document(
@@ -125,7 +128,9 @@ class SelfReflector:
         self.episodic.record_recipe(
             issue_key=issue_key,
             recipe=recipe,
-            tags=["auto_reflect", issue_key],
+            # Dedupe (order-preserving): issue_key can already be "auto_reflect",
+            # which would otherwise store the tag twice.
+            tags=list(dict.fromkeys(["auto_reflect", issue_key])),
         )
         return issue_key
 
@@ -210,13 +215,17 @@ class SelfReflector:
                 return True, "new PYTHON_SYNTAX_ERROR introduced"
             return False, ""
 
-        def _rollback(message: str, iterations: int, patched: bool) -> ReflectionResult:
+        def _rollback(message: str, iterations: int, initial_artifact: str) -> ReflectionResult:
+            # Report `patched` by the true net effect: the artifact we hand back
+            # (best_artifact) differs from the original. The old `patched_any or True`
+            # claimed a patch was applied even when the restored artifact was the
+            # untouched original.
             return self._finalize(
                 success=False,
                 artifact=best_artifact,
                 iterations=iterations,
                 history=history,
-                patched_any=patched,
+                patched_any=(best_artifact != initial_artifact),
                 message=f"Monotonic Score Guard rollback ({message}); restored best artifact.",
             )
 
@@ -281,7 +290,7 @@ class SelfReflector:
             next_report = self.critic.evaluate(next_artifact, context=context)
             regressed, reason = _regressed(next_report, best_report)
             if regressed:
-                return _rollback(reason, iteration, patched_any or True)
+                return _rollback(reason, iteration, initial_artifact)
 
             if _better(next_report, best_report):
                 best_report = next_report
@@ -344,14 +353,25 @@ class SelfReflector:
                     if line_str.rstrip().endswith(":"):
                         lines[line_idx] = line_str.rstrip()[:-1] + " -> Any:"
 
-            # Fix 4: Bare except -> except Exception (scope-aware, keeps indentation)
+            # Fix 4: Bare except -> except Exception.
+            # Anchor on the EXACT `except:` token (whitespace before a colon, no
+            # type) at the diagnostic's column so we never rewrite the lookalike
+            # `except:` inside a trailing comment (e.g. `# note: except: ...`).
             elif diag.code == "BARE_EXCEPT" and diag.line is not None:
                 line_idx = diag.line - 1
                 if 0 <= line_idx < len(lines):
-                    lines[line_idx] = re.sub(
-                        r"except\s*:",
-                        "except Exception:",
-                        lines[line_idx],
-                    )
+                    original = lines[line_idx]
+                    col = diag.column if (diag.column is not None and diag.column >= 0) else None
+                    if col is not None and original[col: col + 6] == "except":
+                        lines[line_idx] = (
+                            original[:col]
+                            + "except Exception"
+                            + original[col + 6:]
+                        )
+                    else:
+                        # No trustworthy column anchor: fall back to a bounded,
+                        # colon-only match (count=1) so a bare `except:` is still
+                        # fixed, without touching any `except Exception` / comment.
+                        lines[line_idx] = re.sub(r"except\s*:", "except Exception:", original, count=1)
 
         return "\n".join(lines)

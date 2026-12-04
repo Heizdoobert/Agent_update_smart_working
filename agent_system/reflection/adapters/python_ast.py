@@ -146,6 +146,11 @@ class PythonAstAuditor(ast.NodeVisitor):
                 DiagnosticItem(
                     code="BARE_EXCEPT",
                     message="Bare 'except:' clause catches all exceptions including SystemExit/KeyboardInterrupt.",
+                    # Intentionally ERROR (not WARNING): a bare `except:` swallows
+                    # SystemExit/KeyboardInterrupt and hides real failures, so it must
+                    # trip the SelfReflector auto-fix loop + Auto-Recipe. A WARNING would
+                    # leave 0 ERRORs at score 90, still clearing the >=80 gate, so the
+                    # repair loop (and recipe) would never run.
                     severity="ERROR",
                     line=node.lineno,
                     column=node.col_offset,

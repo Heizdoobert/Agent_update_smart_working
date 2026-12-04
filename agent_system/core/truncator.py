@@ -19,7 +19,7 @@ class ContextBudget:
     room for parent-child expanded context.
     """
 
-    INSIGHT_MAX_CHARS = 200            # short insight content for rank 4+ prompt blocks
+    INSIGHT_MAX_CHARS = 200            # characters (NOT bytes): short insight clamp for rank 4+ prompt blocks
     SCRATCHPAD_STEP_BYTES = 16_384     # ~4k tokens per scratchpad observation
     EPISODIC_PARENT_BYTES = 32_768     # ~8k tokens to expand one parent trace/recipe
     TOTAL_MEMORY_PROMPT_BYTES = 98_304  # ~24k tokens total memory injection ceiling
@@ -163,6 +163,25 @@ class StructuralTruncator:
 
         # Fallback for scalar types
         return cls.truncate_text(str(data), max_bytes=max_bytes)
+
+    @classmethod
+    def truncate_chars(cls, text: str, max_chars: int = 200, suffix: str = "\n... [TRUNCATED]") -> str:
+        """Truncate by CHARACTER count (not bytes).
+
+        Distinct from :meth:`truncate_text`, which is byte-budgeted (UTF-8 safe)
+        and preserves code-fence structure. This variant honours a character
+        budget, matching the semantics of ``ContextBudget.INSIGHT_MAX_CHARS``
+        (named and documented in *characters*). The default suffix mirrors
+        :meth:`truncate_text`'s marker so stored insight content stays within the
+        same caller-side length bound.
+        """
+        if max_chars <= 0:
+            return ""
+        if len(text) <= max_chars:
+            return text
+        if len(suffix) >= max_chars:
+            return suffix[:max_chars]
+        return text[: max_chars - len(suffix)] + suffix
 
     @classmethod
     def truncate_payload(cls, raw: Any, max_bytes: int = DEFAULT_MAX_BYTES) -> str:

@@ -1,5 +1,5 @@
 """Tests for the Reflection & Auto-Recipe feedback loop (Target 1 upgrade)."""
-
+import json
 import tempfile
 from pathlib import Path
 
@@ -203,7 +203,22 @@ def test_mcp_tool_agent_reflect_without_task_or_issue_key(store, tmp_path):
         "agent_reflect",
         {"code": "import pdb\n", "max_iterations": 3},
     )
-    assert "pdb" not in result or "[Self-Reflection" in result
+    # N3: agent_reflect returns a structured JSON payload (not a bare artifact).
+    payload = json.loads(result)
+    assert payload["success"] is True
+    assert payload["recipe_recorded"] is True
+    assert payload["status"] == "PASS"
+    assert "pdb" not in payload["artifact"] or "[Self-Reflection" in payload["artifact"]
+
+    # D4: with no explicit issue_key, the recipe key is DERIVED from the top
+    # ERROR diagnostic (FORBIDDEN_IMPORT) and a real recovery_recipes row must
+    # exist with the auto_reflect linkage tag.
+    episodic = EpisodicMemory(store=store)
+    recipe = episodic.lookup_recipe("FORBIDDEN_IMPORT")
+    assert recipe is not None
+    assert recipe["success_count"] >= 1
+    assert "FORBIDDEN_IMPORT" in recipe["recipe"]
+    assert "auto_reflect" in recipe["tags"]
 
 
 def test_mcp_tool_agent_reflect_with_task_and_issue_key(store, tmp_path):
@@ -217,7 +232,11 @@ def test_mcp_tool_agent_reflect_with_task_and_issue_key(store, tmp_path):
             "issue_key": "mcp_pdb_case",
         },
     )
-    assert "pdb" not in result or "[Self-Reflection" in result
+    # N3: structured JSON contract (same shape as the no-issue_key variant).
+    payload = json.loads(result)
+    assert payload["success"] is True
+    assert payload["recipe_recorded"] is True
+    assert "pdb" not in payload["artifact"] or "[Self-Reflection" in payload["artifact"]
 
     episodic = EpisodicMemory(store=store)
     recipe = episodic.lookup_recipe("mcp_pdb_case")
@@ -226,3 +245,34 @@ def test_mcp_tool_agent_reflect_with_task_and_issue_key(store, tmp_path):
     semantic = SemanticMemory(store=store)
     items = semantic.search("FORBIDDEN_IMPORT", top_k=5)
     assert any(i.source_task_id == "mcp-task-77" for i in items)
+
+
+# ── 6. N1: bare-except patch must not corrupt a trailing comment ───────────
+
+
+def test_bare_except_patch_preserves_trailing_comment():
+    """The `except:` token is fixed, but the lookalike `except:` in the comment
+    must survive untouched (anchored to diag.column, not a blind re.sub)."""
+    engine = CriticEngine([PythonAstCritic()])
+    reflector = SelfReflector(engine, max_iterations=3)
+
+    code = (
+        "def f() -> int:\n"
+        "    try:\n"
+        "        return 1\n"
+        "    except:  # note: except: catches all\n"
+        "        return 0\n"
+    )
+    res = reflector.reflect_and_patch(code)
+
+    assert res.success is True
+    assert res.patched is True
+    fixed = "except Exception:" in res.final_artifact
+    assert fixed, "the real bare `except:` clause must be fixed"
+    # The comment's lookalike `except:` (with "catches all") must be intact.
+    assert "# note: except: catches all" in res.final_artifact
+    # Exactly one `except Exception:` and no double-patched lookalike.
+    assert res.final_artifact.count("except Exception:") == 1
+    import ast
+
+    ast.parse(res.final_artifact)

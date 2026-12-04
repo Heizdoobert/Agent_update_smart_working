@@ -592,7 +592,20 @@ class CognitiveToolsDispatcher:
             issue_key=str(issue_key) if issue_key else None,
         )
         result = reflector.reflect_and_patch(code)
-        return result.final_artifact
+        # Return a structured JSON payload, consistent with _tool_agent_critic and
+        # _tool_agent_plan (both emit json.dumps(...)), instead of the bare
+        # repaired artifact string. Consumers can read success/score/recipe_recorded
+        # directly without scraping the artifact.
+        final_report = result.history[-1] if result.history else None
+        payload = {
+            "success": result.success,
+            "status": final_report.verdict.status.value if final_report else "UNKNOWN",
+            "score": final_report.verdict.score if final_report else None,
+            "artifact": result.final_artifact,
+            "message": result.message,
+            "recipe_recorded": result.recipe_recorded,
+        }
+        return json.dumps(payload, indent=2)
 
     def _tool_agent_memory_search(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         query = str(args.get("query", ""))
