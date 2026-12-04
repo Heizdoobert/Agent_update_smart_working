@@ -23,7 +23,7 @@ def env(tmp_path, monkeypatch):
     store = SQLiteStore(tmp_path / "mcp.db")
     dispatcher = CognitiveToolsDispatcher(root_path=tmp_path)
     dispatcher._store = store
-    return {"tmp": tmp_path, "store": store, "dispatcher": dispatcher}
+    return {"tmp": tmp_path, "store": store, "dispatcher": dispatcher, "episodic": EpisodicMemory(store)}
 
 
 # ── 1. >3KB outputs no longer cut at 3072, and stay valid JSON ──────────────
@@ -295,3 +295,75 @@ def test_tools_schema_has_context_prepare():
     assert by_name["agent_memory_search"]["inputSchema"]["required"] == ["query"]
     assert by_name["agent_scan"]["inputSchema"]["properties"]["root"]["type"] == "string"
     assert by_name["agent_plan"]["inputSchema"]["required"] == ["initial", "goal_key"]
+
+
+# ── 6. Chặng 3: agent_plan memory-guided priors + unreachable-goal JSON ──────
+
+
+def test_agent_plan_unreachable_goal_returns_clean_json(env):
+    # goal_key "never_set" can never be produced by these actions -> plan is None.
+    # Previously this crashed with AttributeError on plan.steps.
+    out = env["dispatcher"].dispatch(
+        "agent_plan",
+        {
+            "initial": {"ready": False},
+            "goal_key": "never_set",
+            "actions": [
+                {"name": "prepare", "cost": 1.0, "preconditions": {"ready": False}, "effects": {"ready": True}},
+            ],
+        },
+    )
+    parsed = json.loads(out)
+    assert parsed["plan_id"] is None
+    assert parsed["status"] == "unreachable"
+    assert parsed["score"] == 0.0
+    assert parsed["step_count"] == 0
+    assert parsed["steps"] == []
+    assert isinstance(parsed["warnings"], list)
+
+
+def test_agent_plan_avoids_action_with_recovery_recipe(env):
+    # Two equal-cost branches; experience (recipe) must steer A* to build_safe.
+    env["episodic"].record_recipe(
+        "build_risky", "use build_safe instead: build_risky corrupted the artifact index"
+    )
+    out = env["dispatcher"].dispatch(
+        "agent_plan",
+        {
+            "initial": {"auth": True},
+            "goal_key": "done",
+            "actions": [
+                {"name": "build_safe", "cost": 1.0, "preconditions": {"auth": True}, "effects": {"done": True}},
+                {"name": "build_risky", "cost": 1.0, "preconditions": {"auth": True}, "effects": {"done": True}},
+            ],
+        },
+    )
+    parsed = json.loads(out)
+    assert parsed["plan_id"] is not None
+    step_names = [s["action"] for s in parsed["steps"]]
+    assert "build_safe" in step_names
+    assert "build_risky" not in step_names
+    # recovery recipe surfaced as memory_warnings
+    assert any(w["action"] == "build_risky" and "build_safe" in w["recipe"] for w in parsed["memory_warnings"])
+
+
+def test_agent_plan_use_memory_priors_false_skips_recipe_penalty(env):
+    env["episodic"].record_recipe(
+        "build_risky", "use build_safe instead: build_risky corrupted the artifact index"
+    )
+    # Flag off -> plain A*, no prior, no memory_warnings key.
+    out = env["dispatcher"].dispatch(
+        "agent_plan",
+        {
+            "initial": {"auth": True},
+            "goal_key": "done",
+            "actions": [
+                {"name": "build_safe", "cost": 1.0, "preconditions": {"auth": True}, "effects": {"done": True}},
+                {"name": "build_risky", "cost": 1.0, "preconditions": {"auth": True}, "effects": {"done": True}},
+            ],
+            "use_memory_priors": False,
+        },
+    )
+    parsed = json.loads(out)
+    assert parsed["plan_id"] is not None
+    assert "memory_warnings" not in parsed

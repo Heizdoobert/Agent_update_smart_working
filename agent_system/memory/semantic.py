@@ -119,6 +119,7 @@ def _row_to_item(row: sqlite3.Row) -> MemoryItem:
     row_keys = row.keys()
     src_task = row["source_task_id"] if "source_task_id" in row_keys else None
     src_issue = row["source_issue_key"] if "source_issue_key" in row_keys else None
+    raw_rc = row["reinforcement_count"] if "reinforcement_count" in row_keys else None
     source_task_id = src_task or meta.get("source_task_id") or meta.get("task_id")
     source_issue_key = src_issue or meta.get("source_issue_key") or meta.get("issue_key")
     meta.setdefault("source_task_id", source_task_id)
@@ -132,6 +133,7 @@ def _row_to_item(row: sqlite3.Row) -> MemoryItem:
         metadata=meta,
         source_task_id=source_task_id,
         source_issue_key=source_issue_key,
+        reinforcement_count=int(raw_rc) if raw_rc is not None else 1,
     )
 
 
@@ -205,7 +207,8 @@ class SemanticMemory:
 
         def _load(cur: sqlite3.Cursor) -> None:
             cur.execute(
-                "SELECT item_id, content, metadata_json, updated_at FROM semantic_memories;"
+                "SELECT item_id, content, metadata_json, updated_at, reinforcement_count "
+                "FROM semantic_memories;"
             )
             rows = cur.fetchall()
             for r in rows:
@@ -219,6 +222,7 @@ class SemanticMemory:
                     metadata=meta,
                     source_task_id=meta.get("source_task_id") or meta.get("task_id"),
                     source_issue_key=meta.get("source_issue_key") or meta.get("issue_key"),
+                    reinforcement_count=int(r["reinforcement_count"]),
                 )
                 self.fallback_bm25.add_document(item)
 
@@ -519,7 +523,7 @@ class SemanticMemory:
                 sql = """
                 SELECT f.item_id, f.category, f.content, bm25(semantic_fts) as rank,
                        m.metadata_json, m.timestamp,
-                       s.source_task_id, s.source_issue_key
+                       s.source_task_id, s.source_issue_key, s.reinforcement_count
                 FROM semantic_fts f
                 JOIN memories m ON f.item_id = m.item_id
                 LEFT JOIN semantic_memories s ON s.item_id = f.item_id
@@ -532,7 +536,7 @@ class SemanticMemory:
                 sql = """
                 SELECT f.item_id, f.category, f.content, bm25(semantic_fts) as rank,
                        m.metadata_json, m.timestamp,
-                       s.source_task_id, s.source_issue_key
+                       s.source_task_id, s.source_issue_key, s.reinforcement_count
                 FROM semantic_fts f
                 JOIN memories m ON f.item_id = m.item_id
                 LEFT JOIN semantic_memories s ON s.item_id = f.item_id
@@ -558,8 +562,10 @@ class SemanticMemory:
 
         def _load(cur: sqlite3.Cursor) -> list:
             sql = (
-                "SELECT m.item_id, m.category, m.content, m.timestamp, m.metadata_json, v.vec "
-                "FROM memory_vectors v JOIN memories m ON m.item_id = v.item_id"
+                "SELECT m.item_id, m.category, m.content, m.timestamp, m.metadata_json, v.vec, "
+                "s.reinforcement_count "
+                "FROM memory_vectors v JOIN memories m ON m.item_id = v.item_id "
+                "LEFT JOIN semantic_memories s ON s.item_id = v.item_id"
             )
             if category:
                 cur.execute(sql + " WHERE m.category = ?;", (category,))
@@ -588,6 +594,9 @@ class SemanticMemory:
                     metadata=meta,
                     source_task_id=meta.get("source_task_id") or meta.get("task_id"),
                     source_issue_key=meta.get("source_issue_key") or meta.get("issue_key"),
+                    reinforcement_count=int(r["reinforcement_count"])
+                    if r["reinforcement_count"] is not None
+                    else 1,
                 )
             )
         return results

@@ -26,10 +26,14 @@ class AStarPlanner:
         transition_model: StateMachineTransitionModel,
         heuristic_fn: Callable[[StateNode], float] | None = None,
         max_expansions: int = 2000,
+        cost_multipliers: dict[str, float] | None = None,
     ):
         self.model = transition_model
         self.heuristic = heuristic_fn or _zero_heuristic
         self.max_expansions = max_expansions
+        # Optional experience priors (action.name -> cost multiplier). When
+        # None/empty the search is byte-identical to the un-prioritized A*.
+        self.cost_multipliers = cost_multipliers
 
     def plan(
         self,
@@ -82,7 +86,9 @@ class AStarPlanner:
             available_actions = self.model.get_available_actions(current_state)
             for action in available_actions:
                 next_state, _, _, _ = self.model.step(current_state, action)
-                new_g = g + action.cost
+                mult = self.cost_multipliers.get(action.name, 1.0) if self.cost_multipliers else 1.0
+                effective_cost = max(0.01, action.cost * mult)
+                new_g = g + effective_cost
 
                 if new_g < best_cost.get(next_state.state_id, float("inf")):
                     best_cost[next_state.state_id] = new_g

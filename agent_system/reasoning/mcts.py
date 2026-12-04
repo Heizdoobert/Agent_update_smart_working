@@ -57,11 +57,15 @@ class MCTSPlanner:
         evaluation_fn: Callable[[StateNode], float] | None = None,
         exploration_constant: float = 1.414,
         max_rollout_depth: int = 15,
+        action_priors: dict[str, float] | None = None,
     ) -> None:
         self.model = transition_model
         self.eval_fn = evaluation_fn or (lambda s: 0.0)
         self.c = exploration_constant
         self.max_depth = max_rollout_depth
+        # Optional experience priors (action.name -> bonus). When None the
+        # selection/rollout behavior is identical to the original MCTS.
+        self.action_priors = action_priors
 
     def plan(
         self,
@@ -101,7 +105,12 @@ class MCTSPlanner:
                     if c.visits == 0:
                         best_node = c
                         break
-                    score = (c.total_value / c.visits) + (exp_coeff / math.sqrt(c.visits))
+                    prior_term = (
+                        self.action_priors.get(c.action.name, 0.0) / (1.0 + c.visits)
+                        if self.action_priors and c.action
+                        else 0.0
+                    )
+                    score = (c.total_value / c.visits) + (exp_coeff / math.sqrt(c.visits)) + prior_term
                     if score > best_score:
                         best_score = score
                         best_node = c
@@ -130,8 +139,17 @@ class MCTSPlanner:
                 actions = self.model.get_available_actions(sim_state)
                 if not actions:
                     break
-                # Random rollout policy
-                chosen_act = random.choice(actions)
+                # Random rollout policy (experience-prior weighted when provided)
+                if self.action_priors and any(
+                    self.action_priors.get(a.name, 0.0) != 0.0 for a in actions
+                ):
+                    weights = [
+                        max(0.1, 1.0 + self.action_priors.get(a.name, 0.0) * 0.1)
+                        for a in actions
+                    ]
+                    chosen_act = random.choices(actions, weights=weights, k=1)[0]
+                else:
+                    chosen_act = random.choice(actions)
                 sim_state, r, _, _ = self.model.step(sim_state, chosen_act)
                 sim_reward += r
                 sim_depth += 1

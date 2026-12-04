@@ -14,6 +14,7 @@ from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory
 from agent_system.reasoning.astar import AStarPlanner
 from agent_system.reasoning.mcts import MCTSPlanner
+from agent_system.reasoning.priors import MemoryPriorEstimator, PriorEstimationResult
 from agent_system.reasoning.transition import (
     ActionDefinition,
     StateMachineTransitionModel,
@@ -59,6 +60,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "type": "array",
                     "description": "Optional list of action objects with name, cost, preconditions, effects.",
                     "items": {"type": "object"},
+                },
+                "use_memory_priors": {
+                    "type": "boolean",
+                    "description": "Fold Semantic/Episodic memory experience into planner priors (default: true).",
                 },
             },
             "required": ["initial", "goal_key"],
@@ -434,27 +439,52 @@ class CognitiveToolsDispatcher:
         def is_goal(state: StateNode) -> bool:
             return state.get(goal_key) == goal_val
 
+        # Experience priors (batched once, before the search loop — zero LLM).
+        priors: PriorEstimationResult = PriorEstimationResult()
+        if args.get("use_memory_priors", True):
+            try:
+                priors = MemoryPriorEstimator(
+                    semantic_memory=SemanticMemory(store=self.store),
+                    episodic_memory=EpisodicMemory(store=self.store),
+                ).estimate(action_defs, goal_context=goal_key)
+            except Exception:
+                priors = PriorEstimationResult()  # storage unavailable -> plain planner
+
         planner: AStarPlanner | MCTSPlanner
         if method == "mcts":
-            planner = MCTSPlanner(model, max_rollout_depth=15)
+            planner = MCTSPlanner(model, max_rollout_depth=15, action_priors=priors.action_bonuses or None)
             plan = planner.plan(initial_state, is_goal, simulations=50)
         else:
-            planner = AStarPlanner(model)
+            planner = AStarPlanner(model, cost_multipliers=priors.cost_multipliers or None)
             plan = planner.plan(initial_state, is_goal)
+
+        if plan is None:
+            # Unreachable goal: clean JSON instead of AttributeError on plan.steps
+            return json.dumps(
+                {
+                    "plan_id": None,
+                    "status": "unreachable",
+                    "score": 0.0,
+                    "step_count": 0,
+                    "steps": [],
+                    "warnings": priors.warnings,
+                },
+                indent=2,
+            )
 
         steps = [
             {"step_id": s.step_id, "action": s.action_type, "params": s.parameters}
             for s in plan.steps
         ]
-        return json.dumps(
-            {
-                "plan_id": plan.plan_id,
-                "score": plan.total_score,
-                "step_count": len(steps),
-                "steps": steps,
-            },
-            indent=2,
-        )
+        payload: dict[str, Any] = {
+            "plan_id": plan.plan_id,
+            "score": plan.total_score,
+            "step_count": len(steps),
+            "steps": steps,
+        }
+        if priors.warnings:
+            payload["memory_warnings"] = priors.warnings
+        return json.dumps(payload, indent=2)
 
     def _tool_agent_critic(self, args: dict[str, Any]) -> str:
         code = args.get("code", "")

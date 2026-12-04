@@ -145,12 +145,36 @@ def cmd_plan(args: argparse.Namespace) -> int:
         return state.get(goal_key) == goal_val
 
     # Chọn thuật toán: MCTS (mô phỏng ngẫu nhiên) hoặc A* (tìm đường tối ưu)
+    # Priors kinh nghiệm từ Semantic/Episodic memory (batch 1 lần trước vòng lặp search)
+    from agent_system.reasoning.priors import MemoryPriorEstimator, PriorEstimationResult
+
+    priors: PriorEstimationResult = PriorEstimationResult()
+    if not args.no_memory_priors:
+        try:
+            estimator = MemoryPriorEstimator(
+                semantic_memory=SemanticMemory(store=None),
+                episodic_memory=EpisodicMemory(store=None),
+            )
+            priors = estimator.estimate(action_defs, goal_context=goal_key)
+        except Exception:
+            priors = PriorEstimationResult()  # storage lỗi -> planner thuần túy
+
+    if priors.warnings:
+        for w in priors.warnings:
+            sys.stderr.write(
+                f"Memory warning for action '{w['action']}': {w['recipe']}\n"
+            )
+
     planner: AStarPlanner | MCTSPlanner
     if args.method == "mcts":
-        planner = MCTSPlanner(model, max_rollout_depth=args.max_depth)
+        planner = MCTSPlanner(
+            model,
+            max_rollout_depth=args.max_depth,
+            action_priors=priors.action_bonuses or None,
+        )
         plan = planner.plan(initial_state, is_goal, simulations=args.simulations)
     else:
-        planner = AStarPlanner(model)
+        planner = AStarPlanner(model, cost_multipliers=priors.cost_multipliers or None)
         plan = planner.plan(initial_state, is_goal)
 
     if not plan:
@@ -158,7 +182,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         return 1
 
     # In kết quả dạng JSON: các bước cần thực hiện để đạt goal
-    output = {
+    output: dict[str, Any] = {
         "plan_id": plan.plan_id,
         "goal_id": plan.goal_id,
         "score": plan.total_score,
@@ -168,6 +192,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
             for s in plan.steps
         ],
     }
+    if priors.warnings:
+        output["memory_warnings"] = priors.warnings
     sys.stdout.write(json.dumps(output, indent=2, ensure_ascii=False) + "\n")
     return 0
 
@@ -550,6 +576,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--method", choices=["astar", "mcts"], default="astar", help="Planning method")
     p_plan.add_argument("--simulations", type=int, default=50, help="MCTS rollout simulations")
     p_plan.add_argument("--max-depth", type=int, default=15, help="Max rollout depth")
+    p_plan.add_argument(
+        "--no-memory-priors",
+        action="store_true",
+        help="Disable Semantic/Episodic memory experience priors (on by default)",
+    )
     p_plan.set_defaults(func=cmd_plan)
 
     # 2. Critic
