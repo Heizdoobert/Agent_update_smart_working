@@ -106,6 +106,14 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "type": "integer",
                     "description": "Maximum repair iterations (default 3, max 5).",
                 },
+                "task_id": {
+                    "type": "string",
+                    "description": "Optional task ID linked to the persisted reflection insight.",
+                },
+                "issue_key": {
+                    "type": "string",
+                    "description": "Optional issue key used to record the auto-recovery recipe in episodic memory.",
+                },
             },
             "required": ["code"],
         },
@@ -534,9 +542,19 @@ class CognitiveToolsDispatcher:
     def _tool_agent_reflect(self, args: dict[str, Any]) -> str:
         code = args.get("code", "")
         max_iter = min(args.get("max_iterations", 3), 5)
+        task_id = args.get("task_id")
+        issue_key = args.get("issue_key")
 
         engine = CriticEngine([PythonAstCritic()])
-        reflector = SelfReflector(engine, custom_patcher=default_patcher(), max_iterations=max_iter)
+        reflector = SelfReflector(
+            engine,
+            custom_patcher=default_patcher(),
+            max_iterations=max_iter,
+            semantic=SemanticMemory(store=self.store),
+            episodic=EpisodicMemory(store=self.store),
+            task_id=str(task_id) if task_id else None,
+            issue_key=str(issue_key) if issue_key else None,
+        )
         result = reflector.reflect_and_patch(code)
         return result.final_artifact
 

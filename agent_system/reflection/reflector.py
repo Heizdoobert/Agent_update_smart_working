@@ -1,4 +1,5 @@
-"""In-Memory Self-Reflection Engine with bounded iterations and oscillation detection."""
+"""In-Memory Self-Reflection Engine with bounded iterations, oscillation detection,
+monotonic score guard (safe rollback) and auto-recipe feedback loop."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agent_system.core.contracts import CriticReport, DiagnosticItem
+from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.reflection.critic import CriticEngine
 
 
@@ -22,6 +24,7 @@ class ReflectionResult:
     patched: bool = False
     message: str = ""
     insight_id: str | None = None  # SemanticMemory item_id when the insight was persisted
+    recipe_recorded: bool = False  # True when a recovery recipe was auto-recorded in episodic memory
 
 
 def _issue_key_from_report(report: CriticReport) -> str | None:
@@ -60,6 +63,7 @@ class SelfReflector:
         custom_patcher: Callable[[str, list[DiagnosticItem]], str] | None = None,
         max_iterations: int = 3,
         semantic: Any | None = None,
+        episodic: Any | None = None,
         task_id: str | None = None,
         issue_key: str | None = None,
     ) -> None:
@@ -67,6 +71,7 @@ class SelfReflector:
         self.custom_patcher = custom_patcher
         self.max_iterations = min(5, max(1, max_iterations))
         self.semantic = semantic
+        self.episodic = episodic
         self.task_id = task_id
         self.issue_key = issue_key
 
@@ -75,10 +80,14 @@ class SelfReflector:
         if self.semantic is None:
             return None
         issue_key = self.issue_key or _issue_key_from_report(report)
-        insight_id = f"reflect-{hashlib.sha256(_build_insight(report, success, message).encode('utf-8')).hexdigest()[:10]}"
+        content = StructuralTruncator.truncate_text(
+            _build_insight(report, success, message),
+            max_bytes=ContextBudget.INSIGHT_MAX_CHARS,
+        )
+        insight_id = f"reflect-{hashlib.sha256(content.encode('utf-8')).hexdigest()[:10]}"
         self.semantic.index_document(
             item_id=insight_id,
-            content=_build_insight(report, success, message),
+            content=content,
             category="reflections",
             metadata={
                 "task_id": self.task_id,
@@ -88,6 +97,38 @@ class SelfReflector:
         )
         return insight_id
 
+    def _record_recovery_recipe(
+        self,
+        initial_report: CriticReport,
+        final_report: CriticReport,
+    ) -> str | None:
+        """Close the auto-recipe feedback loop into episodic memory.
+
+        Fires only when the initial artifact FAILED and the loop FINISHED
+        successfully with at least one patch applied. Returns the issue key
+        when a recipe was recorded, otherwise ``None``.
+        """
+        if self.episodic is None or initial_report.is_passed:
+            return None
+        issue_key = self.issue_key or _issue_key_from_report(initial_report)
+        if issue_key is None:
+            return None
+        initial_codes = sorted({d.code for d in initial_report.diagnostics if d.code})
+        remaining = {d.code for d in final_report.diagnostics if d.code}
+        fixed_codes = sorted(set(initial_codes) - remaining) or initial_codes
+        recipe = (
+            "Auto-reflection recovery: "
+            + "; ".join(f"{d.code} (line {d.line})" for d in initial_report.diagnostics[:3] if d.code)
+            + f" -> patched: {', '.join(fixed_codes)}; outcome=PASS"
+        )
+        recipe = StructuralTruncator.truncate_text(recipe, max_bytes=4096)
+        self.episodic.record_recipe(
+            issue_key=issue_key,
+            recipe=recipe,
+            tags=["auto_reflect", issue_key],
+        )
+        return issue_key
+
     def _finalize(
         self,
         success: bool,
@@ -96,12 +137,26 @@ class SelfReflector:
         history: list[CriticReport],
         patched_any: bool,
         message: str,
+        recipe_recorded: bool = False,
     ) -> ReflectionResult:
-        """Attach the persisted insight id to the terminal reflection result."""
+        """Attach the persisted insight id to the terminal reflection result.
+
+        On a successful repair, the insight is distilled from the FIRST report
+        (the one that actually carries the violation codes) so the stored text
+        stays retrievable by the original issue codes.
+        """
         last = history[-1] if history else None
+        if (
+            success
+            and len(history) > 1
+            and not history[0].is_passed
+        ):
+            base_report = history[0]
+        else:
+            base_report = last
         insight_id = None
-        if last is not None:
-            insight_id = self._record_insight(last, success=success, message=message)
+        if base_report is not None:
+            insight_id = self._record_insight(base_report, success=success, message=message)
         return ReflectionResult(
             success=success,
             final_artifact=artifact,
@@ -110,6 +165,7 @@ class SelfReflector:
             patched=patched_any,
             message=message,
             insight_id=insight_id,
+            recipe_recorded=recipe_recorded,
         )
 
     def reflect_and_patch(
@@ -117,18 +173,67 @@ class SelfReflector:
         initial_artifact: str,
         context: dict[str, Any] | None = None,
     ) -> ReflectionResult:
-        """Run self-reflection loop with hard iteration bound and cycle detection."""
+        """Run self-reflection loop with hard iteration bound and cycle detection.
+
+        Monotonic Score Guard: the best (score, fewest errors) artifact seen so
+        far is tracked; a candidate that regresses (new PYTHON_SYNTAX_ERROR or
+        lower score) is rolled back to the best artifact and the loop stops.
+        """
         current_artifact = initial_artifact
         history: list[CriticReport] = []
         seen_signatures: list[str] = []
         patched_any = False
+        best_artifact = initial_artifact
+        best_report: CriticReport | None = None
+
+        def _better(candidate: CriticReport, current_best: CriticReport | None) -> bool:
+            """Higher score wins; on tie, fewer ERROR diagnostics win."""
+            if current_best is None:
+                return True
+            cand_score = candidate.verdict.score
+            best_score = current_best.verdict.score
+            if cand_score != best_score:
+                return cand_score > best_score
+            cand_errors = sum(1 for d in candidate.diagnostics if d.severity == "ERROR")
+            best_errors = sum(1 for d in current_best.diagnostics if d.severity == "ERROR")
+            return cand_errors < best_errors
+
+        def _regressed(candidate: CriticReport, current_best: CriticReport) -> tuple[bool, str]:
+            """Detect a monotonic regression that must trigger rollback."""
+            if candidate.verdict.score < current_best.verdict.score:
+                return True, (
+                    f"score regressed from {current_best.verdict.score} to {candidate.verdict.score}"
+                )
+            cand_syntax = any(d.code == "PYTHON_SYNTAX_ERROR" for d in candidate.diagnostics)
+            best_syntax = any(d.code == "PYTHON_SYNTAX_ERROR" for d in current_best.diagnostics)
+            if cand_syntax and not best_syntax:
+                return True, "new PYTHON_SYNTAX_ERROR introduced"
+            return False, ""
+
+        def _rollback(message: str, iterations: int, patched: bool) -> ReflectionResult:
+            return self._finalize(
+                success=False,
+                artifact=best_artifact,
+                iterations=iterations,
+                history=history,
+                patched_any=patched,
+                message=f"Monotonic Score Guard rollback ({message}); restored best artifact.",
+            )
 
         for iteration in range(1, self.max_iterations + 1):
             report = self.critic.evaluate(current_artifact, context=context)
             history.append(report)
 
+            if best_report is None or _better(report, best_report):
+                best_report = report
+                best_artifact = current_artifact
+
             # Check if artifact meets compliance criteria
             if report.is_passed:
+                recipe_recorded = False
+                if not history[0].is_passed and patched_any:
+                    issue_key = self._record_recovery_recipe(history[0], report)
+                    recipe_recorded = issue_key is not None
                 return self._finalize(
                     success=True,
                     artifact=current_artifact,
@@ -136,6 +241,7 @@ class SelfReflector:
                     history=history,
                     patched_any=patched_any,
                     message=f"Achieved passing compliance score ({report.verdict.score}/100) on iteration {iteration}.",
+                    recipe_recorded=recipe_recorded,
                 )
 
             # Generate state signature to detect rule oscillation loops
@@ -146,7 +252,7 @@ class SelfReflector:
             if combined_sig in seen_signatures:
                 return self._finalize(
                     success=False,
-                    artifact=current_artifact,
+                    artifact=best_artifact if best_artifact != current_artifact else current_artifact,
                     iterations=iteration,
                     history=history,
                     patched_any=patched_any,
@@ -159,8 +265,8 @@ class SelfReflector:
                 break
 
             # Apply patches based on diagnostics
-            patched_code = self._apply_fixes(current_artifact, report.diagnostics)
-            if patched_code == current_artifact:
+            next_artifact = self._apply_fixes(current_artifact, report.diagnostics)
+            if next_artifact == current_artifact:
                 # No fixes could be applied deterministically
                 return self._finalize(
                     success=False,
@@ -171,12 +277,22 @@ class SelfReflector:
                     message="Unresolvable diagnostics: deterministic patcher cannot fix remaining violations.",
                 )
 
-            current_artifact = patched_code
+            # Monotonic Score Guard: evaluate the candidate before accepting it.
+            next_report = self.critic.evaluate(next_artifact, context=context)
+            regressed, reason = _regressed(next_report, best_report)
+            if regressed:
+                return _rollback(reason, iteration, patched_any or True)
+
+            if _better(next_report, best_report):
+                best_report = next_report
+                best_artifact = next_artifact
+
+            current_artifact = next_artifact
             patched_any = True
 
         return self._finalize(
             success=False,
-            artifact=current_artifact,
+            artifact=best_artifact,
             iterations=self.max_iterations,
             history=history,
             patched_any=patched_any,
@@ -227,5 +343,15 @@ class SelfReflector:
                     line_str = lines[line_idx]
                     if line_str.rstrip().endswith(":"):
                         lines[line_idx] = line_str.rstrip()[:-1] + " -> Any:"
+
+            # Fix 4: Bare except -> except Exception (scope-aware, keeps indentation)
+            elif diag.code == "BARE_EXCEPT" and diag.line is not None:
+                line_idx = diag.line - 1
+                if 0 <= line_idx < len(lines):
+                    lines[line_idx] = re.sub(
+                        r"except\s*:",
+                        "except Exception:",
+                        lines[line_idx],
+                    )
 
         return "\n".join(lines)

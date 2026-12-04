@@ -117,9 +117,42 @@ class PythonAstAuditor(ast.NodeVisitor):
                     fix_recipe=f"Add return type annotation to {func_type} {node.name}(...) -> ...",
                 )
             )
+        # Mutable default arguments: ast.List / ast.Dict / ast.Set in defaults
+        defaults: list[ast.expr] = list(node.args.defaults)
+        for arg in node.args.kw_defaults:
+            if arg is not None:
+                defaults.append(arg)
+        for default in defaults:
+            if isinstance(default, (ast.List, ast.Dict, ast.Set)):
+                kind = type(default).__name__
+                self.diagnostics.append(
+                    DiagnosticItem(
+                        code="MUTABLE_DEFAULT_ARG",
+                        message=f"Mutable default argument ({kind}) in function '{node.name}'.",
+                        severity="WARNING",
+                        line=getattr(default, "lineno", node.lineno) or node.lineno,
+                        column=getattr(default, "col_offset", node.col_offset) or node.col_offset,
+                        fix_recipe=f"Use None as the default for '{node.name}(...)' and initialize inside the function body.",
+                    )
+                )
         self.generic_visit(node)
 
     visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        """Flag bare `except:` clauses (no exception type specified)."""
+        if node.type is None:
+            self.diagnostics.append(
+                DiagnosticItem(
+                    code="BARE_EXCEPT",
+                    message="Bare 'except:' clause catches all exceptions including SystemExit/KeyboardInterrupt.",
+                    severity="ERROR",
+                    line=node.lineno,
+                    column=node.col_offset,
+                    fix_recipe="Use 'except Exception:' instead of bare 'except:'.",
+                )
+            )
+        self.generic_visit(node)
 
 
 class PythonAstCritic:

@@ -47,6 +47,7 @@ from agent_system.sdk.registry import PluginRegistry
 from agent_system.sdk.scanner import CodebaseScanner
 from agent_system.sdk.wizard import OnboardingWizard
 from agent_system.skills.registry import SkillRegistry
+from agent_system.storage.sqlite_store import SQLiteStore
 
 
 def _read_input(file_arg: str | None = None) -> str:
@@ -273,8 +274,19 @@ def cmd_reflect(args: argparse.Namespace) -> int:
 
     # Critic kiểm tra code Python (bật strict nếu user yêu cầu bắt buộc type annotation)
     engine = CriticEngine([PythonAstCritic(require_type_annotations=args.strict)])
-    # Reflector điều phối vòng lặp: đánh giá -> vá -> đánh giá lại cho tới khi pass hoặc hết vòng
-    reflector = SelfReflector(engine, custom_patcher=default_patcher(), max_iterations=args.max_iterations)
+    # Reuse one default store for semantic + episodic memory (same DB as other CLI memory cmds)
+    store = SQLiteStore()
+    # Reflector điều phối vòng lặp: đánh giá -> vá -> đánh giá lại cho tới khi pass hoặc hết vòng;
+    # semantic/episodic được nối vào để tự ghi insight + auto-recipe khi vá thành công
+    reflector = SelfReflector(
+        engine,
+        custom_patcher=default_patcher(),
+        max_iterations=args.max_iterations,
+        semantic=SemanticMemory(store=store),
+        episodic=EpisodicMemory(store=store),
+        task_id=args.task_id,
+        issue_key=args.issue_key,
+    )
 
     res = reflector.reflect_and_patch(content, context={"language": "python"})
 
@@ -601,6 +613,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_reflect.add_argument("--max-iterations", type=int, default=3, help="Max repair iterations (<=5)")
     p_reflect.add_argument("--strict", action="store_true", help="Require type annotations")
     p_reflect.add_argument("--output-code", action="store_true", help="Output raw repaired code only")
+    p_reflect.add_argument("--task-id", default=None, help="Optional task ID linked to the persisted reflection insight")
+    p_reflect.add_argument("--issue-key", default=None, help="Optional issue key for the auto-recovery recipe in episodic memory")
     p_reflect.set_defaults(func=cmd_reflect)
 
     # 4. Memory

@@ -12,7 +12,7 @@ from pathlib import Path
 from agent_system.core.contracts import DiagnosticItem
 
 Patcher = Callable[[str, list[DiagnosticItem]], str]
-RULE_FIXABLE = {"FORBIDDEN_IMPORT", "FORBIDDEN_CALL", "MISSING_RETURN_TYPE"}  # fixed by SelfReflector rules
+RULE_FIXABLE = {"FORBIDDEN_IMPORT", "FORBIDDEN_CALL", "MISSING_RETURN_TYPE", "BARE_EXCEPT"}  # fixed by SelfReflector rules
 
 
 def claude_patcher(model: str = "haiku", max_usd: float = 0.20, timeout: int = 120) -> Patcher:
