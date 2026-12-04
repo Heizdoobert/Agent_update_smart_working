@@ -316,3 +316,44 @@ def test_reflector_persists_insight_with_parent_keys(tmp_path, monkeypatch):
     # ...and the row must be retrievable with its parent keys
     res = mem._real.search("pdb", top_k=1)
     assert res and res[0].source_task_id == "task-R1"
+
+
+# ── Scratchpad per-step budget (SCRATCHPAD_STEP_BYTES) ─────────────────────────
+
+def test_scratchpad_small_values_unaffected(tmp_path):
+    from agent_system.memory.scratchpad import WorkingScratchpad
+
+    pad = WorkingScratchpad()
+    pad.set("counter", 1)
+    pad.set("flag", True)
+    pad.set("name", "data_pipeline")
+    pad.set("cfg", {"a": 1, "b": [1, 2, 3]})
+    assert pad.get("counter") == 1
+    assert pad.get("flag") is True
+    assert pad.get("name") == "data_pipeline"
+    assert pad.get("cfg") == {"a": 1, "b": [1, 2, 3]}
+
+
+def test_scratchpad_oversized_str_clamped_to_step_budget(tmp_path):
+    from agent_system.core.truncator import ContextBudget
+    from agent_system.memory.scratchpad import WorkingScratchpad
+
+    big = "x" * (ContextBudget.SCRATCHPAD_STEP_BYTES * 3)
+    pad = WorkingScratchpad()
+    pad.set("obs", big)
+    stored = pad.get("obs")
+    assert isinstance(stored, str)
+    assert len(stored.encode("utf-8")) <= ContextBudget.SCRATCHPAD_STEP_BYTES
+    assert "[TRUNCATED]" in stored
+
+
+def test_scratchpad_oversized_structured_clamped_without_crash(tmp_path):
+    from agent_system.core.truncator import ContextBudget
+    from agent_system.memory.scratchpad import WorkingScratchpad
+
+    big_list = ["y" * 2000 for _ in range(20)]  # ~40KB JSON
+    pad = WorkingScratchpad()
+    pad.set("trace", big_list)
+    stored = pad.get("trace")
+    # Truncator returns truncated text (or JSON string) — must fit budget and not crash
+    assert len(str(stored).encode("utf-8")) <= ContextBudget.SCRATCHPAD_STEP_BYTES

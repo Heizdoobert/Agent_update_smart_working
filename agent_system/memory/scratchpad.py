@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
+from agent_system.core.truncator import ContextBudget, StructuralTruncator
+
 
 class WorkingScratchpad:
-    """Session-isolated, thread-safe short-term memory scratchpad."""
+    """Session-isolated, thread-safe short-term memory scratchpad.
+
+    Values are capped at ``ContextBudget.SCRATCHPAD_STEP_BYTES`` (UTF-8) so a
+    single oversized observation cannot blow the local model's context window.
+    """
+
+    _step_budget = ContextBudget.SCRATCHPAD_STEP_BYTES
 
     def __init__(self) -> None:
         self._meta_lock = threading.RLock()
@@ -38,11 +47,40 @@ class WorkingScratchpad:
             return self._sessions[sid]
 
     def set(self, key: str, value: Any, session_id: str | None = None) -> None:
-        """Store a key-value pair in scratchpad."""
+        """Store a key-value pair in scratchpad (value capped at SCRATCHPAD_STEP_BYTES)."""
+        value = self._fit_value(value)
         lock = self._get_session_lock(session_id)
         with lock:
             bucket = self._get_bucket(session_id)
             bucket[key] = value
+
+    @classmethod
+    def _fit_value(cls, value: Any) -> Any:
+        """Clamp oversized values to the per-step byte budget without crashing.
+
+        - str / bytes: truncate to ``SCRATCHPAD_STEP_BYTES`` (UTF-8 safe).
+        - dict / list / other structured data: JSON-serialize then truncate;
+          fall back to a compact string repr if JSON fails.
+        - Anything else (int, bool, objects, None): stored as-is — small by nature.
+        """
+        budget = cls._step_budget
+        if isinstance(value, str):
+            if len(value.encode("utf-8")) <= budget:
+                return value
+            return StructuralTruncator.truncate_text(value, max_bytes=budget)
+        if isinstance(value, bytes):
+            if len(value) <= budget:
+                return value
+            return value[:budget].decode("utf-8", errors="ignore") + "… [TRUNCATED]"
+        if isinstance(value, (dict, list)):
+            try:
+                raw = json.dumps(value, ensure_ascii=False)
+            except (TypeError, ValueError):
+                raw = str(value)
+            if len(raw.encode("utf-8")) <= budget:
+                return value
+            return StructuralTruncator.truncate_payload(raw, max_bytes=budget)
+        return value
 
     def get(self, key: str, default: Any = None, session_id: str | None = None) -> Any:
         """Retrieve a value from scratchpad."""
