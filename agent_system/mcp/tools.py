@@ -122,7 +122,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 },
                 "top_k": {
                     "type": "integer",
-                    "description": "Maximum results to return (default 3, max 10).",
+                    "description": "Maximum results to return (default 5, max 10).",
                 },
                 "expand_parents": {
                     "type": "boolean",
