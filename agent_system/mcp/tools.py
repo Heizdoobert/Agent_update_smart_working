@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -274,6 +273,16 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
 ]
 
 
+# Module-level registry cache: root path -> (SkillRegistry, hits). Avoids
+# re-scanning the skill tree on every _match_skills call within a session.
+_SKILL_REGISTRY_CACHE: dict[str, tuple[Any, int]] = {}
+
+
+def clear_skill_cache() -> None:
+    """Drop all cached skill registries (used by tests; also safe for hot reload)."""
+    _SKILL_REGISTRY_CACHE.clear()
+
+
 class CognitiveToolsDispatcher:
     """Dispatches MCP tool invocations to the in-memory agent_system cognitive modules."""
 
@@ -337,32 +346,56 @@ class CognitiveToolsDispatcher:
             "reinforcement_count": r.reinforcement_count,
         }
 
-    def _match_skills(self, goal: str, root: Path) -> list[dict[str, str]]:
-        """Best-effort skill match against the goal: keyword overlap on name/description/tags."""
+    def _get_skill_registry(self, root: Path) -> Any:
+        """Return a cached SkillRegistry for ``root`` (avoids re-scanning disk per call)."""
+        entry = _SKILL_REGISTRY_CACHE.get(str(root))
+        if entry is not None:
+            return entry[0]
         try:
             from agent_system.skills.registry import SkillRegistry
 
             registry = SkillRegistry(allowed_roots=[root])
             registry.scan_directory(root)
         except (PermissionError, OSError, ValueError):
+            return None
+        _SKILL_REGISTRY_CACHE[str(root)] = (registry, 1)
+        return registry
+
+    @staticmethod
+    def _skill_embedder() -> Any:
+        """Shared optional embedder for vector skill search (None -> keyword-only)."""
+        try:
+            from agent_system.memory import embedder as _embedder_mod
+
+            return _embedder_mod
+        except Exception:
+            return None
+
+    def _match_skills(self, goal: str, root: Path, expanded: bool = False) -> list[dict[str, str]]:
+        """Hybrid skill match (keyword + vector RRF) over a cached registry.
+
+        Returns name/description/path plus an ``instructions`` excerpt — clamped
+        to a 200-char snippet by default, full body when ``expanded``.
+        """
+        registry = self._get_skill_registry(root)
+        if registry is None:
             return []
-        goal_terms = {t for t in re.findall(r"\w+", goal.lower()) if len(t) > 3}
-        scored: list[tuple[int, Any]] = []
-        for name in registry.list_skills():
-            skill = registry.get_skill(name)
-            if not skill:
-                continue
-            haystack = " ".join(
-                [skill.name, skill.description, " ".join(skill.tags)]
-            ).lower()
-            hits = sum(1 for t in goal_terms if t in haystack)
-            if hits:
-                scored.append((hits, skill))
-        scored.sort(key=lambda x: x[0], reverse=True)
-        return [
-            {"name": s.name, "description": s.description, "path": s.path}
-            for _, s in scored[:5]
-        ]
+        try:
+            matches = registry.search_skills(goal, top_k=5, embedder=self._skill_embedder())
+        except Exception:
+            matches = []
+        results: list[dict[str, str]] = []
+        for skill in matches:
+            entry: dict[str, str] = {
+                "name": skill.name,
+                "description": skill.description,
+                "path": skill.path,
+            }
+            instructions = skill.instructions if expanded else skill.instructions[:200]
+            if instructions:
+                entry["instructions"] = instructions
+            results.append(entry)
+        return results
 
     def _tool_agent_plan(self, args: dict[str, Any]) -> str:
         initial_dict = args.get("initial", {})
@@ -603,8 +636,9 @@ class CognitiveToolsDispatcher:
         elif len(items) == 2:
             items = [items[0], items[1]]
 
-        # 3. Skills matched against the goal (best-effort, never fatal)
-        skills = self._match_skills(goal, root)
+        # 3. Skills matched against the goal (best-effort, never fatal);
+        #    'expanded' also returns the full skill instructions.
+        skills = self._match_skills(goal, root, expanded=detail_level == "expanded")
 
         payload = {
             "goal": goal,

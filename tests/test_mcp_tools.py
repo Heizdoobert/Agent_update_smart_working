@@ -8,7 +8,7 @@ import pytest
 from agent_system.core.contracts import TraceRecord
 from agent_system.core.truncator import ContextBudget
 from agent_system.mcp.server import MCPServer
-from agent_system.mcp.tools import CognitiveToolsDispatcher
+from agent_system.mcp.tools import CognitiveToolsDispatcher, clear_skill_cache
 from agent_system.memory import embedder
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory
@@ -19,6 +19,7 @@ from agent_system.storage.sqlite_store import SQLiteStore
 def env(tmp_path, monkeypatch):
     """Isolated DB + dispatcher with the embedder disabled (keyword-only search)."""
     monkeypatch.setattr(embedder, "embed", lambda t, query=False: None)
+    clear_skill_cache()  # module-level registry cache must not leak across tests
     store = SQLiteStore(tmp_path / "mcp.db")
     dispatcher = CognitiveToolsDispatcher(root_path=tmp_path)
     dispatcher._store = store
@@ -193,6 +194,45 @@ def test_context_prepare_summary_mode(env):
 def test_context_prepare_rejects_empty_goal(env):
     out = env["dispatcher"].dispatch("agent_context_prepare", {"goal": "   "})
     assert json.loads(out) == {"error": "empty goal"}
+
+
+# ── 3b. _match_skills: hybrid discovery, instructions snippet, registry cache ──
+
+
+def test_match_skills_returns_instructions_snippet_and_reuses_cache(env):
+    d = env["dispatcher"]
+    skill_dir = env["tmp"] / "cache-warmup-skill"
+    skill_dir.mkdir()
+    body = "Step one: flush the queue. " * 30  # ~750 chars, exceeds the 200-char snippet
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: queue-flusher\ndescription: Flush stale task queue backlogs\n"
+        f"tags: [queue, flush]\n---\n{body}\n",
+        encoding="utf-8",
+    )
+
+    # Same registry instance on repeated lookups (cache by root)
+    r1 = d._get_skill_registry(env["tmp"])
+    r2 = d._get_skill_registry(env["tmp"])
+    assert r1 is not None and r1 is r2
+
+    # Default (summary): matched skill carries a 200-char instructions snippet
+    matches = d._match_skills("flush stale task queue backlog", env["tmp"], expanded=False)
+    assert any(m["name"] == "queue-flusher" for m in matches)
+    hit = next(m for m in matches if m["name"] == "queue-flusher")
+    assert hit["instructions"].startswith("Step one: flush the queue.")
+    assert len(hit["instructions"]) <= 200
+
+    # Expanded: full instructions body (registry strips the trailing space)
+    full_instructions = d._get_skill_registry(env["tmp"]).get_skill("queue-flusher").instructions
+    matches_x = d._match_skills("flush stale task queue backlog", env["tmp"], expanded=True)
+    hit_x = next(m for m in matches_x if m["name"] == "queue-flusher")
+    assert hit_x["instructions"] == full_instructions
+    assert len(hit_x["instructions"]) > 200  # clearly the full body, not the snippet
+
+    # Unknown root with no skills -> empty, no crash
+    empty_root = env["tmp"] / "no-skills-here"
+    empty_root.mkdir()
+    assert d._match_skills("anything at all", empty_root) == []
 
 
 # ── 4. agent_memory_index: 4KB cap + issue_key linkage ──────────────────────

@@ -1,7 +1,9 @@
-"""Tests for KnowledgeIngester in agent_system.sdk.ingestion."""
+"""Tests for KnowledgeIngester in agent_system.sdk.ingestion (incl. Stage 2 parent-child)."""
+import json
 import tempfile
 from pathlib import Path
 
+from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory
 from agent_system.reflection.adapters.config_rules import MarkdownRulesCritic
 from agent_system.sdk.ingestion import IngestionResult, KnowledgeIngester
@@ -107,3 +109,90 @@ def test_ingestion_huge_rules_list_strictly_truncated():
 
         assert result.rules_bytes <= 3072
         assert len(result.rules_path.read_bytes()) <= 3072
+
+
+# ── Stage 2: Parent-Child wiring for brownfield documentation ────────────────
+
+
+def test_ingestion_writes_parent_trace_and_links_chunks():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmppath = Path(tmpdir)
+        readme = tmppath / "README.md"
+        readme.write_text(
+            """# Project Gateway
+
+Overview of Gateway architecture.
+
+## Deployment Guide
+Deploy the container with docker-compose up. Ensure port 8080 is open.
+
+## Troubleshooting
+If connection fails with code 502, check Redis cache server status.
+"""
+        )
+        manifest = ProjectManifest(
+            root_path=str(tmppath),
+            primary_language="Python",
+            tech_stack=["Python"],
+            documentation_files=["README.md"],
+            detected_rules=[],
+        )
+        db_path = tmppath / ".agent" / "memory.db"
+        ingester = KnowledgeIngester(root_path=tmppath, db_path=db_path)
+        result = ingester.ingest(manifest)
+        assert result.chunks_indexed >= 2
+
+        store = SQLiteStore(db_path=db_path)
+
+        # 1. Parent record exists in the episodic traces table under the canonical id
+        episodic = EpisodicMemory(store=store)
+        parent_traces = episodic.get_traces("doc_parent:README.md")
+        assert len(parent_traces) == 1
+        assert parent_traces[0].action == "ingest_doc"
+        assert parent_traces[0].reward == 1.0
+        assert parent_traces[0].done is True
+        assert "Redis cache server status" in parent_traces[0].observation
+
+        # 2. Chunks carry the canonical source_task_id in metadata
+        memory = SemanticMemory(store=store)
+        def _rows(cur):
+            return cur.execute(
+                "SELECT item_id, metadata_json FROM semantic_memories WHERE item_id LIKE 'doc:README.md:%';"
+            ).fetchall()
+        rows = store.execute_with_retry(_rows)
+        assert rows, "doc chunks must be present in semantic_memories"
+        for r in rows:
+            meta = json.loads(r["metadata_json"] or "{}")
+            assert meta["source_task_id"] == "doc_parent:README.md"
+            assert meta["source"] == "README.md"
+
+        # 3. Hybrid search (expand_parents default=True) pulls the full doc from traces
+        results = memory.search("502 Redis cache server", top_k=3, expand_parents=True)
+        assert results
+        top = results[0]
+        assert top.source_task_id == "doc_parent:README.md"
+        assert "[PARENT TRACE doc_parent:README.md]" in top.content
+        # Parent must carry content from the ORIGINAL file, including a section
+        # that is not in the matched chunk itself (proof it came from traces).
+        assert "docker-compose up" in top.content or "port 8080" in top.content
+
+
+def test_ingestion_parent_record_idempotent_on_reingest():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmppath = Path(tmpdir)
+        (tmppath / "README.md").write_text("# T\n\nIntro.\n\n## Guide\nDo the guide steps.\n")
+        manifest = ProjectManifest(
+            root_path=str(tmppath),
+            primary_language="Python",
+            tech_stack=["Python"],
+            documentation_files=["README.md"],
+            detected_rules=[],
+        )
+        db_path = tmppath / ".agent" / "memory.db"
+        ingester = KnowledgeIngester(root_path=tmppath, db_path=db_path)
+        ingester.ingest(manifest)
+        ingester.ingest(manifest)  # re-ingest must not duplicate the parent row
+
+        store = SQLiteStore(db_path=db_path)
+        episodic = EpisodicMemory(store=store)
+        assert len(episodic.get_traces("doc_parent:README.md")) == 1

@@ -2,16 +2,24 @@
 
 Synthesizes Tier 1 Level 1 Rules (<3KB, strictly truncated and validated)
 and indexes Tier 2 documentation into Semantic Memory (SQLite Store).
+
+Parent-Child wiring (Stage 2): each documentation file also gets a canonical
+parent record in the EpisodicMemory ``traces`` table
+(``doc_task_id = f"doc_parent:{rel_doc}"``). Tier-2 chunks carry that id as
+``source_task_id`` in their metadata, so
+``SemanticMemory.search(..., expand_parents=True)`` can pull the original
+(32KB-capped) document back from the traces table when a small chunk matches.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_system.core.truncator import StructuralTruncator
+from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory.semantic import SemanticMemory
 from agent_system.sdk.scanner import ProjectManifest
 from agent_system.storage.sqlite_store import SQLiteStore
@@ -148,8 +156,35 @@ class KnowledgeIngester:
         lines.append("")
         return "\n".join(lines)
 
+    def _record_doc_parent(self, store: SQLiteStore, doc_task_id: str, doc_text: str) -> None:
+        """Write the canonical parent record for a documentation file.
+
+        Idempotent: replaces any earlier parent row for the same ``doc_task_id``
+        so re-ingesting the same repo never duplicates the parent context.
+        """
+        truncated = StructuralTruncator.truncate_text(doc_text, max_bytes=ContextBudget.EPISODIC_PARENT_BYTES)
+        ts = time.time()
+        metadata_json = json.dumps({"kind": "brownfield_doc_parent"}, ensure_ascii=False)
+
+        def _upsert(cur):
+            cur.execute("DELETE FROM traces WHERE task_id = ?;", (doc_task_id,))
+            cur.execute(
+                """
+                INSERT INTO traces (task_id, step_index, action, observation, reward, done, timestamp, metadata_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (doc_task_id, 0, "ingest_doc", truncated, 1.0, 1, ts, metadata_json),
+            )
+
+        store.execute_with_retry(_upsert)
+
     def _ingest_documentation_to_memory(self, manifest: ProjectManifest) -> int:
-        """Split documentation files by H2 headings and index into SemanticMemory."""
+        """Split documentation files by H2 headings and index into SemanticMemory.
+
+        Each file also gets a parent record in the episodic ``traces`` table
+        (``doc_parent:{rel_doc}``) and its chunks link to it via
+        ``source_task_id`` — enabling parent expansion on hybrid search.
+        """
         if not manifest.documentation_files:
             return 0
 
@@ -169,6 +204,10 @@ class KnowledgeIngester:
             except OSError:
                 continue
 
+            # Parent-Child wiring: canonical parent id + full (32KB-capped) doc in traces
+            doc_task_id = f"doc_parent:{rel_doc}"
+            self._record_doc_parent(store, doc_task_id, content)
+
             # Split by markdown headings: ## or #
             sections = self._chunk_markdown(content)
             for idx, (heading, chunk_body) in enumerate(sections):
@@ -179,7 +218,11 @@ class KnowledgeIngester:
                     content=full_text,
                     category="brownfield_doc",
                     score=1.0,
-                    metadata={"source": rel_doc, "heading": heading},
+                    metadata={
+                        "source": rel_doc,
+                        "heading": heading,
+                        "source_task_id": doc_task_id,
+                    },
                 )
                 chunks_count += 1
 

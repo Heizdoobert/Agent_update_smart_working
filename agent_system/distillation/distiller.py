@@ -1,4 +1,11 @@
-"""Batch Prompt Distillation and Teleprompter Optimization."""
+"""Batch Prompt Distillation and Teleprompter Optimization.
+
+Beyond the in-memory optimizer this also bridges the engine to the persistent
+stores: ``load_traces_from_store`` hydrates successful traces from the
+EpisodicMemory ``traces`` table, and ``persist_distilled_to_semantic`` writes
+the winning candidate's few-shot examples into SemanticMemory so future
+sessions can retrieve them via hybrid search.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from agent_system.core.contracts import TraceRecord
+from agent_system.core.truncator import ContextBudget, StructuralTruncator
+from agent_system.memory.semantic import SemanticMemory
+from agent_system.storage.sqlite_store import SQLiteStore
 
 
 @dataclass
@@ -37,6 +47,87 @@ class DistillationEngine:
 
     def record_trace(self, trace: TraceRecord) -> None:
         self.traces.append(trace)
+
+    # ── Store bridges (SQLite-backed) ─────────────────────────────────────
+
+    def load_traces_from_store(
+        self, store: SQLiteStore, min_reward: float = 0.5, limit: int = 50
+    ) -> int:
+        """Hydrate ``self.traces`` with successful traces from the ``traces`` table.
+
+        Reads ``reward >= min_reward`` rows (ordered by timestamp, newest last),
+        capped at ``limit``, and appends them to the in-memory store so the
+        existing in-memory optimizer (``extract_distilled_examples`` etc.) can
+        operate on persisted data without re-recording.
+
+        Returns the number of traces loaded.
+        """
+
+        def _fetch(cur):
+            cur.execute(
+                """
+                SELECT task_id, step_index, action, observation, reward, done,
+                       timestamp, metadata_json
+                FROM traces
+                WHERE reward >= ?
+                ORDER BY timestamp ASC, step_index ASC
+                LIMIT ?;
+                """,
+                (min_reward, limit),
+            )
+            return cur.fetchall()
+
+        rows = store.execute_with_retry(_fetch)
+        for r in rows:
+            self.traces.append(
+                TraceRecord(
+                    task_id=r["task_id"],
+                    step_index=r["step_index"],
+                    action=r["action"],
+                    observation=r["observation"],
+                    reward=r["reward"],
+                    done=bool(r["done"]),
+                    timestamp=r["timestamp"],
+                    metadata=json.loads(r["metadata_json"] or "{}"),
+                )
+            )
+        return len(rows)
+
+    def persist_distilled_to_semantic(
+        self, memory: SemanticMemory, candidate: PromptCandidate, task_id: str = "distillation"
+    ) -> int:
+        """Persist a candidate's few-shot examples into SemanticMemory.
+
+        Each example is indexed with ``category="distilled_example"`` and
+        metadata ``{"source_task_id": task_id, "prompt_id": candidate.prompt_id}``
+        so later sessions can retrieve the proven examples through hybrid search
+        and parent-expansion. Returns the number of examples persisted.
+        """
+        if not candidate.few_shot_examples:
+            return 0
+
+        persisted = 0
+        for idx, ex in enumerate(candidate.few_shot_examples):
+            inp = ex.get("input", "")
+            out = ex.get("output", "")
+            content = StructuralTruncator.truncate_text(
+                f"Input: {inp}\nOutput: {out}",
+                max_bytes=ContextBudget.SCRATCHPAD_STEP_BYTES,
+            )
+            item_id = f"distilled:{task_id}:{candidate.prompt_id}:{idx}"
+            memory.index_document(
+                item_id=item_id,
+                content=content,
+                category="distilled_example",
+                score=1.0,
+                metadata={
+                    "source_task_id": task_id,
+                    "prompt_id": candidate.prompt_id,
+                    "example_index": idx,
+                },
+            )
+            persisted += 1
+        return persisted
 
     def extract_distilled_examples(
         self, min_reward: float = 0.5, max_examples: int = 5

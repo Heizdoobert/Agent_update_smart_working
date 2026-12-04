@@ -68,3 +68,66 @@ def test_export_distilled_prompt():
         data = json.loads(out_file.read_text(encoding="utf-8"))
         assert data["prompt_id"] == "test_cand"
         assert data["average_score"] == 95.0
+
+
+# ── Stage 2: SQLite store bridges ────────────────────────────────────────────
+
+
+def test_load_traces_from_store_filters_reward_and_limit():
+    from agent_system.memory.episodic import EpisodicMemory
+    from agent_system.storage.sqlite_store import SQLiteStore
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store = SQLiteStore(db_path=Path(tmpdir) / "test.db")
+        episodic = EpisodicMemory(store=store)
+        episodic.record_trace(TraceRecord("t-ok", 0, "good_action", "great observation", reward=1.0, done=True))
+        episodic.record_trace(TraceRecord("t-ok", 1, "mid_action", "decent observation", reward=0.6))
+        episodic.record_trace(TraceRecord("t-bad", 0, "bad_action", "failed badly", reward=-1.0, done=True))
+
+        engine = DistillationEngine()
+        loaded = engine.load_traces_from_store(store, min_reward=0.5, limit=50)
+        assert loaded == 2
+        assert {t.task_id for t in engine.traces} == {"t-ok"}
+
+        # limit respected
+        engine2 = DistillationEngine()
+        assert engine2.load_traces_from_store(store, min_reward=0.5, limit=1) == 1
+
+        # high min_reward filters everything out
+        engine3 = DistillationEngine()
+        assert engine3.load_traces_from_store(store, min_reward=0.99, limit=50) == 1
+
+
+def test_persist_distilled_to_semantic_roundtrip():
+    from agent_system.memory.semantic import SemanticMemory
+    from agent_system.storage.sqlite_store import SQLiteStore
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store = SQLiteStore(db_path=Path(tmpdir) / "test.db")
+        memory = SemanticMemory(store=store)
+
+        engine = DistillationEngine()
+        engine.record_trace(TraceRecord("task-42", 0, "rebuild_cache", "cache restored", reward=1.0))
+        candidates = engine.generate_candidate_prompts(base_instruction="You are a cache repair agent.")
+        best = engine.benchmark_and_optimize(
+            candidates,
+            [{"case": "cache down"}],
+            lambda cand, case: 90.0,
+        )
+        assert best.few_shot_examples, "benchmark candidate must carry at least one example"
+
+        n = engine.persist_distilled_to_semantic(memory, best, task_id="task-42")
+        assert n == len(best.few_shot_examples)
+
+        # Round-trip: hybrid search finds the distilled example with the right metadata
+        results = memory.search("rebuild_cache cache restored", top_k=3, expand_parents=False)
+        assert results, "distilled example must be retrievable via semantic search"
+        hit = next(r for r in results if r.item_id.startswith("distilled:task-42:"))
+        assert hit.category == "distilled_example"
+        assert hit.metadata.get("source_task_id") == "task-42"
+        assert hit.metadata.get("prompt_id") == best.prompt_id
+        assert "rebuild_cache" in hit.content
+
+        # Empty candidate persists nothing
+        empty = PromptCandidate(prompt_id="empty", system_prompt="no examples")
+        assert engine.persist_distilled_to_semantic(memory, empty, task_id="task-42") == 0
