@@ -131,3 +131,42 @@ def test_persist_distilled_to_semantic_roundtrip():
         # Empty candidate persists nothing
         empty = PromptCandidate(prompt_id="empty", system_prompt="no examples")
         assert engine.persist_distilled_to_semantic(memory, empty, task_id="task-42") == 0
+
+
+def test_persist_distilled_expands_parent_trace_when_requested():
+    """Gap #2 coverage: a distilled_example hit with expand_parents=True must attach
+    its parent trace from the store's traces table (previously only the
+    expand_parents=False round-trip was asserted)."""
+    from agent_system.memory.episodic import EpisodicMemory
+    from agent_system.memory.semantic import SemanticMemory
+    from agent_system.storage.sqlite_store import SQLiteStore
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store = SQLiteStore(db_path=Path(tmpdir) / "test.db")
+        # Parent trace must live in the STORE's traces table (not the in-memory
+        # engine) for expand_parents to find it.
+        episodic = EpisodicMemory(store=store)
+        episodic.record_trace(
+            TraceRecord("task-77", 0, "diagnose_cache", "root cause found", reward=1.0, done=True)
+        )
+
+        memory = SemanticMemory(store=store)
+        engine = DistillationEngine()
+        engine.record_trace(TraceRecord("task-77", 1, "rebuild_cache", "cache restored", reward=1.0))
+        candidates = engine.generate_candidate_prompts(base_instruction="You are a cache repair agent.")
+        best = engine.benchmark_and_optimize(
+            candidates,
+            [{"case": "cache down"}],
+            lambda cand, case: 90.0,
+        )
+        n = engine.persist_distilled_to_semantic(memory, best, task_id="task-77")
+        assert n >= 1
+
+        res = memory.search("rebuild_cache cache restored", top_k=3, expand_parents=True)
+        hit = next(r for r in res if r.item_id.startswith("distilled:task-77:"))
+        assert hit.category == "distilled_example"
+        assert hit.source_task_id == "task-77"
+        # Parent expansion must attach the trace from the store, proving
+        # expand_parents=True works over a distilled_example row.
+        assert "[PARENT TRACE task-77]" in hit.content
+        assert "diagnose_cache" in hit.content

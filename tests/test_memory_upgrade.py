@@ -262,6 +262,51 @@ def test_rank4_and_beyond_clamped_to_insight_size(tmp_path, monkeypatch):
     assert len(expanded) >= 1
 
 
+def test_vector_only_hit_still_expands_parent_trace(tmp_path, monkeypatch):
+    """A hit that surfaces ONLY via the vector branch (zero keyword overlap) must
+    still carry its source_task_id and expand its parent trace.
+
+    Regression guard: _vector_search built MemoryItem without source_task_id, so a
+    vector-only top hit silently skipped parent expansion despite expand_parents.
+    """
+    # Query words share NO token with any doc; the fake embedder maps the query
+    # and D1 onto the same unit vector (cosine 1.0) and decoys orthogonally.
+    def embed_by_marker(texts, query=False):
+        out = []
+        for t in texts:
+            tl = t.lower()
+            if "rollback" in tl:            # D1 -> target vector
+                out.append([1.0, 0.0])
+            elif "quantum" in tl:           # D2 decoy -> orthogonal
+                out.append([0.0, 1.0])
+            else:                           # query "zorp quibble" + D3 -> target vector / zero
+                out.append([1.0, 0.0] if "zorp" in tl else [0.0, 0.0])
+        return out
+
+    monkeypatch.setattr(embedder, "embed", embed_by_marker)
+    store = SQLiteStore(tmp_path / "vp.db")
+    episodic = EpisodicMemory(store)
+    # Parent trace carries a sentinel only present in the original doc, not the chunk.
+    episodic.record_trace(
+        TraceRecord(task_id="task-VEC", step_index=0, action="build",
+                    observation="VECTOR-PARENT-SENTINEL artifact ready", done=True)
+    )
+
+    mem = SemanticMemory(store)
+    mem.index_document("D1", "deploy rollback procedure", metadata={"task_id": "task-VEC"})
+    mem.index_document("D2", "quantum physics lab notes", metadata={"task_id": "task-D2"})
+    mem.index_document("D3", "unrelated lecture filler", metadata={})
+
+    # "zorp quibble" matches nothing by keyword -> D1 can only rank via the vector branch.
+    res = mem.search("zorp quibble", top_k=1, expand_parents=True)
+    assert len(res) == 1
+    top = res[0]
+    assert top.item_id == "D1", "vector-only hit must be the top result"
+    assert top.source_task_id == "task-VEC", "vector-only hit must retain source_task_id"
+    assert "[PARENT TRACE task-VEC]" in top.content, "parent expansion must run on vector-only hits"
+    assert "VECTOR-PARENT-SENTINEL" in top.content, "parent text must come from the traces table"
+
+
 def test_format_for_prompt_ordering_anti_lost_in_middle(tmp_path, monkeypatch):
     monkeypatch.setattr(embedder, "embed", lambda t, query=False: None)
     store = SQLiteStore(tmp_path / "f.db")

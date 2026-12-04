@@ -573,17 +573,24 @@ class SemanticMemory:
             key=lambda x: x[0],
             reverse=True,
         )[:top_k]
-        return [
-            MemoryItem(
-                item_id=r["item_id"],
-                category=r["category"],
-                content=r["content"],
-                score=round(s, 4),
-                timestamp=r["timestamp"],
-                metadata=json.loads(r["metadata_json"] or "{}"),
+        results: list[MemoryItem] = []
+        for s, r in scored:
+            meta = json.loads(r["metadata_json"] or "{}")
+            # Hydrate parent-child keys exactly like the keyword branch
+            # (_row_to_item) so a vector-only hit still expands its parent.
+            results.append(
+                MemoryItem(
+                    item_id=r["item_id"],
+                    category=r["category"],
+                    content=r["content"],
+                    score=round(s, 4),
+                    timestamp=r["timestamp"],
+                    metadata=meta,
+                    source_task_id=meta.get("source_task_id") or meta.get("task_id"),
+                    source_issue_key=meta.get("source_issue_key") or meta.get("issue_key"),
+                )
             )
-            for s, r in scored
-        ]
+        return results
 
     # ── Budget & prompt formatting ────────────────────────────────────────
 
