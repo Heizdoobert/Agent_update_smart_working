@@ -21,17 +21,42 @@ Env:
 
 Plan (A*/MCTS), Critic score, Reflect (<=5 rounds), Output. Every output passes Critic before delivery.
 
+## Memory (3-tier) + Context budgeting
+
+Three-tier memory with hybrid retrieval (FTS5 BM25 + optional vectors, RRF fusion):
+
+- **Semantic** — `semantic_memories` + `memory_vectors` + `semantic_fts`. Parent-Child ingestion: docs split by heading into short "child" insights, each linked to a `doc_parent:<file>` parent for trace expansion.
+- **Episodic** — recovery recipes (`recovery_recipes`), keyed lookup.
+- **Scratchpad** — per-step observation, clamped at `SCRATCHPAD_STEP_BYTES`.
+
+**`ContextBudget`** (`core/truncator.py`) — byte ceilings every egress path enforces:
+
+| Constant | Bytes | Use |
+|---|---|---|
+| `INSIGHT_MAX_CHARS` | 200 ch | rank-4+ insight clamp in prompts |
+| `SCRATCHPAD_STEP_BYTES` | 16 384 | one scratchpad observation |
+| `EPISODIC_PARENT_BYTES` | 32 768 | expand one parent trace/recipe |
+| `MCP_DEFAULT_BYTES` | 16 384 | default MCP tool egress |
+| `MCP_EXPANDED_BYTES` | 49 152 | `agent_context_prepare` / expanded search |
+| `TOTAL_MEMORY_PROMPT_BYTES` | 98 304 | total memory injection ceiling |
+
+New / upgraded MCP surface (all budgeted, valid JSON under the cap):
+
+- **`agent_context_prepare`** — goal → `{memories, matched_skills, budget_info}`; best-memory-first "anti lost-in-the-middle" ordering; `detail_level = summary|expanded` (`expanded` = `expand_parents`).
+- **`agent_memory_search`** — `detail_level` / `expand_parents` toggle the 48 KB expanded egress.
+- **Memory-guided planning priors** — `agent_plan` reads recipes + semantic memory into A*/MCTS priors; CLI `plan --no-memory-priors` to disable.
+
 ## Modules
 
 | | |
 |---|---|
-| `core/` | contracts, truncator (<3KB budget), session |
-| `reasoning/` | AStarPlanner, MCTSPlanner, ThoughtGraph |
+| `core/` | contracts, truncator (`ContextBudget`), session |
+| `reasoning/` | AStarPlanner, MCTSPlanner, ThoughtGraph, `priors.py` (memory-guided priors) |
 | `reflection/` | CriticEngine + adapters, SelfReflector |
-| `memory/` | Episodic (recipe), Semantic (FTS5 BM25 + opt vectors), Scratchpad |
+| `memory/` | Episodic (recipe), Semantic (FTS5 BM25 + opt vectors, parent-child), Scratchpad |
 | `skills/` | scan + inject `SKILL.md` |
-| `sdk/` | codebase scanner, onboarding wizard |
-| `mcp/` | stdio server, JSON-RPC 2.0 |
+| `sdk/` | codebase scanner, `ingestion.py` (2-tier doc→memory), onboarding wizard |
+| `mcp/` | stdio server, JSON-RPC 2.0, `CognitiveToolsDispatcher` (budgeted egress) |
 | `cli/` | init, scan, mcp, plan, critic, reflect, memory, skill, session |
 | `flow.py` | FLOW_SKILL task-engine bridge |
 
@@ -43,7 +68,7 @@ MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_p
 ## Test
 
 ```bash
-pytest tests/    # 173 passed, Python 3.14 (2026-12-03)
+pytest tests/    # 221 passed, Python 3.14 (2026-12-04)
 ```
 
 ## Docs

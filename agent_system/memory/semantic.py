@@ -404,11 +404,11 @@ class SemanticMemory:
 
         ranked_ids = sorted(rrf.keys(), key=lambda i: rrf[i], reverse=True)[:top_k]
         results: list[MemoryItem] = []
-        for idx, item_id in enumerate(ranked_ids, start=1):
-            base = kw_scores.get(item_id)
+        for idx, rid in enumerate(ranked_ids, start=1):
+            base = kw_scores.get(rid)
             if base is None:
-                base = vec_scores[item_id]  # guaranteed present: rrf keys come from one of the two lists
-            results.append(self._finalize_item(base, idx, rrf[item_id], expand_parents))
+                base = vec_scores[rid]  # guaranteed present: rrf keys come from one of the two lists
+            results.append(self._finalize_item(base, idx, rrf[rid], expand_parents))
 
         return self._truncate_results(results, max_bytes)
 

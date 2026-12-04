@@ -12,13 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Flow-task human gate in MCP** — `flow_task_submit` and `flow_plan_approve` refuse without `confirmed=true` (the agent must ask the user for model + OK first) and pass `--confirm` to the CLI; `flow_task_status`/`flow_plan_create`/`flow_plan_status` unchanged. Pairs with the flow-task `--confirm`/`FLOW_ASK_USER` gate.
 - **Flexible flow-task model selection (Close_workflow)** — model defaults no longer hardcoded: `FLOW_CODE_MODEL`, `FLOW_GENERAL_MODEL`, `FLOW_AGY_MODEL`, `FLOW_POLICY=off` (config.toml keys `code_model`/`general_model`/`agy_model`/`policy`/`ask_user`); e.g. `qwen3.8:27B-256K` needs no code change. `flow-task doctor` reports the model settings in effect.
+- **Memory context upgrade (256k models) + MCP egress budgets** — `ContextBudget` byte ceilings in `core/truncator.py` (`SCRATCHPAD_STEP_BYTES` 16 KB, `EPISODIC_PARENT_BYTES` 32 KB, `MCP_DEFAULT_BYTES` 16 KB, `MCP_EXPANDED_BYTES` 48 KB, `TOTAL_MEMORY_PROMPT_BYTES` 96 KB). New MCP tool **`agent_context_prepare`** (goal → budgeted `{memories, matched_skills, budget_info}`, best-memory-first ordering); `agent_memory_search` + `agent_plan` gained `detail_level = summary|expanded`; `plan` CLI gained **`--no-memory-priors`**. Parent-Child doc ingestion (`sdk/ingestion.py`) links heading chunks to a `doc_parent:<file>` parent for trace expansion. See `CAPABILITY_MAP.md` (now exists — README link is no longer a dead link).
 
 ### Changed
 - **Python floor: 3.9 → 3.14** (`requires-python >=3.14`, F-009). Codebase modernized: 397 pyupgrade fixes (`list[X]`/`dict[X]`/`X | None`, `enum.StrEnum` for `CriticStatus`). CI now runs lint + mypy + tests on Python 3.14.
   - ⚠️ **Breaking:** Python 3.9–3.13 can no longer install/run this package.
 
 ### Added
-- **`mypy` CI gate (blocking)** — `mypy agent_system/` with baseline flags, 0 errors across 46 source files (F-008). Pipeline: lint → mypy → test.
+- **`mypy` CI gate (blocking)** — `mypy agent_system/` with baseline flags. Pipeline: lint → mypy → test. ⚠️ **Fixed 2026-12-04:** the gate was actually **red** (4 errors in `memory/semantic.py`); now 0 across 47 source files (see Fixed below).
 - Ruff gate extended with **pyupgrade (UP) ruleset** at `target-version = "py314"`.
 - **`tests/test_python_floor.py`** — guard: fails with a clear message if the package is imported on Python < 3.14.
 - `docs/specs/SPEC-mypy-fix.md`, `PLAN-mypy-fix.md`, `SPEC-python-floor-314.md`, `PLAN-python-floor-314.md`; `features.json` F-008/F-009.
@@ -29,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opt-in LLM patcher for `reflect` (`AGENT_SYSTEM_LLM_PATCH=1`); MCP tool `agent_memory_index`.
 
 ### Fixed
+- **`mypy` CI gate was red (2026-12-04)** — `memory/semantic.py` hybrid-RRF loop shadowed the loop variable `item_id` as `MemoryItem` (top-25 ranked lists) then reused it as `str` (ranked_ids); mypy flagged 4 errors (assignment + `dict.get`/index). Renamed the final loop var to `rid`; behavior byte-identical, **mypy now 0 across 47 source files** (verified: ruff ✓, mypy ✓, 221 pytest ✓).
 - **Python 3.9 import crash (latent):** `sdk/scanner.py` + `sdk/ingestion.py` used `str | Path` in runtime-evaluated positions without `from __future__ import annotations` — would fail on import for any Python < 3.10. Now annotated via `Union` + future import.
 - `core/truncator.py` — variable shadowing in dict-branch truncated (`candidate` → `candidate_dict`); behavior unchanged, mypy-narrowing fixed.
 - `cli/main.py` `metrics` dashboard — all entries normalized to `Metric` (no ad-hoc dicts).
