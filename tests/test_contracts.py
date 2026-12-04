@@ -106,7 +106,7 @@ def test_truncator_utf8_vietnamese_safety():
     assert len(truncated_bytes) <= limit
     # Must decode cleanly without UnicodeDecodeError
     assert truncated_bytes.decode("utf-8") == truncated
-    assert "...[TRUNCATED]" in truncated
+    assert "... [TRUNCATED]" in truncated
 
 
 def test_truncator_json_validity():

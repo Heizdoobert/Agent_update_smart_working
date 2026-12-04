@@ -1,4 +1,15 @@
-"""Semantic Memory powered by SQLite FTS5 with automatic Pure-Python BM25 fallback."""
+"""Semantic Memory: persistent SQLite (WAL) with FTS5/BM25 keyword + vector hybrid retrieval.
+
+Architecture (zero-dependency, graceful fallback):
+- Keyword branch: FTS5 virtual table, or PurePythonBM25 when FTS5 is unavailable.
+- Vector branch: float32 embeddings in the `semantic_memories.embedding` BLOB column
+  (arctic-embed-xs, 384-dim). If fastembed is missing the branch is skipped and
+  search degrades to 100% keyword ranking without crashing.
+- Fusion: Reciprocal Rank Fusion (RRF, k=60) over the two ranked lists.
+- Parent-Child Expansion: top-3 results pull their parent trace/recipe from the
+  episodic tables (budgeted via ContextBudget.EPISODIC_PARENT_BYTES).
+- Lost-in-the-Middle ordering: Top1 first, Top2 last, rest in the middle.
+"""
 
 from __future__ import annotations
 
@@ -11,9 +22,12 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from agent_system.core.contracts import MemoryItem
-from agent_system.core.truncator import StructuralTruncator
+from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
 from agent_system.storage.sqlite_store import SQLiteStore
+
+RRF_K = 60  # standard RRF constant
+DEDUP_THRESHOLD = 0.90  # cosine >= this merges into the existing record instead of inserting
 
 
 class PurePythonBM25:
@@ -99,15 +113,45 @@ class PurePythonBM25:
         return result
 
 
+def _row_to_item(row: sqlite3.Row) -> MemoryItem:
+    """Build a MemoryItem from a keyword row, hydrating parent-child fields from metadata."""
+    meta = json.loads(row["metadata_json"] or "{}")
+    row_keys = row.keys()
+    src_task = row["source_task_id"] if "source_task_id" in row_keys else None
+    src_issue = row["source_issue_key"] if "source_issue_key" in row_keys else None
+    source_task_id = src_task or meta.get("source_task_id") or meta.get("task_id")
+    source_issue_key = src_issue or meta.get("source_issue_key") or meta.get("issue_key")
+    meta.setdefault("source_task_id", source_task_id)
+    meta.setdefault("source_issue_key", source_issue_key)
+    return MemoryItem(
+        item_id=row["item_id"],
+        category=row["category"],
+        content=row["content"],
+        score=abs(float(row["rank"])) if "rank" in row_keys else 1.0,
+        timestamp=row["timestamp"],
+        metadata=meta,
+        source_task_id=source_task_id,
+        source_issue_key=source_issue_key,
+    )
+
+
 class SemanticMemory:
-    """Hybrid Semantic Memory: SQLite FTS5 primary with transparent Pure-Python BM25 fallback."""
+    """Hybrid Semantic Memory: SQLite FTS5 + optional vector search, fused with RRF.
+
+    All state persists to the SQLite DB (WAL mode), so memories survive process
+    restarts; the in-memory BM25 index is rebuilt from `semantic_memories` on
+    construction and only used when FTS5 is unavailable.
+    """
 
     def __init__(self, store: SQLiteStore | None = None) -> None:
         self.store = store or SQLiteStore()
         self.has_fts5 = self._check_and_init_fts5()
         self.fallback_bm25 = PurePythonBM25()
+        self._ensure_legacy_rows()
         if not self.has_fts5:
             self._load_fallback_from_db()
+
+    # ── Schema ────────────────────────────────────────────────────────────
 
     def _check_and_init_fts5(self) -> bool:
         """Attempt to initialize FTS5 virtual table. Return False if module unavailable."""
@@ -128,23 +172,59 @@ class SemanticMemory:
             # FTS5 module not compiled in SQLite
             return False
 
+    def _ensure_legacy_rows(self) -> None:
+        """Copy rows from the legacy `memories` table into `semantic_memories` once (safe migration)."""
+
+        def _migrate(cur: sqlite3.Cursor) -> None:
+            cur.execute("SELECT COUNT(*) AS n FROM memories;")
+            legacy = cur.fetchone()["n"]
+            cur.execute("SELECT COUNT(*) AS n FROM semantic_memories;")
+            new_count = cur.fetchone()["n"]
+            if legacy == 0 or new_count >= legacy:
+                return
+            cur.execute(
+                """
+                INSERT OR IGNORE INTO semantic_memories
+                    (item_id, content, source_task_id, source_issue_key, reinforcement_count, metadata_json, updated_at)
+                SELECT
+                    item_id,
+                    content,
+                    COALESCE(json_extract(metadata_json, '$.task_id'), json_extract(metadata_json, '$.source_task_id')),
+                    json_extract(metadata_json, '$.issue_key'),
+                    1,
+                    metadata_json,
+                    timestamp
+                FROM memories;
+                """
+            )
+
+        self.store.execute_with_retry(_migrate)
+
     def _load_fallback_from_db(self) -> None:
-        """Sync persistent memories table into in-memory pure-python BM25 index."""
+        """Sync persistent semantic_memories into the in-memory pure-Python BM25 index."""
+
         def _load(cur: sqlite3.Cursor) -> None:
-            cur.execute("SELECT item_id, category, content, score, timestamp, metadata_json FROM memories;")
+            cur.execute(
+                "SELECT item_id, content, metadata_json, updated_at FROM semantic_memories;"
+            )
             rows = cur.fetchall()
             for r in rows:
+                meta = json.loads(r["metadata_json"] or "{}")
                 item = MemoryItem(
                     item_id=r["item_id"],
-                    category=r["category"],
+                    category=meta.get("category", "general"),
                     content=r["content"],
-                    score=r["score"],
-                    timestamp=r["timestamp"],
-                    metadata=json.loads(r["metadata_json"] or "{}"),
+                    score=1.0,
+                    timestamp=r["updated_at"] or 0.0,
+                    metadata=meta,
+                    source_task_id=meta.get("source_task_id") or meta.get("task_id"),
+                    source_issue_key=meta.get("source_issue_key") or meta.get("issue_key"),
                 )
                 self.fallback_bm25.add_document(item)
 
         self.store.execute_with_retry(_load)
+
+    # ── Write path (with semantic dedup) ─────────────────────────────────
 
     def index_document(
         self,
@@ -154,9 +234,17 @@ class SemanticMemory:
         score: float = 1.0,
         metadata: dict[str, Any] | None = None,
     ) -> None:
-        """Index a document into semantic memory."""
+        """Index a document into semantic memory.
+
+        Writes to `semantic_memories` (persistent) + `memories` (legacy/keyword)
+        + FTS5; computes an embedding when the embedder is available and runs
+        semantic deduplication (cosine >= 0.90 merges into the existing row).
+        """
         now = time.time()
-        meta = metadata or {}
+        meta = dict(metadata or {})
+        meta.setdefault("category", category)
+        source_task_id = meta.get("source_task_id") or meta.get("task_id")
+        source_issue_key = meta.get("source_issue_key") or meta.get("issue_key")
         meta_json = json.dumps(meta, ensure_ascii=False)
         item = MemoryItem(
             item_id=item_id,
@@ -165,10 +253,48 @@ class SemanticMemory:
             score=score,
             timestamp=now,
             metadata=meta,
+            source_task_id=source_task_id,
+            source_issue_key=source_issue_key,
         )
 
-        # 1. Always persist to base memories table
+        embedding_blob: bytes | None = None
+        vecs = embedder.embed([content])
+        if vecs:
+            embedding_blob = embedder.pack(vecs[0])
+
+        merged_id = self._dedupe_or_none(content, embedding_blob, category, meta, now)
+
         def _persist(cur: sqlite3.Cursor) -> None:
+            # 1. Persistent semantic table
+            if merged_id is not None:
+                # Dedup hit: refresh the canonical row instead of inserting a duplicate
+                cur.execute(
+                    """
+                    UPDATE semantic_memories SET
+                        content = ?,
+                        source_task_id = COALESCE(?, source_task_id),
+                        source_issue_key = COALESCE(?, source_issue_key),
+                        reinforcement_count = reinforcement_count + 1,
+                        metadata_json = ?,
+                        updated_at = ?
+                    WHERE item_id = ?;
+                    """,
+                    (content, source_task_id, source_issue_key, meta_json, now, merged_id),
+                )
+                canonical_id = merged_id
+            else:
+                cur.execute(
+                    """
+                    INSERT OR REPLACE INTO semantic_memories
+                        (item_id, content, embedding, source_task_id, source_issue_key,
+                         reinforcement_count, metadata_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 1, ?, ?);
+                    """,
+                    (item_id, content, embedding_blob, source_task_id, source_issue_key, meta_json, now),
+                )
+                canonical_id = item_id
+
+            # 2. Legacy memories table (keyword source of truth for FTS5)
             cur.execute(
                 """
                 INSERT INTO memories (item_id, category, content, score, timestamp, metadata_json)
@@ -180,33 +306,66 @@ class SemanticMemory:
                     timestamp = excluded.timestamp,
                     metadata_json = excluded.metadata_json;
                 """,
-                (item_id, category, content, score, now, meta_json),
+                (canonical_id, category, content, score, now, meta_json),
             )
-            # 2. If FTS5 available, sync into virtual table
+            # 3. FTS5 virtual table sync
             if self.has_fts5:
-                cur.execute(
-                    "DELETE FROM semantic_fts WHERE item_id = ?;", (item_id,)
-                )
+                cur.execute("DELETE FROM semantic_fts WHERE item_id = ?;", (canonical_id,))
                 cur.execute(
                     "INSERT INTO semantic_fts (item_id, category, content) VALUES (?, ?, ?);",
-                    (item_id, category, content),
+                    (canonical_id, category, content),
                 )
 
         self.store.execute_with_retry(_persist)
 
-        # 3. Always maintain in-memory fallback index
+        # 4. In-memory BM25 fallback index (keyed by canonical id)
+        if merged_id is not None:
+            item = MemoryItem(
+                **{**item.__dict__, "item_id": merged_id, "reinforcement_count": 2}
+            )
         self.fallback_bm25.add_document(item)
 
-        # 4. Store embedding when available (None = fastembed missing, BM25 only)
-        vecs = embedder.embed([content])
-        if vecs:
-            blob = embedder.pack(vecs[0])
+        # 5. Vector table (kept for backward compat with old readers)
+        if embedding_blob is not None:
             self.store.execute_with_retry(
                 lambda cur: cur.execute(
                     "INSERT OR REPLACE INTO memory_vectors (item_id, vec) VALUES (?, ?);",
-                    (item_id, blob),
+                    (merged_id or item_id, embedding_blob),
                 )
             )
+
+    def _dedupe_or_none(
+        self,
+        content: str,
+        embedding_blob: bytes | None,
+        category: str,
+        meta: dict[str, Any],
+        now: float,
+    ) -> str | None:
+        """Return the item_id of an existing near-duplicate (cosine >= threshold), else None.
+
+        Runs before the write so a merge happens in the same transaction.
+        """
+        if embedding_blob is None:
+            return None
+
+        def _scan(cur: sqlite3.Cursor) -> str | None:
+            rows = cur.execute(
+                "SELECT item_id, embedding FROM semantic_memories WHERE embedding IS NOT NULL;"
+            ).fetchall()
+            new_vec = embedder.unpack(embedding_blob)
+            best_id: str | None = None
+            best_sim = DEDUP_THRESHOLD
+            for r in rows:
+                sim = embedder.cosine(new_vec, embedder.unpack(r["embedding"]))
+                if sim >= best_sim:
+                    best_sim = sim
+                    best_id = r["item_id"]
+            return best_id
+
+        return self.store.execute_with_retry(_scan)
+
+    # ── Read path: hybrid RRF search ─────────────────────────────────────
 
     def search(
         self,
@@ -214,36 +373,185 @@ class SemanticMemory:
         category: str | None = None,
         top_k: int = 3,
         max_bytes: int = StructuralTruncator.DEFAULT_MAX_BYTES,
+        expand_parents: bool = False,
     ) -> list[MemoryItem]:
-        """Search memory: embedding cosine first, BM25 tops up the rest; bounded by max_bytes."""
-        vec_hits = self._search_vectors(query, category, top_k)
-        if len(vec_hits) >= top_k:
-            return self._truncate_results(vec_hits, max_bytes=max_bytes)
+        """Hybrid search: keyword (FTS5/BM25) + vector, fused with Reciprocal Rank Fusion.
+
+        - Keyword branch: Top-25 ranked list (rank_kw starting at 1).
+        - Vector branch: Top-25 cosine-similarity list (rank_vec starting at 1);
+          skipped entirely when the embedder is unavailable (pure keyword RRF).
+        - rrf_score = 1/(60+rank_kw) + 1/(60+rank_vec), missing branch omitted.
+        - Top-3 results get parent-child context expansion (traces / recipes)
+          when expand_parents=True; rank 4+ are clamped to short insight text.
+        - Results are truncated to max_bytes total (UTF-8 + code-fence safe).
+        """
+        pool = 25
+        kw_ranked = self._keyword_search(query, category, top_k=pool)
+        vec_ranked = self._vector_search(query, category, top_k=pool)
+
+        kw_scores = {item.item_id: item for item in kw_ranked}
+        vec_scores = {item.item_id: item for item in vec_ranked}
+
+        rrf: dict[str, float] = defaultdict(float)
+        for rank, item_id in enumerate(kw_ranked, start=1):
+            rrf[item_id.item_id] += 1.0 / (RRF_K + rank)
+        for rank, item_id in enumerate(vec_ranked, start=1):
+            rrf[item_id.item_id] += 1.0 / (RRF_K + rank)
+
+        ranked_ids = sorted(rrf.keys(), key=lambda i: rrf[i], reverse=True)[:top_k]
         results: list[MemoryItem] = []
+        for idx, item_id in enumerate(ranked_ids, start=1):
+            base = kw_scores.get(item_id)
+            if base is None:
+                base = vec_scores[item_id]  # guaranteed present: rrf keys come from one of the two lists
+            results.append(self._finalize_item(base, idx, rrf[item_id], expand_parents))
 
-        if self.has_fts5:
-            try:
-                results = self._search_fts5(query, category=category, top_k=top_k)
-            except sqlite3.OperationalError:
-                # FTS5 query syntax error or unexpected failure -> degrade to pure python
-                if self.fallback_bm25.doc_count == 0:
-                    self._load_fallback_from_db()
-                results = self.fallback_bm25.search(query, category=category, top_k=top_k)
-        else:
-            if self.fallback_bm25.doc_count == 0:
-                self._load_fallback_from_db()
-            results = self.fallback_bm25.search(query, category=category, top_k=top_k)
+        return self._truncate_results(results, max_bytes)
 
-        seen = {r.item_id for r in vec_hits}
-        results = (vec_hits + [r for r in results if r.item_id not in seen])[:top_k]
+    def _finalize_item(
+        self, base: MemoryItem, rank: int, rrf_score: float, expand_parents: bool
+    ) -> MemoryItem:
+        """Attach parent-child context (top 3) or clamp to insight size (rank 4+)."""
+        if rank > 3 or not expand_parents:
+            content = base.content
+            if rank > 3:
+                content = StructuralTruncator.truncate_text(
+                    content, max_bytes=max(ContextBudget.INSIGHT_MAX_CHARS, 64)
+                )
+            return MemoryItem(
+                item_id=base.item_id,
+                content=content,
+                category=base.category,
+                score=round(rrf_score, 6),
+                timestamp=base.timestamp,
+                metadata=base.metadata,
+                source_task_id=base.source_task_id,
+                source_issue_key=base.source_issue_key,
+                reinforcement_count=base.reinforcement_count,
+            )
 
-        # Apply StructuralTruncator to enforce context limit across results
-        return self._truncate_results(results, max_bytes=max_bytes)
+        parent = ""
+        if base.source_issue_key:
+            recipe = self._lookup_recipe(base.source_issue_key)
+            if recipe:
+                parent = f"[RECOVERY RECIPE {base.source_issue_key}]\n{recipe}"
+        if base.source_task_id:
+            trace_text = self._fetch_trace_text(base.source_task_id)
+            if trace_text:
+                trace_text = StructuralTruncator.truncate_text(
+                    trace_text, max_bytes=ContextBudget.EPISODIC_PARENT_BYTES
+                )
+                parent = (parent + "\n\n" if parent else "") + (
+                    f"[PARENT TRACE {base.source_task_id}]\n{trace_text}"
+                )
 
-    def _search_vectors(
+        content = base.content
+        if parent:
+            content = f"{content}\n\n{parent}"
+        return MemoryItem(
+            item_id=base.item_id,
+            content=content,
+            category=base.category,
+            score=round(rrf_score, 6),
+            timestamp=base.timestamp,
+            metadata=base.metadata,
+            source_task_id=base.source_task_id,
+            source_issue_key=base.source_issue_key,
+            reinforcement_count=base.reinforcement_count,
+        )
+
+    def _lookup_recipe(self, issue_key: str) -> str | None:
+        def _get(cur: sqlite3.Cursor) -> str | None:
+            row = cur.execute(
+                "SELECT recipe FROM recovery_recipes WHERE issue_key = ?;", (issue_key,)
+            ).fetchone()
+            return row["recipe"] if row else None
+
+        try:
+            return self.store.execute_with_retry(_get)
+        except sqlite3.OperationalError:
+            return None  # table absent (pre-migration DB)
+
+    def _fetch_trace_text(self, task_id: str) -> str | None:
+        def _get(cur: sqlite3.Cursor) -> str | None:
+            rows = cur.execute(
+                """
+                SELECT action, observation FROM traces
+                WHERE task_id = ? ORDER BY step_index ASC;
+                """,
+                (task_id,),
+            ).fetchall()
+            if not rows:
+                return None
+            lines = [f"step {i}: {r['action']} -> {r['observation']}" for i, r in enumerate(rows)]
+            return "\n".join(lines)
+
+        try:
+            return self.store.execute_with_retry(_get)
+        except sqlite3.OperationalError:
+            return None
+
+    # ── Keyword branch ────────────────────────────────────────────────────
+
+    def _keyword_search(
         self, query: str, category: str | None, top_k: int
     ) -> list[MemoryItem]:
-        """Brute-force cosine over stored vectors. ponytail: O(n) scan, add an ANN index past ~10k rows."""
+        if self.has_fts5:
+            try:
+                return self._search_fts5(query, category=category, top_k=top_k)
+            except sqlite3.OperationalError:
+                pass  # degrade to pure-Python BM25
+        if self.fallback_bm25.doc_count == 0:
+            self._load_fallback_from_db()
+        return self.fallback_bm25.search(query, category=category, top_k=top_k)
+
+    def _search_fts5(
+        self, query: str, category: str | None = None, top_k: int = 3
+    ) -> list[MemoryItem]:
+        # Sanitize query for FTS5 (escape quotes, split words)
+        words = re.findall(r"\w+", query, re.UNICODE)
+        if not words:
+            return []
+        sanitized = " OR ".join(f'"{w}"' for w in words)
+
+        def _query_db(cur: sqlite3.Cursor) -> list[MemoryItem]:
+            if category:
+                sql = """
+                SELECT f.item_id, f.category, f.content, bm25(semantic_fts) as rank,
+                       m.metadata_json, m.timestamp,
+                       s.source_task_id, s.source_issue_key
+                FROM semantic_fts f
+                JOIN memories m ON f.item_id = m.item_id
+                LEFT JOIN semantic_memories s ON s.item_id = f.item_id
+                WHERE semantic_fts MATCH ? AND f.category = ?
+                ORDER BY rank ASC
+                LIMIT ?;
+                """
+                cur.execute(sql, (sanitized, category, top_k))
+            else:
+                sql = """
+                SELECT f.item_id, f.category, f.content, bm25(semantic_fts) as rank,
+                       m.metadata_json, m.timestamp,
+                       s.source_task_id, s.source_issue_key
+                FROM semantic_fts f
+                JOIN memories m ON f.item_id = m.item_id
+                LEFT JOIN semantic_memories s ON s.item_id = f.item_id
+                WHERE semantic_fts MATCH ?
+                ORDER BY rank ASC
+                LIMIT ?;
+                """
+                cur.execute(sql, (sanitized, top_k))
+
+            return [_row_to_item(r) for r in cur.fetchall()]
+
+        return self.store.execute_with_retry(_query_db)
+
+    # ── Vector branch ─────────────────────────────────────────────────────
+
+    def _vector_search(
+        self, query: str, category: str | None, top_k: int
+    ) -> list[MemoryItem]:
+        """Brute-force cosine over stored vectors. ponytail: O(n) scan, add ANN past ~10k rows."""
         qv = embedder.embed([query], query=True)
         if not qv:
             return []
@@ -259,8 +567,9 @@ class SemanticMemory:
                 cur.execute(sql + ";")
             return cur.fetchall()
 
+        rows = self.store.execute_with_retry(_load)
         scored = sorted(
-            ((embedder.cosine(qv[0], embedder.unpack(r["vec"])), r) for r in self.store.execute_with_retry(_load)),
+            ((embedder.cosine(qv[0], embedder.unpack(r["vec"])), r) for r in rows),
             key=lambda x: x[0],
             reverse=True,
         )[:top_k]
@@ -276,51 +585,7 @@ class SemanticMemory:
             for s, r in scored
         ]
 
-    def _search_fts5(
-        self, query: str, category: str | None = None, top_k: int = 3
-    ) -> list[MemoryItem]:
-        # Sanitize query for FTS5 (escape quotes, split words)
-        words = re.findall(r"\w+", query, re.UNICODE)
-        if not words:
-            return []
-        sanitized = " OR ".join(f'"{w}"' for w in words)
-
-        def _query_db(cur: sqlite3.Cursor) -> list[MemoryItem]:
-            if category:
-                sql = """
-                SELECT f.item_id, f.category, f.content, bm25(semantic_fts) as rank, m.metadata_json, m.timestamp
-                FROM semantic_fts f
-                JOIN memories m ON f.item_id = m.item_id
-                WHERE semantic_fts MATCH ? AND f.category = ?
-                ORDER BY rank ASC
-                LIMIT ?;
-                """
-                cur.execute(sql, (sanitized, category, top_k))
-            else:
-                sql = """
-                SELECT f.item_id, f.category, f.content, bm25(semantic_fts) as rank, m.metadata_json, m.timestamp
-                FROM semantic_fts f
-                JOIN memories m ON f.item_id = m.item_id
-                WHERE semantic_fts MATCH ?
-                ORDER BY rank ASC
-                LIMIT ?;
-                """
-                cur.execute(sql, (sanitized, top_k))
-
-            rows = cur.fetchall()
-            return [
-                MemoryItem(
-                    item_id=r["item_id"],
-                    category=r["category"],
-                    content=r["content"],
-                    score=abs(float(r["rank"])),  # FTS5 bm25 is negative (lower = better)
-                    timestamp=r["timestamp"],
-                    metadata=json.loads(r["metadata_json"] or "{}"),
-                )
-                for r in rows
-            ]
-
-        return self.store.execute_with_retry(_query_db)
+    # ── Budget & prompt formatting ────────────────────────────────────────
 
     def _truncate_results(
         self, results: list[MemoryItem], max_bytes: int
@@ -345,6 +610,9 @@ class SemanticMemory:
                     score=item.score,
                     timestamp=item.timestamp,
                     metadata=item.metadata,
+                    source_task_id=item.source_task_id,
+                    source_issue_key=item.source_issue_key,
+                    reinforcement_count=item.reinforcement_count,
                 )
                 truncated_results.append(truncated_item)
                 used_bytes += len(safe_content.encode("utf-8"))
@@ -354,3 +622,27 @@ class SemanticMemory:
                 used_bytes += item_bytes
 
         return truncated_results
+
+    def format_for_prompt(self, results: list[MemoryItem] | None = None, query: str = "") -> str:
+        """Format search results for System Prompt injection with anti 'Lost in the Middle' ordering.
+
+        Top 1 (with parent context) goes FIRST, Top 2 goes LAST, the rest in
+        the middle. The whole block is truncated to ContextBudget.TOTAL_MEMORY_PROMPT_BYTES.
+        """
+        if results is None and query:
+            results = self.search(query, top_k=10, expand_parents=True)
+        if not results:
+            return ""
+
+        if len(results) == 1:
+            ordered = list(results)
+        elif len(results) == 2:
+            ordered = [results[0], results[1]]
+        else:
+            ordered = [results[0], *results[2:], results[1]]
+
+        blocks = [f"## Long-term Memory {i} (item: {r.item_id})\n{r.content}" for i, r in enumerate(ordered, 1)]
+        joined = "\n\n".join(blocks)
+        return StructuralTruncator.truncate_text(
+            joined, max_bytes=ContextBudget.TOTAL_MEMORY_PROMPT_BYTES
+        )

@@ -11,21 +11,38 @@ def _json_bytes(obj: Any) -> int:
     return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
 
+class ContextBudget:
+    """Context budgets for a local 256k-window model (bytes, unless suffixed _CHARS).
+
+    Values keep the injected memory block in the ~16k-32k token range so that
+    prefill (TTFT) on local hardware stays fast while still giving the model
+    room for parent-child expanded context.
+    """
+
+    INSIGHT_MAX_CHARS = 200            # short insight content for rank 4+ prompt blocks
+    SCRATCHPAD_STEP_BYTES = 16_384     # ~4k tokens per scratchpad observation
+    EPISODIC_PARENT_BYTES = 32_768     # ~8k tokens to expand one parent trace/recipe
+    TOTAL_MEMORY_PROMPT_BYTES = 98_304  # ~24k tokens total memory injection ceiling
+
+
 class StructuralTruncator:
     """Safe truncator ensuring UTF-8 integrity and JSON validity within byte limits."""
 
-    DEFAULT_MAX_BYTES = 3072  # 3KB context limit
+    DEFAULT_MAX_BYTES = 3072  # 3KB context limit fallback
 
     @classmethod
     def truncate_text(
         cls,
         text: str,
         max_bytes: int = DEFAULT_MAX_BYTES,
-        suffix: str = "\n...[TRUNCATED]",
+        suffix: str = "\n... [TRUNCATED]",
     ) -> str:
         """Truncate text safely preserving multi-byte UTF-8 character boundaries.
 
-        Prefers breaking at line boundaries when feasible.
+        Prefers breaking at line boundaries when feasible. When the cut lands
+        inside an open code fence, the ``... [TRUNCATED]`` marker is inserted
+        BEFORE the closing fence so the LLM sees the tail was elided and the
+        fence still closes cleanly.
         """
         encoded = text.encode("utf-8")
         if len(encoded) <= max_bytes:
@@ -46,25 +63,31 @@ class StructuralTruncator:
         if last_newline != -1 and last_newline >= len(truncated_raw) * 0.7:
             truncated_raw = truncated_raw[:last_newline]
 
-        # Preserve markdown code block syntax: if unclosed code fence is detected, close it
+        # Truncation marker inserted BEFORE the closing fence when the cut
+        # lands inside an open code fence, so the LLM recognizes the tail was
+        # elided while the fence still closes cleanly.
+        marker = "\n... [TRUNCATED]\n"
+        close_fence = "```"
+        marker_bytes = (marker + close_fence).encode("utf-8")
+        # Preserve markdown code block syntax
         if truncated_raw.count("```") % 2 == 1:
-            close_fence = "\n```"
-            adjusted_target = target_bytes - len(close_fence.encode("utf-8"))
+            adjusted_target = max_bytes - len(marker_bytes) - len(suffix_bytes)
             if adjusted_target > 0:
                 truncated_raw = encoded[:adjusted_target].decode("utf-8", errors="ignore")
                 last_nl = truncated_raw.rfind("\n")
                 if last_nl != -1 and last_nl >= len(truncated_raw) * 0.7:
                     truncated_raw = truncated_raw[:last_nl]
-                truncated_raw += close_fence
+                truncated_raw += marker + close_fence
             else:
                 truncated_raw = ""
 
         result = truncated_raw + suffix
-        # Ensure strict compliance
+        # Ensure strict compliance (degraded path: re-close the fence; the
+        # suffix itself still carries the "... [TRUNCATED]" marker)
         while len(result.encode("utf-8")) > max_bytes and len(truncated_raw) > 0:
             truncated_raw = truncated_raw[:-1]
             if truncated_raw.count("```") % 2 == 1:
-                candidate = truncated_raw + "\n```" + suffix
+                candidate = truncated_raw + close_fence + suffix
                 if len(candidate.encode("utf-8")) <= max_bytes:
                     result = candidate
                     break

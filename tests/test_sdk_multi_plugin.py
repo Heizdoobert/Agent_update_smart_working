@@ -93,6 +93,6 @@ def test_multi_plugin_rules_context_budget_truncation():
     
     combined_rules = registry.get_project_rules()
     assert len(combined_rules.encode("utf-8")) <= 3072
-    assert "...[TRUNCATED]" in combined_rules
+    assert "... [TRUNCATED]" in combined_rules
     assert combined_rules.startswith("A" * 100)
 

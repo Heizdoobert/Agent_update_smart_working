@@ -28,11 +28,11 @@ def test_markdown_fence_preservation():
     truncated = StructuralTruncator.truncate_text(markdown_with_code, max_bytes=500)
     
     assert len(truncated.encode("utf-8")) <= 500
-    assert "...[TRUNCATED]" in truncated
+    assert "... [TRUNCATED]" in truncated
     # Code fence count must be even (opened and closed)
     assert truncated.count("```") % 2 == 0
-    # Must contain closing code block before suffix
-    assert "```\n...[TRUNCATED]" in truncated or "```...[TRUNCATED]" in truncated
+    # Truncation marker must sit BEFORE the closing fence
+    assert "... [TRUNCATED]\n```" in truncated
 
 
 def test_plugin_manifest_serialization():

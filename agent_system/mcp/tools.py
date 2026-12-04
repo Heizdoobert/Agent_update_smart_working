@@ -123,6 +123,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "type": "integer",
                     "description": "Maximum results to return (default 3).",
                 },
+                "expand_parents": {
+                    "type": "boolean",
+                    "description": "Expand top-3 results with parent trace/recipe context (default false).",
+                },
             },
             "required": ["query"],
         },
@@ -389,9 +393,10 @@ class CognitiveToolsDispatcher:
         query = args.get("query", "")
         category = args.get("category")
         top_k = max(1, min(int(args.get("top_k", 3)), 5))  # output tokens are the cost
+        expand_parents = bool(args.get("expand_parents", False))
 
         memory = SemanticMemory(store=self.store)
-        results = memory.search(query, category=category, top_k=top_k)
+        results = memory.search(query, category=category, top_k=top_k, expand_parents=expand_parents)
 
         items = [{"content": r.content[:200], "task_id": r.metadata.get("task_id")} for r in results]
         return json.dumps(items, ensure_ascii=False, separators=(",", ":"))

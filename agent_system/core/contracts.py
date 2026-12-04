@@ -104,6 +104,10 @@ class MemoryItem:
     score: float = 1.0
     timestamp: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
+    # New fields for hybrid retrieval and parent-child expansion
+    source_task_id: str | None = None
+    source_issue_key: str | None = None
+    reinforcement_count: int = 1
 
 
 @runtime_checkable

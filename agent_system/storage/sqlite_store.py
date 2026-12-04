@@ -129,5 +129,43 @@ class SQLiteStore:
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS memory_vectors (item_id TEXT PRIMARY KEY, vec BLOB NOT NULL);"
             )
+            # Persistent semantic memories with parent-child links to episodic tables.
+            # Kept as a separate table so semantic rows survive restarts without
+            # depending on the in-memory BM25 index; `memories` remains the
+            # FTS/BM25 keyword source of truth.
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS semantic_memories (
+                    item_id TEXT PRIMARY KEY,
+                    content TEXT NOT NULL,
+                    embedding BLOB,
+                    source_task_id TEXT,
+                    source_issue_key TEXT,
+                    reinforcement_count INTEGER DEFAULT 1,
+                    metadata_json TEXT,
+                    updated_at REAL
+                );
+                """
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_semantic_task_id ON semantic_memories(source_task_id);"
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_semantic_issue_key ON semantic_memories(source_issue_key);"
+            )
+            # Parent-child expansion ordering: traces by task then step
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_traces_task_step ON traces(task_id, step_index);"
+            )
+            # Backward-compat: legacy DBs created before this schema may lack columns.
+            # ALTER TABLE ADD COLUMN is guarded so existing .db files migrate safely.
+            for col, ddl in (
+                ("source_task_id", "TEXT"),
+                ("source_issue_key", "TEXT"),
+                ("reinforcement_count", "INTEGER DEFAULT 1"),
+            ):
+                info = cur.execute("PRAGMA table_info(semantic_memories);").fetchall()
+                if col not in {row["name"] for row in info}:
+                    cur.execute(f"ALTER TABLE semantic_memories ADD COLUMN {col} {ddl};")
 
         self.execute_with_retry(_init)

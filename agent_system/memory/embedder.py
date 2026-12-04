@@ -12,6 +12,11 @@ _unavailable = False
 
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "  # required by arctic-embed for queries
 
+try:  # numpy accelerates cosine over many vectors; pure-Python fallback keeps zero-dependency
+    import numpy as _np
+except Exception:  # pragma: no cover - environment dependent
+    _np = None
+
 
 def embed(texts: list[str], query: bool = False) -> list[list[float]] | None:
     """Embed texts (query=True for search queries), or None if embeddings are disabled or fastembed is missing."""
@@ -41,6 +46,12 @@ def unpack(blob: bytes) -> list[float]:
 
 
 def cosine(a: list[float], b: list[float]) -> float:
+    """Cosine similarity: numpy dot over float32 when available, else Pure-Python (zero-dependency fallback)."""
+    if _np is not None:
+        try:
+            return float(_np.dot(_np.asarray(a, dtype=_np.float32), _np.asarray(b, dtype=_np.float32)))
+        except (TypeError, ValueError):
+            pass
     dot = sum(x * y for x, y in zip(a, b))
     na = sum(x * x for x in a) ** 0.5
     nb = sum(y * y for y in b) ** 0.5

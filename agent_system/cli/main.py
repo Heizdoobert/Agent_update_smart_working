@@ -281,7 +281,7 @@ def cmd_memory(args: argparse.Namespace) -> int:
     elif args.memory_action == "search":
         # Tìm kiếm BM25 trong bộ nhớ ngữ nghĩa, trả top_k kết quả liên quan nhất
         mem = SemanticMemory()
-        results = mem.search(args.query, category=args.category, top_k=args.top_k)
+        results = mem.search(args.query, category=args.category, top_k=args.top_k, expand_parents=args.expand_parents)
         output = [
             {
                 "id": r.item_id,
@@ -585,6 +585,7 @@ def build_parser() -> argparse.ArgumentParser:
     m_search.add_argument("--query", required=True, help="Search query")
     m_search.add_argument("--category", default=None, help="Filter category")
     m_search.add_argument("--top-k", type=int, default=3, help="Max results")
+    m_search.add_argument("--expand-parents", action="store_true", help="Expand top-3 with parent trace/recipe context")
 
     m_rec_set = mem_sub.add_parser("recipe-record", help="Record recovery recipe")
     m_rec_set.add_argument("--key", required=True, help="Error or issue key")
