@@ -15,6 +15,19 @@ from agent_system.memory.semantic import SemanticMemory
 from agent_system.storage.sqlite_store import SQLiteStore
 
 
+@pytest.fixture(autouse=True)
+def _isolate_default_db(tmp_path, monkeypatch):
+    """Every test in this module runs against a throwaway DB.
+
+    ``MCPServer()`` self-constructs a default ``SessionManager`` → ``SQLiteStore``
+    whose path falls back to ``~/.agent_system/agent_system.db`` unless
+    ``AGENT_SYSTEM_DB_DIR`` is set. Pinning it to ``tmp_path`` guarantees the
+    bare ``MCPServer()`` test never creates or writes the user's real store.
+    (Test-only guard; production default-on behaviour is unchanged.)
+    """
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path))
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """Isolated DB + dispatcher with the embedder disabled (keyword-only search)."""

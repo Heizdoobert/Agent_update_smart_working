@@ -44,3 +44,8 @@ jobs:
         with: { python-version: "${{ matrix.python }}" }
       - run: pip install -e . pytest
       - run: pytest -q
+      # Doctor gate: CLI entrypoint + every required check (python>=3.14,
+      # memory-db, schema-v2, priors-smoke) must pass on all three OSes.
+      # `cmd_doctor` returns 1 on any required failure, so this is a hard gate.
+      - name: Doctor gate (agent-system doctor --json)
+        run: agent-system doctor --json
