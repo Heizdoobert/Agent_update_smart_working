@@ -97,7 +97,7 @@ def write_hermes_mcp_yaml(path: Path, command: str, args: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     old = path.read_text(encoding="utf-8") if path.is_file() else ""
     if _HERMES_BLOCK.search(old):
-        new = _HERMES_BLOCK.sub(entry, old, count=1)
+        new = _HERMES_BLOCK.sub(lambda _m: entry, old, count=1)
     elif re.search(r"(?m)^mcp_servers:", old):
         new = old.rstrip("\n") + "\n" + entry
     else:

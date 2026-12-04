@@ -152,6 +152,8 @@ def test_install_agent_environment_live(monkeypatch, tmp_path):
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: fake_home)
+    # Isolate Hermes config: HERMES_HOME wins over Path.home() in get_hermes_config_path()
+    monkeypatch.setenv("HERMES_HOME", str(fake_home / ".hermes"))
 
     res = install_agent_environment(target="all", dry_run=False)
     assert res["dry_run"] is False

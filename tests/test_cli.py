@@ -26,10 +26,12 @@ def test_cli_version(capsys):
 
 def test_cli_package_invocation_no_runtime_warnings():
     import subprocess
+    import sys
+
     # Verify python -m agent_system and python -m agent_system.cli run cleanly with zero stderr warnings
     for mod in ["agent_system", "agent_system.cli", "agent_system.cli.main"]:
         proc = subprocess.run(
-            ["python3", "-m", mod, "--version"],
+            [sys.executable, "-m", mod, "--version"],
             capture_output=True,
             text=True,
         )
