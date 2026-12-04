@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
 from agent_system import flow
 from agent_system.core.contracts import CriticProtocol, MemoryItem
+from agent_system.core.session import SessionManager
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory
+from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.reasoning.astar import AStarPlanner
 from agent_system.reasoning.mcts import MCTSPlanner
 from agent_system.reasoning.priors import MemoryPriorEstimator, PriorEstimationResult
@@ -299,9 +302,16 @@ def clear_skill_cache() -> None:
 class CognitiveToolsDispatcher:
     """Dispatches MCP tool invocations to the in-memory agent_system cognitive modules."""
 
-    def __init__(self, root_path: str | Path = ".") -> None:
+    def __init__(
+        self,
+        root_path: str | Path = ".",
+        session_manager: SessionManager | None = None,
+        telemetry: RuntimeTelemetryCollector | None = None,
+    ) -> None:
         self.root_path = Path(root_path).resolve()
         self._store: SQLiteStore | None = None
+        self.session_manager = session_manager
+        self._telemetry = telemetry if telemetry is not None else get_default_telemetry()
 
     @property
     def store(self) -> SQLiteStore:
@@ -321,7 +331,33 @@ class CognitiveToolsDispatcher:
             raise ValueError(f"Unknown tool: '{tool_name}'")
         raw_output = handler(arguments)
         budget = self._budget_for(tool_name, arguments)
-        return self._shape_output(raw_output, budget)
+        shaped = self._shape_output(raw_output, budget)
+        out_bytes = len(shaped.encode("utf-8"))
+
+        # Runtime telemetry: account this dispatch's output against its budget.
+        try:
+            self._telemetry.record_mcp_dispatch(tool_name, out_bytes, budget)
+        except Exception:
+            pass  # telemetry is best-effort
+
+        # Session token accounting (stateless-safe: only when wired + a session id present).
+        if self.session_manager is not None:
+            sid = arguments.get("session_id")
+            if isinstance(sid, str) and sid.strip():
+                try:
+                    self.session_manager.record_token_usage(
+                        sid,
+                        out_bytes,
+                        tool_name=tool_name,
+                        budget_bytes=budget,
+                    )
+                except Exception as exc:  # never break the dispatch path
+                    # Surface it on stderr: silently swallowing an accounting
+                    # failure (e.g. SQLite locked) would under-count spend with
+                    # no trace.
+                    print(f"[agent_system] WARN: session token accounting failed: {exc}", file=sys.stderr)
+
+        return shaped
 
     @staticmethod
     def _budget_for(tool_name: str, arguments: dict[str, Any]) -> int:

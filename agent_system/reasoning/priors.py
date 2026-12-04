@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory
+from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.reasoning.transition import ActionDefinition
 
 COST_MULT_RANGE: tuple[float, float] = (0.6, 2.5)
@@ -51,9 +52,11 @@ class MemoryPriorEstimator:
         self,
         semantic_memory: SemanticMemory | None = None,
         episodic_memory: EpisodicMemory | None = None,
+        telemetry: RuntimeTelemetryCollector | None = None,
     ) -> None:
         self.semantic_memory = semantic_memory
         self.episodic_memory = episodic_memory
+        self._telemetry = telemetry if telemetry is not None else get_default_telemetry()
 
     def estimate(
         self,
@@ -102,6 +105,18 @@ class MemoryPriorEstimator:
                 result.action_bonuses[name] = min(
                     SEMANTIC_ACTION_BONUS_CAP, 2.5 * int(item.reinforcement_count)
                 )
+
+        # Runtime telemetry: count actions that received a non-neutral prior.
+        hits = sum(
+            1
+            for a in actions
+            if result.cost_multipliers.get(a.name, 1.0) != 1.0
+            or result.action_bonuses.get(a.name, 0.0) != 0.0
+        )
+        try:
+            self._telemetry.record_prior_estimation(hits, len(actions))
+        except Exception:
+            pass  # telemetry is best-effort
 
         return result
 

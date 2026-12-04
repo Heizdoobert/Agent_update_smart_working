@@ -18,6 +18,7 @@ from agent_system.metrics import (
     FLOW_RETRY_CEILING,
     FLOW_RETRY_CEILING_SINGLE,
     Metric,
+    compute_runtime_metrics,
     context_usage_pct,
     flow_should_handoff,
     input_output_ratio,
@@ -737,18 +738,34 @@ def cmd_metrics(args: argparse.Namespace) -> int:
         ),
     ]
 
+    # Runtime Telemetry (spec §1): surface the in-process collector alongside
+    # the 8-metric dashboard. A CLI invocation is a different process than the
+    # MCP server, so its own collector is typically empty -> 9 no_data rows.
+    # That is honest (documented, not fabricated) and satisfies the spec's
+    # "cmd_metrics có thể hiển thị thêm phần Runtime Telemetry".
+    runtime = compute_runtime_metrics()
+
     if args.json:
-        sys.stdout.write(json.dumps([d.to_dict() for d in dash], indent=2, ensure_ascii=False) + "\n")
+        # Flat named array (dashboard + runtime telemetry); entries are
+        # disambiguated by Metric.name, so positional consumers are unaffected
+        # by the added Runtime Telemetry section required by spec §1.
+        sys.stdout.write(json.dumps([d.to_dict() for d in dash + runtime], indent=2, ensure_ascii=False) + "\n")
         return 0
 
-    # text table
-    sys.stdout.write("=== Agent System — KPI Dashboard ===\n")
-    for d in dash:
+    def _print_metric(d: Metric) -> None:
         dd = d.to_dict()
         val = dd.get("value")
         val_s = "n/a" if val != val else (str(val))  # NaN -> n/a
         sys.stdout.write(f"  [{dd['level']:<8}] {dd['name']:<28} = {val_s}\n")
         sys.stdout.write(f"               action: {dd['action']}\n")
+
+    # text table
+    sys.stdout.write("=== Agent System — KPI Dashboard ===\n")
+    for d in dash:
+        _print_metric(d)
+    sys.stdout.write("=== Runtime Telemetry (MCP in-process) ===\n")
+    for d in runtime:
+        _print_metric(d)
     sys.stdout.write("=== flow retry ceiling ===\n")
     sys.stdout.write(f"  parallel  FLOW loop: max {FLOW_RETRY_CEILING} failed rounds -> Human Gate\n")
     sys.stdout.write(f"  single-agent loop  : max {FLOW_RETRY_CEILING_SINGLE} failed rounds (reflect ceiling)\n")

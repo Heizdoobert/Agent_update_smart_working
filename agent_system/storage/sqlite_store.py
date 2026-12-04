@@ -43,11 +43,21 @@ class SQLiteStore:
         return conn
 
     @contextmanager
-    def transaction(self) -> Generator[sqlite3.Cursor]:
-        """Context manager for atomic transaction with auto-commit and rollback."""
+    def transaction(self, immediate: bool = False) -> Generator[sqlite3.Cursor]:
+        """Context manager for atomic transaction with auto-commit and rollback.
+
+        ``immediate=True`` issues ``BEGIN IMMEDIATE`` before yielding, so the
+        writer lock is acquired *before* the first statement. This serialises
+        the whole read-compute-write window on SQLite's writer lock and is
+        required for atomic counter increments under concurrent writers
+        (deferred transactions — the default — let a second writer read the
+        state before the first commits, causing last-writer-wins lost updates).
+        """
         conn = self.get_connection()
         cursor = conn.cursor()
         try:
+            if immediate:
+                cursor.execute("BEGIN IMMEDIATE;")
             yield cursor
             conn.commit()
         except Exception:
@@ -61,12 +71,18 @@ class SQLiteStore:
         func: Callable[[sqlite3.Cursor], T],
         max_retries: int = 5,
         base_delay: float = 0.05,
+        immediate: bool = False,
     ) -> T:
-        """Execute a database function with exponential backoff on lock contention."""
+        """Execute a database function with exponential backoff on lock contention.
+
+        ``immediate=True`` uses ``BEGIN IMMEDIATE`` (see :meth:`transaction`)
+        so the entire func body runs under the writer lock — required for
+        atomic read-modify-write of session state under concurrent dispatch.
+        """
         last_error = None
         for attempt in range(max_retries):
             try:
-                with self.transaction() as cursor:
+                with self.transaction(immediate=immediate) as cursor:
                     return func(cursor)
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower() or "busy" in str(e).lower():

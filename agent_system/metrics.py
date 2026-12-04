@@ -9,7 +9,9 @@ Thresholds are HARD per THIẾT §14.5 / §22 / §18.5:
 
 from __future__ import annotations
 
+import threading
 from dataclasses import asdict, dataclass
+from typing import Any
 
 # ── Hard ceilings (THIẾT §18.5 / §22) ──────────────────────────────────────
 FLOW_RETRY_CEILING = 2          # parallel FLOW loop: fail 2 rounds -> Human Gate (M4)
@@ -167,3 +169,185 @@ def flow_should_handoff(failed_rounds: int, parallel: bool = True) -> bool:
     single-agent loop keeps 3. NEVER higher than these ceilings."""
     ceiling = FLOW_RETRY_CEILING if parallel else FLOW_RETRY_CEILING_SINGLE
     return failed_rounds >= ceiling
+
+
+# ── Runtime Telemetry (live in-process accounting, no files, no server) ─────
+#
+# Complements the file-based KPI dashboard above. The collector is an in-memory,
+# thread-safe (RLock) accumulator for the three runtime hot paths of the MCP
+# gateway: RRF semantic search, memory-prior estimation, and MCP dispatch
+# (token budget accounting). It is stateless across processes by design — each
+# process keeps its own view — which is exactly what a stateless MCP concurrency
+# model needs. No persistence, no I/O, no new dependencies.
+
+
+class RuntimeTelemetryCollector:
+    """Thread-safe in-memory accumulator for runtime telemetry counters.
+
+    Every ``record_*`` method is guarded by a single :class:`threading.RLock`,
+    so concurrent dispatches from multiple MCP threads accumulate consistently.
+    The collector stores raw sums/counts and derives its snapshot on demand
+    (``snapshot()``); ``reset()`` clears all state for test isolation.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        # RRF semantic search
+        self._rrf_count: int = 0
+        self._rrf_latency_ms_sum: float = 0.0
+        self._rrf_latency_ms_max: float = 0.0
+        self._parent_bytes_total: int = 0
+        # Memory-prior estimation
+        self._prior_total_actions: int = 0
+        self._prior_hit_actions: int = 0
+        # MCP dispatch token-budget accounting
+        self._dispatch_count: int = 0
+        self._dispatch_util_sum: float = 0.0
+        self._dispatch_util_max: float = 0.0
+
+    # ── recorders ──────────────────────────────────────────────────────────
+    def record_rrf_search(self, latency_ms: float, parent_expansion_bytes: int) -> None:
+        """Accumulate one hybrid (RRF) semantic-search call."""
+        with self._lock:
+            self._rrf_count += 1
+            self._rrf_latency_ms_sum += latency_ms
+            if latency_ms > self._rrf_latency_ms_max:
+                self._rrf_latency_ms_max = latency_ms
+            self._parent_bytes_total += parent_expansion_bytes
+
+    def record_prior_estimation(self, hits: int, total_actions: int) -> None:
+        """Accumulate one prior-estimation pass (hits = non-neutral actions)."""
+        with self._lock:
+            self._prior_total_actions += total_actions
+            self._prior_hit_actions += hits
+
+    def record_mcp_dispatch(self, tool_name: str, out_bytes: int, budget_bytes: int) -> None:
+        """Accumulate one MCP dispatch (token-budget utilization is derived).
+
+        ``tool_name`` is kept for future per-tool breakdowns; the current
+        snapshot aggregates over all tools.
+        """
+        del tool_name  # reserved for per-tool breakdowns (single value in v1)
+        with self._lock:
+            self._dispatch_count += 1
+            # Clamp to >=0 so a negative out_bytes (defensive misuse) cannot
+            # drag the utilization average below zero — mirrors record_token_usage.
+            out = out_bytes if out_bytes > 0 else 0
+            utilization = (out / budget_bytes) if budget_bytes > 0 else 0.0
+            self._dispatch_util_sum += utilization
+            if utilization > self._dispatch_util_max:
+                self._dispatch_util_max = utilization
+
+    # ── snapshot / reset ───────────────────────────────────────────────────
+    def snapshot(self) -> dict[str, Any]:
+        """Derive aggregate metrics from the accumulated raw state."""
+        with self._lock:
+            return {
+                "rrf_search_count": self._rrf_count,
+                "rrf_latency_ms_avg": (
+                    round(self._rrf_latency_ms_sum / self._rrf_count, 3) if self._rrf_count else 0.0
+                ),
+                "rrf_latency_ms_max": round(self._rrf_latency_ms_max, 3),
+                "parent_expansion_bytes_total": self._parent_bytes_total,
+                "parent_expansion_bytes_avg": (
+                    self._parent_bytes_total // self._rrf_count if self._rrf_count else 0
+                ),
+                "prior_hit_rate": (
+                    round(self._prior_hit_actions / self._prior_total_actions, 4)
+                    if self._prior_total_actions
+                    else 0.0
+                ),
+                "mcp_dispatch_count": self._dispatch_count,
+                "token_budget_utilization_avg": (
+                    round(self._dispatch_util_sum / self._dispatch_count, 4)
+                    if self._dispatch_count
+                    else 0.0
+                ),
+                "token_budget_utilization_max": round(self._dispatch_util_max, 4),
+            }
+
+    def reset(self) -> None:
+        """Clear all accumulated state (test isolation)."""
+        with self._lock:
+            self._rrf_count = 0
+            self._rrf_latency_ms_sum = 0.0
+            self._rrf_latency_ms_max = 0.0
+            self._parent_bytes_total = 0
+            self._prior_total_actions = 0
+            self._prior_hit_actions = 0
+            self._dispatch_count = 0
+            self._dispatch_util_sum = 0.0
+            self._dispatch_util_max = 0.0
+
+
+# Process-wide default instance (lazy, guarded). One collector per process is
+# enough for stateless MCP concurrency; tests inject their own instance.
+_DEFAULT_TELEMETRY: RuntimeTelemetryCollector | None = None
+_DEFAULT_TELEMETRY_LOCK = threading.Lock()
+
+
+def get_default_telemetry() -> RuntimeTelemetryCollector:
+    """Return the process-wide default collector, creating it on first use."""
+    global _DEFAULT_TELEMETRY
+    if _DEFAULT_TELEMETRY is None:
+        with _DEFAULT_TELEMETRY_LOCK:
+            if _DEFAULT_TELEMETRY is None:
+                _DEFAULT_TELEMETRY = RuntimeTelemetryCollector()
+    return _DEFAULT_TELEMETRY
+
+
+def compute_runtime_metrics(collector: RuntimeTelemetryCollector | None = None) -> list[Metric]:
+    """Convert a collector's snapshot into a list of :class:`Metric`.
+
+    Returns ``level="no_data"`` for every entry when no runtime call has been
+    recorded yet, so ``cmd_metrics`` can append a Runtime Telemetry section
+    without altering the 8-metric default of :func:`compute_dashboard`.
+    """
+    c = collector if collector is not None else get_default_telemetry()
+    s = c.snapshot()
+    has_rrf = s["rrf_search_count"] > 0
+    # A collector that only ran memory-prior estimation (no search, no dispatch)
+    # still has recorded data — treat prior_hit_rate > 0 as "has data" so we
+    # don't report a prior-only collector as all-no_data.
+    has_prior = s["prior_hit_rate"] > 0.0 or s["parent_expansion_bytes_total"] > 0
+    has_dispatch = s["mcp_dispatch_count"] > 0
+
+    if not (has_rrf or has_dispatch or has_prior):
+        return [
+            _no_data("rrf_search_count", "no data — record RRF semantic searches"),
+            _no_data("rrf_latency_ms_avg", "no data — record RRF semantic searches"),
+            _no_data("rrf_latency_ms_max", "no data — record RRF semantic searches"),
+            _no_data("parent_expansion_bytes_total", "no data — expand parent traces/recipes"),
+            _no_data("parent_expansion_bytes_avg", "no data — expand parent traces/recipes"),
+            _no_data("prior_hit_rate", "no data — run memory-prior estimation"),
+            _no_data("mcp_dispatch_count", "no data — dispatch MCP tools"),
+            _no_data("token_budget_utilization_avg", "no data — dispatch MCP tools"),
+            _no_data("token_budget_utilization_max", "no data — dispatch MCP tools"),
+        ]
+
+    # Level heuristic for token-budget utilization: warn >=80%, critical >=95%.
+    util_max = s["token_budget_utilization_max"]
+    if util_max >= 0.95:
+        util_level, util_action = "critical", "MCP output near budget ceiling — prune/compact"
+    elif util_max >= 0.80:
+        util_level, util_action = "warn", "MCP output approaching budget — trim context"
+    else:
+        util_level, util_action = "safe", "within budget"
+
+    return [
+        _metric("rrf_search_count", float(s["rrf_search_count"]), "safe",
+                "hybrid RRF semantic-search calls recorded" if has_rrf else "no data"),
+        _metric("rrf_latency_ms_avg", s["rrf_latency_ms_avg"], "safe", "avg RRF search latency (ms)"),
+        _metric("rrf_latency_ms_max", s["rrf_latency_ms_max"], "safe", "max RRF search latency (ms)"),
+        _metric("parent_expansion_bytes_total", float(s["parent_expansion_bytes_total"]), "safe",
+                "total parent trace/recipe bytes attached"),
+        _metric("parent_expansion_bytes_avg", float(s["parent_expansion_bytes_avg"]), "safe",
+                "avg parent expansion bytes per search"),
+        _metric("prior_hit_rate", s["prior_hit_rate"],
+                "safe" if s["prior_hit_rate"] > 0 else "warn",
+                "share of actions with a non-neutral prior" if has_prior else "no prior hits"),
+        _metric("mcp_dispatch_count", float(s["mcp_dispatch_count"]), "safe",
+                "MCP tool dispatches recorded" if has_dispatch else "no data"),
+        _metric("token_budget_utilization_avg", s["token_budget_utilization_avg"], util_level, util_action),
+        _metric("token_budget_utilization_max", util_max, util_level, util_action),
+    ]

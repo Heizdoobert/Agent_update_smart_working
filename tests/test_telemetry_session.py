@@ -1,0 +1,673 @@
+"""Tests for the runtime telemetry + session token accounting feature set.
+
+Covers:
+  1. ``RuntimeTelemetryCollector`` — precise aggregation, ``no_data`` state,
+     thread-safety, and ``reset``/singleton behavior.
+  2. ``SemanticMemory.search`` — RRF search records latency + parent bytes
+     to the injected collector.
+  3. ``MemoryPriorEstimator.estimate`` — prior-hit accounting.
+  4. ``SessionManager.record_token_usage`` + ``MCP dispatch`` — persistent
+     token accounting, safe/warn/critical thresholds, per-tool breakdown.
+
+All tests use isolated temp SQLite DBs and inject explicit collector instances
+so they never depend on (or leak into) the process-wide default.
+"""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from agent_system.core.contracts import TraceRecord
+from agent_system.core.session import SessionManager, estimate_tokens
+from agent_system.mcp.tools import CognitiveToolsDispatcher
+from agent_system.memory.episodic import EpisodicMemory
+from agent_system.memory.semantic import SemanticMemory
+from agent_system.metrics import (
+    RuntimeTelemetryCollector,
+    compute_runtime_metrics,
+    get_default_telemetry,
+)
+from agent_system.reasoning.priors import MemoryPriorEstimator
+from agent_system.reasoning.transition import ActionDefinition
+from agent_system.storage.sqlite_store import SQLiteStore
+
+# ── shared fixtures ────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def store(tmp_path) -> SQLiteStore:
+    return SQLiteStore(tmp_path / "telemetry.db")
+
+
+@pytest.fixture
+def collector() -> RuntimeTelemetryCollector:
+    return RuntimeTelemetryCollector()
+
+
+@pytest.fixture
+def semantic(store) -> SemanticMemory:
+    return SemanticMemory(store=store)
+
+
+# ── 1. RuntimeTelemetryCollector ──────────────────────────────────────────
+
+
+def test_collector_empty_snapshot_all_zero():
+    s = RuntimeTelemetryCollector().snapshot()
+    assert s["rrf_search_count"] == 0
+    assert s["rrf_latency_ms_avg"] == 0.0
+    assert s["rrf_latency_ms_max"] == 0.0
+    assert s["parent_expansion_bytes_total"] == 0
+    assert s["parent_expansion_bytes_avg"] == 0
+    assert s["prior_hit_rate"] == 0.0
+    assert s["mcp_dispatch_count"] == 0
+    assert s["token_budget_utilization_avg"] == 0.0
+    assert s["token_budget_utilization_max"] == 0.0
+
+
+def test_collector_records_rrf_search_aggregation(collector: RuntimeTelemetryCollector):
+    collector.record_rrf_search(12.0, 300)
+    collector.record_rrf_search(28.0, 500)
+    collector.record_rrf_search(50.0, 200)
+    s = collector.snapshot()
+    assert s["rrf_search_count"] == 3
+    assert s["rrf_latency_ms_avg"] == pytest.approx(30.0, abs=1e-6)  # (12+28+50)/3
+    assert s["rrf_latency_ms_max"] == 50.0
+    assert s["parent_expansion_bytes_total"] == 1000
+    assert s["parent_expansion_bytes_avg"] == 333  # 1000 // 3
+
+
+def test_collector_records_prior_estimation(collector: RuntimeTelemetryCollector):
+    collector.record_prior_estimation(1, 2)
+    collector.record_prior_estimation(2, 2)
+    collector.record_prior_estimation(0, 2)
+    s = collector.snapshot()
+    assert s["prior_hit_rate"] == pytest.approx(0.5)  # (1+2+0) / (2+2+2) = 3/6
+
+
+def test_collector_records_mcp_dispatch(collector: RuntimeTelemetryCollector):
+    collector.record_mcp_dispatch("agent_scan", 8000, 16_384)
+    collector.record_mcp_dispatch("agent_memory_search", 40_000, 49_152)
+    s = collector.snapshot()
+    assert s["mcp_dispatch_count"] == 2
+    # avg = (8000/16384 + 40000/49152) / 2, rounded to 4 decimals by snapshot()
+    expected = round((8000 / 16_384 + 40_000 / 49_152) / 2, 4)
+    assert s["token_budget_utilization_avg"] == pytest.approx(expected, abs=1e-6)
+    assert s["token_budget_utilization_max"] == pytest.approx(round(40_000 / 49_152, 4), abs=1e-6)
+
+
+def test_collector_zero_budget_dispatch_is_safe(collector: RuntimeTelemetryCollector):
+    # budget_bytes=0 -> utilization 0, no ZeroDivisionError
+    collector.record_mcp_dispatch("t", 1000, 0)
+    s = collector.snapshot()
+    assert s["mcp_dispatch_count"] == 1
+    assert s["token_budget_utilization_max"] == 0.0
+
+
+def test_collector_reset_clears_state(collector: RuntimeTelemetryCollector):
+    collector.record_rrf_search(10.0, 100)
+    collector.record_mcp_dispatch("t", 100, 1000)
+    collector.reset()
+    s = collector.snapshot()
+    assert s["rrf_search_count"] == 0
+    assert s["mcp_dispatch_count"] == 0
+    assert s["parent_expansion_bytes_total"] == 0
+    assert s["token_budget_utilization_max"] == 0.0
+
+
+def test_get_default_telemetry_is_singleton():
+    assert get_default_telemetry() is get_default_telemetry()
+
+
+def test_collector_thread_safety():
+    c = RuntimeTelemetryCollector()
+    n_threads = 8
+    per_thread = 100
+    barrier = threading.Barrier(n_threads)
+
+    def worker() -> None:
+        barrier.wait()
+        for _ in range(per_thread):
+            c.record_rrf_search(1.0, 10)
+            c.record_mcp_dispatch("t", 50, 100)
+            c.record_prior_estimation(1, 2)
+
+    threads = [threading.Thread(target=worker) for _ in range(n_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    s = c.snapshot()
+    expected = n_threads * per_thread
+    assert s["rrf_search_count"] == expected
+    assert s["parent_expansion_bytes_total"] == expected * 10
+    assert s["mcp_dispatch_count"] == expected
+    assert s["prior_hit_rate"] == pytest.approx(0.5)
+
+
+def test_compute_runtime_metrics_no_data_when_empty():
+    metrics = compute_runtime_metrics(RuntimeTelemetryCollector())
+    assert len(metrics) == 9
+    assert all(m.level == "no_data" for m in metrics)
+    names = {m.name for m in metrics}
+    assert names == {
+        "rrf_search_count",
+        "rrf_latency_ms_avg",
+        "rrf_latency_ms_max",
+        "parent_expansion_bytes_total",
+        "parent_expansion_bytes_avg",
+        "prior_hit_rate",
+        "mcp_dispatch_count",
+        "token_budget_utilization_avg",
+        "token_budget_utilization_max",
+    }
+
+
+def test_compute_runtime_metrics_reflects_snapshot(collector: RuntimeTelemetryCollector):
+    collector.record_rrf_search(10.0, 200)
+    collector.record_mcp_dispatch("t", 10_000, 16_384)
+    metrics = {m.name: m for m in compute_runtime_metrics(collector)}
+    assert metrics["rrf_search_count"].value == 1.0
+    assert metrics["mcp_dispatch_count"].value == 1.0
+    assert metrics["token_budget_utilization_max"].level == "safe"  # 0.61 < 0.80
+    # all metric values must be numeric (no NaN in the data path)
+    for m in metrics.values():
+        assert isinstance(m.value, float)
+
+
+def test_compute_runtime_metrics_utilization_levels():
+    c = RuntimeTelemetryCollector()
+    c.record_mcp_dispatch("t", 100, 100)  # utilization 1.0 -> critical
+    m = {x.name: x for x in compute_runtime_metrics(c)}["token_budget_utilization_max"]
+    assert m.level == "critical"
+
+    c2 = RuntimeTelemetryCollector()
+    c2.record_mcp_dispatch("t", 90, 100)  # 0.9 -> warn
+    m2 = {x.name: x for x in compute_runtime_metrics(c2)}["token_budget_utilization_max"]
+    assert m2.level == "warn"
+
+
+# ── 2. SemanticMemory.search telemetry ────────────────────────────────────
+
+
+def test_semantic_search_records_latency_and_count(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    mem = SemanticMemory(store=store, telemetry=collector)
+    mem.index_document("doc-1", "pipeline deploy step for the release gate", category="core")
+    mem.index_document("doc-2", "cache invalidation rule for the release gate", category="core")
+
+    before = collector.snapshot()["rrf_search_count"]
+    results = mem.search("release gate pipeline", top_k=5, expand_parents=False)
+    after = collector.snapshot()
+
+    assert len(results) >= 1
+    assert after["rrf_search_count"] == before + 1
+    assert after["rrf_latency_ms_avg"] >= 0.0
+    # no parent expansion in this call -> parent bytes unchanged
+    assert after["parent_expansion_bytes_total"] == before + 0
+
+
+def test_semantic_search_records_parent_expansion_bytes(
+    store: SQLiteStore, collector: RuntimeTelemetryCollector
+):
+    # A trace + recipe for a task/issue key, then a memory linked to both.
+    episodic = EpisodicMemory(store)
+    trace_body = "\n".join(f"step-{i} did a measurable thing for the pipeline" for i in range(20))
+    episodic.record_trace(TraceRecord(task_id="task-P", step_index=0, action="build", observation=trace_body))
+    episodic.record_recipe("ISSUE-P", "restart the listener service and re-run the deploy job")
+
+    mem = SemanticMemory(store=store, telemetry=collector)
+    mem.index_document(
+        "linked-1",
+        "pipeline failed during the deploy phase",
+        metadata={"task_id": "task-P", "issue_key": "ISSUE-P"},
+    )
+
+    before = collector.snapshot()
+    results = mem.search("pipeline failed", top_k=5, expand_parents=True)
+    after = collector.snapshot()
+
+    assert len(results) >= 1
+    assert after["rrf_search_count"] == before["rrf_search_count"] + 1
+    # Parent bytes must be strictly greater than before (a real parent got attached).
+    assert after["parent_expansion_bytes_total"] > before["parent_expansion_bytes_total"]
+    # The top result's content actually carries the parent context.
+    top = results[0]
+    assert "[PARENT TRACE task-P]" in top.content or "[RECOVERY RECIPE ISSUE-P]" in top.content
+
+
+def test_semantic_search_default_telemetry_not_used_when_injected(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    # When an explicit collector is injected, the default one must stay untouched.
+    default_before = get_default_telemetry().snapshot()["rrf_search_count"]
+    mem = SemanticMemory(store=store, telemetry=collector)
+    mem.index_document("d-1", "some indexed note about the build matrix")
+    mem.search("build matrix", top_k=3, expand_parents=False)
+    default_after = get_default_telemetry().snapshot()["rrf_search_count"]
+    assert default_before == default_after  # default untouched
+    assert collector.snapshot()["rrf_search_count"] >= 1  # injected one recorded
+
+
+# ── 3. MemoryPriorEstimator telemetry ─────────────────────────────────────
+
+
+def test_prior_estimator_records_one_of_two_hits(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    semantic_mem = SemanticMemory(store=store)
+    episodic = EpisodicMemory(store)
+    # Exactly ONE action (build_risky) has a recovery recipe; the other (build_safe) has none.
+    episodic.record_recipe("build_risky", "use build_safe instead: build_risky corrupted the index")
+
+    est = MemoryPriorEstimator(semantic_memory=semantic_mem, episodic_memory=episodic, telemetry=collector)
+    actions = [
+        ActionDefinition(name="build_safe", cost=1.0, preconditions={}, effects={"done": True}),
+        ActionDefinition(name="build_risky", cost=1.0, preconditions={}, effects={"done": True}),
+    ]
+    result = est.estimate(actions)
+
+    # Semantic side: only build_risky got a non-neutral prior (recipe hit).
+    assert result.cost_multipliers.get("build_risky") == 1.5
+    assert "build_safe" not in result.cost_multipliers
+
+    # Telemetry: 1 hit out of 2 actions -> prior_hit_rate == 0.5
+    s = collector.snapshot()
+    assert s["prior_hit_rate"] == pytest.approx(0.5)
+
+
+def test_prior_estimator_empty_actions_no_record(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    est = MemoryPriorEstimator(
+        semantic_memory=SemanticMemory(store=store),
+        episodic_memory=EpisodicMemory(store),
+        telemetry=collector,
+    )
+    est.estimate([])
+    assert collector.snapshot()["prior_hit_rate"] == 0.0
+    assert collector.snapshot()["parent_expansion_bytes_total"] == 0
+
+
+def test_prior_estimator_all_hits(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    episodic = EpisodicMemory(store)
+    episodic.record_recipe("act_a", "recipe A")
+    episodic.record_recipe("act_b", "recipe B")
+    est = MemoryPriorEstimator(
+        semantic_memory=SemanticMemory(store=store),
+        episodic_memory=episodic,
+        telemetry=collector,
+    )
+    actions = [
+        ActionDefinition(name="act_a", cost=1.0, effects={"x": True}),
+        ActionDefinition(name="act_b", cost=1.0, effects={"y": True}),
+        ActionDefinition(name="act_c", cost=1.0, effects={"z": True}),
+    ]
+    est.estimate(actions)
+    assert collector.snapshot()["prior_hit_rate"] == pytest.approx(round(2 / 3, 4))
+
+
+# ── 4. SessionManager + MCP dispatch ──────────────────────────────────────
+
+
+def test_estimate_tokens_boundary():
+    assert estimate_tokens(0) == 0
+    assert estimate_tokens(1) == 1  # at least 1 for any non-zero byte count
+    assert estimate_tokens(3) == 1
+    assert estimate_tokens(4) == 1
+    assert estimate_tokens(5) == 1
+    assert estimate_tokens(1000) == 250
+
+
+def test_session_record_token_usage_accumulates(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    sm.record_token_usage("s-1", 1000, tool_name="agent_scan", budget_bytes=16_384)
+    sm.record_token_usage("s-1", 2000, tool_name="agent_memory_search", budget_bytes=16_384)
+    r3 = sm.record_token_usage("s-1", 3000, tool_name="agent_scan")
+
+    assert r3["session_id"] == "s-1"
+    assert r3["total_bytes"] == 6000
+    assert r3["total_tokens_est"] == estimate_tokens(1000) + estimate_tokens(2000) + estimate_tokens(3000)
+    assert r3["tool_calls"] == 3
+    assert r3["window_tokens"] == 256_000
+
+    # Per-tool breakdown
+    by_tool = r3["by_tool"]
+    assert by_tool["agent_scan"]["bytes"] == 4000
+    assert by_tool["agent_scan"]["calls"] == 2
+    assert by_tool["agent_memory_search"]["bytes"] == 2000
+    assert by_tool["agent_memory_search"]["calls"] == 1
+
+    # Level: 6000 bytes -> 1500 tokens -> 1500/256000 = 0.59% -> safe
+    assert r3["level"] == "safe"
+
+
+def test_session_get_token_accounting(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    assert sm.get_token_accounting("no-such") is None
+    sm.record_token_usage("s-9", 1000, tool_name="t")
+    ta = sm.get_token_accounting("s-9")
+    assert ta is not None
+    assert ta["total_bytes"] == 1000
+    assert ta["tool_calls"] == 1
+    assert "agent_scan" not in ta["by_tool"]  # not the right key
+
+
+def test_session_threshold_transitions(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    # safe: 4000 bytes -> 1000 tokens -> 0.39% of 256k -> safe
+    safe = sm.record_token_usage("s-thresh", 4000)
+    assert safe["level"] == "safe"
+
+    # warn: 100000 bytes -> 25000 tokens -> 9.77% (still < 30%, but let's push harder)
+    # 100k bytes is not enough for warn on 256k window. Push to 30k tokens = 120k bytes.
+    warn = sm.record_token_usage("s-thresh", 116_000)  # cumulative 120k bytes -> 30k tokens = 11.7% (still safe)
+    # We need >= 30% of 256000 = 76800 tokens = 307200 bytes total.
+    # Add another 307200 - 120000 = 187200 bytes.
+    warn = sm.record_token_usage("s-thresh", 187_200)  # cumulative 307200 bytes -> 76800 tokens = 30% -> warn
+    assert warn["total_bytes"] == 307_200
+    assert warn["total_tokens_est"] == 76_800
+    assert warn["level"] == "warn"
+    assert warn["usage_pct"] == pytest.approx(30.0)
+
+    # critical: push to >= 40% = 102400 tokens = 409600 bytes total.
+    crit = sm.record_token_usage("s-thresh", 102_400)  # cumulative 409600 bytes -> 102400 tokens = 40%
+    assert crit["total_bytes"] == 409_600
+    assert crit["total_tokens_est"] == 102_400
+    assert crit["level"] == "critical"
+    assert crit["usage_pct"] == pytest.approx(40.0)
+
+
+def test_session_persistence_survives_new_manager(store: SQLiteStore):
+    sm1 = SessionManager(store=store)
+    sm1.record_token_usage("s-persist", 5000, tool_name="t")
+    sm1.record_token_usage("s-persist", 5000, tool_name="t")
+
+    # A brand-new manager over the same SQLite file sees the same state.
+    sm2 = SessionManager(store=store)
+    ta = sm2.get_token_accounting("s-persist")
+    assert ta is not None
+    assert ta["total_bytes"] == 10_000
+    assert ta["tool_calls"] == 2
+    assert ta["by_tool"]["t"]["bytes"] == 10_000
+
+
+def test_session_negative_or_zero_bytes_never_regress(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    a = sm.record_token_usage("s-neg", 1000)
+    b = sm.record_token_usage("s-neg", -500)  # negative clamped to 0
+    c = sm.record_token_usage("s-neg", 0)
+    assert a["total_bytes"] == 1000
+    assert b["total_bytes"] == 1000  # negative ignored
+    assert c["total_bytes"] == 1000
+    assert c["tool_calls"] == 3
+
+
+# ── MCP dispatch integration ───────────────────────────────────────────────
+
+
+def test_dispatch_records_telemetry_and_session(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    sm = SessionManager(store=store)
+    dispatcher = CognitiveToolsDispatcher(root_path=".", session_manager=sm, telemetry=collector)
+    dispatcher._store = store
+
+    # Index one document so agent_memory_search returns a non-trivial payload.
+    SemanticMemory(store=store).index_document(
+        "d-telemetry",
+        "zebra release pipeline note for the deploy gate",
+        category="core",
+    )
+
+    # Two dispatches on the same session.
+    d1 = dispatcher.dispatch(
+        "agent_memory_search",
+        {"query": "zebra release pipeline", "top_k": 3, "session_id": "mcp-s1"},
+    )
+    d2 = dispatcher.dispatch(
+        "agent_memory_search",
+        {"query": "zebra release pipeline", "top_k": 3, "session_id": "mcp-s1"},
+    )
+
+    # Both returned a valid JSON list.
+    import json
+
+    parsed1 = json.loads(d1)
+    assert isinstance(parsed1, list)
+    assert len(parsed1) >= 1
+    assert d2 == d1  # deterministic for the same input
+
+    # Telemetry: 2 dispatches recorded on the injected collector.
+    s = collector.snapshot()
+    assert s["mcp_dispatch_count"] == 2
+    assert s["token_budget_utilization_max"] > 0.0
+
+    # Session accounting: 2 tool calls, bytes = 2 * len(d1.encode('utf-8'))
+    ta = sm.get_token_accounting("mcp-s1")
+    assert ta is not None
+    assert ta["tool_calls"] == 2
+    assert ta["total_bytes"] == 2 * len(d1.encode("utf-8"))
+    assert ta["by_tool"]["agent_memory_search"]["calls"] == 2
+    assert ta["by_tool"]["agent_memory_search"]["bytes"] == 2 * len(d1.encode("utf-8"))
+    assert ta["last_tool"] == "agent_memory_search"
+
+
+def test_dispatch_without_session_id_does_not_record(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    sm = SessionManager(store=store)
+    dispatcher = CognitiveToolsDispatcher(root_path=".", session_manager=sm, telemetry=collector)
+    dispatcher._store = store
+    SemanticMemory(store=store).index_document("d-nosid", "indexed note without session id")
+
+    dispatcher.dispatch("agent_memory_search", {"query": "indexed note", "top_k": 1})
+
+    assert sm.get_token_accounting("any-sid") is None  # no session id was passed
+    # But telemetry still recorded the dispatch itself.
+    assert collector.snapshot()["mcp_dispatch_count"] == 1
+
+
+def test_dispatch_without_session_manager_still_dispatches(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    # No session_manager wired: dispatch works, telemetry records, no session write.
+    dispatcher = CognitiveToolsDispatcher(root_path=".", telemetry=collector)
+    dispatcher._store = store
+    SemanticMemory(store=store).index_document("d-nosm", "indexed note without session manager")
+
+    out = dispatcher.dispatch(
+        "agent_memory_search",
+        {"query": "indexed note", "session_id": "should-be-ignored"},
+    )
+    import json
+
+    assert isinstance(json.loads(out), list)
+    assert collector.snapshot()["mcp_dispatch_count"] == 1
+
+
+def test_dispatch_budget_respected_even_with_session(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    # Verify that when a session is wired, the budget still caps the output.
+    sm = SessionManager(store=store)
+    dispatcher = CognitiveToolsDispatcher(root_path=".", session_manager=sm, telemetry=collector)
+    dispatcher._store = store
+    # 30 documents of ~500 bytes each = ~15KB; well within the default 16KB budget.
+    for i in range(30):
+        SemanticMemory(store=store).index_document(
+            f"bulk-{i}", f"bulk note number {i}: " + "payload detail " * 15, category="core"
+        )
+
+    out = dispatcher.dispatch(
+        "agent_memory_search",
+        {"query": "bulk note number", "top_k": 30, "session_id": "bulk-s1"},
+    )
+    # Must respect the default 16KB budget.
+    assert len(out.encode("utf-8")) <= 16_384
+    ta = sm.get_token_accounting("bulk-s1")
+    assert ta is not None
+    assert ta["total_bytes"] == len(out.encode("utf-8"))
+
+
+# ── 5. Regression guards added during review (race, mutation, threshold) ──
+
+
+def test_record_token_usage_no_lost_updates_under_concurrency(store: SQLiteStore):
+    """Guard the CRITICAL lost-update race.
+
+    Concurrent dispatches to the *same* session_id must not drop updates.
+    Before the atomic (BEGIN IMMEDIATE) fix, 8 threads x 50 records lost
+    ~80% of updates; after it, all 400 land exactly.
+    """
+    sm = SessionManager(store=store)
+    sid = "conc-s1"
+    n_threads, per_thread = 8, 50
+    expected_calls = n_threads * per_thread
+    barrier = threading.Barrier(n_threads)
+    errors: list[str] = []
+
+    def worker() -> None:
+        barrier.wait()
+        for _ in range(per_thread):
+            try:
+                sm.record_token_usage(sid, 1000, tool_name="t")
+            except Exception as exc:  # pragma: no cover - surfaced, not swallowed
+                errors.append(repr(exc))
+
+    threads = [threading.Thread(target=worker) for _ in range(n_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors
+    ta = sm.get_token_accounting(sid)
+    assert ta is not None
+    assert ta["tool_calls"] == expected_calls
+    assert ta["total_bytes"] == expected_calls * 1000
+    assert ta["by_tool"]["t"]["calls"] == expected_calls
+    assert ta["by_tool"]["t"]["bytes"] == expected_calls * 1000
+    assert ta["by_tool"]["t"]["tokens_est"] == expected_calls * estimate_tokens(1000)
+
+
+def test_semantic_search_accumulates_parent_bytes_across_two_items(
+    store: SQLiteStore, collector: RuntimeTelemetryCollector
+):
+    """M2 guard: ``parent_expansion_bytes += parent_bytes`` must SUM across
+    results, not overwrite. With >=2 parent-expanded items an ``=`` mutation
+    (keeping only the last item's bytes) would be caught by the exact sum."""
+    # Two independent parent links (recipe + trace each), kept SHORT so
+    # truncate_text is a no-op and the expected byte count is exact/deterministic.
+    recipe_a = "restart the listener service"
+    trace_a = "step-0 did a measurable build thing"
+    recipe_b = "re-run the deploy job twice"
+    trace_b = "step-0 ran a distinct verify pass"
+
+    episodic = EpisodicMemory(store)
+    episodic.record_recipe("ISSUE-A", recipe_a)
+    episodic.record_trace(TraceRecord(task_id="task-A", step_index=0, action="build", observation=trace_a))
+    episodic.record_recipe("ISSUE-B", recipe_b)
+    episodic.record_trace(TraceRecord(task_id="task-B", step_index=0, action="verify", observation=trace_b))
+
+    mem = SemanticMemory(store=store, telemetry=collector)
+    mem.index_document("multi-A", "uniqueAlphaToken build pipeline failure note",
+                       metadata={"task_id": "task-A", "issue_key": "ISSUE-A"})
+    mem.index_document("multi-B", "uniqueBetaToken verify pipeline failure note",
+                       metadata={"task_id": "task-B", "issue_key": "ISSUE-B"})
+
+    before = collector.snapshot()["parent_expansion_bytes_total"]
+    results = mem.search("uniqueAlphaToken uniqueBetaToken pipeline failure",
+                         top_k=2, expand_parents=True)
+    after = collector.snapshot()["parent_expansion_bytes_total"]
+
+    assert len(results) == 2
+    # Recompute the expected parent bytes using the memory's OWN helpers
+    # (mirrors _finalize_item), so the expectation is exact and independent of
+    # how _fetch_trace_text formats the rows.
+    from agent_system.core.truncator import ContextBudget, StructuralTruncator
+
+    def _expected_parent_bytes(issue: str, task: str) -> int:
+        parent = ""
+        recipe = mem._lookup_recipe(issue)
+        if recipe:
+            parent = f"[RECOVERY RECIPE {issue}]\n{recipe}"
+        trace_text = mem._fetch_trace_text(task)
+        if trace_text:
+            trace_text = StructuralTruncator.truncate_text(
+                trace_text, max_bytes=ContextBudget.EPISODIC_PARENT_BYTES
+            )
+            parent = (parent + "\n\n" if parent else "") + (
+                f"[PARENT TRACE {task}]\n{trace_text}"
+            )
+        return len(parent.encode("utf-8")) if parent else 0
+
+    expected_sum = _expected_parent_bytes("ISSUE-A", "task-A") + _expected_parent_bytes("ISSUE-B", "task-B")
+    # Both items must actually have attached a parent (the M2 point).
+    assert expected_sum > 0
+    assert after == before + expected_sum  # exact sum across BOTH items, not last-only
+
+
+def test_session_record_token_usage_per_tool_tokens_est(store: SQLiteStore):
+    """M3 guard: per-tool ``tokens_est`` in the by_tool breakdown must be
+    accumulated per tool (the top-level total is asserted elsewhere, but the
+    per-tool token estimate was never pinned — a wrong-slot write was uncaught)."""
+    sm = SessionManager(store=store)
+    sm.record_token_usage("s-per-tool", 4000, tool_name="agent_scan")
+    sm.record_token_usage("s-per-tool", 2000, tool_name="agent_memory_search")
+    r = sm.record_token_usage("s-per-tool", 4000, tool_name="agent_scan")
+
+    by_tool = r["by_tool"]
+    assert by_tool["agent_scan"]["tokens_est"] == 2 * estimate_tokens(4000)
+    assert by_tool["agent_memory_search"]["tokens_est"] == estimate_tokens(2000)
+    # Cross-check the two per-tool estimates sum to the top-level total.
+    assert (
+        by_tool["agent_scan"]["tokens_est"] + by_tool["agent_memory_search"]["tokens_est"]
+        == r["total_tokens_est"]
+    )
+
+
+def test_prior_estimator_counts_semantic_bonus_hit(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    """Guard the SEMANTIC-reinforcement (bonus) hit path in prior-hit counting.
+
+    The three pre-existing priors tests only use episodic *recipe* hits, so the
+    semantic-reinforcement branch (which sets ``action_bonuses`` alongside a
+    ``cost_multiplier``) was never exercised by a telemetry test. A reinforced
+    (successful) semantic item mentioning the action must be counted as a hit.
+    """
+    semantic_mem = SemanticMemory(store=store)
+    # A reinforced (rc>=1) semantic item that names the action and has NO issue
+    # key (remediation notes must not count as reinforcement).
+    semantic_mem.index_document(
+        "reinforce-1",
+        "build_fast action previously succeeded with a good cache warmup",
+        category="core",
+    )
+    # index_document defaults reinforcement_count to 1, which satisfies the
+    # `reinforcement_count >= 1` gate in the estimator.
+
+    episodic = EpisodicMemory(store)  # no recipes -> only the semantic path fires
+    est = MemoryPriorEstimator(
+        semantic_memory=semantic_mem, episodic_memory=episodic, telemetry=collector
+    )
+    actions = [
+        ActionDefinition(name="build_fast", cost=1.0, effects={"done": True}),
+        ActionDefinition(name="build_slow", cost=1.0, effects={"done": True}),
+    ]
+    result = est.estimate(actions)
+
+    # Semantic hit: non-neutral multiplier AND a positive bonus on build_fast.
+    assert result.cost_multipliers.get("build_fast", 1.0) != 1.0
+    assert result.action_bonuses.get("build_fast", 0.0) > 0.0
+    # Telemetry: exactly 1 of 2 actions hit -> prior_hit_rate == 0.5.
+    s = collector.snapshot()
+    assert s["prior_hit_rate"] == pytest.approx(0.5)
+
+
+def test_session_threshold_below_and_between_boundaries(store: SQLiteStore):
+    """T1 guard: pin the level just BELOW and BETWEEN the warn/critical
+    thresholds so a constant drift (CONTEXT_WARN 30->29 or CRITICAL 40->39)
+    would be caught — the existing probes sit exactly on 30.0/40.0 and pass
+    even if the constants are off by one.
+
+    29% of 256_000 = 74_240 tokens = 296_960 bytes -> safe.
+    39% of 256_000 = 99_840 tokens = 399_360 bytes -> warn (>=30, <40).
+    """
+    sm = SessionManager(store=store)
+
+    below = sm.record_token_usage("s-below", 296_960)
+    assert below["usage_pct"] == pytest.approx(29.0)
+    assert below["level"] == "safe"
+
+    between = sm.record_token_usage("s-between", 399_360)
+    assert between["usage_pct"] == pytest.approx(39.0)
+    assert between["level"] == "warn"
+

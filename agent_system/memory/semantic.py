@@ -24,6 +24,7 @@ from typing import Any
 from agent_system.core.contracts import MemoryItem
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
+from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.storage.sqlite_store import SQLiteStore
 
 RRF_K = 60  # standard RRF constant
@@ -145,8 +146,13 @@ class SemanticMemory:
     construction and only used when FTS5 is unavailable.
     """
 
-    def __init__(self, store: SQLiteStore | None = None) -> None:
+    def __init__(
+        self,
+        store: SQLiteStore | None = None,
+        telemetry: RuntimeTelemetryCollector | None = None,
+    ) -> None:
         self.store = store or SQLiteStore()
+        self._telemetry = telemetry if telemetry is not None else get_default_telemetry()
         self.has_fts5 = self._check_and_init_fts5()
         self.fallback_bm25 = PurePythonBM25()
         self._ensure_legacy_rows()
@@ -390,6 +396,7 @@ class SemanticMemory:
         - Results are truncated to max_bytes total (UTF-8 + code-fence safe).
         """
         pool = 25
+        t0 = time.perf_counter()
         kw_ranked = self._keyword_search(query, category, top_k=pool)
         vec_ranked = self._vector_search(query, category, top_k=pool)
 
@@ -404,34 +411,53 @@ class SemanticMemory:
 
         ranked_ids = sorted(rrf.keys(), key=lambda i: rrf[i], reverse=True)[:top_k]
         results: list[MemoryItem] = []
+        parent_expansion_bytes = 0
         for idx, rid in enumerate(ranked_ids, start=1):
             base = kw_scores.get(rid)
             if base is None:
                 base = vec_scores[rid]  # guaranteed present: rrf keys come from one of the two lists
-            results.append(self._finalize_item(base, idx, rrf[rid], expand_parents))
+            item, parent_bytes = self._finalize_item(base, idx, rrf[rid], expand_parents)
+            results.append(item)
+            parent_expansion_bytes += parent_bytes
+
+        # Runtime telemetry: latency spans keyword + vector + RRF fusion + parent
+        # expansion; never let an accounting error break the search path.
+        try:
+            self._telemetry.record_rrf_search(
+                (time.perf_counter() - t0) * 1000.0, parent_expansion_bytes
+            )
+        except Exception:
+            pass  # telemetry is best-effort
 
         return self._truncate_results(results, max_bytes)
 
     def _finalize_item(
         self, base: MemoryItem, rank: int, rrf_score: float, expand_parents: bool
-    ) -> MemoryItem:
-        """Attach parent-child context (top 3) or clamp to insight size (rank 4+)."""
+    ) -> tuple[MemoryItem, int]:
+        """Attach parent-child context (top 3) or clamp to insight size (rank 4+).
+
+        Returns the item plus the UTF-8 byte count of the parent context attached
+        (0 when no parent expansion happened) for runtime telemetry accounting.
+        """
         if rank > 3 or not expand_parents:
             content = base.content
             if rank > 3:
                 content = StructuralTruncator.truncate_text(
                     content, max_bytes=max(ContextBudget.INSIGHT_MAX_CHARS, 64)
                 )
-            return MemoryItem(
-                item_id=base.item_id,
-                content=content,
-                category=base.category,
-                score=round(rrf_score, 6),
-                timestamp=base.timestamp,
-                metadata=base.metadata,
-                source_task_id=base.source_task_id,
-                source_issue_key=base.source_issue_key,
-                reinforcement_count=base.reinforcement_count,
+            return (
+                MemoryItem(
+                    item_id=base.item_id,
+                    content=content,
+                    category=base.category,
+                    score=round(rrf_score, 6),
+                    timestamp=base.timestamp,
+                    metadata=base.metadata,
+                    source_task_id=base.source_task_id,
+                    source_issue_key=base.source_issue_key,
+                    reinforcement_count=base.reinforcement_count,
+                ),
+                0,
             )
 
         parent = ""
@@ -452,16 +478,19 @@ class SemanticMemory:
         content = base.content
         if parent:
             content = f"{content}\n\n{parent}"
-        return MemoryItem(
-            item_id=base.item_id,
-            content=content,
-            category=base.category,
-            score=round(rrf_score, 6),
-            timestamp=base.timestamp,
-            metadata=base.metadata,
-            source_task_id=base.source_task_id,
-            source_issue_key=base.source_issue_key,
-            reinforcement_count=base.reinforcement_count,
+        return (
+            MemoryItem(
+                item_id=base.item_id,
+                content=content,
+                category=base.category,
+                score=round(rrf_score, 6),
+                timestamp=base.timestamp,
+                metadata=base.metadata,
+                source_task_id=base.source_task_id,
+                source_issue_key=base.source_issue_key,
+                reinforcement_count=base.reinforcement_count,
+            ),
+            len(parent.encode("utf-8")) if parent else 0,
         )
 
     def _lookup_recipe(self, issue_key: str) -> str | None:

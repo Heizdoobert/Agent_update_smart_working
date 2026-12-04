@@ -8,7 +8,20 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from agent_system.metrics import context_usage_pct
 from agent_system.storage.sqlite_store import SQLiteStore
+
+
+def estimate_tokens(byte_count: int) -> int:
+    """Estimate tokens from UTF-8 bytes, consistent with :class:`ContextBudget`.
+
+    Convention: ``byte_count // 4`` (the same ~4 bytes/token factor used across
+    the context budgets). At least 1 token for any non-zero byte count, 0 when
+    the byte count is exactly 0 — so empty payloads never register usage.
+    """
+    if byte_count <= 0:
+        return 0
+    return max(1, byte_count // 4)
 
 
 @dataclass
@@ -71,6 +84,129 @@ class SessionManager:
         if existing:
             return existing
         return self.create_session(session_id=session_id)
+
+    def record_token_usage(
+        self,
+        session_id: str,
+        out_bytes: int,
+        tool_name: str | None = None,
+        budget_bytes: int | None = None,
+        window_tokens: int = 256_000,
+    ) -> dict[str, Any]:
+        """Accumulate token-usage accounting for a session and persist it.
+
+        Token estimation is consistent with :class:`ContextBudget` (~4 bytes/token)
+        and the budget level is derived from :func:`agent_system.metrics.context_usage_pct`
+        (warn @30% / critical @40%). The state lives under
+        ``session.data["token_accounting"]`` so the ``sessions`` SQLite schema is
+        untouched. Returns the current accounting state.
+        """
+        # Atomic read-modify-write in ONE transaction: the previous split (a read
+        # txn in get_or_create + a write txn in save_session) was not atomic, so
+        # two concurrent dispatches on the same session could interleave
+        # read→compute→write and the later write would drop the earlier update
+        # (last-writer-wins lost-update race). Doing the SELECT + compute +
+        # UPSERT in a single cursor/transaction serializes on SQLite's writer
+        # lock, so no update is lost under concurrent dispatch.
+        now = time.time()
+        safe_bytes = max(0, int(out_bytes))
+        token_inc = estimate_tokens(safe_bytes)
+        key = tool_name or "_unknown"
+        usage = None  # computed inside _apply from the freshly-read state
+
+        def _apply(cur) -> None:
+            nonlocal usage
+            cur.execute(
+                "SELECT data_json, created_at, updated_at FROM sessions WHERE session_id = ?;",
+                (session_id,),
+            )
+            row = cur.fetchone()
+            if row is not None:
+                data = json.loads(row["data_json"])
+                created_at = row["created_at"]
+            else:
+                data = {}
+                created_at = now
+
+            ta = data.get("token_accounting")
+            if not isinstance(ta, dict):
+                ta = {}
+            total_bytes = int(ta.get("total_bytes", 0)) + safe_bytes
+            total_tokens_est = int(ta.get("total_tokens_est", 0)) + token_inc
+            tool_calls = int(ta.get("tool_calls", 0)) + 1
+
+            by_tool = ta.get("by_tool")
+            if not isinstance(by_tool, dict):
+                by_tool = {}
+            slot = by_tool.get(key)
+            if not isinstance(slot, dict):
+                slot = {"bytes": 0, "tokens_est": 0, "calls": 0}
+            slot["bytes"] = int(slot.get("bytes", 0)) + safe_bytes
+            slot["tokens_est"] = int(slot.get("tokens_est", 0)) + token_inc
+            slot["calls"] = int(slot.get("calls", 0)) + 1
+            by_tool[key] = slot
+
+            usage = context_usage_pct(total_tokens_est, window_tokens)
+            ta.update(
+                {
+                    "total_bytes": total_bytes,
+                    "total_tokens_est": total_tokens_est,
+                    "tool_calls": tool_calls,
+                    "window_tokens": window_tokens,
+                    "by_tool": by_tool,
+                    "last_budget_bytes": budget_bytes,
+                    "last_tool": tool_name,
+                    "last_usage_pct": usage.value,
+                    "last_level": usage.level,
+                    "last_action": usage.action,
+                }
+            )
+            data["token_accounting"] = ta
+            data_json = json.dumps(data, ensure_ascii=False)
+            cur.execute(
+                """
+                INSERT INTO sessions (session_id, data_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    data_json = excluded.data_json,
+                    updated_at = excluded.updated_at;
+                """,
+                (session_id, data_json, created_at, now),
+            )
+
+        # execute_with_retry wraps _apply in a single transaction (see
+        # SQLiteStore.transaction) and backs off on lock contention. With
+        # immediate=True the writer lock is held from before the SELECT to
+        # after the UPSERT, so concurrent dispatches on the same session
+        # fully serialize and no update is lost.
+        self.store.execute_with_retry(_apply, immediate=True)
+
+        # usage was set inside _apply (the transaction guarantees a single
+        # writer per call, so the value is stable here).
+        usage = usage or context_usage_pct(0, window_tokens)
+        session = self.get_session(session_id)
+        ta = session.data.get("token_accounting") if session else {}
+        return {
+            "session_id": session_id,
+            "total_bytes": int(ta.get("total_bytes", 0)),
+            "total_tokens_est": int(ta.get("total_tokens_est", 0)),
+            "tool_calls": int(ta.get("tool_calls", 0)),
+            "window_tokens": window_tokens,
+            "by_tool": dict(ta.get("by_tool") or {}),
+            "usage_pct": usage.value,
+            "level": usage.level,
+            "action": usage.action,
+        }
+
+    def get_token_accounting(self, session_id: str) -> dict[str, Any] | None:
+        """Return the current token-accounting state for a session (or ``None``)."""
+        session = self.get_session(session_id)
+        if session is None:
+            return None
+        ta = session.data.get("token_accounting")
+        if not isinstance(ta, dict):
+            return None
+        return dict(ta)
 
     def save_session(self, session: Session) -> None:
         session.updated_at = time.time()

@@ -181,14 +181,22 @@ def test_cli_metrics_json_valid_and_8_keys(tmp_path, monkeypatch, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     data = json.loads(out)
-    assert len(data) == 8
-    names = {d["name"] for d in data}
-    expected = {
+    # Spec §1: cmd_metrics surfaces the 8 dashboard metrics PLUS the 9
+    # Runtime Telemetry metrics (compute_runtime_metrics) = 17 total.
+    dashboard = {
         "context_usage_pct", "kv_cache_hit_rate", "input_output_ratio",
         "tool_count", "rollback_rate", "self_verification_rate",
         "token_shift_to_verification", "flow_retry_ceiling",
     }
-    assert names == expected
+    runtime = {
+        "rrf_search_count", "rrf_latency_ms_avg", "rrf_latency_ms_max",
+        "parent_expansion_bytes_total", "parent_expansion_bytes_avg",
+        "prior_hit_rate", "mcp_dispatch_count",
+        "token_budget_utilization_avg", "token_budget_utilization_max",
+    }
+    assert len(data) == len(dashboard) + len(runtime)  # 8 + 9 = 17
+    names = {d["name"] for d in data}
+    assert names == dashboard | runtime
 
 
 def test_cli_metrics_never_crashes_on_missing_files(tmp_path, monkeypatch, capsys):

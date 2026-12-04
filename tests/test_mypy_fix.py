@@ -195,18 +195,27 @@ def test_metrics_cli_json_all_entries_serializable(tmp_path, monkeypatch, capsys
     rc = args.func(args)
     assert rc == 0
     data = json.loads(capsys.readouterr().out)
-    assert len(data) == 8
+    # Spec §1: 8 dashboard + 9 runtime-telemetry metrics = 17, every one a
+    # proper Metric with the to_dict() shape (no ad-hoc dict).
+    assert len(data) == 17
     # every entry must have the Metric.to_dict() shape
     for entry in data:
         assert set(entry.keys()) == {"name", "value", "level", "action"}, f"bad shape: {entry.keys()}"
     # the previously ad-hoc entry must now be a proper Metric
     names = {e["name"] for e in data}
     assert "flow_retry_ceiling" in names
-    assert names == {
+    dashboard = {
         "context_usage_pct", "kv_cache_hit_rate", "input_output_ratio",
         "tool_count", "rollback_rate", "self_verification_rate",
         "token_shift_to_verification", "flow_retry_ceiling",
     }
+    runtime = {
+        "rrf_search_count", "rrf_latency_ms_avg", "rrf_latency_ms_max",
+        "parent_expansion_bytes_total", "parent_expansion_bytes_avg",
+        "prior_hit_rate", "mcp_dispatch_count",
+        "token_budget_utilization_avg", "token_budget_utilization_max",
+    }
+    assert names == dashboard | runtime
 
 
 def test_metrics_cli_text_renders_all(tmp_path, monkeypatch, capsys):
