@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any
 
 from agent_system import flow
-from agent_system.core.contracts import CriticProtocol
-from agent_system.core.truncator import StructuralTruncator
+from agent_system.core.contracts import CriticProtocol, MemoryItem
+from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory
 from agent_system.reasoning.astar import AStarPlanner
@@ -121,11 +122,16 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 },
                 "top_k": {
                     "type": "integer",
-                    "description": "Maximum results to return (default 3).",
+                    "description": "Maximum results to return (default 3, max 10).",
                 },
                 "expand_parents": {
                     "type": "boolean",
                     "description": "Expand top-3 results with parent trace/recipe context (default false).",
+                },
+                "detail_level": {
+                    "type": "string",
+                    "enum": ["summary", "expanded"],
+                    "description": "'expanded' auto-enables expand_parents and returns full parent context (default 'summary').",
                 },
             },
             "required": ["query"],
@@ -133,12 +139,13 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "agent_memory_index",
-        "description": "Store a short insight (<512 chars) in long-term semantic memory.",
+        "description": "Store an insight (up to 4096 bytes) in long-term semantic memory.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "Insight text."},
-                "task_id": {"type": "string", "description": "Optional task label."},
+                "task_id": {"type": "string", "description": "Optional task label — links the insight to parent traces."},
+                "issue_key": {"type": "string", "description": "Optional issue/error key — links the insight to recovery_recipes."},
             },
             "required": ["text"],
         },
@@ -222,6 +229,23 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "agent_context_prepare",
+        "description": "Composite context bootstrap: fetches matched memories (with parent traces/recipes) and relevant skills in ONE call for a goal. Use before starting a new task on a local 256k model or sub-agent to cut 3-4 round-trips.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string", "description": "Description of the task or issue to work on."},
+                "root": {"type": "string", "description": "Project root directory (used to look up skills; default current directory)."},
+                "detail_level": {
+                    "type": "string",
+                    "enum": ["summary", "expanded"],
+                    "description": "'expanded' (default) returns full parent context; 'summary' returns clamped insights.",
+                },
+            },
+            "required": ["goal"],
+        },
+    },
+    {
         "name": "agent_scan",
         "description": "Scan codebase manifests and extract tech stack, test runner, and coding rules.",
         "inputSchema": {
@@ -269,12 +293,76 @@ class CognitiveToolsDispatcher:
         return TOOLS_SCHEMA
 
     def dispatch(self, tool_name: str, arguments: dict[str, Any]) -> str:
-        """Execute tool and return string result bounded by context limit."""
+        """Execute tool and return a string result bounded by the MCP context budget."""
         handler = getattr(self, f"_tool_{tool_name}", None)
         if not handler:
             raise ValueError(f"Unknown tool: '{tool_name}'")
         raw_output = handler(arguments)
-        return StructuralTruncator.truncate_text(str(raw_output), max_bytes=3072)
+        budget = self._budget_for(tool_name, arguments)
+        return self._shape_output(raw_output, budget)
+
+    @staticmethod
+    def _budget_for(tool_name: str, arguments: dict[str, Any]) -> int:
+        """Per-tool egress budget: expanded for context-heavy calls, default otherwise."""
+        if tool_name == "agent_context_prepare":
+            return ContextBudget.MCP_EXPANDED_BYTES
+        if tool_name == "agent_memory_search" and (
+            arguments.get("expand_parents") is True or arguments.get("detail_level") == "expanded"
+        ):
+            return ContextBudget.MCP_EXPANDED_BYTES
+        return ContextBudget.MCP_DEFAULT_BYTES
+
+    @staticmethod
+    def _shape_output(raw_output: Any, max_bytes: int) -> str:
+        """JSON-safe truncation: structured data always serializes back to valid JSON."""
+        if isinstance(raw_output, dict | list):
+            return StructuralTruncator.truncate_payload(raw_output, max_bytes=max_bytes)
+        text = raw_output if isinstance(raw_output, str) else str(raw_output)
+        try:
+            json.loads(text)
+            return StructuralTruncator.truncate_payload(text, max_bytes=max_bytes)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return StructuralTruncator.truncate_text(text, max_bytes=max_bytes)
+
+    @staticmethod
+    def _memory_item_payload(r: MemoryItem) -> dict[str, Any]:
+        """Serialize one MemoryItem for MCP egress (full content when expanded)."""
+        return {
+            "item_id": r.item_id,
+            "score": r.score,
+            "category": r.category,
+            "content": r.content,
+            "source_task_id": r.source_task_id,
+            "source_issue_key": r.source_issue_key,
+            "reinforcement_count": r.reinforcement_count,
+        }
+
+    def _match_skills(self, goal: str, root: Path) -> list[dict[str, str]]:
+        """Best-effort skill match against the goal: keyword overlap on name/description/tags."""
+        try:
+            from agent_system.skills.registry import SkillRegistry
+
+            registry = SkillRegistry(allowed_roots=[root])
+            registry.scan_directory(root)
+        except (PermissionError, OSError, ValueError):
+            return []
+        goal_terms = {t for t in re.findall(r"\w+", goal.lower()) if len(t) > 3}
+        scored: list[tuple[int, Any]] = []
+        for name in registry.list_skills():
+            skill = registry.get_skill(name)
+            if not skill:
+                continue
+            haystack = " ".join(
+                [skill.name, skill.description, " ".join(skill.tags)]
+            ).lower()
+            hits = sum(1 for t in goal_terms if t in haystack)
+            if hits:
+                scored.append((hits, skill))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [
+            {"name": s.name, "description": s.description, "path": s.path}
+            for _, s in scored[:5]
+        ]
 
     def _tool_agent_plan(self, args: dict[str, Any]) -> str:
         initial_dict = args.get("initial", {})
@@ -389,28 +477,38 @@ class CognitiveToolsDispatcher:
         result = reflector.reflect_and_patch(code)
         return result.final_artifact
 
-    def _tool_agent_memory_search(self, args: dict[str, Any]) -> str:
-        query = args.get("query", "")
+    def _tool_agent_memory_search(self, args: dict[str, Any]) -> list[dict[str, Any]]:
+        query = str(args.get("query", ""))
         category = args.get("category")
-        top_k = max(1, min(int(args.get("top_k", 3)), 5))  # output tokens are the cost
+        top_k = max(1, min(int(args.get("top_k", 5)), 10))  # output tokens are the cost
         expand_parents = bool(args.get("expand_parents", False))
+        if args.get("detail_level") == "expanded":
+            expand_parents = True
 
         memory = SemanticMemory(store=self.store)
-        results = memory.search(query, category=category, top_k=top_k, expand_parents=expand_parents)
-
-        items = [{"content": r.content[:200], "task_id": r.metadata.get("task_id")} for r in results]
-        return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+        results = memory.search(
+            query,
+            category=category,
+            top_k=top_k,
+            expand_parents=expand_parents,
+            max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
+        )
+        return [self._memory_item_payload(r) for r in results]
 
     def _tool_agent_memory_index(self, args: dict[str, Any]) -> str:
-        text = str(args.get("text", ""))[:512]
+        text = StructuralTruncator.truncate_text(str(args.get("text", "")), max_bytes=4096)
         if not text:
             return "error: empty text"
         task_id = str(args.get("task_id", "bridge"))
+        issue_key = args.get("issue_key")
+        metadata = {"task_id": task_id}
+        if issue_key:
+            metadata["issue_key"] = str(issue_key)
         SemanticMemory(store=self.store).index_document(
             item_id=f"ins-{uuid.uuid4().hex[:12]}",
             content=text,
             category="core_knowledge",
-            metadata={"task_id": task_id},
+            metadata=metadata,
         )
         return "indexed 1"
 
@@ -478,3 +576,44 @@ class CognitiveToolsDispatcher:
             },
             indent=2,
         )
+
+    def _tool_agent_context_prepare(self, args: dict[str, Any]) -> dict[str, Any]:
+        goal = str(args.get("goal", "")).strip()
+        if not goal:
+            return {"error": "empty goal"}
+        root = Path(args.get("root") or str(self.root_path)).resolve()
+        detail_level = args.get("detail_level") or "expanded"
+        if detail_level not in ("summary", "expanded"):
+            detail_level = "expanded"
+        expand_parents = detail_level == "expanded"
+
+        # 1. Memories (semantic + parent expansion, budgeted inside SemanticMemory)
+        memory = SemanticMemory(store=self.store)
+        results = memory.search(
+            goal,
+            top_k=5,
+            expand_parents=expand_parents,
+            max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
+        )
+        items = [self._memory_item_payload(r) for r in results]
+
+        # 2. Anti 'Lost in the Middle' ordering: best memory first, second-best last.
+        if len(items) > 2:
+            items = [items[0], *items[2:], items[1]]
+        elif len(items) == 2:
+            items = [items[0], items[1]]
+
+        # 3. Skills matched against the goal (best-effort, never fatal)
+        skills = self._match_skills(goal, root)
+
+        payload = {
+            "goal": goal,
+            "detail_level": detail_level,
+            "memories": items,
+            "matched_skills": skills,
+        }
+        payload["budget_info"] = {
+            "bytes_used": len(json.dumps(payload, ensure_ascii=False).encode("utf-8")),
+            "budget_bytes": ContextBudget.MCP_EXPANDED_BYTES,
+        }
+        return payload

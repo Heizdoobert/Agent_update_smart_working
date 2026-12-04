@@ -23,6 +23,8 @@ class ContextBudget:
     SCRATCHPAD_STEP_BYTES = 16_384     # ~4k tokens per scratchpad observation
     EPISODIC_PARENT_BYTES = 32_768     # ~8k tokens to expand one parent trace/recipe
     TOTAL_MEMORY_PROMPT_BYTES = 98_304  # ~24k tokens total memory injection ceiling
+    MCP_DEFAULT_BYTES = 16_384         # MCP gateway default egress: ~4k tokens per tool result
+    MCP_EXPANDED_BYTES = 49_152        # MCP gateway expanded egress: ~12k tokens (expand_parents / agent_context_prepare)
 
 
 class StructuralTruncator:
@@ -163,8 +165,17 @@ class StructuralTruncator:
         return cls.truncate_text(str(data), max_bytes=max_bytes)
 
     @classmethod
-    def truncate_payload(cls, raw: str, max_bytes: int = DEFAULT_MAX_BYTES) -> str:
-        """Autodetect JSON vs plain text and safely truncate within byte limit."""
+    def truncate_payload(cls, raw: Any, max_bytes: int = DEFAULT_MAX_BYTES) -> str:
+        """Autodetect JSON vs plain text and safely truncate within byte limit.
+
+        Always returns a string. When ``raw`` is a dict/list it is JSON-serialized
+        (valid JSON is preserved on the way down, not raw-cut).
+        """
+        if not isinstance(raw, str):
+            try:
+                raw = json.dumps(raw, ensure_ascii=False)
+            except (TypeError, ValueError):
+                raw = str(raw)
         if len(raw.encode("utf-8")) <= max_bytes:
             return raw
 
