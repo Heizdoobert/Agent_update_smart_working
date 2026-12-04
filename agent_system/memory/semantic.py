@@ -371,9 +371,9 @@ class SemanticMemory:
         self,
         query: str,
         category: str | None = None,
-        top_k: int = 3,
+        top_k: int = 10,
         max_bytes: int = StructuralTruncator.DEFAULT_MAX_BYTES,
-        expand_parents: bool = False,
+        expand_parents: bool = True,
     ) -> list[MemoryItem]:
         """Hybrid search: keyword (FTS5/BM25) + vector, fused with Reciprocal Rank Fusion.
 

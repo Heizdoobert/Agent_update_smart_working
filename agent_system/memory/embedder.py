@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from array import array
+import struct
 
 MODEL = "snowflake/snowflake-arctic-embed-xs"  # 384-dim, ~90MB ONNX, local CPU
 _model = None
@@ -36,13 +36,13 @@ def embed(texts: list[str], query: bool = False) -> list[list[float]] | None:
 
 
 def pack(vec: list[float]) -> bytes:
-    return array("f", vec).tobytes()
+    """Serialize a float32 vector to bytes via the stdlib `struct` module (no external deps)."""
+    return struct.pack(f"<{len(vec)}f", *vec)
 
 
 def unpack(blob: bytes) -> list[float]:
-    a = array("f")
-    a.frombytes(blob)
-    return a.tolist()
+    count = len(blob) // 4
+    return list(struct.unpack(f"<{count}f", blob))
 
 
 def cosine(a: list[float], b: list[float]) -> float:
