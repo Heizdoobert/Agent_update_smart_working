@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-05
+
 ### Added
 - **P1-1: `session_id` declared in `TOOLS_SCHEMA`** — every MCP tool now advertises an optional `session_id` field in its `inputSchema.properties` (never in `required`). Previously the dispatcher read `arguments.get("session_id")` to drive Session Token Accounting but no tool exposed the field, so MCP clients (Claude Desktop, Cursor, …) could never send it. Fully backward-compatible. Test: `test_tools_schema_all_tools_declare_optional_session_id`.
 - **P1-2: rank 4+ insight clamp unified to character-based truncation** — `SemanticMemory._finalize_item` (rank > 3 branch) now uses `StructuralTruncator.truncate_chars(max_chars=INSIGHT_MAX_CHARS)` instead of `truncate_text(max_bytes=INSIGHT_MAX_CHARS)`. Previously a 200-*byte* budget cut Vietnamese/UTF-8 insights at ~70–100 chars; now the 200-*char* budget is honoured consistently with `reflector.py`'s `_record_insight`. Test: `test_rank4plus_insight_clamped_by_chars_not_bytes`.
