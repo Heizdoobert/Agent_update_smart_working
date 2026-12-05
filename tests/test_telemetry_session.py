@@ -671,3 +671,202 @@ def test_session_threshold_below_and_between_boundaries(store: SQLiteStore):
     assert between["usage_pct"] == pytest.approx(39.0)
     assert between["level"] == "warn"
 
+
+# ── 6. v0.5 per-tool telemetry (RuntimeTelemetryCollector.by_tool) ────────
+
+
+def test_by_tool_two_tools_exact_math(collector: RuntimeTelemetryCollector):
+    c = collector
+    c.record_mcp_dispatch("agent_scan", 8000, 16_384)
+    c.record_mcp_dispatch("agent_scan", 4000, 16_384)
+    c.record_mcp_dispatch("agent_memory_search", 12000, 48_000)
+
+    s = c.snapshot()
+    bt = s["by_tool"]
+    assert set(bt) == {"agent_scan", "agent_memory_search"}
+
+    scan = bt["agent_scan"]
+    assert scan["calls"] == 2
+    assert scan["total_bytes"] == 12_000
+    assert scan["avg_bytes"] == 6_000
+    assert scan["max_bytes"] == 8_000
+    # util per call: 8000/16384, 4000/16384
+    assert scan["utilization_avg"] == pytest.approx(round((8000 / 16_384 + 4000 / 16_384) / 2, 4), abs=1e-6)
+    assert scan["utilization_max"] == pytest.approx(round(8000 / 16_384, 4), abs=1e-6)
+
+    ms = bt["agent_memory_search"]
+    assert ms["calls"] == 1
+    assert ms["total_bytes"] == 12_000
+    assert ms["avg_bytes"] == 12_000
+    assert ms["max_bytes"] == 12_000
+    assert ms["utilization_avg"] == pytest.approx(round(12_000 / 48_000, 4), abs=1e-6)
+    assert ms["utilization_max"] == pytest.approx(round(12_000 / 48_000, 4), abs=1e-6)
+
+    # Aggregate metrics stay consistent with per-tool sums.
+    assert s["mcp_dispatch_count"] == 3
+    assert sum(t["calls"] for t in bt.values()) == s["mcp_dispatch_count"]
+    assert sum(t["total_bytes"] for t in bt.values()) == 24_000
+
+
+def test_by_tool_blank_name_normalized_to_unknown(collector: RuntimeTelemetryCollector):
+    collector.record_mcp_dispatch("", 100, 1000)
+    collector.record_mcp_dispatch("   ", 200, 1000)
+    collector.record_mcp_dispatch(None, 300, 1000)  # type: ignore[arg-type]
+    bt = collector.snapshot()["by_tool"]
+    assert set(bt) == {"unknown"}
+    assert bt["unknown"]["calls"] == 3
+    assert bt["unknown"]["total_bytes"] == 600
+
+
+def test_by_tool_thread_safety_two_tools():
+    c = RuntimeTelemetryCollector()
+    n_threads, per_thread = 8, 100
+    barrier = threading.Barrier(n_threads)
+
+    def worker(idx: int) -> None:
+        barrier.wait()
+        for i in range(per_thread):
+            tool = "agent_scan" if (i % 2 == 0) else "agent_plan"
+            c.record_mcp_dispatch(tool, 50, 100)
+
+    threads = [threading.Thread(target=worker, args=(t,)) for t in range(n_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    s = c.snapshot()
+    expected_per_tool = n_threads * (per_thread // 2)
+    assert s["mcp_dispatch_count"] == n_threads * per_thread
+    bt = s["by_tool"]
+    assert set(bt) == {"agent_scan", "agent_plan"}
+    for name in ("agent_scan", "agent_plan"):
+        assert bt[name]["calls"] == expected_per_tool
+        assert bt[name]["total_bytes"] == expected_per_tool * 50
+        assert bt[name]["max_bytes"] == 50
+        assert bt[name]["utilization_avg"] == pytest.approx(0.5)
+
+
+def test_by_tool_reset_clears(collector: RuntimeTelemetryCollector):
+    collector.record_mcp_dispatch("agent_scan", 1000, 2000)
+    assert collector.snapshot()["by_tool"]["agent_scan"]["calls"] == 1
+    collector.reset()
+    assert collector.snapshot()["by_tool"] == {}
+    assert collector.snapshot()["mcp_dispatch_count"] == 0
+
+
+def test_by_tool_empty_snapshot_shape(collector: RuntimeTelemetryCollector):
+    s = RuntimeTelemetryCollector().snapshot()
+    assert s["by_tool"] == {}
+    # 9 original keys preserved (back-compat shape).
+    legacy = {
+        "rrf_search_count", "rrf_latency_ms_avg", "rrf_latency_ms_max",
+        "parent_expansion_bytes_total", "parent_expansion_bytes_avg",
+        "prior_hit_rate", "mcp_dispatch_count",
+        "token_budget_utilization_avg", "token_budget_utilization_max",
+    }
+    assert legacy <= set(s.keys())
+
+
+def test_by_tool_zero_budget_still_tracked(collector: RuntimeTelemetryCollector):
+    collector.record_mcp_dispatch("agent_scan", 500, 0)  # budget 0 -> util 0
+    bt = collector.snapshot()["by_tool"]["agent_scan"]
+    assert bt["calls"] == 1
+    assert bt["total_bytes"] == 500
+    assert bt["utilization_avg"] == 0.0
+    assert bt["utilization_max"] == 0.0
+
+
+def test_by_tool_dispatch_integration(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    """End-to-end: MCP dispatcher dispatches -> by_tool reflects real tools."""
+    from agent_system.mcp.tools import CognitiveToolsDispatcher
+
+    sm = SessionManager(store=store)
+    dispatcher = CognitiveToolsDispatcher(root_path=".", session_manager=sm, telemetry=collector)
+    dispatcher._store = store
+    SemanticMemory(store=store).index_document(
+        "d-by-tool", "zebra release pipeline note for the deploy gate", category="core"
+    )
+    dispatcher.dispatch("agent_memory_search", {"query": "zebra", "top_k": 2, "session_id": "bt-s1"})
+    dispatcher.dispatch("agent_scan", {"root": "."})
+
+    bt = collector.snapshot()["by_tool"]
+    assert "agent_memory_search" in bt
+    assert bt["agent_memory_search"]["calls"] == 1
+    assert bt["agent_memory_search"]["total_bytes"] > 0
+    # Aggregate and per-tool must agree on the total number of dispatches.
+    assert collector.snapshot()["mcp_dispatch_count"] == sum(t["calls"] for t in bt.values())
+
+
+# ── 7. v0.5 CLI metrics --by-tool ─────────────────────────────────────────
+
+
+def _cli_metrics_json(capsys, *extra: str):
+    """Run the CLI `metrics` subcommand in-process and return (exit_code, stdout)."""
+    import io
+    from contextlib import redirect_stdout
+
+    from agent_system.cli.main import main
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = main(["metrics", *extra, "--json"])
+    return rc, buf.getvalue()
+
+
+def test_cli_metrics_json_returns_17_items(capsys):
+    rc, out = _cli_metrics_json(capsys)
+    assert rc == 0
+    import json as _json
+
+    items = _json.loads(out)
+    assert len(items) == 17, f"expected 17 metrics (8 dashboard + 9 runtime), got {len(items)}"
+    names = {m["name"] for m in items}
+    assert "flow_retry_ceiling" in names
+    assert "token_budget_utilization_max" in names
+
+
+def test_cli_metrics_by_tool_json_runs_clean(capsys):
+    # The default collector is process-wide; other tests in this pytest run
+    # already recorded dispatches. Reset it so the assertion is order-proof.
+    get_default_telemetry().reset()
+    rc, out = _cli_metrics_json(capsys, "--by-tool")
+    assert rc == 0
+    import json as _json
+
+    parsed = _json.loads(out)
+    assert isinstance(parsed, dict)  # by_tool is a dict keyed by tool name
+    # After reset, no dispatches are recorded -> empty dict.
+    assert parsed == {}
+
+
+def test_cli_metrics_by_tool_text_shows_section(capsys):
+    import io
+    from contextlib import redirect_stdout
+
+    from agent_system.cli.main import main
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = main(["metrics", "--by-tool"])
+    out = buf.getvalue()
+    assert rc == 0
+    assert "Per-Tool Telemetry" in out
+
+
+def test_cli_metrics_default_output_unchanged_shape(capsys):
+    """No flag: dashboard + runtime sections both present (default behavior)."""
+    import io
+    from contextlib import redirect_stdout
+
+    from agent_system.cli.main import main
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = main(["metrics"])
+    out = buf.getvalue()
+    assert rc == 0
+    assert "KPI Dashboard" in out
+    assert "Runtime Telemetry" in out
+    assert "Per-Tool Telemetry" not in out  # only with --by-tool
+

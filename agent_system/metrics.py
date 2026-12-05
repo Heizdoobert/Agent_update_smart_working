@@ -204,6 +204,8 @@ class RuntimeTelemetryCollector:
         self._dispatch_count: int = 0
         self._dispatch_util_sum: float = 0.0
         self._dispatch_util_max: float = 0.0
+        # v0.5 per-tool breakdown (populated by record_mcp_dispatch)
+        self._by_tool: dict[str, dict[str, float | int]] = {}
 
     # ── recorders ──────────────────────────────────────────────────────────
     def record_rrf_search(self, latency_ms: float, parent_expansion_bytes: int) -> None:
@@ -224,10 +226,10 @@ class RuntimeTelemetryCollector:
     def record_mcp_dispatch(self, tool_name: str, out_bytes: int, budget_bytes: int) -> None:
         """Accumulate one MCP dispatch (token-budget utilization is derived).
 
-        ``tool_name`` is kept for future per-tool breakdowns; the current
-        snapshot aggregates over all tools.
+        v0.5: also tracks a per-tool breakdown (``snapshot()["by_tool"]``) so
+        the CLI ``metrics --by-tool`` can show which tool drives the budget.
         """
-        del tool_name  # reserved for per-tool breakdowns (single value in v1)
+        key = str(tool_name or "unknown").strip() or "unknown"
         with self._lock:
             self._dispatch_count += 1
             # Clamp to >=0 so a negative out_bytes (defensive misuse) cannot
@@ -237,11 +239,41 @@ class RuntimeTelemetryCollector:
             self._dispatch_util_sum += utilization
             if utilization > self._dispatch_util_max:
                 self._dispatch_util_max = utilization
+            # Per-tool accumulation (same lock, same clamped values).
+            entry = self._by_tool.get(key)
+            if entry is None:
+                entry = {
+                    "calls": 0,
+                    "total_bytes": 0,
+                    "max_bytes": 0,
+                    "util_sum": 0.0,
+                    "util_max": 0.0,
+                }
+                self._by_tool[key] = entry
+            entry["calls"] += 1
+            entry["total_bytes"] += out
+            if out > entry["max_bytes"]:
+                entry["max_bytes"] = out
+            entry["util_sum"] += utilization
+            if utilization > entry["util_max"]:
+                entry["util_max"] = utilization
 
     # ── snapshot / reset ───────────────────────────────────────────────────
     def snapshot(self) -> dict[str, Any]:
         """Derive aggregate metrics from the accumulated raw state."""
         with self._lock:
+            by_tool: dict[str, dict[str, float | int]] = {}
+            for name, e in self._by_tool.items():
+                calls = int(e["calls"])
+                total_bytes = int(e["total_bytes"])
+                by_tool[name] = {
+                    "calls": calls,
+                    "total_bytes": total_bytes,
+                    "avg_bytes": round(total_bytes / calls) if calls else 0,
+                    "max_bytes": int(e["max_bytes"]),
+                    "utilization_avg": round(float(e["util_sum"]) / calls, 4) if calls else 0.0,
+                    "utilization_max": round(float(e["util_max"]), 4),
+                }
             return {
                 "rrf_search_count": self._rrf_count,
                 "rrf_latency_ms_avg": (
@@ -264,6 +296,9 @@ class RuntimeTelemetryCollector:
                     else 0.0
                 ),
                 "token_budget_utilization_max": round(self._dispatch_util_max, 4),
+                # v0.5 per-tool breakdown (extra key — the 9 aggregate keys above
+                # are unchanged, and compute_runtime_metrics still returns 9).
+                "by_tool": by_tool,
             }
 
     def reset(self) -> None:
@@ -278,6 +313,7 @@ class RuntimeTelemetryCollector:
             self._dispatch_count = 0
             self._dispatch_util_sum = 0.0
             self._dispatch_util_max = 0.0
+            self._by_tool = {}
 
 
 # Process-wide default instance (lazy, guarded). One collector per process is
