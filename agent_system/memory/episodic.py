@@ -13,12 +13,12 @@ from agent_system.storage.sqlite_store import SQLiteStore
 class EpisodicMemory:
     """Manages sequential execution traces and successful recovery formulas."""
 
-    def __init__(self, store: SQLiteStore | None = None):
+    def __init__(self, store: SQLiteStore | None = None) -> None:
         self.store = store or SQLiteStore()
         self._init_recipes_table()
 
     def _init_recipes_table(self) -> None:
-        def _init(cur):
+        def _init(cur: sqlite3.Cursor) -> None:
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS recovery_recipes (
@@ -37,7 +37,7 @@ class EpisodicMemory:
         ts = trace.timestamp or time.time()
         metadata_json = json.dumps(trace.metadata, ensure_ascii=False)
 
-        def _insert(cur):
+        def _insert(cur: sqlite3.Cursor) -> None:
             cur.execute(
                 """
                 INSERT INTO traces (task_id, step_index, action, observation, reward, done, timestamp, metadata_json)
@@ -59,7 +59,7 @@ class EpisodicMemory:
 
     def get_traces(self, task_id: str) -> list[TraceRecord]:
         """Retrieve all recorded trace steps for a given task ID."""
-        def _fetch(cur):
+        def _fetch(cur: sqlite3.Cursor) -> list[TraceRecord]:
             cur.execute(
                 """
                 SELECT task_id, step_index, action, observation, reward, done, timestamp, metadata_json
@@ -91,7 +91,7 @@ class EpisodicMemory:
         tags_json = json.dumps(tags or [], ensure_ascii=False)
         now = time.time()
 
-        def _upsert(cur):
+        def _upsert(cur: sqlite3.Cursor) -> None:
             cur.execute(
                 """
                 INSERT INTO recovery_recipes (issue_key, recipe, tags_json, success_count, last_used)
@@ -109,7 +109,7 @@ class EpisodicMemory:
 
     def lookup_recipe(self, issue_key: str) -> dict[str, Any] | None:
         """Find a recovery recipe by its issue key or error signature."""
-        def _get(cur):
+        def _get(cur: sqlite3.Cursor) -> dict[str, Any] | None:
             cur.execute(
                 """
                 SELECT issue_key, recipe, tags_json, success_count, last_used

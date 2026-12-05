@@ -27,7 +27,7 @@ class AStarPlanner:
         heuristic_fn: Callable[[StateNode], float] | None = None,
         max_expansions: int = 2000,
         cost_multipliers: dict[str, float] | None = None,
-    ):
+    ) -> None:
         self.model = transition_model
         self.heuristic = heuristic_fn or _zero_heuristic
         self.max_expansions = max_expansions

@@ -74,8 +74,12 @@ class PythonAstAuditor(ast.NodeVisitor):
                 )
             ):
                 call_name = f"{node.func.value.id}.{node.func.attr}"
-            elif node.func.attr in self.forbidden_calls or node.func.attr in {"eval", "exec", "breakpoint"}:
-                call_name = node.func.attr
+            # NOTE: a generic `obj.eval(...)` method call is intentionally NOT
+            # flagged. Many legitimate objects (pandas, sqlalchemy, user classes
+            # like `Parser.eval`) expose such methods, and flagging them at
+            # ERROR/REJECT severity is a false-positive. Only the builtins
+            # container (above) and bare/getattr lookups (below) are treated
+            # as dangerous dynamic-execution sinks.
         elif (
             isinstance(node.func, ast.Call)
             and isinstance(node.func.func, ast.Name)

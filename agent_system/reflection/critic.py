@@ -17,7 +17,7 @@ from agent_system.core.contracts import (
 class SchemaCritic:
     """Validates structural JSON or dictionary schema invariants."""
 
-    def __init__(self, required_keys: list[str] | None = None):
+    def __init__(self, required_keys: list[str] | None = None) -> None:
         self.required_keys = required_keys or []
 
     def validate(
@@ -48,7 +48,22 @@ class SchemaCritic:
                     raw_artifact=str(artifact),
                 )
 
-        if isinstance(parsed, dict):
+        if self.required_keys and not isinstance(parsed, dict):
+            # An artifact that is not an object can never satisfy required keys.
+            # Without this, non-dict JSON (e.g. `42`, `[1,2,3]`) silently passed
+            # at 100.0 even when required_keys was set (false-negative).
+            diagnostics.append(
+                DiagnosticItem(
+                    code="MISSING_KEY",
+                    message=(
+                        "Artifact is not a JSON object, so required keys "
+                        f"{sorted(self.required_keys)} cannot be present"
+                    ),
+                    severity="ERROR",
+                    fix_recipe="Provide a JSON object containing all required keys",
+                )
+            )
+        elif isinstance(parsed, dict):
             for k in self.required_keys:
                 if k not in parsed:
                     diagnostics.append(
@@ -87,7 +102,7 @@ class SchemaCritic:
 class CriticEngine:
     """Coordinates multiple critics and computes aggregated compliance verdict."""
 
-    def __init__(self, critics: list[CriticProtocol] | None = None):
+    def __init__(self, critics: list[CriticProtocol] | None = None) -> None:
         self.critics: list[CriticProtocol] = critics or []
 
     def register_critic(self, critic: CriticProtocol) -> None:

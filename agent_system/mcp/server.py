@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 from pathlib import Path
@@ -116,6 +117,9 @@ class MCPServer:
 
     def run_stdio(self) -> None:
         """Main stdio loop reading JSON-RPC lines from stdin and writing to stdout."""
+        if isinstance(self.stdout, io.TextIOWrapper):
+            self.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+
         self._log(f"agent-system MCP Server v{__version__} listening on stdio...")
         while True:
             try:

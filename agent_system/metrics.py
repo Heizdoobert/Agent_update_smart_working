@@ -51,7 +51,9 @@ def _no_data(name: str, action: str) -> Metric:
 
 def context_usage_pct(tokens_used: int | None, window: int | None) -> Metric:
     """Context usage %; warn @30, critical @40 (reset session, no summarization)."""
-    if not tokens_used or not window or window <= 0:
+    # tokens_used=0 is a valid measurement (empty context) — must be 'safe',
+    # not 'no_data'. Only None means "caller didn't measure".
+    if tokens_used is None or window is None or window <= 0:
         return _no_data("context_usage_pct", "no data — pass tokens_used + context window")
     pct = min(100.0, (tokens_used / window) * 100.0)
     if pct >= CONTEXT_CRITICAL:
@@ -65,7 +67,9 @@ def context_usage_pct(tokens_used: int | None, window: int | None) -> Metric:
 
 def kv_cache_hit_rate(hits: int | None, total: int | None) -> Metric:
     """KV-cache hit rate %; target > 80."""
-    if not hits or total is None or total <= 0:
+    # hits=0 is a valid (critical) measurement — must not be 'no_data'.
+    # Only None means "caller didn't measure".
+    if hits is None or total is None or total <= 0:
         return _no_data("kv_cache_hit_rate", "no data — pass hits + total requests")
     rate = min(100.0, (hits / total) * 100.0)
     if rate > KV_CACHE_TARGET:

@@ -194,6 +194,13 @@ class PurePythonBM25:
         result: list[MemoryItem] = []
         for doc_id, score in ranked:
             item = self.docs[doc_id]
+            # Preserve ALL fields (reinforcement_count + parent lineage), not just
+            # the base 6. Rebuilding with only item_id/content/category/score/
+            # timestamp/metadata silently reset reinforcement_count->1 and dropped
+            # source_task_id/source_issue_key, making the no-FTS5 branch non-
+            # equivalent to _row_to_item (FTS5 path) and breaking prior estimation
+            # + parent expansion on the fallback. score/timestamp are overridden
+            # below (ranked BM25 score); everything else carries over verbatim.
             result.append(
                 MemoryItem(
                     item_id=item.item_id,
@@ -202,6 +209,9 @@ class PurePythonBM25:
                     score=round(score, 4),
                     timestamp=item.timestamp,
                     metadata=item.metadata,
+                    source_task_id=item.source_task_id,
+                    source_issue_key=item.source_issue_key,
+                    reinforcement_count=item.reinforcement_count,
                 )
             )
         return result

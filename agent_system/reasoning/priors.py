@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from agent_system.core.contracts import MemoryItem
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
@@ -103,7 +104,7 @@ class MemoryPriorEstimator:
                     1.0 - 0.05 * rc, *COST_MULT_RANGE
                 )
                 result.action_bonuses[name] = min(
-                    SEMANTIC_ACTION_BONUS_CAP, 2.5 * int(item.reinforcement_count)
+                    SEMANTIC_ACTION_BONUS_CAP, 2.5 * float(item.reinforcement_count)
                 )
 
         # Runtime telemetry: count actions that received a non-neutral prior.
@@ -136,7 +137,7 @@ class MemoryPriorEstimator:
 
     def _best_semantic_match(
         self, action_name: str, goal_context: str
-    ):
+    ) -> MemoryItem | None:
         """Top semantic hit mentioning the action, or ``None``.
 
         ``expand_parents=False`` keeps the lookup to the insight text (fast,
