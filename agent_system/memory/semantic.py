@@ -442,8 +442,8 @@ class SemanticMemory:
         if rank > 3 or not expand_parents:
             content = base.content
             if rank > 3:
-                content = StructuralTruncator.truncate_text(
-                    content, max_bytes=max(ContextBudget.INSIGHT_MAX_CHARS, 64)
+                content = StructuralTruncator.truncate_chars(
+                    content, max_chars=max(ContextBudget.INSIGHT_MAX_CHARS, 64)
                 )
             return (
                 MemoryItem(

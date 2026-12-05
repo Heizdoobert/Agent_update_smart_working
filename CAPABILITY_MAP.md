@@ -8,7 +8,7 @@ Authoritative map of the 7 modules and what each exposes. Keep in sync with `REA
 
 | # | Module | Responsibility | Key exports / entry points |
 |---|--------|----------------|---------------------------|
-| 1 | `core/` | Contracts, byte-budget truncation, session identity | `contracts.MemoryItem`, `truncator.ContextBudget`, `truncator.Truncator` |
+| 1 | `core/` | Contracts, byte-budget truncation, session identity + token accounting | `contracts.MemoryItem`, `truncator.ContextBudget`, `truncator.Truncator`, `session.SessionManager` |
 | 2 | `reasoning/` | Plan synthesis + memory-guided priors | `AStarPlanner`, `MCTSPlanner`, `ThoughtGraph`, `priors.MemoryPriorEstimator` |
 | 3 | `reflection/` | Score + repair before delivery | `CriticEngine`, `SelfReflector` |
 | 4 | `memory/` | 3-tier store + hybrid retrieval | `semantic.SemanticMemory`, `episodic.EpisodicMemory`, `scratchpad.WorkingScratchpad`, `embedder` |
@@ -29,6 +29,13 @@ Plus `flow.py` — FLOW_SKILL task-engine bridge (`flow_task_submit` / `flow_pla
 | Memory-guided planning | `reasoning/priors.py` | episodic recipe first, then semantic top-2; A* `cost_multipliers`, MCTS `action_priors` |
 | Disable priors | `cli/main.py` `plan --no-memory-priors` | opt-out, defaults on |
 | FLOW human gate | `mcp/tools.py` + `flow.py` | `confirmed=true` required; `flow_plan_approve` = human gate |
+| `agent_reflect` JSON contract | `mcp/tools.py::_tool_agent_reflect` | `{success, status, score, artifact, message, recipe_recorded}`; consistent with `agent_critic`/`agent_plan` |
+| Monotonic Score Guard + Auto-Recipe | `reflection/reflector.py` | score never regresses; recipe recorded via `task_id`/`issue_key` on a resolved reflection |
+| Session Token Accounting | `core/session.py::SessionManager.record_token_usage` | atomic `BEGIN IMMEDIATE` read-modify-write; on by default on the MCP stdio path |
+| MCPServer SessionManager wiring | `mcp/server.py::MCPServer.__init__` | `session_manager` param (default self-constructed) threaded into `CognitiveToolsDispatcher` |
+| Runtime Telemetry | `metrics.py::RuntimeTelemetryCollector` | 9-metric thread-safe snapshot; `compute_runtime_metrics`; surfaced by `agent-system metrics` |
+| Doctor hardening (schema-v2 + priors-smoke) | `doctor.py` | python>=3.14; `memory-db` = 3 core tables; required `schema-v2` (4 semantic columns); 0-LLM `priors-smoke` |
+| Doctor CI gate | `.github/workflows/ci.yml` (test job) | `agent-system doctor --json` exits 1 on any required-check failure (Ubuntu/macOS/Windows) |
 
 ## Invariants (do not regress)
 

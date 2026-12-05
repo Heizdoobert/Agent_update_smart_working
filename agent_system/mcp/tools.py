@@ -288,6 +288,24 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
 ]
 
+# ── P1-1: declare `session_id` on every tool (optional, never required) ──────
+# The dispatcher already reads `arguments.get("session_id")` (line 345) to
+# drive Session Token Accounting, but no tool advertised the field in its
+# inputSchema — so MCP clients (Claude Desktop, Cursor, …) never sent it.
+# Adding it to `properties` (NOT `required`) makes the field discoverable via
+# tools/list while remaining fully backward-compatible.
+_SESSION_ID_PROP = {
+    "type": "string",
+    "description": "Optional session ID for cumulative token accounting.",
+}
+for _tool in TOOLS_SCHEMA:
+    _tool["inputSchema"]["properties"]["session_id"] = _SESSION_ID_PROP
+    # Explicitly ensure `session_id` is NOT in required (defensive; the
+    # normalization above only adds to properties, but a future edit might
+    # accidentally add it — this guard keeps the contract intact).
+    if "session_id" in _tool["inputSchema"].get("required", []):
+        _tool["inputSchema"]["required"].remove("session_id")
+del _tool, _SESSION_ID_PROP  # don't leak module-level names
 
 # Module-level registry cache: root path -> (SkillRegistry, hits). Avoids
 # re-scanning the skill tree on every _match_skills call within a session.

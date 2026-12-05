@@ -9,7 +9,7 @@ Python **>=3.14** (floor — 3.9–3.13 won't run).
 ```bash
 pip install -e ".[embed]"     # [embed] = vector search (fastembed); drop if BM25 only
 agent-system install --target mcp   # register MCP: Claude Desktop, Cursor, Windsurf, Antigravity
-agent-system doctor              # health: DB, embeddings, clients, flow-task bridge
+agent-system doctor              # health: python>=3.14, schema-v2 tables, priors-smoke, embeddings, clients, flow-task
 ```
 
 Env:
@@ -44,7 +44,9 @@ New / upgraded MCP surface (all budgeted, valid JSON under the cap):
 
 - **`agent_context_prepare`** — goal → `{memories, matched_skills, budget_info}`; best-memory-first "anti lost-in-the-middle" ordering; `detail_level = summary|expanded` (`expanded` = `expand_parents`).
 - **`agent_memory_search`** — `detail_level` / `expand_parents` toggle the 48 KB expanded egress.
+- **`agent_reflect`** — returns a structured JSON contract `{success, status, score, artifact, message, recipe_recorded}` (consistent with `agent_critic`/`agent_plan`). Backed by the **Monotonic Score Guard** (never regresses a higher score) + an **Auto-Recipe loop** that records a recovery recipe keyed by `task_id`/`issue_key` when a reflection resolves.
 - **Memory-guided planning priors** — `agent_plan` reads recipes + semantic memory into A*/MCTS priors; CLI `plan --no-memory-priors` to disable.
+- **Session Token Accounting** — on by default on the MCP stdio path. `MCPServer` self-constructs a `SessionManager` (or accepts an injected one) and threads it into the dispatcher; dispatches carrying a `session_id` persist token usage (atomic `BEGIN IMMEDIATE`) to the `sessions` table. `agent-system metrics` surfaces a **Runtime Telemetry** section (9 metrics from `RuntimeTelemetryCollector`).
 
 ## Modules
 
@@ -68,7 +70,7 @@ MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_p
 ## Test
 
 ```bash
-pytest tests/    # 221 passed, Python 3.14 (2026-12-04)
+pytest tests/    # 279 passed, Python 3.14 (2026-12-05)
 ```
 
 ## Docs

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from agent_system import __version__
+from agent_system.core.session import SessionManager
 from agent_system.mcp.tools import CognitiveToolsDispatcher
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -32,12 +33,20 @@ class MCPServer:
         stdin: TextIO | None = None,
         stdout: TextIO | None = None,
         stderr: TextIO | None = None,
+        session_manager: SessionManager | None = None,
     ) -> None:
         self.root_path = Path(root_path).resolve()
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
         self.stderr = stderr or sys.stderr
-        self.tools = CognitiveToolsDispatcher(root_path=self.root_path)
+        # Session Token Accounting is on by default on the production MCP stdio
+        # path: when no manager is injected we construct one so dispatches that
+        # carry a `session_id` are accounted and persisted to the sessions table.
+        self.session_manager = session_manager or SessionManager()
+        self.tools = CognitiveToolsDispatcher(
+            root_path=self.root_path,
+            session_manager=self.session_manager,
+        )
 
     def handle_message(self, message_str: str) -> str | None:
         """Process incoming JSON-RPC 2.0 message and return JSON-RPC response or None."""

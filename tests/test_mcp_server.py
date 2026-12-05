@@ -1,7 +1,23 @@
 """Unit tests for agent_system.mcp.server and tools."""
 import json
 
+import pytest
+
+from agent_system.core.session import SessionManager
 from agent_system.mcp.server import MCPServer
+
+
+@pytest.fixture(autouse=True)
+def _isolate_default_db(tmp_path, monkeypatch):
+    """Every test in this module runs against a throwaway DB.
+
+    ``MCPServer()`` (and the dispatcher) self-construct a default ``SQLiteStore``
+    whose path falls back to ``~/.agent_system/agent_system.db`` unless
+    ``AGENT_SYSTEM_DB_DIR`` is set. Pinning it to ``tmp_path`` here guarantees
+    the bare ``MCPServer()`` tests (handshake, tools/list, tools/call, error
+    handling) never create or write the user's real store.
+    """
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path))
 
 
 def test_mcp_handshake_and_ping():
@@ -169,3 +185,74 @@ def test_mcp_error_handling_parse_error_and_method_not_found():
     resp_tool = json.loads(server.handle_message(json.dumps(unknown_tool)))
     assert resp_tool["result"]["isError"] is True
     assert "Unknown tool" in resp_tool["result"]["content"][0]["text"]
+
+
+# ── SessionManager wiring (session token accounting on by default) ─────────
+
+
+def test_mcp_server_default_creates_session_manager(tmp_path, monkeypatch):
+    # Isolate the default store so the auto-constructed manager is temp, not ~/.agent_system.
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path))
+    server = MCPServer()
+    assert isinstance(server.session_manager, SessionManager)
+    # The manager is threaded into the dispatcher.
+    assert server.tools.session_manager is server.session_manager
+
+
+def test_mcp_server_accepts_injected_session_manager(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path))
+    from agent_system.storage.sqlite_store import SQLiteStore
+
+    injected = SessionManager(store=SQLiteStore(tmp_path / "injected.db"))
+    server = MCPServer(session_manager=injected)
+    assert server.session_manager is injected
+    assert server.tools.session_manager is injected
+
+
+def test_mcp_dispatch_with_session_id_persists_token_usage(tmp_path, monkeypatch):
+    # End-to-end: an injected manager over an isolated store, dispatch one tool
+    # carrying a session_id, and confirm the accounting lands in the manager.
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path))
+    from agent_system.storage.sqlite_store import SQLiteStore
+
+    store = SQLiteStore(tmp_path / "acct.db")
+    manager = SessionManager(store=store)
+    server = MCPServer(session_manager=manager)
+
+    tool_call = {
+        "jsonrpc": "2.0",
+        "id": 50,
+        "method": "tools/call",
+        "params": {
+            "name": "agent_critic",
+            "arguments": {"code": "def f():\n    return 1\n", "language": "python", "session_id": "wiring-s1"},
+        },
+    }
+    resp = json.loads(server.handle_message(json.dumps(tool_call)))
+    assert resp["result"]["isError"] is False
+
+    ta = manager.get_token_accounting("wiring-s1")
+    assert ta is not None
+    assert ta["tool_calls"] == 1
+    assert ta["total_bytes"] > 0
+    assert "agent_critic" in ta["by_tool"]
+
+
+def test_mcp_dispatch_without_session_id_does_not_account(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path))
+    from agent_system.storage.sqlite_store import SQLiteStore
+
+    store = SQLiteStore(tmp_path / "acct2.db")
+    manager = SessionManager(store=store)
+    server = MCPServer(session_manager=manager)
+
+    tool_call = {
+        "jsonrpc": "2.0",
+        "id": 51,
+        "method": "tools/call",
+        "params": {"name": "agent_critic", "arguments": {"code": "def f():\n    return 1\n", "language": "python"}},
+    }
+    resp = json.loads(server.handle_message(json.dumps(tool_call)))
+    assert resp["result"]["isError"] is False
+    # No session_id passed -> nothing recorded for any session.
+    assert manager.get_token_accounting("ghost") is None
