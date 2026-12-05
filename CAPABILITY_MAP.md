@@ -34,6 +34,8 @@ Plus `flow.py` — FLOW_SKILL task-engine bridge (`flow_task_submit` / `flow_pla
 | Session Token Accounting | `core/session.py::SessionManager.record_token_usage` | atomic `BEGIN IMMEDIATE` read-modify-write; on by default on the MCP stdio path |
 | MCPServer SessionManager wiring | `mcp/server.py::MCPServer.__init__` | `session_manager` param (default self-constructed) threaded into `CognitiveToolsDispatcher` |
 | Runtime Telemetry | `metrics.py::RuntimeTelemetryCollector` | 9-metric thread-safe snapshot; `compute_runtime_metrics`; surfaced by `agent-system metrics` |
+| Polarity Guard | `memory/semantic.py::SemanticMemory._dedupe_or_none` | Keeps near-duplicates separate on negation or antonym conflicts, or when both issue keys exist and differ. |
+| Per-tool MCP telemetry | `metrics.py::RuntimeTelemetryCollector` | `agent-system metrics --by-tool` reports calls, total/average/maximum bytes, and average/maximum budget utilization per tool in the current process. |
 | Doctor hardening (schema-v2 + priors-smoke) | `doctor.py` | python>=3.14; `memory-db` = 3 core tables; required `schema-v2` (4 semantic columns); 0-LLM `priors-smoke` |
 | Doctor CI gate | `.github/workflows/ci.yml` (test job) | `agent-system doctor --json` exits 1 on any required-check failure (Ubuntu/macOS/Windows) |
 

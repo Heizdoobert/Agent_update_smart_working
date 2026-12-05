@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Polarity-Aware Semantic Dedup** keeps similar memories separate when English or Vietnamese negation or known antonyms indicate a conflict, or when nonempty source issue keys differ.
+- **Per-Tool MCP Telemetry** adds `agent-system metrics --by-tool` to inspect call counts, payload sizes, and budget utilization by tool in the current process.
+
 ## [0.4.5] - 2026-12-05
 
 ### Added
