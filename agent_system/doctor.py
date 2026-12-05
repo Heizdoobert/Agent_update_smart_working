@@ -79,19 +79,24 @@ def run() -> dict[str, Any]:
 
         store = SQLiteStore()
         EpisodicMemory(store)  # ensures `recovery_recipes` exists (schema-v2)
-        with sqlite3.connect(str(store.db_path)) as c:
-            c.row_factory = sqlite3.Row
-            counts = {t: c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in _CORE_TABLES}
-            cols = {r["name"] for r in c.execute("PRAGMA table_info(semantic_memories);").fetchall()}
-        add(
-            "memory-db",
-            True,
-            (
-                f"{store.db_path} "
-                f"(semantic_memories={counts['semantic_memories']}, "
-                f"recovery_recipes={counts['recovery_recipes']}, sessions={counts['sessions']})"
-            ),
-        )
+        
+        db_ok = False
+        db_detail = ""
+        cols = set()
+        try:
+            with sqlite3.connect(str(store.db_path)) as c:
+                c.row_factory = sqlite3.Row
+                if c.execute("PRAGMA quick_check").fetchone()[0].lower() != "ok":
+                    db_detail = "DB integrity check failed (PRAGMA quick_check)"
+                else:
+                    counts = {t: c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in _CORE_TABLES}
+                    cols = {r["name"] for r in c.execute("PRAGMA table_info(semantic_memories);").fetchall()}
+                    db_ok = True
+                    db_detail = f"{store.db_path} (semantic_memories={counts['semantic_memories']}, recovery_recipes={counts['recovery_recipes']}, sessions={counts['sessions']})"
+        except Exception as e:
+            db_detail = f"Connection failed: {str(e)}"
+        
+        add("memory-db", db_ok, db_detail)
         missing = sorted(set(_SEMANTIC_V2_COLUMNS) - cols)
         if missing:
             add("schema-v2", False, f"semantic_memories missing schema-v2 columns: {', '.join(missing)}")

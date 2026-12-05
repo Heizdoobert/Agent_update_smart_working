@@ -108,8 +108,16 @@ def test_concurrent_store_init(temp_db):
     num_threads = 6
 
     def init_worker():
+        # Explicitly manage connection to prevent WinError 32
         s = SQLiteStore(temp_db)
-        return s.db_path.exists()
+        try:
+            exists = s.db_path.exists()
+            # Ensure any internal handles are closed
+            if hasattr(s, 'conn') and s.conn:
+                s.conn.close()
+        finally:
+            pass
+        return exists
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
         futures = [executor.submit(init_worker) for _ in range(num_threads)]
