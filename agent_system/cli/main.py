@@ -21,6 +21,7 @@ from agent_system.metrics import (
     compute_runtime_metrics,
     context_usage_pct,
     flow_should_handoff,
+    get_default_telemetry,
     input_output_ratio,
     kv_cache_hit_rate,
     rollback_rate,
@@ -676,6 +677,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 7. Metrics & KPI dashboard
     p_metrics = subparsers.add_parser("metrics", help="KPI dashboard (context, KV-cache, rollback, verification, retry ceiling)")
     p_metrics.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    p_metrics.add_argument("--by-tool", action="store_true", help="Per-tool MCP telemetry breakdown (v0.5)")
     p_metrics.add_argument("--context-pct", type=int, default=None, help="Override context usage %% (default: read from claude-progress.txt)")
     p_metrics.set_defaults(func=cmd_metrics)
 
@@ -744,6 +746,24 @@ def cmd_metrics(args: argparse.Namespace) -> int:
     # That is honest (documented, not fabricated) and satisfies the spec's
     # "cmd_metrics có thể hiển thị thêm phần Runtime Telemetry".
     runtime = compute_runtime_metrics()
+
+    # v0.5 --by-tool: per-tool MCP telemetry breakdown (from the in-process
+    # collector of THIS process; empty {} in a fresh CLI invocation).
+    if getattr(args, "by_tool", False):
+        by_tool = get_default_telemetry().snapshot().get("by_tool", {})
+        if args.json:
+            sys.stdout.write(json.dumps(by_tool, indent=2, ensure_ascii=False) + "\n")
+            return 0
+        sys.stdout.write("=== Per-Tool Telemetry (v0.5) ===\n")
+        if not by_tool:
+            sys.stdout.write("  (no MCP dispatches recorded in this process)\n")
+        for name in sorted(by_tool):
+            t = by_tool[name]
+            sys.stdout.write(
+                f"  {name:<28} calls={t['calls']}  avg_bytes={t['avg_bytes']}  "
+                f"utilization_avg={t['utilization_avg']}\n"
+            )
+        return 0
 
     if args.json:
         # Flat named array (dashboard + runtime telemetry); entries are
