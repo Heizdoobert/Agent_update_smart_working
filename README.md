@@ -70,7 +70,7 @@ MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_p
 ## Test
 
 ```bash
-pytest tests/    # 277 passed, Python 3.14 (2026-12-05)
+pytest tests/    # 279 passed, Python 3.14 (2026-12-05)
 ```
 
 ## Docs

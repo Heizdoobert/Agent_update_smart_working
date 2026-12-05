@@ -310,6 +310,47 @@ def test_tools_schema_has_context_prepare():
     assert by_name["agent_plan"]["inputSchema"]["required"] == ["initial", "goal_key"]
 
 
+def test_tools_schema_all_tools_declare_optional_session_id():
+    # P1-1: every tool must advertise `session_id` so MCP clients can drive
+    # Session Token Accounting — but it must stay OPTIONAL (never required).
+    tools = CognitiveToolsDispatcher().get_tool_definitions()
+    assert tools, "TOOLS_SCHEMA must not be empty"
+    for t in tools:
+        schema = t["inputSchema"]
+        assert "session_id" in schema["properties"], f"{t['name']}: missing session_id in properties"
+        assert (
+            "session_id" not in schema.get("required", [])
+        ), f"{t['name']}: session_id must NOT be required"
+        assert schema["properties"]["session_id"]["type"] == "string"
+
+
+def test_rank4plus_insight_clamped_by_chars_not_bytes(env):
+        # P1-2: a 250-char Vietnamese UTF-8 insight at rank 4+ must be clamped to
+        # <= 200 CHARS (INSIGHT_MAX_CHARS), NOT cut early by a 200-BYTE budget.
+        # Old code: truncate_text(max_bytes=200) -> Vietnamese UTF-8 (~2-3 bytes/char)
+        # would cut at ~70-100 chars. New code: truncate_chars(max_chars=200) -> 200 chars.
+        from agent_system.core.contracts import MemoryItem
+
+        # Build a 250-char Vietnamese string (genuinely > 200 bytes in UTF-8)
+        vn_text = "xây dựng hệ thống kiểm thử tự động cho pipeline phát triển phần mềm"
+        # Repeat and slice to exactly 250 chars
+        repeated = vn_text * 10
+        vn_250 = repeated[:250]
+        assert len(vn_250) == 250, "fixture must be exactly 250 chars"
+        assert len(vn_250.encode("utf-8")) > 200, "fixture must exceed 200 bytes (proves it's a char-based test)"
+
+        base = MemoryItem(item_id="vn-250", content=vn_250, category="test")
+        mem = SemanticMemory(store=env["store"])
+        # rank=4 triggers the clamp branch (rank > 3)
+        item, _ = mem._finalize_item(base, rank=4, rrf_score=0.5, expand_parents=True)
+
+        # Must be clamped to <= 200 chars (not cut early at ~70-100 chars by byte budget)
+        assert len(item.content) <= 200, f"expected <=200 chars, got {len(item.content)}"
+        assert len(item.content) > 150, f"cut too early (byte-based truncation?), got {len(item.content)} chars"
+        # Truncation marker present
+        assert "TRUNCATED" in item.content
+
+
 # ── 6. Chặng 3: agent_plan memory-guided priors + unreachable-goal JSON ──────
 
 
