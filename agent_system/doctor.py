@@ -84,7 +84,8 @@ def run() -> dict[str, Any]:
         db_detail = ""
         cols = set()
         try:
-            with sqlite3.connect(str(store.db_path)) as c:
+            c = sqlite3.connect(str(store.db_path))
+            try:
                 c.row_factory = sqlite3.Row
                 if c.execute("PRAGMA quick_check").fetchone()[0].lower() != "ok":
                     db_detail = "DB integrity check failed (PRAGMA quick_check)"
@@ -93,6 +94,8 @@ def run() -> dict[str, Any]:
                     cols = {r["name"] for r in c.execute("PRAGMA table_info(semantic_memories);").fetchall()}
                     db_ok = True
                     db_detail = f"{store.db_path} (semantic_memories={counts['semantic_memories']}, recovery_recipes={counts['recovery_recipes']}, sessions={counts['sessions']})"
+            finally:
+                c.close()
         except Exception as e:
             db_detail = f"Connection failed: {str(e)}"
         

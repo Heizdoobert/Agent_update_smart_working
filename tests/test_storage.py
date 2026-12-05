@@ -17,10 +17,10 @@ def temp_db():
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         yield db_path
-        # Windows locks the SQLite file after concurrent WAL access (Defender/AV
-        # scan + checkpoint race). Linux/macOS don't, so this is a no-op there.
-        # Explicitly checkpoint + unlink the db files *before* rmtree so the
-        # temp-dir teardown never hits a locked handle (WinError 32).
+        # Force garbage collection to release any lingering SQLite handles
+        # before attempting to release files and delete the directory.
+        import gc
+        gc.collect()
         _release_sqlite_files(db_path)
 
 
