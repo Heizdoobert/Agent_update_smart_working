@@ -94,6 +94,7 @@ class SQLiteStore:
 
     def _init_db(self) -> None:
         """Initialize database schema tables."""
+
         def _init(cur: sqlite3.Cursor) -> None:
             # Sessions table
             cur.execute(
@@ -122,9 +123,7 @@ class SQLiteStore:
                 );
                 """
             )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_traces_task ON traces(task_id);"
-            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_traces_task ON traces(task_id);")
             # Memories table
             cur.execute(
                 """
@@ -138,13 +137,9 @@ class SQLiteStore:
                 );
                 """
             )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_memories_cat ON memories(category);"
-            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_memories_cat ON memories(category);")
             # Optional embeddings (float32 blob) for semantic search
-            cur.execute(
-                "CREATE TABLE IF NOT EXISTS memory_vectors (item_id TEXT PRIMARY KEY, vec BLOB NOT NULL);"
-            )
+            cur.execute("CREATE TABLE IF NOT EXISTS memory_vectors (item_id TEXT PRIMARY KEY, vec BLOB NOT NULL);")
             # Persistent semantic memories with parent-child links to episodic tables.
             # Kept as a separate table so semantic rows survive restarts without
             # depending on the in-memory BM25 index; `memories` remains the
@@ -163,15 +158,25 @@ class SQLiteStore:
                 );
                 """
             )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_semantic_task_id ON semantic_memories(source_task_id);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_semantic_issue_key ON semantic_memories(source_issue_key);"
-            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_semantic_task_id ON semantic_memories(source_task_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_semantic_issue_key ON semantic_memories(source_issue_key);")
             # Parent-child expansion ordering: traces by task then step
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_traces_task_step ON traces(task_id, step_index);")
+            # v0.5.1: Incremental ingestion fingerprint table.
+            # One row per documentation file the ingester has already indexed.
+            # Used by KnowledgeIngester to SKIP unchanged files (0 re-embed,
+            # 0 duplicate chunks) and by --force to bypass the skip.
+            # Keyed by the POSIX-relative doc path (e.g. "docs/guide.md").
+            # Fingerprint = sha256(first MAX_DOC_READ_BYTES) + ":" + st_size.
             cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_traces_task_step ON traces(task_id, step_index);"
+                """
+                CREATE TABLE IF NOT EXISTS ingest_fingerprints (
+                    rel_doc    TEXT PRIMARY KEY,
+                    fingerprint TEXT NOT NULL,
+                    size       INTEGER NOT NULL DEFAULT 0,
+                    indexed_at REAL NOT NULL
+                );
+                """
             )
             # Backward-compat: legacy DBs created before this schema may lack columns.
             # ALTER TABLE ADD COLUMN is guarded so existing .db files migrate safely.
@@ -183,5 +188,11 @@ class SQLiteStore:
                 info = cur.execute("PRAGMA table_info(semantic_memories);").fetchall()
                 if col not in {row["name"] for row in info}:
                     cur.execute(f"ALTER TABLE semantic_memories ADD COLUMN {col} {ddl};")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS checkout_documents (
+                    checkout TEXT NOT NULL, rel_doc TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    PRIMARY KEY (checkout, rel_doc)
+                )
+            """)
 
         self.execute_with_retry(_init)
