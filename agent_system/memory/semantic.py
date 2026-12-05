@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sqlite3
 import time
 import unicodedata
 from collections import Counter, defaultdict
+from pathlib import Path
 from typing import Any
 
 from agent_system.core.contracts import MemoryItem
@@ -299,14 +301,17 @@ class SemanticMemory:
 
         self.store.execute_with_retry(_migrate)
 
-    def _load_fallback_from_db(self) -> None:
+    def _load_fallback_from_db(self, checkout: str | None = None) -> PurePythonBM25:
         """Sync persistent semantic_memories into the in-memory pure-Python BM25 index."""
 
+        index = PurePythonBM25()
+
         def _load(cur: sqlite3.Cursor) -> None:
-            cur.execute(
-                "SELECT item_id, content, metadata_json, updated_at, reinforcement_count "
-                "FROM semantic_memories;"
-            )
+            sql = "SELECT item_id, content, metadata_json, updated_at, reinforcement_count FROM semantic_memories"
+            if checkout is None:
+                cur.execute(sql)
+            else:
+                cur.execute(sql + " WHERE json_extract(metadata_json, '$.checkout') = ?", (checkout,))
             rows = cur.fetchall()
             for r in rows:
                 meta = json.loads(r["metadata_json"] or "{}")
@@ -321,9 +326,12 @@ class SemanticMemory:
                     source_issue_key=meta.get("source_issue_key") or meta.get("issue_key"),
                     reinforcement_count=int(r["reinforcement_count"]),
                 )
-                self.fallback_bm25.add_document(item)
+                index.add_document(item)
 
         self.store.execute_with_retry(_load)
+        if checkout is None:
+            self.fallback_bm25 = index
+        return index
 
     # ── Write path (with semantic dedup) ─────────────────────────────────
 
@@ -490,6 +498,8 @@ class SemanticMemory:
         top_k: int = 10,
         max_bytes: int = StructuralTruncator.DEFAULT_MAX_BYTES,
         expand_parents: bool = True,
+        *,
+        checkout: str | Path | None = None,
     ) -> list[MemoryItem]:
         """Hybrid search: keyword (FTS5/BM25) + vector, fused with Reciprocal Rank Fusion.
 
@@ -501,10 +511,11 @@ class SemanticMemory:
           when expand_parents=True; rank 4+ are clamped to short insight text.
         - Results are truncated to max_bytes total (UTF-8 + code-fence safe).
         """
+        scope = {"checkout": os.path.normcase(str(Path(checkout).resolve()))} if checkout is not None else {}
         pool = 25
         t0 = time.perf_counter()
-        kw_ranked = self._keyword_search(query, category, top_k=pool)
-        vec_ranked = self._vector_search(query, category, top_k=pool)
+        kw_ranked = self._keyword_search(query, category, top_k=pool, **scope)
+        vec_ranked = self._vector_search(query, category, top_k=pool, **scope)
 
         kw_scores = {item.item_id: item for item in kw_ranked}
         vec_scores = {item.item_id: item for item in vec_ranked}
@@ -633,19 +644,18 @@ class SemanticMemory:
     # ── Keyword branch ────────────────────────────────────────────────────
 
     def _keyword_search(
-        self, query: str, category: str | None, top_k: int
+        self, query: str, category: str | None, top_k: int, checkout: str | None = None
     ) -> list[MemoryItem]:
         if self.has_fts5:
             try:
-                return self._search_fts5(query, category=category, top_k=top_k)
+                return self._search_fts5(query, category=category, top_k=top_k, checkout=checkout)
             except sqlite3.OperationalError:
                 pass  # degrade to pure-Python BM25
-        if self.fallback_bm25.doc_count == 0:
-            self._load_fallback_from_db()
-        return self.fallback_bm25.search(query, category=category, top_k=top_k)
+        index = self._load_fallback_from_db(checkout)
+        return index.search(query, category=category, top_k=top_k)
 
     def _search_fts5(
-        self, query: str, category: str | None = None, top_k: int = 3
+        self, query: str, category: str | None = None, top_k: int = 3, checkout: str | None = None
     ) -> list[MemoryItem]:
         # Sanitize query for FTS5 (escape quotes, split words)
         words = re.findall(r"\w+", query, re.UNICODE)
@@ -654,21 +664,7 @@ class SemanticMemory:
         sanitized = " OR ".join(f'"{w}"' for w in words)
 
         def _query_db(cur: sqlite3.Cursor) -> list[MemoryItem]:
-            if category:
-                sql = """
-                SELECT f.item_id, f.category, f.content, bm25(semantic_fts) as rank,
-                       m.metadata_json, m.timestamp,
-                       s.source_task_id, s.source_issue_key, s.reinforcement_count
-                FROM semantic_fts f
-                JOIN memories m ON f.item_id = m.item_id
-                LEFT JOIN semantic_memories s ON s.item_id = f.item_id
-                WHERE semantic_fts MATCH ? AND f.category = ?
-                ORDER BY rank ASC
-                LIMIT ?;
-                """
-                cur.execute(sql, (sanitized, category, top_k))
-            else:
-                sql = """
+            sql = """
                 SELECT f.item_id, f.category, f.content, bm25(semantic_fts) as rank,
                        m.metadata_json, m.timestamp,
                        s.source_task_id, s.source_issue_key, s.reinforcement_count
@@ -676,10 +672,15 @@ class SemanticMemory:
                 JOIN memories m ON f.item_id = m.item_id
                 LEFT JOIN semantic_memories s ON s.item_id = f.item_id
                 WHERE semantic_fts MATCH ?
-                ORDER BY rank ASC
-                LIMIT ?;
-                """
-                cur.execute(sql, (sanitized, top_k))
+            """
+            params: list[str | int] = [sanitized]
+            if category:
+                sql += " AND f.category = ?"
+                params.append(category)
+            if checkout is not None:
+                sql += " AND json_extract(m.metadata_json, '$.checkout') = ?"
+                params.append(checkout)
+            cur.execute(sql + " ORDER BY rank ASC LIMIT ?", [*params, top_k])
 
             return [_row_to_item(r) for r in cur.fetchall()]
 
@@ -688,7 +689,7 @@ class SemanticMemory:
     # ── Vector branch ─────────────────────────────────────────────────────
 
     def _vector_search(
-        self, query: str, category: str | None, top_k: int
+        self, query: str, category: str | None, top_k: int, checkout: str | None = None
     ) -> list[MemoryItem]:
         """Brute-force cosine over stored vectors. ponytail: O(n) scan, add ANN past ~10k rows."""
         qv = embedder.embed([query], query=True)
@@ -702,10 +703,17 @@ class SemanticMemory:
                 "FROM memory_vectors v JOIN memories m ON m.item_id = v.item_id "
                 "LEFT JOIN semantic_memories s ON s.item_id = v.item_id"
             )
+            filters = []
+            params = []
             if category:
-                cur.execute(sql + " WHERE m.category = ?;", (category,))
-            else:
-                cur.execute(sql + ";")
+                filters.append("m.category = ?")
+                params.append(category)
+            if checkout is not None:
+                filters.append("json_extract(m.metadata_json, '$.checkout') = ?")
+                params.append(checkout)
+            if filters:
+                sql += " WHERE " + " AND ".join(filters)
+            cur.execute(sql, params)
             return cur.fetchall()
 
         rows = self.store.execute_with_retry(_load)

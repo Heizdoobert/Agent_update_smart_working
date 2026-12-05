@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -22,6 +23,18 @@ def estimate_tokens(byte_count: int) -> int:
     if byte_count <= 0:
         return 0
     return max(1, byte_count // 4)
+
+
+
+def _sanitize_floats(obj: Any) -> Any:
+    """Recursively replace NaN/Inf with 0.0 for JSON compatibility."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else 0.0
+    if isinstance(obj, dict):
+        return {k: _sanitize_floats(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_floats(i) for i in obj]
+    return obj
 
 
 @dataclass
@@ -162,7 +175,7 @@ class SessionManager:
                 }
             )
             data["token_accounting"] = ta
-            data_json = json.dumps(data, ensure_ascii=False)
+            data_json = json.dumps(_sanitize_floats(data), ensure_ascii=False, allow_nan=False)
             cur.execute(
                 """
                 INSERT INTO sessions (session_id, data_json, created_at, updated_at)
@@ -210,7 +223,7 @@ class SessionManager:
 
     def save_session(self, session: Session) -> None:
         session.updated_at = time.time()
-        data_json = json.dumps(session.data, ensure_ascii=False)
+        data_json = json.dumps(_sanitize_floats(session.data), ensure_ascii=False, allow_nan=False)
 
         def _save(cur):
             cur.execute(

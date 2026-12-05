@@ -56,3 +56,7 @@ Repo: github.com/Heizdoobert/Light-Story · prod: `rwnzsmmfvsetfcnkjoxt`
 | 3 | `20261105000001` | `ALTER FUNCTION IF EXISTS has_role(uuid,app_role) STABLE` — SQL sai (PG không có `ALTER FUNCTION IF EXISTS`) | bỏ 2 dòng invalid, chỉ giữ `has_role(text[])` |
 | 4 | `20261105000003` | header bị lặp + `create schema if -- Migration:` (bị cắt) | gộp header sạch |
 | 5 | `20261130000001` (view của tôi) | `ALTER VIEW … SECURITY INVOKER` sai syntax + `CREATE POLICY on view` sai + join sai cột | `set_config('view.security_invoker','true')` + sửa join `t.id` + bỏ policy-on-view (RLS từ base table) |
+
+### 2026-12-05 — v0.5.1: Safe Bootstrap & Incremental Ingestion
+- Commit: 5d10ab2
+- Nội dung: Triển khai cơ chế bootstrap an toàn, bỏ qua các file không thay đổi (fingerprinting) để tối ưu tốc độ ingestion và tránh duplicate chunks.

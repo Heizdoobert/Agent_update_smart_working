@@ -44,7 +44,7 @@ fi
 if [ -e features.json ]; then
   track "features.json" 0
 else
-  printf '{\n  "project": "agent-system",\n  "version": "0.4.4",\n  "updated": "%s",\n  "features": []\n}\n' "$(date +%F)" > features.json
+  printf '{\n  "project": "agent-system",\n  "version": "0.5.0",\n  "updated": "%s",\n  "features": []\n}\n' "$(date +%F)" > features.json
   track "features.json" 1
 fi
 

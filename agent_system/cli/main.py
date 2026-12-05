@@ -46,7 +46,7 @@ from agent_system.reflection.llm_patcher import default_patcher
 from agent_system.reflection.reflector import SelfReflector
 from agent_system.sdk.ingestion import KnowledgeIngester
 from agent_system.sdk.registry import PluginRegistry
-from agent_system.sdk.scanner import CodebaseScanner
+from agent_system.sdk.scanner import MAX_DOC_FILES, CodebaseScanner
 from agent_system.sdk.wizard import OnboardingWizard
 from agent_system.skills.registry import SkillRegistry
 from agent_system.storage.sqlite_store import SQLiteStore
@@ -63,9 +63,7 @@ def _read_input(file_arg: str | None = None) -> str:
 
     stripped = file_arg.strip()
     # Nếu chuỗi bắt đầu bằng { hoặc [ thì coi như JSON inline, trả về nguyên văn
-    if (stripped.startswith("{") and stripped.endswith("}")) or (
-        stripped.startswith("[") and stripped.endswith("]")
-    ):
+    if (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
         return file_arg
 
     # Ngược lại coi là đường dẫn file
@@ -127,9 +125,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             sys.stderr.write(f"Warning: Failed to load plugin actions: {e}\n")
 
     if not action_defs:
-        sys.stderr.write(
-            "Error: No action definitions found via --actions or project plugin.\n"
-        )
+        sys.stderr.write("Error: No action definitions found via --actions or project plugin.\n")
         return 1
 
     # Xây mô hình chuyển trạng thái từ tập action
@@ -140,7 +136,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if args.goal_value is not None:
         try:
             goal_val = json.loads(args.goal_value)
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError, TypeError:
             goal_val = args.goal_value
 
     # Hàm kiểm tra trạng thái đã đạt goal chưa
@@ -164,9 +160,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
     if priors.warnings:
         for w in priors.warnings:
-            sys.stderr.write(
-                f"Memory warning for action '{w['action']}': {w['recipe']}\n"
-            )
+            sys.stderr.write(f"Memory warning for action '{w['action']}': {w['recipe']}\n")
 
     planner: AStarPlanner | MCTSPlanner
     if args.method == "mcts":
@@ -190,10 +184,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "goal_id": plan.goal_id,
         "score": plan.total_score,
         "rationale": plan.rationale,
-        "steps": [
-            {"step": s.step_id, "action": s.action_type, "params": s.parameters}
-            for s in plan.steps
-        ],
+        "steps": [{"step": s.step_id, "action": s.action_type, "params": s.parameters} for s in plan.steps],
     }
     if priors.warnings:
         output["memory_warnings"] = priors.warnings
@@ -462,27 +453,47 @@ def cmd_init(args: argparse.Namespace) -> int:
     # Khởi tạo cấu hình SDK cho project: tương tác hoặc tự động (--auto) bằng cách scan codebase
     """Bootstrap project SDK configuration interactively or via auto-scan."""
     root_dir = args.root or args.target_dir or "."
-    if args.auto:
+    if args.auto or getattr(args, "memory_only", False):
         # Chế độ tự động: scan codebase rồi ingest toàn bộ vào SDK, không hỏi
+        # v0.5.1: --force (bypass incremental skip) + --memory-only (skip Tier-1 files)
         scanner = CodebaseScanner(root_path=root_dir)
         manifest = scanner.scan()
-        ingester = KnowledgeIngester(root_path=root_dir)
+        ingester = KnowledgeIngester(
+            root_path=root_dir,
+            force=getattr(args, "force", False),
+            memory_only=getattr(args, "memory_only", False),
+        )
         result = ingester.ingest(manifest)
         if args.json:
             payload = {
                 "status": "SUCCESS",
-                "rules_path": str(result.rules_path),
+                "rules_path": None if result.memory_only else str(result.rules_path),
                 "rules_bytes": result.rules_bytes,
                 "chunks_indexed": result.chunks_indexed,
+                # v0.5.1 incremental-bootstrap fields (back-compat: all defaults present)
+                "memory_only": result.memory_only,
+                "files_skipped": result.files_skipped,
+                "chunks_skipped": result.chunks_skipped,
                 "manifest": manifest.to_dict(),
             }
             sys.stdout.write(json.dumps(payload, indent=2) + "\n")
         else:
-            sys.stdout.write(
-                f"Successfully initialized project in '{root_dir}':\n"
-                f"- Tier 1 Rules: {result.rules_path} ({result.rules_bytes} bytes)\n"
-                f"- Tier 2 Memory: {result.chunks_indexed} doc sections indexed\n"
-            )
+            extra = []
+            if result.memory_only:
+                extra.append("- Memory-only mode (no AGENTS.md / agent_plugin.json written)")
+            if result.files_skipped:
+                extra.append(f"- Incremental: {result.files_skipped} unchanged doc(s) skipped")
+            if manifest.extra_metadata.get("docs_truncated"):
+                extra.append(
+                    f"- WARNING: documentation truncated to {MAX_DOC_FILES} markdown files"
+                )
+            lines = [
+                f"Successfully initialized project in '{root_dir}':",
+                *([] if result.memory_only else [f"- Tier 1 Rules: {result.rules_path} ({result.rules_bytes} bytes)"]),
+                f"- Tier 2 Memory: {result.chunks_indexed} doc sections indexed",
+            ]
+            lines.extend(extra)
+            sys.stdout.write("\n".join(lines) + "\n")
         return 0
 
     wizard = OnboardingWizard(target_dir=root_dir)
@@ -550,7 +561,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.set_defaults(func=cmd_doctor)
 
     # 0.0 Install
-    p_install = subparsers.add_parser("install", help="Install System Instructions and MCP server into AI clients (Claude Desktop, Cursor, etc.)")
+    p_install = subparsers.add_parser(
+        "install", help="Install System Instructions and MCP server into AI clients (Claude Desktop, Cursor, etc.)"
+    )
     p_install.add_argument(
         "--target",
         choices=["all", "agy", "antigravity", "claude", "cursor", "windsurf", "hermes", "opencode", "mcp", "rules"],
@@ -568,6 +581,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--root", default=None, help="Target project root directory")
     p_init.add_argument("--auto", action="store_true", help="Auto-scan and initialize brownfield project without prompts")
     p_init.add_argument("--json", action="store_true", help="Output initialization result as JSON")
+    # v0.5.1 — incremental bootstrap (both default False → back-compat)
+    p_init.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-index every doc, bypass incremental fingerprint skip",
+    )
+    p_init.add_argument(
+        "--memory-only",
+        action="store_true",
+        help="Only write Tier-2 memory (SQLite); do NOT create AGENTS.md / agent_plugin.json in the target repo",
+    )
     p_init.set_defaults(func=cmd_init)
 
     # 0.1 Scan
@@ -678,7 +702,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_metrics = subparsers.add_parser("metrics", help="KPI dashboard (context, KV-cache, rollback, verification, retry ceiling)")
     p_metrics.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     p_metrics.add_argument("--by-tool", action="store_true", help="Per-tool MCP telemetry breakdown (v0.5)")
-    p_metrics.add_argument("--context-pct", type=int, default=None, help="Override context usage %% (default: read from claude-progress.txt)")
+    p_metrics.add_argument(
+        "--context-pct", type=int, default=None, help="Override context usage %% (default: read from claude-progress.txt)"
+    )
     p_metrics.set_defaults(func=cmd_metrics)
 
     return parser
@@ -717,7 +743,7 @@ def cmd_metrics(args: argparse.Namespace) -> int:
             if feats:
                 total = len(feats)
                 proven = sum(1 for f in feats if f.get("status") == "done")
-        except (json.JSONDecodeError, AttributeError):
+        except json.JSONDecodeError, AttributeError:
             pass
 
     # rollback — no revert source configured yet => no_data (documented, not fabricated)
@@ -734,8 +760,7 @@ def cmd_metrics(args: argparse.Namespace) -> int:
             value=float(FLOW_RETRY_CEILING),
             level="safe",
             action=(
-                f"parallel FLOW loop: {FLOW_RETRY_CEILING} fails -> Human Gate; "
-                f"single loop keeps {FLOW_RETRY_CEILING_SINGLE} (THIẾT §18.5)"
+                f"parallel FLOW loop: {FLOW_RETRY_CEILING} fails -> Human Gate; single loop keeps {FLOW_RETRY_CEILING_SINGLE} (THIẾT §18.5)"
             ),
         ),
     ]
@@ -759,10 +784,7 @@ def cmd_metrics(args: argparse.Namespace) -> int:
             sys.stdout.write("  (no MCP dispatches recorded in this process)\n")
         for name in sorted(by_tool):
             t = by_tool[name]
-            sys.stdout.write(
-                f"  {name:<28} calls={t['calls']}  avg_bytes={t['avg_bytes']}  "
-                f"utilization_avg={t['utilization_avg']}\n"
-            )
+            sys.stdout.write(f"  {name:<28} calls={t['calls']}  avg_bytes={t['avg_bytes']}  utilization_avg={t['utilization_avg']}\n")
         return 0
 
     if args.json:

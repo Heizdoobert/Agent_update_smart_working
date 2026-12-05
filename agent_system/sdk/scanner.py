@@ -8,11 +8,38 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 MAX_DOC_READ_BYTES = 50_000
+
+# Directories pruned while walking `docs/` (or any tree). Matches the
+# "vendor / generated / cache / build" classes a brownfield repo may
+# contain — walking them is wasted IO and can hang on huge trees.
+# NOTE: "__pycache__" is the EXACT directory Python creates; "pycache"
+# alone would under-match and "pycaches" would over-match.
+IGNORED_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        "node_modules",
+        ".git",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "dist",
+        "build",
+        "_build",
+        ".docusaurus",
+        ".next",
+        "target",
+    }
+)
+
+# Hard cap on the number of markdown files scanned from `docs/`.
+# Prevents CPU hangs on repos with thousands of generated docs.
+# Overridable via `CodebaseScanner(root_path=..., max_doc_files=N)`.
+MAX_DOC_FILES: int = 500
 
 
 @dataclass
@@ -45,8 +72,12 @@ class ProjectManifest:
 class CodebaseScanner:
     """Scans and analyzes an existing repository without external dependencies."""
 
-    def __init__(self, root_path: str | Path = "."):
+    def __init__(self, root_path: str | Path = ".", max_doc_files: int = MAX_DOC_FILES) -> None:
         self.root_path = Path(root_path).resolve()
+        # Hard cap on the number of markdown files walked under `docs/`.
+        # Override per-instance to speed up tests (e.g. `max_doc_files=10`)
+        # or to relax for very large docs trees.
+        self.max_doc_files = max(0, int(max_doc_files))
 
     def scan(self) -> ProjectManifest:
         """Execute scan across root directory and return populated ProjectManifest."""
@@ -246,27 +277,37 @@ class CodebaseScanner:
         if dockerfile.is_file():
             manifest_files.append("Dockerfile")
 
-    def _scan_documentation(self, manifest: ProjectManifest) -> None:
-        """Find documentation files and extract headings and rules."""
-        candidate_names = ["README.md", "CONTRIBUTING.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"]
-        for name in candidate_names:
-            p = self.root_path / name
-            if p.is_file():
-                manifest.documentation_files.append(name)
-                self._extract_rules_from_file(p, manifest)
+    def _iter_markdown_files(self) -> Iterator[Path]:
+        for name in ("README.md", "CONTRIBUTING.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"):
+            path = self.root_path / name
+            if path.is_file():
+                yield path
 
-        # Check docs/ directory for markdown
-        docs_dir = self.root_path / "docs"
-        if docs_dir.is_dir():
+        # Visit sorted siblings lazily; stop before opening any subtree beyond the cap.
+        pending = [self.root_path / "docs"]
+        while pending:
+            path = pending.pop()
             try:
-                for entry in docs_dir.rglob("*.md"):
-                    if entry.is_file():
-                        rel = str(entry.relative_to(self.root_path))
-                        manifest.documentation_files.append(rel)
-                        if len(manifest.detected_rules) < 15:
-                            self._extract_rules_from_file(entry, manifest)
+                if path.is_dir():
+                    if path.is_symlink() or path.is_junction() or path.name in IGNORED_DIR_NAMES:
+                        continue
+                    entries = sorted(path.iterdir(), key=lambda p: p.name + ("/" if p.is_dir() else ""),
+                                     reverse=True)
+                    pending.extend(entries)
+                elif path.suffix == ".md" and path.is_file():
+                    yield path
             except OSError:
-                pass
+                continue
+
+    def _scan_documentation(self, manifest: ProjectManifest) -> None:
+        """Use one budget across priority root docs and the sorted docs tree."""
+        for path in self._iter_markdown_files():
+            if len(manifest.documentation_files) == self.max_doc_files:
+                manifest.extra_metadata["docs_truncated"] = True
+                break
+            manifest.documentation_files.append(path.relative_to(self.root_path).as_posix())
+            if path.parent == self.root_path or len(manifest.detected_rules) < 15:
+                self._extract_rules_from_file(path, manifest)
 
     def _extract_rules_from_file(self, file_path: Path, manifest: ProjectManifest) -> None:
         """Parse markdown file to extract rules or bullet guidelines."""

@@ -17,10 +17,10 @@ def temp_db():
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         yield db_path
-        # Windows locks the SQLite file after concurrent WAL access (Defender/AV
-        # scan + checkpoint race). Linux/macOS don't, so this is a no-op there.
-        # Explicitly checkpoint + unlink the db files *before* rmtree so the
-        # temp-dir teardown never hits a locked handle (WinError 32).
+        # Force garbage collection to release any lingering SQLite handles
+        # before attempting to release files and delete the directory.
+        import gc
+        gc.collect()
         _release_sqlite_files(db_path)
 
 
@@ -108,8 +108,16 @@ def test_concurrent_store_init(temp_db):
     num_threads = 6
 
     def init_worker():
+        # Explicitly manage connection to prevent WinError 32
         s = SQLiteStore(temp_db)
-        return s.db_path.exists()
+        try:
+            exists = s.db_path.exists()
+            # Ensure any internal handles are closed
+            if hasattr(s, 'conn') and s.conn:
+                s.conn.close()
+        finally:
+            pass
+        return exists
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
         futures = [executor.submit(init_worker) for _ in range(num_threads)]

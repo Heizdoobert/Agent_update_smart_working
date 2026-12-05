@@ -94,6 +94,7 @@ class SQLiteStore:
 
     def _init_db(self) -> None:
         """Initialize database schema tables."""
+
         def _init(cur: sqlite3.Cursor) -> None:
             # Sessions table
             cur.execute(
@@ -122,9 +123,7 @@ class SQLiteStore:
                 );
                 """
             )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_traces_task ON traces(task_id);"
-            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_traces_task ON traces(task_id);")
             # Memories table
             cur.execute(
                 """
@@ -138,13 +137,9 @@ class SQLiteStore:
                 );
                 """
             )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_memories_cat ON memories(category);"
-            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_memories_cat ON memories(category);")
             # Optional embeddings (float32 blob) for semantic search
-            cur.execute(
-                "CREATE TABLE IF NOT EXISTS memory_vectors (item_id TEXT PRIMARY KEY, vec BLOB NOT NULL);"
-            )
+            cur.execute("CREATE TABLE IF NOT EXISTS memory_vectors (item_id TEXT PRIMARY KEY, vec BLOB NOT NULL);")
             # Persistent semantic memories with parent-child links to episodic tables.
             # Kept as a separate table so semantic rows survive restarts without
             # depending on the in-memory BM25 index; `memories` remains the
@@ -163,17 +158,11 @@ class SQLiteStore:
                 );
                 """
             )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_semantic_task_id ON semantic_memories(source_task_id);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_semantic_issue_key ON semantic_memories(source_issue_key);"
-            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_semantic_task_id ON semantic_memories(source_task_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_semantic_issue_key ON semantic_memories(source_issue_key);")
             # Parent-child expansion ordering: traces by task then step
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_traces_task_step ON traces(task_id, step_index);"
-            )
-            # Backward-compat: legacy DBs created before this schema may lack columns.
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_traces_task_step ON traces(task_id, step_index);")
+
             # ALTER TABLE ADD COLUMN is guarded so existing .db files migrate safely.
             for col, ddl in (
                 ("source_task_id", "TEXT"),
@@ -183,5 +172,11 @@ class SQLiteStore:
                 info = cur.execute("PRAGMA table_info(semantic_memories);").fetchall()
                 if col not in {row["name"] for row in info}:
                     cur.execute(f"ALTER TABLE semantic_memories ADD COLUMN {col} {ddl};")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS checkout_documents (
+                    checkout TEXT NOT NULL, rel_doc TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    PRIMARY KEY (checkout, rel_doc)
+                )
+            """)
 
         self.execute_with_retry(_init)
