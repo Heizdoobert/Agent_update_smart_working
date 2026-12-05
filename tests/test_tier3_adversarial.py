@@ -8,17 +8,14 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-import pytest
-
-
 # ═══════════════════════════════════════════════════════════════════════════
 # T3.4 Scratchpad — budget enforcement edge cases
 # ═══════════════════════════════════════════════════════════════════════════
 
 def test_scratchpad_oversized_str_is_capped(tmp_path):
     """An oversized string must be truncated to SCRATCHPAD_STEP_BYTES."""
-    from agent_system.memory.scratchpad import WorkingScratchpad
     from agent_system.core.truncator import ContextBudget
+    from agent_system.memory.scratchpad import WorkingScratchpad
     sp = WorkingScratchpad()
     huge = "x" * (ContextBudget.SCRATCHPAD_STEP_BYTES * 10)
     sp.set("big", huge)
@@ -34,8 +31,8 @@ def test_scratchpad_oversized_unserializable_dict_is_capped():
     """A dict with a NON-JSON-serializable value (set) whose str repr is huge
     must still be capped to the byte budget — the JSON-failure fallback path
     must not return an unbounded string."""
-    from agent_system.memory.scratchpad import WorkingScratchpad
     from agent_system.core.truncator import ContextBudget
+    from agent_system.memory.scratchpad import WorkingScratchpad
     sp = WorkingScratchpad()
     # A set of 100k small ints — json.dumps fails (set not serializable),
     # fallback str() is very large (~1MB).
@@ -202,10 +199,10 @@ def test_installer_does_not_create_files_on_path_query(tmp_path):
 def test_full_pipeline_plan_to_critic(tmp_path):
     """End-to-end: a 2-step plan with a goal, run through critic. Must not
     crash and must produce a Plan with >=1 step."""
-    from agent_system.reasoning.transition import StateMachineTransitionModel, StateNode, ActionDefinition
     from agent_system.reasoning.astar import AStarPlanner
-    from agent_system.reflection.critic import CriticEngine
+    from agent_system.reasoning.transition import ActionDefinition, StateMachineTransitionModel, StateNode
     from agent_system.reflection.adapters.python_ast import PythonAstCritic
+    from agent_system.reflection.critic import CriticEngine
 
     model = StateMachineTransitionModel([
         ActionDefinition(name="step1", cost=1.0, preconditions={}, effects={"a": 1}),
@@ -238,10 +235,11 @@ def test_mcp_dispatch_does_not_crash_on_large_output(tmp_path):
 def test_mcp_concurrent_dispatch_isolation():
     """Two concurrent MCP dispatches on the same session must not lose
     token-accounting updates (atomic read-modify-write in session.py)."""
+    import tempfile
     import threading
+
     from agent_system.core.session import SessionManager
     from agent_system.storage.sqlite_store import SQLiteStore
-    import tempfile
 
     with tempfile.TemporaryDirectory() as td:
         store = SQLiteStore(db_path=Path(td) / "conc.db")

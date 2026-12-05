@@ -8,17 +8,15 @@ Run:  python -m pytest tests/test_adversarial_audit.py -v
 """
 from __future__ import annotations
 
-import pytest
-
 from agent_system.core.contracts import CriticStatus
-from agent_system.reflection.critic import CriticEngine, SchemaCritic
-from agent_system.reflection.adapters.python_ast import PythonAstCritic
 from agent_system.reasoning.astar import AStarPlanner
 from agent_system.reasoning.transition import (
     ActionDefinition,
     StateMachineTransitionModel,
     StateNode,
 )
+from agent_system.reflection.adapters.python_ast import PythonAstCritic
+from agent_system.reflection.critic import CriticEngine, SchemaCritic
 
 
 # ── Attack 1: SchemaCritic must reject non-dict JSON when required_keys is set ──

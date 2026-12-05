@@ -7,11 +7,9 @@ Run:  python -m pytest tests/test_deep_adversarial.py -v
 """
 from __future__ import annotations
 
-import json
-
 from agent_system.core.contracts import MemoryItem
-from agent_system.memory.semantic import PurePythonBM25, SemanticMemory, _has_polarity_conflict
 from agent_system.memory.episodic import EpisodicMemory
+from agent_system.memory.semantic import PurePythonBM25, SemanticMemory, _has_polarity_conflict
 from agent_system.storage.sqlite_store import SQLiteStore
 
 
@@ -116,7 +114,10 @@ def test_reflector_rolls_back_on_score_regression():
     """Build a reflector whose critic first passes a bad artifact then the
     patcher makes it WORSE — the guard must NOT return the worse artifact."""
     from agent_system.core.contracts import (
-        CriticReport, CriticStatus, CriticVerdict, DiagnosticItem,
+        CriticReport,
+        CriticStatus,
+        CriticVerdict,
+        DiagnosticItem,
     )
     from agent_system.reflection.reflector import SelfReflector
 

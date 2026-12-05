@@ -7,10 +7,8 @@ Run: python -m pytest tests/test_tier2_adversarial.py -v
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
-
 
 # ═══════════════════════════════════════════════════════════════════════════
 # T2.1 Metrics — zero-value vs no-data conflation
@@ -152,8 +150,8 @@ def test_distiller_benchmark_tie_break_prefers_compact():
 
 
 def test_distiller_extract_examples_respects_max():
-    from agent_system.distillation.distiller import DistillationEngine
     from agent_system.core.contracts import TraceRecord
+    from agent_system.distillation.distiller import DistillationEngine
 
     eng = DistillationEngine()
     for i in range(10):

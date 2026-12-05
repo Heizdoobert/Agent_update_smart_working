@@ -6,9 +6,6 @@ Run: python -m pytest tests/test_tier1_adversarial.py -v -p no:randomly
 """
 from __future__ import annotations
 
-import os
-import struct
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -25,7 +22,9 @@ def test_mcts_does_not_infinite_loop_on_self_loop_action():
     """
     from agent_system.reasoning.mcts import MCTSPlanner
     from agent_system.reasoning.transition import (
-        ActionDefinition, StateMachineTransitionModel, StateNode,
+        ActionDefinition,
+        StateMachineTransitionModel,
+        StateNode,
     )
 
     # Two actions: 'noop' is a self-loop (no attribute change).
@@ -144,8 +143,8 @@ def test_ingestion_memory_only_does_not_create_agent_dir(tmp_path, monkeypatch):
 def test_registry_dispatch_pipe_isolates_plugin_exceptions():
     """A plugin that raises in on_before_plan must not break other plugins
     or the dispatch call itself."""
-    from agent_system.sdk.registry import PluginRegistry
     from agent_system.sdk.contracts import BasePlugin, PluginManifest, ProjectContext
+    from agent_system.sdk.registry import PluginRegistry
 
     registry = PluginRegistry(allowed_roots=["/tmp"])
 
@@ -234,7 +233,7 @@ def test_sqlite_migration_idempotent(tmp_path):
     from agent_system.storage.sqlite_store import SQLiteStore
 
     db = tmp_path / "mig.db"
-    s1 = SQLiteStore(db_path=db)  # first init
+    s1 = SQLiteStore(db_path=db)  # noqa: F841  first init (must not raise)
     s2 = SQLiteStore(db_path=db)  # second init — must not raise
     # Verify the new columns exist (they should have been added or already present).
     def check(cur):
