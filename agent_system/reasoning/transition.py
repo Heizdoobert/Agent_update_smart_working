@@ -61,8 +61,13 @@ class ActionDefinition:
         """Apply action effects to produce new state."""
         new_attrs = dict(state.attributes)
         new_attrs.update(self.effects)
-        # Unique deterministic state id derived from sorted attributes
-        attr_sig = ",".join(f"{k}={v}" for k, v in sorted(new_attrs.items()))
+        # Unique, collision-free deterministic state id. The old implementation
+        # flattened to ",".join(f"{k}={v}"), which is NOT injective: distinct
+        # states {"x=1":"2"} and {"x":"1=2"} both yielded "state(x=1=2)", so A*'s
+        # best_cost[state_id] dedup conflated them and could prune a valid path.
+        # repr() of a tuple of (key, value) pairs is injective, so distinct
+        # attribute dicts always map to distinct ids (deterministic within a run).
+        attr_sig = repr(tuple(sorted(new_attrs.items())))
         return StateNode(
             state_id=f"state({attr_sig})",
             attributes=new_attrs,
