@@ -56,6 +56,33 @@ def test_ingestion_creates_tier1_rules_under_3kb_and_symlink():
         assert plugin_json.is_file()
 
 
+def test_ingestion_bold_rule_markdown_preserved():
+    """A rule that already contains **bold** markers must not lose its leading *."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmppath = Path(tmpdir)
+        manifest = ProjectManifest(
+            root_path=str(tmppath),
+            primary_language="TypeScript",
+            tech_stack=["TypeScript"],
+            detected_rules=[
+                "**Single Durable Object Class**: Extend the DO class.",
+                "**Batching & Flushing**: Accumulate increments.",
+                "Always use type hints",
+            ],
+        )
+        ingester = KnowledgeIngester(root_path=tmppath)
+        result = ingester.ingest(manifest)
+        rules_text = result.rules_path.read_text()
+        # Bold markers must be preserved (no lone * left)
+        assert "**Single Durable Object Class**:" in rules_text
+        assert "**Batching & Flushing**:" in rules_text
+        # No malformed single-* line
+        for line in rules_text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("- *") and not stripped.startswith("- **"):
+                raise AssertionError(f"Malformed rule line: {stripped!r}")
+
+
 def test_ingestion_tier2_semantic_memory_chunking():
     with tempfile.TemporaryDirectory() as tmpdir:
         tmppath = Path(tmpdir)
