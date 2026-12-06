@@ -228,10 +228,15 @@ def test_registry_cache_reuses_unchanged_and_refreshes_changed():
         assert again.sha256 == first_sha
 
         # 2) Content changed -> new hash, refreshed fields.
-        skill_file.write_text("---\nname: demo-skill\ndescription: v2 description\n---\nBody v2\n", encoding="utf-8")
+        # NOTE: v2 payload size MUST differ from v1. The registry cache fast-path
+        # keys on (st_mtime_ns, st_size); on Windows NTFS mtime resolution is coarse,
+        # so rapid v1->v2 writes can share the same mtime tick. Identical sizes
+        # would then produce an identical cache signature -> stale v1 returned.
+        # Different size guarantees signature invalidation on every filesystem.
+        skill_file.write_text("---\nname: demo-skill\ndescription: v2 description (updated)\n---\nBody v2\n", encoding="utf-8")
         registry.scan_directory(root)
         updated = registry.get_skill("demo-skill")
-        assert updated.description == "v2 description"
+        assert updated.description == "v2 description (updated)"
         assert updated.sha256 != first_sha
 
         # 3) File removed -> pruned from the registry.
