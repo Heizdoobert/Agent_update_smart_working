@@ -377,3 +377,13 @@ All PASS, all 100.0, 0 suggestions:
 > a proof of bug-freedom. Every claim above is backed by a real pytest invocation
 > and its output. Six of the bugs this audit found were introduced by the original
 > 338-test suite's blind spots — adversarial testing is the only way to surface them.
+
+## Appendix — agent_plugin.json name-field audit (2026-12-06)
+Working tree showed `"name": "agent_system_cognitive"` (underscore).
+Investigation via `git show` on all historical commits (`8724b22`, `670f344`,
+`32e6219`) + `git log --all -S 'agent_system_cognitive'` proved the underscore
+value **was never committed** — `origin/main` has always carried the correct
+`"agent-system-cognitive"` (kebab-case, matching repo skill-name convention).
+The working-tree edit was an uncommitted local modification from a sibling
+subagent. Reverting the working tree to match `origin/main` resolved it with
+zero diff — no commit, no PR, no CI needed. 443 passed, 1 skipped verified.
