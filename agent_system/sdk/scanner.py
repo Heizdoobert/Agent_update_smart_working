@@ -300,13 +300,20 @@ class CodebaseScanner:
                 continue
 
     def _scan_documentation(self, manifest: ProjectManifest) -> None:
-        """Use one budget across priority root docs and the sorted docs tree."""
+        """Use one budget across priority root docs and the sorted docs tree.
+
+        Rule extraction is restricted to root-level files (AGENTS.md,
+        CONTRIBUTING.md, README.md, CLAUDE.md).  Design docs under
+        ``docs/`` use headings like "## Architecture" or "## Standard"
+        that match the rule keyword list — their bullet content is
+        design narrative, not coding conventions.
+        """
         for path in self._iter_markdown_files():
             if len(manifest.documentation_files) == self.max_doc_files:
                 manifest.extra_metadata["docs_truncated"] = True
                 break
             manifest.documentation_files.append(path.relative_to(self.root_path).as_posix())
-            if path.parent == self.root_path or len(manifest.detected_rules) < 15:
+            if path.parent == self.root_path:
                 self._extract_rules_from_file(path, manifest)
 
     def _extract_rules_from_file(self, file_path: Path, manifest: ProjectManifest) -> None:
