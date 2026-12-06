@@ -230,7 +230,7 @@ class KnowledgeIngester:
             dedup_rules = list(dict.fromkeys(manifest.detected_rules))[:8]
             for rule in dedup_rules:
                 # Clean prefix
-                clean = re.sub(r"^[-*]\s*", "", rule).strip()
+                clean = re.sub(r"^[-*]\s+", "", rule).strip()
                 lines.append(f"- {clean}")
         else:
             lines.extend(

@@ -139,6 +139,38 @@ def test_scanner_bounded_read_and_resilience():
         assert "README.md" in manifest.documentation_files
 
 
+def test_scanner_rules_extracted_only_from_root_files():
+    """Rule extraction must ignore design docs under docs/ (e.g. docs/architecture.md).
+
+    Design docs use headings like '## Rules' or '## Architecture' that match the
+    rule keyword list, but their bullets are design narrative, not conventions.
+    Only root-level files (AGENTS.md, README.md, CONTRIBUTING.md) are mined.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmppath = Path(tmpdir)
+        # Root conventions file — SHOULD be mined
+        (tmppath / "AGENTS.md").write_text(
+            "# AGENTS\n\n## Conventions\n- Always run tests before commit\n"
+        )
+        # Design doc under docs/ — must NOT contribute rules
+        docs = tmppath / "docs"
+        docs.mkdir()
+        (docs / "architecture.md").write_text(
+            "# Architecture\n\n## Rules\n- Use batch flushing every 5 seconds\n"
+        )
+        scanner = CodebaseScanner(root_path=tmppath)
+        manifest = scanner.scan()
+
+        # Both docs are still indexed for Tier 2 memory
+        assert "AGENTS.md" in manifest.documentation_files
+        assert "docs/architecture.md" in manifest.documentation_files
+
+        # Root convention extracted
+        assert any("run tests before commit" in r.lower() for r in manifest.detected_rules)
+        # Design-doc bullet NOT extracted
+        assert not any("batch flushing" in r.lower() for r in manifest.detected_rules)
+
+
 def test_scanner_empty_repo():
     with tempfile.TemporaryDirectory() as tmpdir:
         tmppath = Path(tmpdir)
