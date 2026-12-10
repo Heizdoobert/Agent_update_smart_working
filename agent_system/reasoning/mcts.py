@@ -37,16 +37,6 @@ class MCTSNode:
     def q_value(self) -> float:
         return self.total_value / max(1, self.visits)
 
-    def uct_score(self, exploration_constant: float = 1.414) -> float:
-        if self.visits == 0:
-            return float("inf")
-        if not self.parent or self.parent.visits == 0:
-            return self.q_value
-        exploration = exploration_constant * math.sqrt(
-            math.log(self.parent.visits) / self.visits
-        )
-        return self.q_value + exploration
-
 
 class MCTSPlanner:
     """MCTS Planner executing multi-branch rollout simulations."""
