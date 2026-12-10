@@ -17,7 +17,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 
@@ -163,13 +163,14 @@ class SkillRegistry:
         if not name:
             raise ValueError(f"Skill file '{p}' must define a 'name' in frontmatter or directory.")
 
+        raw_tags = fm.get("tags")
         skill = SkillDefinition(
             name=name,
             description=description,
             instructions=body,
             path=key,
             sha256=sha256,
-            tags=fm.get("tags") if isinstance(fm.get("tags"), list) else [],
+            tags=cast("list[str]", raw_tags) if isinstance(raw_tags, list) else [],
             parameters=fm.get("parameters", {}),
             metadata=fm,
         )

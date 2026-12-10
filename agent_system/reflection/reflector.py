@@ -151,6 +151,7 @@ class SelfReflector:
         stays retrievable by the original issue codes.
         """
         last = history[-1] if history else None
+        base_report: CriticReport | None
         if (
             success
             and len(history) > 1

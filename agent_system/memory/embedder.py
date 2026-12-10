@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import struct
+from types import ModuleType
 
 MODEL = "snowflake/snowflake-arctic-embed-xs"  # 384-dim, ~90MB ONNX, local CPU
 _model = None
@@ -12,6 +13,7 @@ _unavailable = False
 
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "  # required by arctic-embed for queries
 
+_np: ModuleType | None
 try:  # numpy accelerates cosine over many vectors; pure-Python fallback keeps zero-dependency
     import numpy as _np
 except Exception:  # pragma: no cover - environment dependent

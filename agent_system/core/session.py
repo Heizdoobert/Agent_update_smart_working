@@ -199,6 +199,8 @@ class SessionManager:
         usage = usage or context_usage_pct(0, window_tokens)
         session = self.get_session(session_id)
         ta = session.data.get("token_accounting") if session else {}
+        if not isinstance(ta, dict):
+            ta = {}
         return {
             "session_id": session_id,
             "total_bytes": int(ta.get("total_bytes", 0)),
