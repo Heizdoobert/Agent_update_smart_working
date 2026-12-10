@@ -7,7 +7,7 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from agent_system.core.contracts import CriticProtocol, CriticReport
 from agent_system.core.truncator import StructuralTruncator
@@ -163,7 +163,7 @@ class PluginRegistry:
 
         plugin_instance.on_load()
         self._active_plugins[manifest.name] = plugin_instance
-        return plugin_instance
+        return cast("BasePlugin", plugin_instance)
 
     def unload_plugin(self, name: str) -> None:
         """Deactivate and unload a plugin by name."""
@@ -278,8 +278,9 @@ class PluginRegistry:
 
     def trigger_critic_report(self, report: CriticReport) -> CriticReport:
         """Pipe critic report through active plugins for inspection or augmentation."""
-        return self._dispatch_pipe(
+        result: Any = self._dispatch_pipe(
             "on_critic_report",
             report,
             lambda p, cur: p.on_critic_report(cur),
         )
+        return cast("CriticReport", result)

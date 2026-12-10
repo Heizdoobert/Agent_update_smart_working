@@ -706,7 +706,7 @@ class SemanticMemory:
         if not qv:
             return []
 
-        def _load(cur: sqlite3.Cursor) -> list:
+        def _load(cur: sqlite3.Cursor) -> list[sqlite3.Row]:
             sql = (
                 "SELECT m.item_id, m.category, m.content, m.timestamp, m.metadata_json, v.vec, "
                 "s.reinforcement_count "

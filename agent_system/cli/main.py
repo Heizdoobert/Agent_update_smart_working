@@ -141,7 +141,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
     # Hàm kiểm tra trạng thái đã đạt goal chưa
     def is_goal(state: StateNode) -> bool:
-        return state.get(goal_key) == goal_val
+        val = state.get(goal_key)
+        return bool(val == goal_val)
 
     # Chọn thuật toán: MCTS (mô phỏng ngẫu nhiên) hoặc A* (tìm đường tối ưu)
     # Priors kinh nghiệm từ Semantic/Episodic memory (batch 1 lần trước vòng lặp search)
@@ -832,7 +833,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if hasattr(args, "func"):
-        return args.func(args)
+        rc: int = args.func(args)
+        return rc
     parser.print_help()
     return 0
 

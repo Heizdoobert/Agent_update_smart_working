@@ -37,7 +37,7 @@ class Metric:
     level: str   # safe | warn | critical | no_data
     action: str
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -151,7 +151,7 @@ def token_shift_to_verification(verify_tokens: int | None, total_tokens: int | N
 
 # ── Aggregate dashboard (M3/M6) ────────────────────────────────────────────
 
-def compute_dashboard() -> list:
+def compute_dashboard() -> list[Metric]:
     """8-metric dashboard with whatever data is available (never crashes on missing files)."""
     return [
         context_usage_pct(None, None),

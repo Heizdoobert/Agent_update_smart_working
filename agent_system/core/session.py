@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 from agent_system.core.budget import context_usage
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from agent_system.storage.sqlite_store import SQLiteStore
 
 
@@ -83,7 +85,7 @@ class SessionManager:
         return session
 
     def get_session(self, session_id: str) -> Session | None:
-        def _fetch(cur):
+        def _fetch(cur: sqlite3.Cursor) -> Session | None:
             cur.execute(
                 "SELECT session_id, data_json, created_at, updated_at FROM sessions WHERE session_id = ?;",
                 (session_id,),
@@ -137,7 +139,7 @@ class SessionManager:
         usage_level = "safe"
         usage_action = "continue"
 
-        def _apply(cur) -> None:
+        def _apply(cur: sqlite3.Cursor) -> None:
             nonlocal usage_pct, usage_level, usage_action
             cur.execute(
                 "SELECT data_json, created_at, updated_at FROM sessions WHERE session_id = ?;",
@@ -239,7 +241,7 @@ class SessionManager:
         session.updated_at = time.time()
         data_json = json.dumps(_sanitize_floats(session.data), ensure_ascii=False, allow_nan=False)
 
-        def _save(cur):
+        def _save(cur: sqlite3.Cursor) -> None:
             cur.execute(
                 """
                 INSERT INTO sessions (session_id, data_json, created_at, updated_at)
@@ -254,14 +256,14 @@ class SessionManager:
         self.store.execute_with_retry(_save)
 
     def delete_session(self, session_id: str) -> bool:
-        def _delete(cur):
+        def _delete(cur: sqlite3.Cursor) -> bool:
             cur.execute("DELETE FROM sessions WHERE session_id = ?;", (session_id,))
             return cur.rowcount > 0
 
         return self.store.execute_with_retry(_delete)
 
     def list_sessions(self) -> list[str]:
-        def _list(cur):
+        def _list(cur: sqlite3.Cursor) -> list[str]:
             cur.execute("SELECT session_id FROM sessions ORDER BY updated_at DESC;")
             return [row["session_id"] for row in cur.fetchall()]
 

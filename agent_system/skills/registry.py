@@ -277,7 +277,7 @@ class SkillRegistry:
             return None
         vec = vecs[0]
         self._vec_cache[skill.path] = (skill.sha256, vec)
-        return vec
+        return cast("list[float]", vec)
 
     def _vector_rank(
         self, skills: list[SkillDefinition], query: str, embedder: Any

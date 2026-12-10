@@ -499,7 +499,8 @@ class CognitiveToolsDispatcher:
         model = StateMachineTransitionModel(action_defs)
 
         def is_goal(state: StateNode) -> bool:
-            return state.get(goal_key) == goal_val
+            val = state.get(goal_key)
+            return bool(val == goal_val)
 
         # Experience priors (batched once, before the search loop — zero LLM).
         priors: PriorEstimationResult = PriorEstimationResult()

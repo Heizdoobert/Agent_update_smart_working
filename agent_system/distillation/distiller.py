@@ -10,6 +10,7 @@ sessions can retrieve them via hybrid search.
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,7 +64,7 @@ class DistillationEngine:
         Returns the number of traces loaded.
         """
 
-        def _fetch(cur):
+        def _fetch(cur: sqlite3.Cursor) -> list[sqlite3.Row]:
             cur.execute(
                 """
                 SELECT task_id, step_index, action, observation, reward, done,

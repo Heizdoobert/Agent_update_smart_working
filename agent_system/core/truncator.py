@@ -195,11 +195,12 @@ class StructuralTruncator:
                 raw = json.dumps(raw, ensure_ascii=False)
             except (TypeError, ValueError):
                 raw = str(raw)
-        if len(raw.encode("utf-8")) <= max_bytes:
-            return raw
+        text = str(raw)
+        if len(text.encode("utf-8")) <= max_bytes:
+            return text
 
         try:
-            parsed = json.loads(raw)
+            parsed = json.loads(text)
             is_json = True
         except (json.JSONDecodeError, TypeError):
             is_json = False
@@ -229,4 +230,4 @@ class StructuralTruncator:
                 return "{}" if isinstance(parsed, dict) else "[]"
             return ""
 
-        return cls.truncate_text(raw, max_bytes=max_bytes)
+        return cls.truncate_text(text, max_bytes=max_bytes)
