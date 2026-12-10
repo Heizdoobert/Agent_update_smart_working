@@ -61,3 +61,4 @@ follow_imports = "silent"
 show_error_codes = true
 warn_redundant_casts = true
 warn_unused_ignores = true
+strict = true
