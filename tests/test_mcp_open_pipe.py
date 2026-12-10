@@ -5,6 +5,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from agent_system import __version__
+
 
 def test_mcp_stdio_open_pipe(tmp_path: Path) -> None:
     """Verify MCP replies while stdin stays open and shuts down cleanly on EOF."""
@@ -43,7 +45,7 @@ def test_mcp_stdio_open_pipe(tmp_path: Path) -> None:
         assert line, "Server failed to respond to initialize"
         resp = json.loads(line)
         assert resp["id"] == 1
-        assert resp["result"]["serverInfo"]["version"] == "0.5.0"
+        assert resp["result"]["serverInfo"]["version"] == __version__
 
         # 2. Notifications/Initialized
         init_done = {"jsonrpc": "2.0", "method": "notifications/initialized"}
