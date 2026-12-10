@@ -7,10 +7,12 @@ import math
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from agent_system.metrics import context_usage_pct
-from agent_system.storage.sqlite_store import SQLiteStore
+from agent_system.core.budget import context_usage
+
+if TYPE_CHECKING:
+    from agent_system.storage.sqlite_store import SQLiteStore
 
 
 def estimate_tokens(byte_count: int) -> int:
@@ -56,7 +58,13 @@ class SessionManager:
     """Manages persistent sessions backed by SQLiteStore."""
 
     def __init__(self, store: SQLiteStore | None = None):
-        self.store = store or SQLiteStore()
+        # Imported lazily so the core layer has no module-level dependency on
+        # storage (core stays importable on its own); the default is unchanged.
+        if store is None:
+            from agent_system.storage.sqlite_store import SQLiteStore as _SQLiteStore
+
+            store = _SQLiteStore()
+        self.store = store
 
     def create_session(
         self,
@@ -109,7 +117,7 @@ class SessionManager:
         """Accumulate token-usage accounting for a session and persist it.
 
         Token estimation is consistent with :class:`ContextBudget` (~4 bytes/token)
-        and the budget level is derived from :func:`agent_system.metrics.context_usage_pct`
+        and the budget level is derived from :func:`agent_system.core.budget.context_usage`
         (warn @30% / critical @40%). The state lives under
         ``session.data["token_accounting"]`` so the ``sessions`` SQLite schema is
         untouched. Returns the current accounting state.
@@ -125,10 +133,12 @@ class SessionManager:
         safe_bytes = max(0, int(out_bytes))
         token_inc = estimate_tokens(safe_bytes)
         key = tool_name or "_unknown"
-        usage = None  # computed inside _apply from the freshly-read state
+        usage_pct: float | None = None
+        usage_level = "safe"
+        usage_action = "continue"
 
         def _apply(cur) -> None:
-            nonlocal usage
+            nonlocal usage_pct, usage_level, usage_action
             cur.execute(
                 "SELECT data_json, created_at, updated_at FROM sessions WHERE session_id = ?;",
                 (session_id,),
@@ -159,7 +169,7 @@ class SessionManager:
             slot["calls"] = int(slot.get("calls", 0)) + 1
             by_tool[key] = slot
 
-            usage = context_usage_pct(total_tokens_est, window_tokens)
+            usage_pct, usage_level, usage_action = context_usage(total_tokens_est, window_tokens)
             ta.update(
                 {
                     "total_bytes": total_bytes,
@@ -169,9 +179,9 @@ class SessionManager:
                     "by_tool": by_tool,
                     "last_budget_bytes": budget_bytes,
                     "last_tool": tool_name,
-                    "last_usage_pct": usage.value,
-                    "last_level": usage.level,
-                    "last_action": usage.action,
+                    "last_usage_pct": usage_pct,
+                    "last_level": usage_level,
+                    "last_action": usage_action,
                 }
             )
             data["token_accounting"] = ta
@@ -194,9 +204,11 @@ class SessionManager:
         # fully serialize and no update is lost.
         self.store.execute_with_retry(_apply, immediate=True)
 
-        # usage was set inside _apply (the transaction guarantees a single
-        # writer per call, so the value is stable here).
-        usage = usage or context_usage_pct(0, window_tokens)
+        # usage_* were set inside _apply (the transaction guarantees a single
+        # writer per call, so the values are stable here); recompute only if the
+        # callback never ran (defensive, same as the old fallback).
+        if usage_pct is None:
+            usage_pct, usage_level, usage_action = context_usage(0, window_tokens)
         session = self.get_session(session_id)
         ta = session.data.get("token_accounting") if session else {}
         if not isinstance(ta, dict):
@@ -208,9 +220,9 @@ class SessionManager:
             "tool_calls": int(ta.get("tool_calls", 0)),
             "window_tokens": window_tokens,
             "by_tool": dict(ta.get("by_tool") or {}),
-            "usage_pct": usage.value,
-            "level": usage.level,
-            "action": usage.action,
+            "usage_pct": usage_pct,
+            "level": usage_level,
+            "action": usage_action,
         }
 
     def get_token_accounting(self, session_id: str) -> dict[str, Any] | None:

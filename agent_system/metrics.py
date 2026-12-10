@@ -13,12 +13,14 @@ import threading
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from agent_system.core.budget import CONTEXT_CRITICAL as CONTEXT_CRITICAL  # re-export (public API)
+from agent_system.core.budget import CONTEXT_WARN as CONTEXT_WARN  # re-export (public API)
+from agent_system.core.budget import context_usage
+
 # ── Hard ceilings (THIẾT §18.5 / §22) ──────────────────────────────────────
 FLOW_RETRY_CEILING = 2          # parallel FLOW loop: fail 2 rounds -> Human Gate (M4)
 FLOW_RETRY_CEILING_SINGLE = 3   # single-agent loop keeps 3 (reflect ceiling unchanged)
 
-CONTEXT_WARN = 30               # % of context window
-CONTEXT_CRITICAL = 40           # % -> suggest "reset session"
 KV_CACHE_TARGET = 80.0          # hit-rate % target
 IN_OUT_RATIO_MAX = 80.0         # tokens-in : tokens-out
 TOOL_COUNT_SAFE = 15
@@ -50,19 +52,15 @@ def _no_data(name: str, action: str) -> Metric:
 # ── Context economy (M1, THIẾT §14.5) ──────────────────────────────────────
 
 def context_usage_pct(tokens_used: int | None, window: int | None) -> Metric:
-    """Context usage %; warn @30, critical @40 (reset session, no summarization)."""
-    # tokens_used=0 is a valid measurement (empty context) — must be 'safe',
-    # not 'no_data'. Only None means "caller didn't measure".
-    if tokens_used is None or window is None or window <= 0:
-        return _no_data("context_usage_pct", "no data — pass tokens_used + context window")
-    pct = min(100.0, (tokens_used / window) * 100.0)
-    if pct >= CONTEXT_CRITICAL:
-        return _metric("context_usage_pct", round(pct, 1), "critical",
-                       "RESET SESSION NOW (context >40% — no summarization)")
-    if pct >= CONTEXT_WARN:
-        return _metric("context_usage_pct", round(pct, 1), "warn",
-                       "compact via handoff files (claude-progress.txt) before continuing")
-    return _metric("context_usage_pct", round(pct, 1), "safe", "continue")
+    """Context usage %; warn @30, critical @40 (reset session, no summarization).
+
+    Thresholds live in :mod:`agent_system.core.budget` so core and metrics can
+    never drift apart.
+    """
+    value, level, action = context_usage(tokens_used, window)
+    if level == "no_data":
+        return _no_data("context_usage_pct", action)
+    return _metric("context_usage_pct", value, level, action)
 
 
 def kv_cache_hit_rate(hits: int | None, total: int | None) -> Metric:
