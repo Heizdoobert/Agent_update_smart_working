@@ -49,3 +49,15 @@ ignore = [
 "agent_system/doctor.py" = ["E501"]
 "agent_system/cli/main.py" = ["E501"]
 "tests/*" = ["E501"]
+
+# ── Type gate (C4, 2026-12-10) ──
+# Single source of truth for mypy; CI runs plain `mypy agent_system/`.
+# strict-optional is the modern default — never disable it again.
+# Strict per-module settings are opted into gradually (see overrides below).
+[tool.mypy]
+python_version = "3.14"
+ignore_missing_imports = true
+follow_imports = "silent"
+show_error_codes = true
+warn_redundant_casts = true
+warn_unused_ignores = true

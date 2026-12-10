@@ -27,8 +27,8 @@ jobs:
         with: { python-version: "3.14" }
       - name: Install mypy
         run: pip install mypy
-      - name: Mypy gate (non-strict baseline flags)
-        run: mypy agent_system/ --ignore-missing-imports --no-strict-optional --follow-imports=silent
+      - name: Mypy gate (config from pyproject; strict-optional on)
+        run: mypy agent_system/
 
   test:
     needs: [lint, mypy]
