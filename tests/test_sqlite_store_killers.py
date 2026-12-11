@@ -173,3 +173,31 @@ def test_fresh_db_has_no_duplicate_migrated_columns(store: SQLiteStore) -> None:
         conn.close()
     assert len(names) == len(set(names))
     assert {"source_task_id", "source_issue_key", "reinforcement_count"} <= set(names)
+
+
+def test_write_waits_for_real_writer_lock_then_succeeds(store: SQLiteStore) -> None:
+    """Real contention: a second connection holds the writer lock; a timer thread releases it
+    after a short bounded delay. The immediate write must wait and then commit."""
+    import threading
+    import time
+
+    holder = sqlite3.connect(str(store.db_path), timeout=0, isolation_level=None, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.3, holder.rollback)
+    release.start()
+    try:
+        def write(cur: sqlite3.Cursor) -> None:
+            cur.execute("INSERT INTO checkout_documents VALUES ('c', 'r', 'f')")
+
+        started = time.monotonic()
+        store.execute_with_retry(write, immediate=True)
+        waited = time.monotonic() - started
+    finally:
+        release.join()
+        holder.close()
+    assert waited >= 0.25  # the write really waited on the held writer lock
+    conn = store.get_connection()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM checkout_documents").fetchone()[0] == 1
+    finally:
+        conn.close()
