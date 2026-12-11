@@ -1,5 +1,10 @@
 """Opt-in LLM patcher for SelfReflector: asks a cheap Claude model to fix diagnostics the rule patcher cannot.
 
+Trust model: the AST checks below are a best-effort heuristic that filters obviously unsafe
+edits. They are NOT a security boundary. Any candidate they accept is untrusted model output:
+SelfReflector marks such a run ``llm_patched`` and ``requires_review`` (CLI stderr warning and
+additive JSON keys; MCP payload keys), and the output must be reviewed before use.
+
 What is enforced on every model candidate (see docs/reports/REFACTOR_AUDIT_2026-12-11.md):
 - Exact-call allowlist: every Call node in the candidate must also occur, with identical
   AST, in the original. Any new or changed call, or any call whose callee is not a dotted
@@ -13,7 +18,13 @@ What is enforced on every model candidate (see docs/reports/REFACTOR_AUDIT_2026-
 - Consequence: fixes that add or change a call are rejected. The LLM cannot repair syntax
   errors, because an unparseable original cannot be compared and is never patched.
 
-Other safeguards:
+Known gaps (accepted by the heuristic; pinned by ``test_known_gap_*`` in tests/test_llm_patcher.py):
+- Name rebinding of an imported callable (``run = os.system``) is not detected.
+- Argument flow: a new assignment can change the values passed into an unchanged call.
+- Import-time reach: a new module-level call that duplicates an existing call is accepted.
+- Decorators (e.g. ``@atexit.register``) are not inspected.
+
+Other safeguards (containment of the child process, not validation of its output):
 - The claude child runs in an empty scratch directory. ``--setting-sources project`` still
   loads project settings from the working directory; the empty cwd is what keeps the
   caller's project settings out of reach.

@@ -44,7 +44,7 @@ Env vars (optional):
 |---|---|
 | `AGENT_SYSTEM_DB_DIR` | Move the DB (default `~/.agent_system/agent_system.db`) |
 | `AGENT_SYSTEM_NO_EMBED=1` | Force BM25, no vector model |
-| `AGENT_SYSTEM_LLM_PATCH=1` | `reflect` may call a cheap Claude model for repairs the rule-patcher can't make. This sends the artifact source to the Anthropic API via the `claude` CLI (binary: `AGENT_SYSTEM_CLAUDE` or `claude` on PATH). The LLM cannot repair syntax errors, and fixes that add or change calls are rejected. |
+| `AGENT_SYSTEM_LLM_PATCH=1` | `reflect` may call a cheap Claude model for repairs the rule-patcher can't make. This sends the artifact source to the Anthropic API via the `claude` CLI (binary: `AGENT_SYSTEM_CLAUDE` or `claude` on PATH). The LLM cannot repair syntax errors, and fixes that add or change calls are rejected. The AST check is a best-effort heuristic, not a security boundary: accepted LLM output is untrusted, is flagged `llm_patched`/`requires_review` (stderr warning, JSON keys), and must be reviewed before use. |
 
 ## 3. Use it — daily commands
 
