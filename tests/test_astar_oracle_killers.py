@@ -186,6 +186,18 @@ def test_tied_optima_cost_is_exact_and_path_is_a_valid_optimal_walk() -> None:
     assert names in (["S>A", "A>G"], ["S>B", "B>G"])
 
 
+def test_equal_cost_optima_current_behaviour_earliest_inserted_path_returned() -> None:
+    # CURRENT-BEHAVIOUR PIN (not a documented contract): two equal-cost optima.
+    # The heap breaks equal-f ties by insertion counter, so the S>A branch (inserted
+    # first) is expanded first and its G entry wins. Expansions: S, A, B, G = 4.
+    edges = _edges(("S", "A", 1.0), ("S", "B", 1.0), ("A", "G", 1.0), ("B", "G", 1.0))
+    plan = AStarPlanner(_model(edges)).plan(_start("S"), _goal_is("G"))
+    assert plan is not None
+    assert [s.action_type for s in plan.steps] == ["S>A", "A>G"]
+    assert plan.metadata["cost"] == 2.0
+    assert plan.metadata["expansions"] == 4
+
+
 def test_exact_step_fields_match_contract() -> None:
     edges, start, goal = GRAPHS["diamond"]
     plan = AStarPlanner(_model(edges)).plan(_start(start), _goal_is(goal), goal_id="my_goal")
