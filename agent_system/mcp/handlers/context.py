@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from agent_system.core.contracts import EmbedderProtocol
 from agent_system.core.truncator import ContextBudget
 from agent_system.mcp.handlers.base import HandlerBase
 from agent_system.memory.semantic import SemanticMemory
 
-# Module-level registry cache: root path -> (SkillRegistry, hits). Avoids re-scanning
-# the skill tree on every _match_skills call within a session.
-_SKILL_REGISTRY_CACHE: dict[str, tuple[Any, int]] = {}
+if TYPE_CHECKING:
+    from agent_system.skills.registry import SkillRegistry
+
+# Module-level registry cache: root path -> SkillRegistry. Avoids re-scanning the
+# skill tree on every _match_skills call within a session.
+_SKILL_REGISTRY_CACHE: dict[str, SkillRegistry] = {}
 
 
 def clear_skill_cache() -> None:
@@ -23,11 +27,11 @@ def clear_skill_cache() -> None:
 class ContextHandlers(HandlerBase):
     """Handlers for agent_context_prepare plus the skill-matching helpers it uses."""
 
-    def _get_skill_registry(self, root: Path) -> Any:
+    def _get_skill_registry(self, root: Path) -> SkillRegistry | None:
         """Return a cached SkillRegistry for ``root`` (avoids re-scanning disk per call)."""
-        entry = _SKILL_REGISTRY_CACHE.get(str(root))
-        if entry is not None:
-            return entry[0]
+        cached = _SKILL_REGISTRY_CACHE.get(str(root))
+        if cached is not None:
+            return cached
         try:
             from agent_system.skills.registry import SkillRegistry
 
@@ -35,11 +39,11 @@ class ContextHandlers(HandlerBase):
             registry.scan_directory(root)
         except (PermissionError, OSError, ValueError):
             return None
-        _SKILL_REGISTRY_CACHE[str(root)] = (registry, 1)
+        _SKILL_REGISTRY_CACHE[str(root)] = registry
         return registry
 
     @staticmethod
-    def _skill_embedder() -> Any:
+    def _skill_embedder() -> EmbedderProtocol | None:
         """Shared optional embedder for vector skill search (None -> keyword-only)."""
         try:
             from agent_system.memory import embedder as _embedder_mod

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
+from agent_system.core.contracts import EmbedderProtocol
 from agent_system.core.paths import is_within_roots
 from agent_system.core.retrieval import RRF_K, tokenize
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
@@ -253,7 +254,7 @@ class SkillRegistry:
         scored.sort(key=lambda x: x[1], reverse=True)
         return scored
 
-    def _cached_vector(self, skill: SkillDefinition, embedder: Any) -> list[float] | None:
+    def _cached_vector(self, skill: SkillDefinition, embedder: EmbedderProtocol) -> list[float] | None:
         """Embed the skill's repr text, reusing the cache until the hash changes."""
         hit = self._vec_cache.get(skill.path)
         if hit is not None and hit[0] == skill.sha256:
@@ -263,10 +264,10 @@ class SkillRegistry:
             return None
         vec = vecs[0]
         self._vec_cache[skill.path] = (skill.sha256, vec)
-        return cast("list[float]", vec)
+        return vec
 
     def _vector_rank(
-        self, skills: list[SkillDefinition], query: str, embedder: Any
+        self, skills: list[SkillDefinition], query: str, embedder: EmbedderProtocol | None
     ) -> list[tuple[str, float]]:
         """Cosine-similarity branch; returns [] when the embedder is unavailable."""
         if embedder is None:
@@ -293,7 +294,7 @@ class SkillRegistry:
         return scored
 
     def search_skills(
-        self, query: str, top_k: int = 5, embedder: Any = None
+        self, query: str, top_k: int = 5, embedder: EmbedderProtocol | None = None
     ) -> list[SkillDefinition]:
         """Hybrid skill discovery: keyword (BM25) + vector cosine, fused with RRF.
 
