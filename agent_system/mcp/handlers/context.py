@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from agent_system.core.contracts import EmbedderProtocol
 from agent_system.core.truncator import ContextBudget
@@ -13,6 +13,18 @@ from agent_system.memory.semantic import SemanticMemory
 
 if TYPE_CHECKING:
     from agent_system.skills.registry import SkillRegistry
+
+class ContextPrepareError(TypedDict):
+    error: str
+
+
+class ContextPrepareResult(TypedDict):
+    goal: str
+    detail_level: str
+    memories: list[dict[str, Any]]
+    matched_skills: list[dict[str, str]]
+    budget_info: dict[str, int]
+
 
 # Module-level registry cache: root path -> SkillRegistry. Avoids re-scanning the
 # skill tree on every _match_skills call within a session.
@@ -78,10 +90,10 @@ class ContextHandlers(HandlerBase):
             results.append(entry)
         return results
 
-    def _tool_agent_context_prepare(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _tool_agent_context_prepare(self, args: dict[str, Any]) -> ContextPrepareError | ContextPrepareResult:
         goal = str(args.get("goal", "")).strip()
         if not goal:
-            return {"error": "empty goal"}
+            return ContextPrepareError(error="empty goal")
         root = Path(args.get("root") or str(self.root_path)).resolve()
         detail_level = args.get("detail_level") or "expanded"
         if detail_level not in ("summary", "expanded"):
@@ -108,14 +120,21 @@ class ContextHandlers(HandlerBase):
         #    'expanded' also returns the full skill instructions.
         skills = self._match_skills(goal, root, expanded=detail_level == "expanded")
 
-        payload = {
+        # Size is measured over the four content keys, exactly as before the budget_info was attached.
+        sized: dict[str, Any] = {
             "goal": goal,
             "detail_level": detail_level,
             "memories": items,
             "matched_skills": skills,
         }
-        payload["budget_info"] = {
-            "bytes_used": len(json.dumps(payload, ensure_ascii=False).encode("utf-8")),
+        budget_info: dict[str, int] = {
+            "bytes_used": len(json.dumps(sized, ensure_ascii=False).encode("utf-8")),
             "budget_bytes": ContextBudget.MCP_EXPANDED_BYTES,
         }
-        return payload
+        return ContextPrepareResult(
+            goal=goal,
+            detail_level=detail_level,
+            memories=items,
+            matched_skills=skills,
+            budget_info=budget_info,
+        )

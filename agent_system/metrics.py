@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 from agent_system.core.budget import CONTEXT_CRITICAL as CONTEXT_CRITICAL  # re-export (public API)
 from agent_system.core.budget import CONTEXT_WARN as CONTEXT_WARN  # re-export (public API)
@@ -168,6 +168,20 @@ def flow_should_handoff(failed_rounds: int, parallel: bool = True) -> bool:
 # model needs. No persistence, no I/O, no new dependencies.
 
 
+class RuntimeSnapshot(TypedDict):
+    """Aggregate runtime telemetry returned by ``RuntimeTelemetryCollector.snapshot``."""
+
+    rrf_search_count: int
+    rrf_latency_ms_avg: float
+    rrf_latency_ms_max: float
+    parent_expansion_bytes_total: int
+    parent_expansion_bytes_avg: int
+    prior_hit_rate: float
+    mcp_dispatch_count: int
+    token_budget_utilization_avg: float
+    token_budget_utilization_max: float
+    by_tool: dict[str, dict[str, float | int]]
+
 class RuntimeTelemetryCollector:
     """Thread-safe in-memory accumulator for runtime telemetry counters.
 
@@ -246,7 +260,7 @@ class RuntimeTelemetryCollector:
                 entry["util_max"] = utilization
 
     # ── snapshot / reset ───────────────────────────────────────────────────
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self) -> RuntimeSnapshot:
         """Derive aggregate metrics from the accumulated raw state."""
         with self._lock:
             by_tool: dict[str, dict[str, float | int]] = {}

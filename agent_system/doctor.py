@@ -13,7 +13,7 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from agent_system import __version__, flow
 from agent_system.sdk import installer
@@ -32,6 +32,18 @@ def _registered(path: Path) -> bool:
         return "agent-system" in json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})
     except Exception:
         return False
+
+
+class DoctorCheck(TypedDict):
+    name: str
+    ok: bool
+    detail: str
+    required: bool
+
+
+class DoctorReport(TypedDict):
+    ok: bool
+    checks: list[DoctorCheck]
 
 
 def _priors_smoke_detail(store: SQLiteStore) -> str:
@@ -60,8 +72,8 @@ def _priors_smoke_detail(store: SQLiteStore) -> str:
     return "MemoryPriorEstimator.estimate() ran clean (neutral prior on empty store)"
 
 
-def run() -> dict[str, Any]:
-    checks: list[dict[str, Any]] = []
+def run() -> DoctorReport:
+    checks: list[DoctorCheck] = []
 
     def add(name: str, ok: bool, detail: str, required: bool = True) -> None:
         checks.append({"name": name, "ok": ok, "detail": detail, "required": required})
@@ -139,6 +151,6 @@ def run() -> dict[str, Any]:
     return {"ok": all(c["ok"] for c in checks if c["required"]), "checks": checks}
 
 
-def render(report: dict[str, Any]) -> str:
+def render(report: DoctorReport) -> str:
     lines = [f"{'OK ' if c['ok'] else ('FAIL' if c['required'] else 'warn')}  {c['name']:<12} {c['detail']}" for c in report["checks"]]
     return "\n".join(lines) + "\n"
