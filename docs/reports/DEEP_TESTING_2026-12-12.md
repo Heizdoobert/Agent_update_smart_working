@@ -4,7 +4,7 @@
 
 - **Verdict: PASS-WITH-NOTES** (Evaluator gate 2 at 144abc3). S5 fix (`dedc8dd`) is under Evaluator review and is not yet signed off.
 - **Layers:** unit killer suites per module, property tests (Hypothesis), fuzz (seeded random inputs, deep fuzz in a separate file), integration (pipes, SQLite threads), E2E (excluded from mutation runs), and mutation testing (mutmut 3.10.0).
-- **Suite:** 855 tests collected. Before the S5 fix the run was 853 passed, 1 skipped, 1 xfailed. With the S5 xfail now a passing regression test, the expected result is 854 passed, 1 skipped. The full run on the S5 commit is still pending at the time of writing. The 688 baseline is the coordinator's figure and is not re-verified here.
+- **Suite:** 855 tests collected. Before the S5 fix the run was 853 passed, 1 skipped, 1 xfailed. With the S5 xfail now a passing regression test, the result on dedc8dd is 854 passed, 1 skipped. The full run on the S5 commit (dedc8dd) finished at 854 passed, 1 skipped, rc=0. The 688 baseline is the coordinator's figure and is not re-verified here.
 - **Property files:** six test files import Hypothesis (`test_llm_patcher_import_property.py`, `test_mcp_jsonrpc_envelope.py`, `test_paths_containment.py`, `test_property_invariants.py`, `test_retrieval_properties.py`, `test_truncator_json_property.py`). Branch-level additions also include `test_rrf_fusion_order.py` and `test_deep_fuzz.py`.
 - **Fuzz targets:** `test_fuzz_mcp_handle_message_no_crash`, `test_fuzz_mcp_json_*`, `test_fuzz_truncator_*` (json, payload, text, budget), `test_fuzz_astar_random_actions_*`, `test_fuzz_thought_graph_*`, `test_seeded_fuzz`.
 - **Mutation:** 75.8% (3998 killed of 5273 non-timeout mutants) across 17 measured targets. Target 75% **met**. Seven modules are still below their per-module target (section 4).
@@ -38,7 +38,11 @@ Rationale for each group:
 - **RRF fusion:** ordering is pinned at both call sites (semantic and skills). Rank-13 fixtures are needed because the `RRF_K` shift only changes order when ranks are above 5.
 - **Session accounting:** concurrent token updates from two threads on a real SQLite file lose no updates.
 - **SQLite migration (S5, fixed in `dedc8dd`, pending Evaluator sign-off):** indexes on migrated columns are created after the guarded `ALTER TABLE`. Before the fix, opening a legacy `semantic_memories` table failed with `no such column: source_task_id`.
-- **Pinned S1 to S4:** these are current-behaviour pins. The S-series labels come from the Evaluator's review. I did not record their full text in my notes, so this section does not restate them. Owners should fill in S2, S3 and S4 from the Evaluator notes.
+- **S1 (documented behaviour):** `truncate_payload` returns `""` for dict, list or JSON-string payloads when `max_bytes <= 1`, because no valid JSON of those types fits. Callers use budgets of at least 3072 bytes. Pinned by `test_pinned_s1_tiny_budget_returns_empty_string` (`tests/test_truncator_json_property.py`).
+- **S2 (owner decision pending):** a JSON-RPC request with `"id": null` gets no reply and is treated as a notification. The spec is ambiguous here. Pinned by `test_pinned_s2_null_id_is_treated_as_notification` (`tests/test_mcp_jsonrpc_envelope.py`).
+- **S3 (owner decision pending):** an object-valued `id` is echoed back, although JSON-RPC 2.0 allows only string, number or null. Pinned by `test_pinned_s3_object_id_is_echoed` (`tests/test_mcp_jsonrpc_envelope.py`).
+- **S4 (owner decision pending):** a plugin hook that raises `SystemExit` (a `BaseException`) escapes `_dispatch_pipe`, which catches only `Exception`. Pinned by `test_pinned_s4_system_exit_propagates_from_plugin` (`tests/test_plugin_dispatch_pipe.py`).
+- **S5 (fixed in `dedc8dd`, pending Evaluator sign-off):** a legacy `semantic_memories` table without `source_task_id` crashed `_init_db`, because the indexes were created before the guarded `ALTER`. The indexes now come after migration. Regression test: `tests/test_sqlite_store_killers.py::test_legacy_semantic_table_migrates_with_exact_columns`.
 
 ## 4. Mutation Report
 
