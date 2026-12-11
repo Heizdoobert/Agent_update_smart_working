@@ -1,9 +1,8 @@
 """Properties for lexical ranking and the shared RRF constant.
 
-RRF fusion itself is inlined at two call sites (memory/semantic.py hybrid
-search, skills/registry.py search). It is checked here through the shared
-RRF_K contract and the BM25 keyword branch; the fused ordering is covered by
-the existing hybrid-search tests. Tie order between equal-score documents is
+RRF fusion is inlined at two call sites (memory/semantic.py, skills/registry.py)
+and is tested through production output in tests/test_rrf_fusion_order.py. The
+tautological formula-copy test was removed in round 2. Tie order between equal-score documents is
 deliberately NOT asserted.
 """
 from __future__ import annotations
@@ -29,13 +28,6 @@ def _index(texts: list[str]) -> PurePythonBM25:
 
 def _scores(index: PurePythonBM25, query: str) -> dict[str, float]:
     return {item.item_id: item.score for item in index.search(query, top_k=len(index.docs))}
-
-
-@settings(derandomize=True, deadline=None, max_examples=200)
-@given(k=st.integers(min_value=0, max_value=500))
-def test_rrf_contribution_strictly_decreases_with_rank(k: int) -> None:
-    contributions = [1.0 / (k + rank) for rank in range(1, 200)]
-    assert all(a > b for a, b in zip(contributions, contributions[1:], strict=False))
 
 
 def test_rrf_constant_is_the_standard_sixty() -> None:

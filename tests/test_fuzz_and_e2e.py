@@ -17,6 +17,7 @@ import json
 import os
 import random
 import string
+import threading
 from pathlib import Path
 
 import pytest
@@ -75,6 +76,29 @@ def _rand_rpc(rng: random.Random) -> str:
     return "[" * depth + "]" * depth
 
 
+PER_CASE_DEADLINE = 5.0
+
+
+def _bounded_handle(server: MCPServer, msg: str, deadline: float) -> str | None:
+    """Run handle_message in a daemon thread so a hang fails the test instead of blocking the run."""
+    box: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = server.handle_message(msg)
+        except BaseException as exc:  # re-raised in the caller
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(deadline)
+    if worker.is_alive():
+        raise AssertionError(f"handle_message exceeded {deadline}s on fuzz input {msg[:80]!r}")
+    if "error" in box:
+        raise box["error"]  # type: ignore[misc]
+    return box["value"]  # type: ignore[return-value]
+
+
 def test_fuzz_mcp_handle_message_no_crash(tmp_path: Path) -> None:
     rng = random.Random(FUZZ_SEED)
     server = MCPServer(root_path=tmp_path, stderr=open(os.devnull, "w"))
@@ -83,7 +107,7 @@ def test_fuzz_mcp_handle_message_no_crash(tmp_path: Path) -> None:
     for _ in range(1500):
         msg = _rand_rpc(rng)
         try:
-            result = server.handle_message(msg)
+            result = _bounded_handle(server, msg, PER_CASE_DEADLINE)
         except BaseException as exc:  # noqa: BLE001 - the whole point: catch ANY escape
             outcomes["CRASH"] += 1
             raise AssertionError(f"handle_message raised on fuzz input {msg[:80]!r}: {exc!r}") from exc

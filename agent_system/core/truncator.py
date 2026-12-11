@@ -193,7 +193,8 @@ class StructuralTruncator:
         Budget contract for JSON payloads: below 2 bytes no valid JSON document
         fits in general, so the result is ``""`` (scalar numbers may still fall
         back to a one-byte literal). Callers in this repo never pass such a
-        budget (``ContextBudget`` minimum is 16 KiB).
+        budget (the smallest byte budget in ``ContextBudget`` is 16 KiB;
+        ``DEFAULT_MAX_BYTES`` is 3072).
         """
         if not isinstance(raw, str):
             try:

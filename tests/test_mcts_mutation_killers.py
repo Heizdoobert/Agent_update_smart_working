@@ -21,6 +21,13 @@ from agent_system.reasoning.transition import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _restore_global_rng():
+    # MCTS draws from the global random module; seeding per test must not leak to other tests.
+    state = random.getstate()
+    yield
+    random.setstate(state)
+
 def _action(name: str, cost: float = 1.0, pre: dict | None = None, **effects) -> ActionDefinition:
     return ActionDefinition(
         name=name,
