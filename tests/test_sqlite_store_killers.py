@@ -139,12 +139,6 @@ def test_schema_has_exact_tables_and_indexes(store: SQLiteStore) -> None:
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=sqlite3.OperationalError,
-    reason="S5: _init creates idx_semantic_task_id before the guarded ALTER adds source_task_id, "
-    "so opening a legacy semantic_memories table fails with 'no such column'",
-)
 def test_legacy_semantic_table_migrates_with_exact_columns(tmp_path: Path) -> None:
     db = tmp_path / "legacy.db"
     legacy = sqlite3.connect(str(db))

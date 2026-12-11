@@ -158,8 +158,6 @@ class SQLiteStore:
                 );
                 """
             )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_semantic_task_id ON semantic_memories(source_task_id);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_semantic_issue_key ON semantic_memories(source_issue_key);")
             # Parent-child expansion ordering: traces by task then step
             cur.execute("CREATE INDEX IF NOT EXISTS idx_traces_task_step ON traces(task_id, step_index);")
 
@@ -172,6 +170,9 @@ class SQLiteStore:
                 info = cur.execute("PRAGMA table_info(semantic_memories);").fetchall()
                 if col not in {row["name"] for row in info}:
                     cur.execute(f"ALTER TABLE semantic_memories ADD COLUMN {col} {ddl};")
+            # Indexes on migrated columns must come after the ALTER loop, or a legacy table fails.
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_semantic_task_id ON semantic_memories(source_task_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_semantic_issue_key ON semantic_memories(source_issue_key);")
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS checkout_documents (
                     checkout TEXT NOT NULL, rel_doc TEXT NOT NULL, fingerprint TEXT NOT NULL,
