@@ -13,6 +13,7 @@ import math
 
 import pytest
 
+from agent_system.reasoning import astar as astar_mod
 from agent_system.reasoning.astar import AStarPlanner
 from agent_system.reasoning.transition import (
     ActionDefinition,
@@ -201,6 +202,62 @@ def test_exact_step_fields_match_contract() -> None:
     assert first.status == "PENDING"
     assert plan.metadata["expansions"] >= 1
     assert plan.metadata["elapsed_ms"] >= 0.0
+
+
+def test_exact_elapsed_plan_id_rationale_and_expansions_from_fake_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # First clock read (start) is 1000.0; every later read is 1000.5, so elapsed is exactly 0.5 s.
+    ticks = iter([1000.0])
+    monkeypatch.setattr(astar_mod.time, "time", lambda: next(ticks, 1000.5))
+    edges = _edges(("S", "A", 1.0), ("A", "G", 1.0))
+    plan = AStarPlanner(_model(edges)).plan(_start("S"), _goal_is("G"))
+    assert plan is not None
+    assert plan.plan_id == "astar_plan_1000500"
+    assert plan.metadata["elapsed_ms"] == 500.0
+    assert plan.metadata["expansions"] == 3  # pops S, A, G
+    assert plan.metadata["cost"] == 2.0
+    assert plan.rationale == "Optimal A* path found in 3 expansions (500.0ms). Total cost: 2.0"
+
+
+def _named_model(rows: list[tuple[str, str, str, float]]) -> StateMachineTransitionModel:
+    # rows: (action name, src node, dst node, cost); names may repeat per (src, dst).
+    return StateMachineTransitionModel(
+        [
+            ActionDefinition(name=n, cost=c, preconditions={"node": s}, effects={"node": d})
+            for n, s, d, c in rows
+        ]
+    )
+
+
+def test_equal_cost_revisit_expansions_are_exact() -> None:
+    # Two equal-cost routes into n0 (a0 and a4 self-loops). A non-strict '<=' check
+    # re-queues the equal-cost n0 entry, which costs one extra expansion: base 3, mutant 4.
+    model = _named_model(
+        [
+            ("a0", "n0", "n0", 1.0),
+            ("a1", "n1", "n0", 3.0),
+            ("a2", "n0", "n1", 3.0),
+            ("a3", "n1", "n0", 1.0),
+            ("a4", "n0", "n0", 1.0),
+        ]
+    )
+    plan = AStarPlanner(model).plan(StateNode("start", {"node": "n0"}), _goal_is("n1"))
+    assert plan is not None
+    assert [s.action_type for s in plan.steps] == ["a2"]
+    assert plan.metadata["cost"] == 3.0
+    assert plan.metadata["expansions"] == 3
+
+
+def test_self_loop_duplicate_is_not_requeued_expansions_are_exact() -> None:
+    # Self-loop n0->n0 (cost 1) plus direct n0->n1 (cost 3). With the dedup check,
+    # pops are n0, n0-after-loop is pruned, goal: 3. Without dedup (get(None)),
+    # the g=2 duplicate pops before the goal at g=3: 4.
+    model = _named_model([("loop", "n0", "n0", 1.0), ("direct", "n0", "n1", 3.0)])
+    plan = AStarPlanner(model).plan(StateNode("start", {"node": "n0"}), _goal_is("n1"))
+    assert plan is not None
+    assert [s.action_type for s in plan.steps] == ["direct"]
+    assert plan.metadata["expansions"] == 3
 
 
 def test_unreachable_goal_returns_none() -> None:
