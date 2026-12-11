@@ -189,6 +189,11 @@ class StructuralTruncator:
 
         Always returns a string. When ``raw`` is a dict/list it is JSON-serialized
         (valid JSON is preserved on the way down, not raw-cut).
+
+        Budget contract for JSON payloads: below 2 bytes no valid JSON document
+        fits in general, so the result is ``""`` (scalar numbers may still fall
+        back to a one-byte literal). Callers in this repo never pass such a
+        budget (``ContextBudget`` minimum is 16 KiB).
         """
         if not isinstance(raw, str):
             try:

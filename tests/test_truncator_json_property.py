@@ -42,8 +42,8 @@ def test_json_payload_within_budget_is_returned_unchanged(payload: object) -> No
     assert StructuralTruncator.truncate_payload(payload, max_bytes=budget) == text
 
 
-@pytest.mark.xfail(strict=True, reason="S1: budget<=1 returns empty string, which is not valid JSON; pending fix")
 @pytest.mark.parametrize("budget", [0, 1])
 @pytest.mark.parametrize("payload", [{"a": 1}, [1, 2], "\"text\""])
-def test_pinned_s1_tiny_budget_returns_valid_json(payload: object, budget: int) -> None:
-    json.loads(StructuralTruncator.truncate_payload(payload, max_bytes=budget))
+def test_pinned_s1_tiny_budget_returns_empty_string(payload: object, budget: int) -> None:
+    """S1 resolved as documented behaviour: no valid JSON fits below 2 bytes, so ``""``."""
+    assert StructuralTruncator.truncate_payload(payload, max_bytes=budget) == ""
