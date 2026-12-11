@@ -231,6 +231,9 @@ def claude_patcher(model: str = "haiku", max_usd: float = 0.20, timeout: int = 1
         diagnostics = [d for d in diagnostics if d.code not in RULE_FIXABLE]
         if not diagnostics:  # the reflector's rule patcher handles these for free
             return artifact
+        if _facts(artifact) is None:  # parse first: an unparseable original is never sent or patched
+            _note("original does not parse; keeping original without calling the model")
+            return artifact
         if calls >= 1:
             return artifact
         calls += 1

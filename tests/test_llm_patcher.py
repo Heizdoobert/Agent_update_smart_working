@@ -188,9 +188,10 @@ def test_second_patch_call_on_same_patcher_is_capped(fake) -> None:
 
 
 def test_unparseable_original_is_returned_unchanged(fake) -> None:
-    fake(FIX)  # a parseable candidate that would otherwise be accepted
+    state = fake(FIX)  # a parseable candidate that would otherwise be accepted
     broken = "def f(x=[:\n"
     assert claude_patcher()(broken, DIAG) == broken
+    assert _calls(state) == 0
 
 
 def test_proxy_variables_reach_child(fake, monkeypatch: pytest.MonkeyPatch) -> None:
