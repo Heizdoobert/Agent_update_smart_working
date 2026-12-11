@@ -73,6 +73,9 @@ def cmd_metrics(args: argparse.Namespace) -> int:
         except (json.JSONDecodeError, AttributeError):
             pass
 
+    # Tiles fed by hard-coded None inputs always render level=no_data: kv_cache_hit_rate,
+    # input_output_ratio, rollback_rate and token_shift_to_verification have no data source
+    # wired into the CLI yet. They are reported as no_data rather than fabricated.
     # rollback — no revert source configured yet => no_data (documented, not fabricated)
     dash = [
         context_usage_pct(ctx_tokens, ctx_window),

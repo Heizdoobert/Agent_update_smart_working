@@ -1,6 +1,7 @@
 """Metrics & KPIs — domain-agnostic, file-based (no server, no DB).
 
-Sources: claude-progress.txt, features.json, docs/trace-log/ — computed on demand.
+Sources: claude-progress.txt and features.json in the working directory (read by
+``agent_system.cli.commands.system.cmd_metrics``) — computed on demand.
 Thresholds are HARD per THIẾT §14.5 / §22 / §18.5:
   context warn@30 / critical@40, KV-cache >80%, in:out <80:1,
   tool count <15 safe / >30 prune, rollback <=0.5%, self-verification >90%,
