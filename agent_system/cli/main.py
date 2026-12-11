@@ -175,6 +175,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_metrics.set_defaults(func=cmd_metrics)
 
+    # Tool-surface size for the metrics dashboard: the number of top-level subcommands.
+    p_metrics.set_defaults(tool_surface=len(subparsers.choices))
     return parser
 
 

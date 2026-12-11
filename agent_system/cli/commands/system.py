@@ -78,7 +78,7 @@ def cmd_metrics(args: argparse.Namespace) -> int:
         context_usage_pct(ctx_tokens, ctx_window),
         kv_cache_hit_rate(None, None),
         input_output_ratio(None, None),
-        tool_count(12),  # live CLI subcommand surface count
+        tool_count(getattr(args, "tool_surface", None)),  # CLI subcommand count set by build_parser
         rollback_rate(None, None),
         self_verification_rate(proven, total),
         token_shift_to_verification(None, None),
