@@ -340,6 +340,18 @@ def test_zero_cost_action_is_floored_to_0_01_not_zero() -> None:
     assert plan.metadata["cost"] == pytest.approx(0.015)
 
 
+def test_stale_frontier_entry_is_skipped_and_search_continues() -> None:
+    # A is first queued with g=5 via S>A, then improved to g=2 via S>B>A. The
+    # stale g=5 entry pops after the improved one and must be skipped, not end
+    # the search: the optimal route S>B>A>G (cost 12) must still be returned.
+    edges = _edges(("S", "A", 5.0), ("S", "B", 1.0), ("B", "A", 1.0), ("A", "G", 10.0))
+    plan = AStarPlanner(_model(edges)).plan(_start("S"), _goal_is("G"))
+    assert plan is not None
+    assert plan.goal_id == "goal"  # documented default
+    assert [s.action_type for s in plan.steps] == ["S>B", "B>A", "A>G"]
+    assert plan.metadata["cost"] == 12.0
+
+
 def test_planner_is_deterministic_across_runs() -> None:
     edges, start, goal = GRAPHS["tied_optima"]
     model = _model(edges)
