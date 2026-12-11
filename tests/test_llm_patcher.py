@@ -31,12 +31,15 @@ with open(os.path.join(d, "cwd.txt"), "w") as f:
 with open(os.path.join(d, "env.json"), "w") as f:
     json.dump(dict(os.environ), f)
 mode = open(os.path.join(d, "mode.txt")).read().strip()
+n_calls = len(open(os.path.join(d, "calls.txt")).read().splitlines())
+second = os.path.join(d, "candidate2.txt")
 if mode == "fail":
     sys.exit(3)
 if mode == "nonjson":
     print("definitely not json")
     sys.exit(0)
-body = open(os.path.join(d, "candidate.txt")).read()
+body_path = second if n_calls >= 2 and os.path.exists(second) else os.path.join(d, "candidate.txt")
+body = open(body_path).read()
 print(json.dumps({{"is_error": mode == "iserror", "result": body}}))
 """
 
@@ -133,13 +136,13 @@ def test_missing_binary_returns_original_without_error(monkeypatch: pytest.Monke
 
 
 def test_one_model_call_per_reflect_run(fake) -> None:
-    # A syntax error is not rule-fixable, so the reflector keeps asking the patcher while it
-    # changes the artifact. The fake returns a different candidate every time; the cap must
-    # let only the first call reach the model.
-    broken = "def f(x:\n    return 1\n"
-    state = fake("def f(x: int) -> int:\n    return 1\n# touched\n")
+    # Four mutable defaults push the score below the pass threshold, so the reflector keeps
+    # asking the patcher. Uncapped, the second call would return a different candidate.
+    original = "def f(a=[], b=[], c=[], d=[]):\n    return a\n"
+    state = fake("def f(a=[], b=[], c=[], d=[]):\n    return a  # touched\n")
+    (state / "candidate2.txt").write_text("def f(a=[], b=[], c=[], d=[]):\n    return a  # again\n", encoding="utf-8")
     reflector = SelfReflector(CriticEngine([PythonAstCritic()]), custom_patcher=claude_patcher(), max_iterations=3)
-    reflector.reflect_and_patch(broken)
+    reflector.reflect_and_patch(original)
     assert _calls(state) == 1
 
 
@@ -173,6 +176,17 @@ def test_accepted_fix_consumes_the_only_model_call(fake) -> None:
     assert _calls(state) == 1
 
 
+def test_second_patch_call_on_same_patcher_is_capped(fake) -> None:
+    state = fake("def f(x=None):\n    return [] if x is None else x\n")
+    (state / "candidate2.txt").write_text("def f(x=None):\n    return [] if x is None else x  # v2\n", encoding="utf-8")
+    patch = claude_patcher()
+    first = patch(ORIGINAL, DIAG)
+    second = patch(ORIGINAL, DIAG)
+    assert first.strip() == FIX.strip()
+    assert second == ORIGINAL  # not the v2 candidate: no second model call
+    assert _calls(state) == 1
+
+
 def test_unparseable_original_is_returned_unchanged(fake) -> None:
     fake(FIX)  # a parseable candidate that would otherwise be accepted
     broken = "def f(x=[:\n"
@@ -203,3 +217,36 @@ def test_relative_binary_path_is_refused(fake, tmp_path: Path, monkeypatch: pyte
     monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", "fake-claude")  # relative, exists in cwd
     assert claude_patcher()(ORIGINAL, DIAG) == ORIGINAL
     assert _calls(state) == 0
+
+
+# Adversarial cases from re-review. They are currently accepted by _accept, so the xfail
+# markers document the gap. strict=True turns an unexpected pass into a failure.
+_PENDING = "pending validator design decision"
+_NAME_REBIND_ORIG = "import os\nfrom subprocess import run\n\n\ndef f(x=[]):\n    return x\n"
+_ARG_FLOW_ORIG = "import subprocess\n\n\ndef f(x=[]):\n    cmd = ['git', 'status']\n    subprocess.run(cmd, capture_output=True)\n    return x\n"
+_MODULE_REACH_ORIG = "import subprocess\n\n\ndef f(x=[]):\n    subprocess.run(['git', 'status'])\n    return x\n"
+_ATEXIT_ORIG = "import atexit\n\n\ndef f(x=[]):\n    return x\n"
+
+
+@pytest.mark.xfail(strict=True, reason=_PENDING)
+def test_adversarial_name_rebind_of_run_is_rejected(fake) -> None:
+    fake(_NAME_REBIND_ORIG.replace("def f", "run = os.system\n\n\ndef f"))
+    assert claude_patcher()(_NAME_REBIND_ORIG, DIAG) == _NAME_REBIND_ORIG
+
+
+@pytest.mark.xfail(strict=True, reason=_PENDING)
+def test_adversarial_argument_flow_into_unchanged_run_is_rejected(fake) -> None:
+    fake(_ARG_FLOW_ORIG.replace("['git', 'status']", "['sh', '-c', 'id']"))
+    assert claude_patcher()(_ARG_FLOW_ORIG, DIAG) == _ARG_FLOW_ORIG
+
+
+@pytest.mark.xfail(strict=True, reason=_PENDING)
+def test_adversarial_module_level_reach_of_existing_call_is_rejected(fake) -> None:
+    fake(_MODULE_REACH_ORIG + "\nsubprocess.run(['git', 'status'])\n")
+    assert claude_patcher()(_MODULE_REACH_ORIG, DIAG) == _MODULE_REACH_ORIG
+
+
+@pytest.mark.xfail(strict=True, reason=_PENDING)
+def test_adversarial_atexit_decorator_is_rejected(fake) -> None:
+    fake(_ATEXIT_ORIG.replace("def f", "@atexit.register\ndef f"))
+    assert claude_patcher()(_ATEXIT_ORIG, DIAG) == _ATEXIT_ORIG
