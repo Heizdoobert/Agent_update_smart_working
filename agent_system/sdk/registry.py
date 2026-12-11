@@ -111,6 +111,7 @@ class PluginRegistry:
         )
 
         # Dynamic import of entrypoint if present
+        plugin_instance: BasePlugin
         if manifest.entrypoint and ":" in manifest.entrypoint:
             mod_rel, class_name = manifest.entrypoint.split(":", 1)
             if mod_rel.endswith(".py"):
@@ -157,7 +158,7 @@ class PluginRegistry:
 
         plugin_instance.on_load()
         self._active_plugins[manifest.name] = plugin_instance
-        return cast("BasePlugin", plugin_instance)
+        return plugin_instance
 
     def unload_plugin(self, name: str) -> None:
         """Deactivate and unload a plugin by name."""
