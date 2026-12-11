@@ -1,0 +1,233 @@
+"""Replay-first, process-bounded fuzz checks for four untrusted inputs.
+
+Every case has a fresh child and a hard deadline. Failed cases are written only
+under pytest's temporary directory, with the seed and exact input for replay.
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+CORPUS = Path(__file__).parent / "fuzz_corpus" / "deep_cases.json"
+SEED = 20261211
+
+
+def _worker(target: str, case: dict, ready: Callable[[], None]) -> dict:
+    """Run one case. ``ready`` is called once imports and init are done, so the
+    parent only starts the per-case deadline after start-up (see ``_run``)."""
+    if target == "mcp":
+        import io
+
+        from agent_system.mcp.server import MCPServer
+
+        server = MCPServer(root_path=case["root"], stderr=io.StringIO())
+        ready()
+        response = server.handle_message(case["text"])
+        if response is None:
+            return {"kind": "notification"}
+        parsed = json.loads(response)
+        assert isinstance(parsed, dict) and parsed.get("jsonrpc") == "2.0"
+        assert "result" in parsed or "error" in parsed
+        return {"kind": "response", "id": parsed.get("id")}
+    if target == "truncator":
+        from agent_system.core.truncator import StructuralTruncator
+
+        ready()
+        result = StructuralTruncator.truncate_payload(case["payload"], max_bytes=case["budget"])
+        assert len(result.encode("utf-8")) <= case["budget"]
+        return {"kind": "bounded", "size": len(result.encode("utf-8"))}
+    if target == "scanner":
+        from agent_system.sdk.scanner import CodebaseScanner
+
+        ready()
+        root = Path(case["root"])
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "pyproject.toml").write_bytes(case["manifest"].encode("utf-8"))
+        (root / "README.md").write_bytes(bytes.fromhex(case["readme_hex"]))
+        first = CodebaseScanner(root, max_doc_files=3).scan().to_dict()
+        second = CodebaseScanner(root, max_doc_files=3).scan().to_dict()
+        assert first == second
+        assert "pyproject.toml" in first["extra_metadata"]["manifest_files"]
+        return {"kind": "deterministic", "language": first["primary_language"]}
+    if target == "graph":
+        from agent_system.reasoning.astar import AStarPlanner
+        from agent_system.reasoning.transition import ActionDefinition, StateMachineTransitionModel, StateNode
+
+        ready()
+        costs = case["costs"]
+        enabled = case.get("enabled", [True] * len(costs))
+        actions = [ActionDefinition(f"step_{i}", cost=float(cost),
+                                    preconditions={f"s{i}": True} if i else {},
+                                    effects={f"s{i+1}": True}) for i, cost in enumerate(costs) if enabled[i]]
+        initial = StateNode("initial", {f"s{i}": False for i in range(len(costs) + 1)})
+        plan = AStarPlanner(StateMachineTransitionModel(actions), max_expansions=100).plan(
+            initial, lambda state: state.get(f"s{len(costs)}") is True)
+        if not all(enabled):
+            assert plan is None
+            return {"kind": "unreachable"}
+        assert plan is not None
+        names = [step.action_type for step in plan.steps]
+        assert names == [f"step_{i}" for i in range(len(costs))]
+        assert plan.metadata["cost"] == sum(costs)
+        return {"kind": "optimal", "cost": plan.metadata["cost"]}
+    if target == "sleep_probe":
+        ready()
+        time.sleep(10)
+        return {"kind": "unexpected"}
+    raise ValueError(target)
+
+
+def _save_failure(target: str, case: dict, tmp_path: Path, index: int, detail: str,
+                  returncode: int | None = None) -> None:
+    (tmp_path / f"failure_{target}_{index}.json").write_text(
+        json.dumps({"target": target, "seed": SEED, "index": index,
+                    "case": case, "detail": detail,
+                    "returncode": returncode}, ensure_ascii=False))
+
+
+STARTUP_CAP = 60.0  # interpreter start + imports + SQLite init; not a hang signal
+
+
+def _run(target: str, case: dict, tmp_path: Path, index: int, limit: float | None = None) -> dict:
+    deadline = 5 if target == "scanner" else 2
+    if limit is not None:
+        deadline = min(deadline, max(0.001, limit))
+    env = os.environ.copy()
+    env["AGENT_SYSTEM_DB_DIR"] = str(tmp_path / "db")
+    env["AGENT_SYSTEM_NO_EMBED"] = "1"
+    ready_file = tmp_path / f"ready_{target}_{index}_{time.monotonic_ns()}"
+    proc = subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), "--worker", target, str(ready_file)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", env=env,
+    )
+    assert proc.stdin is not None
+    proc.stdin.write(json.dumps(case, ensure_ascii=False))
+    proc.stdin.close()
+    # Start-up phase: wait for READY under a generous cap. A child that exits early is a crash.
+    startup_end = time.monotonic() + STARTUP_CAP
+    while not ready_file.exists():
+        if proc.poll() is not None or time.monotonic() > startup_end:
+            break
+        time.sleep(0.01)
+    if not ready_file.exists() and proc.poll() is None:
+        proc.kill()
+        proc.communicate()
+        _save_failure(target, case, tmp_path, index,
+                      f"STARTUP_HANG reaped pid={proc.pid} after {STARTUP_CAP}s")
+        pytest.fail(f"STARTUP_HANG {target} case {index}; reaped pid {proc.pid}")
+    # Case phase: the per-case deadline applies only after READY.
+    try:
+        out, err = proc.communicate(timeout=deadline)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        _save_failure(target, case, tmp_path, index,
+                      f"HANG reaped pid={proc.pid}", returncode=proc.poll())
+        pytest.fail(f"HANG {target} case {index}; reaped pid {proc.pid}")
+    if proc.returncode or not out:
+        _save_failure(target, case, tmp_path, index, f"CRASH: {err[-2000:]}")
+        pytest.fail(f"CRASH {target} case {index}: {err[-1000:]}")
+    try:
+        result = json.loads(out)
+    except json.JSONDecodeError:
+        _save_failure(target, case, tmp_path, index, f"BADSHAPE: {out[:300]}")
+        pytest.fail(f"BADSHAPE {target} case {index}: {out[:300]!r}")
+    if not isinstance(result, dict) or "kind" not in result:
+        _save_failure(target, case, tmp_path, index, f"BADSHAPE: {out[:300]}")
+        pytest.fail(f"BADSHAPE {target} case {index}: {out[:300]!r}")
+    return result
+
+
+def _generated(target: str, rng: random.Random, root: Path, index: int) -> dict:
+    if target == "mcp":
+        text = rng.choice([
+            '{"jsonrpc":"2.0","id":1,"method":"ping"}'[:rng.randrange(0, 47)],
+            json.dumps({"jsonrpc": "2.0", "id": index, "method": rng.choice(["ping", "tools/list", "unknown"])}),
+            json.dumps({"jsonrpc": "2.0", "id": index, "method": "tools/call",
+                        "params": rng.choice([None, [], "x", {"name": "unknown"}])}),
+            "[" * rng.randrange(1, 150) + "]" * rng.randrange(1, 150),
+        ])
+        return {"text": text, "root": str(root)}
+    if target == "truncator":
+        alphabet = "abcé🌙\n`"
+        payload = {"items": ["".join(rng.choice(alphabet) for _ in range(rng.randrange(100)))
+                              for _ in range(rng.randrange(6))]}
+        return {"payload": payload, "budget": rng.randrange(0, 400)}
+    if target == "scanner":
+        manifest = rng.choice(["[project]\nname='demo'\n", "{broken", "", "[tool.pytest.ini_options]\n"])
+        readme = bytes(rng.randrange(256) for _ in range(rng.randrange(100)))
+        return {"root": str(root / f"case_{index}"), "manifest": manifest,
+                "readme_hex": readme.hex()}
+    if target == "graph":
+        costs = [rng.randrange(1, 10) for _ in range(rng.randrange(1, 5))]
+        return {"costs": costs, "enabled": [rng.random() < 0.8 for _ in costs]}
+    raise ValueError(target)
+
+
+@pytest.mark.parametrize("target", ["mcp", "truncator", "scanner", "graph"])
+def test_corpus_replay(target: str, tmp_path: Path) -> None:
+    cases = json.loads(CORPUS.read_text(encoding="utf-8"))[target]
+    assert cases, f"empty {target} corpus"
+    for index, entry in enumerate(cases):
+        case = dict(entry)
+        if target == "mcp":
+            case["root"] = str(tmp_path)
+        if target == "scanner":
+            case["root"] = str(tmp_path / f"corpus_{index}")
+        _run(target, case, tmp_path, index)
+
+
+@pytest.mark.parametrize("target", ["mcp", "truncator", "scanner", "graph"])
+def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
+    # Replay here too, so -k selection and test ordering cannot skip the corpus.
+    for index, entry in enumerate(json.loads(CORPUS.read_text(encoding="utf-8"))[target]):
+        case = dict(entry)
+        if target == "mcp":
+            case["root"] = str(tmp_path)
+        if target == "scanner":
+            case["root"] = str(tmp_path / f"seeded_corpus_{index}")
+        _run(target, case, tmp_path, -index - 1)
+
+    rng = random.Random(SEED + ["mcp", "truncator", "scanner", "graph"].index(target))
+    group_start = time.monotonic()
+    batch_start = group_start
+    batch_size = 5 if target == "scanner" else 10
+    for index in range(100):
+        if index % batch_size == 0:
+            batch_start = time.monotonic()
+        remaining = min(300 - (time.monotonic() - group_start),
+                        30 - (time.monotonic() - batch_start))
+        if remaining <= 0:
+            pytest.fail(f"INCOMPLETE {target}: group or batch deadline before case {index}")
+        case = _generated(target, rng, tmp_path, index)
+        _run(target, case, tmp_path, index, limit=remaining)
+
+
+def test_timeout_probe_reaps_child(tmp_path: Path) -> None:
+    with pytest.raises(pytest.fail.Exception, match="HANG sleep_probe"):
+        _run("sleep_probe", {}, tmp_path, 0)
+    artifact = json.loads((tmp_path / "failure_sleep_probe_0.json").read_text())
+    assert artifact["seed"] == SEED and artifact["case"] == {}
+    assert "HANG reaped pid=" in artifact["detail"]
+    assert isinstance(artifact["returncode"], int)
+
+
+if __name__ == "__main__":
+    assert sys.argv[1:2] == ["--worker"] and len(sys.argv) == 4
+    try:
+        case = json.loads(sys.stdin.read())
+        ready_path = Path(sys.argv[3])
+        result = _worker(sys.argv[2], case, lambda: ready_path.write_text("ready", encoding="utf-8"))
+        print(json.dumps(result, ensure_ascii=False))
+    except BaseException as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        sys.exit(1)

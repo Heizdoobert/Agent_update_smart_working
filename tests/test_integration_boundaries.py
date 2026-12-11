@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import threading
 from pathlib import Path
@@ -167,20 +168,56 @@ def test_mcp_stdio_pipe_roundtrip_real(tmp_path: Path) -> None:
     thread.join(timeout=5)
 
 
-def test_retry_recovers_from_transient_lock(tmp_path: Path) -> None:
-    """execute_with_retry retries on a real 'database is locked' OperationalError then succeeds."""
-    store = SQLiteStore(db_path=tmp_path / "retry.db")
-    calls = {"n": 0}
+def test_retry_recovers_from_transient_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second connection waits through a real writer lock and eventually commits."""
+    db = tmp_path / "retry.db"
+    SQLiteStore(db_path=db)
+    class FastBusyStore(SQLiteStore):
+        attempts = 0
 
-    def _flaky(cur) -> str:
-        calls["n"] += 1
-        if calls["n"] < 3:
-            raise __import__("sqlite3").OperationalError("database is locked")
-        return "ok"
+        def get_connection(self):
+            self.attempts += 1
+            conn = super().get_connection()
+            conn.execute("PRAGMA busy_timeout=1")
+            return conn
 
-    result = store.execute_with_retry(_flaky, base_delay=0.001)
-    assert result == "ok"
-    assert calls["n"] == 3, "retry loop did not exhaust transient failures before succeeding"
+    store = FastBusyStore(db_path=db)
+    attempts_before = store.attempts
+    owner = sqlite3.connect(db, timeout=1, check_same_thread=False)
+    owner.execute("BEGIN IMMEDIATE")
+    owner.execute("INSERT INTO sessions VALUES ('owner', '{}', 0, 0)")
+    released = threading.Event()
+    lock_observed = threading.Event()
+
+    # The retry backoff is reached only after SQLite itself reports contention.
+    # Hand the owner release signal there, avoiding scheduler-dependent sleeps.
+    def signal_and_wait(_: float) -> None:
+        lock_observed.set()
+        assert released.wait(timeout=2), "lock owner failed to release after retry"
+
+    monkeypatch.setattr("agent_system.storage.sqlite_store.time.sleep", signal_and_wait)
+
+    def release_owner() -> None:
+        assert lock_observed.wait(timeout=2), "waiter never encountered the real lock"
+        owner.commit()
+        released.set()
+
+    thread = threading.Thread(target=release_owner)
+    thread.start()
+    try:
+        store.execute_with_retry(
+            lambda cur: cur.execute("INSERT INTO sessions VALUES ('waiter', '{}', 0, 0)"),
+            max_retries=8,
+            base_delay=0.01,
+            immediate=True,
+        )
+    finally:
+        thread.join(timeout=2)
+        owner.close()
+    assert released.is_set()
+    assert store.attempts - attempts_before >= 2, "real lock never exercised the retry loop"
+    with sqlite3.connect(db) as check:
+        assert check.execute("SELECT COUNT(*) FROM sessions WHERE session_id='waiter'").fetchone()[0] == 1
 
 
 def test_non_lock_error_is_not_retried(tmp_path: Path) -> None:

@@ -25,7 +25,11 @@ Invariants covered:
 from __future__ import annotations
 
 import json
+import os
 import random
+import shutil
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +46,36 @@ from agent_system.reasoning.transition import (
     StateNode,
 )
 from agent_system.storage.sqlite_store import SQLiteStore
+
+
+def test_injected_truncator_defect_shrinks_in_disposable_copy(tmp_path: Path) -> None:
+    """A deliberately reversed byte check shrinks to one multibyte character."""
+    source = Path(__file__).resolve().parents[1] / "agent_system"
+    copied = tmp_path / "agent_system"
+    shutil.copytree(source, copied)
+    module = copied / "core" / "truncator.py"
+    original = module.read_text(encoding="utf-8")
+    needle = "if len(encoded) <= max_bytes:"
+    assert original.count(needle) == 1
+    module.write_text(original.replace(needle, "if len(encoded) >= max_bytes:", 1), encoding="utf-8")
+
+    probe = """import json, sys
+from hypothesis import find, settings, strategies as st
+sys.path.insert(0, sys.argv[1])
+from agent_system.core.truncator import StructuralTruncator
+example = find(st.text(alphabet='é', min_size=1, max_size=5),
+    lambda s: len(StructuralTruncator.truncate_text(s, max_bytes=1).encode('utf-8')) > 1,
+    settings=settings(max_examples=50, derandomize=True, database=None))
+print(json.dumps({'example': example, 'module': sys.modules['agent_system.core.truncator'].__file__}))
+"""
+    env = os.environ.copy()
+    env["AGENT_SYSTEM_DB_DIR"] = str(tmp_path / "db")
+    child = subprocess.run([sys.executable, "-c", probe, str(tmp_path)],
+                           cwd=tmp_path, env=env, capture_output=True, text=True,
+                           encoding="utf-8", timeout=10, check=True)
+    evidence = json.loads(child.stdout)
+    assert evidence["example"] == "é"
+    assert Path(evidence["module"]).resolve() == module.resolve()
 
 SETTINGS = settings(
     max_examples=300,
@@ -156,8 +190,7 @@ def _small_graphs(draw) -> _SmallGraph:
 
 
 def _brute_force_optimal(graph: _SmallGraph, max_depth: int = 8) -> float | None:
-    """Exhaustive bounded DFS-Dijkstra over reachable states; None if goal unreachable."""
-    model = StateMachineTransitionModel(graph.actions)
+    """Reference Dijkstra over plain dictionaries; never call production transitions."""
 
     def is_goal(s: StateNode) -> bool:
         return all(s.get(k) == v for k, v in graph.goal_attr.items())
@@ -176,12 +209,16 @@ def _brute_force_optimal(graph: _SmallGraph, max_depth: int = 8) -> float | None
             continue
         if depth >= max_depth:
             continue
-        sig = state.state_id
+        sig = repr(tuple(sorted(state.attributes.items())))
         if cost >= seen.get(sig, float("inf")):
             continue
         seen[sig] = cost
-        for act in model.get_available_actions(state):
-            nxt, _, _, _ = model.step(state, act)
+        for act in graph.actions:
+            if any(state.attributes.get(k) != v for k, v in act.preconditions.items()):
+                continue
+            attrs = dict(state.attributes)
+            attrs.update(act.effects)
+            nxt = StateNode(repr(tuple(sorted(attrs.items()))), attrs)
             counter += 1
             heapq.heappush(pq, (cost + act.cost, counter, depth + 1, nxt))
     return best
