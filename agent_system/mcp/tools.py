@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
@@ -310,7 +311,7 @@ class CognitiveToolsDispatcher(
 
     def dispatch(self, tool_name: str, arguments: dict[str, Any]) -> str:
         """Execute tool and return a string result bounded by the MCP context budget."""
-        handler = getattr(self, f"_tool_{tool_name}", None)
+        handler: Callable[[dict[str, Any]], object] | None = getattr(self, f"_tool_{tool_name}", None)
         if not handler:
             raise ValueError(f"Unknown tool: '{tool_name}'")
         raw_output = handler(arguments)
