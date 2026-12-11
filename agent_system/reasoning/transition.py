@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from agent_system.core.contracts import ActionSpace, TransitionModel
 
 
 def _make_hashable(val: Any) -> Any:
@@ -94,6 +96,15 @@ class StateMachineTransitionModel:
         cost = action.cost
         reward = -cost
         return next_state, reward, next_state.is_terminal, {}
+
+
+if TYPE_CHECKING:
+
+    def _static_conformance(model: StateMachineTransitionModel) -> None:
+        # Type-only check (never executed): mypy fails here if the concrete model
+        # drifts from the core ActionSpace / TransitionModel protocols.
+        _space: ActionSpace = model
+        _transition: TransitionModel = model
 
 
 def goal_predicate(goal_key: str, goal_val: Any) -> Callable[[StateNode], bool]:
