@@ -216,3 +216,16 @@ def test_alert_reset_guidance_at_45():
     m = context_usage_pct(45, 100)
     assert m.level == "critical"
     assert "RESET SESSION" in m.action.upper()
+
+
+def test_cmd_metrics_tool_count_reflects_parser_subcommands(tmp_path, monkeypatch, capsys):
+    from agent_system.cli.main import build_parser
+
+    monkeypatch.chdir(tmp_path)
+    args = build_parser().parse_args(["metrics", "--json"])
+    assert args.tool_surface == 12
+    assert args.func(args) == 0
+    data = json.loads(capsys.readouterr().out)
+    tool = next(d for d in data if d["name"] == "tool_count")
+    assert tool["value"] == 12.0
+    assert tool["level"] == "safe"
