@@ -148,7 +148,7 @@ class KnowledgeIngester:
                     # Attempt relative symlink: AGENTS.md -> .agent/rules.md
                     rel_target = Path(".agent") / "rules.md"
                     agents_link.symlink_to(rel_target)
-                except OSError, NotImplementedError:
+                except (OSError, NotImplementedError):
                     # Fallback on filesystems that disallow symlinks
                     agents_link.write_text(truncated_rules, encoding="utf-8")
 

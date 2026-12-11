@@ -184,7 +184,6 @@ class OnboardingWizard:
             plugin_code = (
                 f'"""Project Plugin for {project_name}."""\n\n'
                 f"from __future__ import annotations\n\n"
-                f"from typing import List\n"
                 f"from agent_system.core.contracts import CriticProtocol\n"
                 f"from agent_system.reasoning.transition import ActionDefinition\n"
                 f"from agent_system.sdk.contracts import BasePlugin\n\n\n"
@@ -195,11 +194,11 @@ class OnboardingWizard:
                 f"    def on_unload(self) -> None:\n"
                 f'        """Hook called when plugin unloads."""\n'
                 f"        pass\n\n"
-                f"    def get_actions(self) -> List[ActionDefinition]:\n"
+                f"    def get_actions(self) -> list[ActionDefinition]:\n"
                 f"        return [\n"
                 f"{actions_code}"
                 f"        ]\n\n"
-                f"    def get_critics(self) -> List[CriticProtocol]:\n"
+                f"    def get_critics(self) -> list[CriticProtocol]:\n"
                 f"        return []\n"
             )
             plugin_file = self.target_dir / "plugin.py"

@@ -17,7 +17,7 @@ agent-system doctor              # health: python>=3.14, schema-v2 tables, prior
 Env:
 - `AGENT_SYSTEM_DB_DIR` — move DB (default `~/.agent_system/agent_system.db`)
 - `AGENT_SYSTEM_NO_EMBED=1` — force BM25
-- `AGENT_SYSTEM_LLM_PATCH=1` — `reflect` calls Claude to patch what rule-patcher can't
+- `AGENT_SYSTEM_LLM_PATCH=1` — `reflect` calls Claude to patch what rule-patcher can't (sends the artifact source to the Anthropic API via the `claude` CLI; the model's output is only accepted if it adds no new imports or calls, so it cannot repair syntax errors and rejects fixes that add or change calls. The AST check is a best-effort heuristic, not a security boundary; accepted LLM output is untrusted, is flagged `llm_patched`/`requires_review`, and must be reviewed before use)
 
 ## Core flow
 
@@ -76,6 +76,23 @@ MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_p
 ```bash
 pytest -q   # 445 passed, 1 skipped (Python 3.14)
 ```
+
+## Static gate
+
+Run the shared authoring/CI gate after activating the environment:
+
+```bash
+python scripts/check_static.py
+python scripts/check_static.py --root agent_system --imports --exports
+```
+
+The gate runs Ruff, strict mypy, `compileall`, then a standard-library AST
+check for local imports, cycles, declared dependencies, and literal package
+exports. Dynamic imports and computed exports are reported as unverified.
+Enable the repository hook explicitly with `git config core.hooksPath .githooks`;
+first record any existing value with `git config --get core.hooksPath`. It
+refuses partial staging or unstaged tracked edits before running the gate.
+Restore the recorded value, or unset it only when there was no prior hook path.
 
 ## Docs
 

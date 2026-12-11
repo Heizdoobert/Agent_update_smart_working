@@ -93,6 +93,12 @@ class MCPServer:
             return _json_result(req_id, {"tools": self.tools.get_tool_definitions()})
 
         elif method == "tools/call":
+            # JSON-RPC 2.0: params MUST be an object (or array). This server only
+            # supports named params, so a non-object `params` (string/list/number)
+            # is an Invalid params error — never an uncaught AttributeError that
+            # escapes the wire parser (fuzz-discovered crash).
+            if not isinstance(params, dict):
+                return _json_error(req_id, -32602, "Invalid params: expected a JSON object")
             tool_name = params.get("name", "")
             arguments = params.get("arguments", {})
             try:

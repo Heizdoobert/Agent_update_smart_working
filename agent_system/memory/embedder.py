@@ -13,9 +13,11 @@ _unavailable = False
 
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "  # required by arctic-embed for queries
 
-_np: ModuleType | None
+_np: ModuleType | None = None
 try:  # numpy accelerates cosine over many vectors; pure-Python fallback keeps zero-dependency
-    import numpy as _np
+    import numpy as _numpy
+
+    _np = _numpy
 except Exception:  # pragma: no cover - environment dependent
     _np = None
 

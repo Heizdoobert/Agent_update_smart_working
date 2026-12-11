@@ -52,7 +52,11 @@ htmlcov/
 
 # IDE & OS files
 .idea/
-.vscode/
+.vscode/*
+!.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/extensions.json
 *.log
 node_modules/
 .DS_Store
@@ -72,3 +76,7 @@ venv/
 Archive/
 
 uv.lock
+
+# mutmut generated artifacts
+mutants/
+mutmut-stats.json

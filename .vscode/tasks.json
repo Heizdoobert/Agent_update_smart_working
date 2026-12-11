@@ -1,0 +1,17 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Static gate (Ruff, mypy, compileall, imports/exports)",
+      "type": "shell",
+      "command": "python scripts/check_static.py",
+      "problemMatcher": []
+    },
+    {
+      "label": "Static imports/exports only",
+      "type": "shell",
+      "command": "python scripts/check_static.py --root agent_system --imports --exports",
+      "problemMatcher": []
+    }
+  ]
+}

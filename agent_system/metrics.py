@@ -1,6 +1,7 @@
 """Metrics & KPIs — domain-agnostic, file-based (no server, no DB).
 
-Sources: claude-progress.txt, features.json, docs/trace-log/ — computed on demand.
+Sources: claude-progress.txt and features.json in the working directory (read by
+``agent_system.cli.commands.system.cmd_metrics``) — computed on demand.
 Thresholds are HARD per THIẾT §14.5 / §22 / §18.5:
   context warn@30 / critical@40, KV-cache >80%, in:out <80:1,
   tool count <15 safe / >30 prune, rollback <=0.5%, self-verification >90%,
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 from agent_system.core.budget import CONTEXT_CRITICAL as CONTEXT_CRITICAL  # re-export (public API)
 from agent_system.core.budget import CONTEXT_WARN as CONTEXT_WARN  # re-export (public API)
@@ -149,22 +150,7 @@ def token_shift_to_verification(verify_tokens: int | None, total_tokens: int | N
                    "well below ~70% — verification under-invested; add verify_cli checks")
 
 
-# ── Aggregate dashboard (M3/M6) ────────────────────────────────────────────
-
-def compute_dashboard() -> list[Metric]:
-    """8-metric dashboard with whatever data is available (never crashes on missing files)."""
-    return [
-        context_usage_pct(None, None),
-        kv_cache_hit_rate(None, None),
-        input_output_ratio(None, None),
-        tool_count(None),
-        rollback_rate(None, None),
-        self_verification_rate(None, None),
-        token_shift_to_verification(None, None),
-        Metric(name="flow_retry_ceiling", value=float(FLOW_RETRY_CEILING), level="safe",
-               action="parallel FLOW loop: 2 fails -> Human Gate (THIẾT §18.5)"),
-    ]
-
+# ── FLOW human-gate policy (M4) ────────────────────────────────────────────
 
 def flow_should_handoff(failed_rounds: int, parallel: bool = True) -> bool:
     """Human Gate policy (M4): parallel FLOW loop -> handoff after 2 failed rounds;
@@ -182,6 +168,20 @@ def flow_should_handoff(failed_rounds: int, parallel: bool = True) -> bool:
 # process keeps its own view — which is exactly what a stateless MCP concurrency
 # model needs. No persistence, no I/O, no new dependencies.
 
+
+class RuntimeSnapshot(TypedDict):
+    """Aggregate runtime telemetry returned by ``RuntimeTelemetryCollector.snapshot``."""
+
+    rrf_search_count: int
+    rrf_latency_ms_avg: float
+    rrf_latency_ms_max: float
+    parent_expansion_bytes_total: int
+    parent_expansion_bytes_avg: int
+    prior_hit_rate: float
+    mcp_dispatch_count: int
+    token_budget_utilization_avg: float
+    token_budget_utilization_max: float
+    by_tool: dict[str, dict[str, float | int]]
 
 class RuntimeTelemetryCollector:
     """Thread-safe in-memory accumulator for runtime telemetry counters.
@@ -261,7 +261,7 @@ class RuntimeTelemetryCollector:
                 entry["util_max"] = utilization
 
     # ── snapshot / reset ───────────────────────────────────────────────────
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self) -> RuntimeSnapshot:
         """Derive aggregate metrics from the accumulated raw state."""
         with self._lock:
             by_tool: dict[str, dict[str, float | int]] = {}
@@ -339,7 +339,7 @@ def compute_runtime_metrics(collector: RuntimeTelemetryCollector | None = None) 
 
     Returns ``level="no_data"`` for every entry when no runtime call has been
     recorded yet, so ``cmd_metrics`` can append a Runtime Telemetry section
-    without altering the 8-metric default of :func:`compute_dashboard`.
+    without altering the 8-metric default produced by ``agent-system metrics``.
     """
     c = collector if collector is not None else get_default_telemetry()
     s = c.snapshot()

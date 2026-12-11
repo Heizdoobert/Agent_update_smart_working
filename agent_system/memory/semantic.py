@@ -14,207 +14,25 @@ Architecture (zero-dependency, graceful fallback):
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import sqlite3
 import time
-import unicodedata
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 from agent_system.core.contracts import MemoryItem
+from agent_system.core.retrieval import RRF_K
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
+from agent_system.memory.bm25 import PurePythonBM25
+from agent_system.memory.polarity import _has_polarity_conflict
+from agent_system.memory.polarity import _normalize_ascii as _normalize_ascii  # re-export for callers
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.storage.sqlite_store import SQLiteStore
 
-RRF_K = 60  # standard RRF constant
 DEDUP_THRESHOLD = 0.90  # cosine >= this merges into the existing record instead of inserting
-
-# ── Polarity-aware dedup guards (v0.5) ─────────────────────────────────────
-# Words/tokens whose presence flips the meaning of a memory. Counting total
-# occurrences (not unique tokens) lets "not not" double-negations cancel out.
-# Tokens are matched in NORMALIZED ASCII form (diacritics stripped), so the
-# lists below are plain ASCII: "đừng" -> "dung", "không" -> "khong", "bật" -> "bat".
-_POLARITY_NEGATIONS = frozenset(
-    {
-        "not", "never", "no", "dont", "cannot", "cant",
-        "without", "avoid", "forbid", "instead", "deprecated", "remove", "drop",
-        "khong", "dung", "cam", "tranh", "thay",
-    }
-)
-# Multi-word negations that tokenizer splitting would break up — matched as
-# lowercase phrases against the normalized text instead.
-_POLARITY_NEGATION_PHRASES = ("loai bo", "go bo")
-# Antonym pairs (A, B): A on one side + B on the other => semantic conflict.
-# Both sides in normalized ASCII form ("bật"/"tắt" -> "bat"/"tat").
-_POLARITY_ANTONYM_TOKENS: tuple[tuple[str, str], ...] = (
-    ("enable", "disable"),
-    ("allow", "deny"),
-    ("true", "false"),
-    ("include", "exclude"),
-    ("always", "never"),
-    ("bat", "tat"),
-)
-_POLARITY_ANTONYM_PHRASES: tuple[tuple[str, str], ...] = (("cho phep", "cam"),)
-
-_TOKEN_RE = re.compile(r"[a-z0-9']+")
-
-
-def _normalize_ascii(text: str) -> str:
-    """Lowercase + strip diacritics (VN/EN accents) so tokenization is stable.
-
-    ``đừng`` -> ``dung``, ``không`` -> ``khong``, ``bật`` -> ``bat``,
-    ``cho phép`` -> ``cho phep``. Non-latin characters drop out of the
-    token stream entirely.
-    """
-    decomposed = unicodedata.normalize("NFKD", text.lower())
-    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    # "đ" (U+0111) does NOT decompose under NFKD (the stroke is part of the
-    # base character) — map it explicitly so "đừng" -> "dung" matches the list.
-    stripped = stripped.replace("đ", "d")
-    # Drop apostrophes so "don't"/"can't" match the ASCII "dont"/"cant" entries.
-    return stripped.replace("'", "")
-
-
-def _has_polarity_conflict(text_a: str, text_b: str) -> bool:
-    """Return True when two candidate memories likely mean the OPPOSITE thing.
-
-    Two signals, both computed on normalized (diacritic-free, lowercased) text:
-
-    1. Negation parity — total occurrences of negation words (token list +
-       multi-word phrases). If one text has an odd count and the other an even
-       count, one of them is asserting the opposite of the other.
-    2. Antonym swap — one side uses word A, the other side uses its antonym B
-       (e.g. "enable" vs "disable", "bật" vs "tắt", "cho phép" vs "cấm").
-
-    Used as a dedup guard: near-duplicate embeddings of opposite meaning
-    (e.g. "always enable X" vs "never enable X") must NOT be merged.
-    """
-    a = _normalize_ascii(text_a)
-    b = _normalize_ascii(text_b)
-    tokens_a = set(_TOKEN_RE.findall(a))
-    tokens_b = set(_TOKEN_RE.findall(b))
-
-    # 1. Negation parity (total occurrences, double-negations cancel).
-    def _neg_count(text: str) -> int:
-        n = 0
-        for t in _TOKEN_RE.findall(text):
-            if t in _POLARITY_NEGATIONS:
-                n += 1
-        for phrase in _POLARITY_NEGATION_PHRASES:
-            n += text.count(phrase)
-        return n
-
-    if _neg_count(a) % 2 != _neg_count(b) % 2:
-        return True
-
-    # 2. Antonym pairs (single tokens).
-    for token_a, token_b in _POLARITY_ANTONYM_TOKENS:
-        if (token_a in tokens_a and token_b in tokens_b) or (token_a in tokens_b and token_b in tokens_a):
-            return True
-
-    # 3. Antonym pairs (multi-word phrases).
-    for phrase_a, phrase_b in _POLARITY_ANTONYM_PHRASES:
-        if (phrase_a in a and phrase_b in b) or (phrase_a in b and phrase_b in a):
-            return True
-
-    return False
-
-
-class PurePythonBM25:
-    """Pure-Python in-memory inverted index with BM25 ranking when FTS5 is missing."""
-
-    def __init__(self, k1: float = 1.5, b: float = 0.75) -> None:
-        self.k1 = k1
-        self.b = b
-        self.docs: dict[str, MemoryItem] = {}
-        self.doc_lengths: dict[str, int] = {}
-        self.total_doc_len: int = 0
-        self.avg_doc_len: float = 0.0
-        self.inverted_index: dict[str, dict[str, int]] = defaultdict(dict)  # term -> {doc_id: freq}
-        self.doc_count: int = 0
-
-    def _tokenize(self, text: str) -> list[str]:
-        return re.findall(r"\w+", text.lower(), re.UNICODE)
-
-    def add_document(self, item: MemoryItem) -> None:
-        if item.item_id in self.docs:
-            old_item = self.docs[item.item_id]
-            old_len = self.doc_lengths.get(item.item_id, 0)
-            self.total_doc_len -= old_len
-            # Targeted term cleanup instead of scanning entire vocabulary
-            for term in set(self._tokenize(old_item.content)):
-                if term in self.inverted_index:
-                    self.inverted_index[term].pop(item.item_id, None)
-
-        self.docs[item.item_id] = item
-        tokens = self._tokenize(item.content)
-        length = len(tokens)
-        self.doc_lengths[item.item_id] = length
-        self.total_doc_len += length
-
-        counts = Counter(tokens)
-        for term, freq in counts.items():
-            self.inverted_index[term][item.item_id] = freq
-
-        self.doc_count = len(self.docs)
-        self.avg_doc_len = self.total_doc_len / max(1, self.doc_count)
-
-    def search(
-        self, query: str, category: str | None = None, top_k: int = 3
-    ) -> list[MemoryItem]:
-        query_terms = self._tokenize(query)
-        if not query_terms or self.doc_count == 0:
-            return []
-
-        scores: dict[str, float] = defaultdict(float)
-
-        for term in query_terms:
-            if term not in self.inverted_index:
-                continue
-            matching_docs = self.inverted_index[term]
-            df = len(matching_docs)
-            # IDF with standard smoothing
-            idf = math.log((self.doc_count - df + 0.5) / (df + 0.5) + 1.0)
-
-            for doc_id, tf in matching_docs.items():
-                doc = self.docs[doc_id]
-                if category and doc.category != category:
-                    continue
-
-                doc_len = self.doc_lengths.get(doc_id, 1)
-                num = tf * (self.k1 + 1)
-                den = tf + self.k1 * (1 - self.b + self.b * (doc_len / max(1.0, self.avg_doc_len)))
-                scores[doc_id] += idf * (num / den)
-
-        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:top_k]
-        result: list[MemoryItem] = []
-        for doc_id, score in ranked:
-            item = self.docs[doc_id]
-            # Preserve ALL fields (reinforcement_count + parent lineage), not just
-            # the base 6. Rebuilding with only item_id/content/category/score/
-            # timestamp/metadata silently reset reinforcement_count->1 and dropped
-            # source_task_id/source_issue_key, making the no-FTS5 branch non-
-            # equivalent to _row_to_item (FTS5 path) and breaking prior estimation
-            # + parent expansion on the fallback. score/timestamp are overridden
-            # below (ranked BM25 score); everything else carries over verbatim.
-            result.append(
-                MemoryItem(
-                    item_id=item.item_id,
-                    content=item.content,
-                    category=item.category,
-                    score=round(score, 4),
-                    timestamp=item.timestamp,
-                    metadata=item.metadata,
-                    source_task_id=item.source_task_id,
-                    source_issue_key=item.source_issue_key,
-                    reinforcement_count=item.reinforcement_count,
-                )
-            )
-        return result
 
 
 def _row_to_item(row: sqlite3.Row) -> MemoryItem:

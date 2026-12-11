@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+# A working-tree invocation cannot faithfully represent a partially staged
+# snapshot. Refuse it clearly rather than silently checking unrelated edits.
+if [ -n "$(git diff --name-only --diff-filter=ACMRTUXB)" ]; then
+    echo "static gate: partial staging or unstaged tracked edits detected; stage or stash them before committing" >&2
+    exit 1
+fi
+
+untracked_inputs=$(git ls-files --others --exclude-standard -- '*.py' 'pyproject.toml' 'scripts/check_static.py')
+if [ -n "$untracked_inputs" ]; then
+    echo "static gate: untracked analysis input detected; stage or remove it before committing:" >&2
+    echo "$untracked_inputs" >&2
+    exit 1
+fi
+
+exec python scripts/check_static.py
