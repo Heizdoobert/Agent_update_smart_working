@@ -1,0 +1,207 @@
+{
+  "tool": "mutmut 3.10.0",
+  "date": "2026-12-11",
+  "config": "pyproject [tool.mutmut] of test/deep-validation (timeout_multiplier 40, deep fuzz and subprocess tests excluded, one deselect)",
+  "headline": {
+    "total": 5287,
+    "killed": 3898,
+    "timeout": 21,
+    "score_excl_timeout": 74.0,
+    "target": 75,
+    "meets_target": false
+  },
+  "modules": {
+    "core.paths": {
+      "total": 5,
+      "killed": 5,
+      "survived": 0,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 100.0,
+      "target": 75,
+      "meets_target": true,
+      "source": "full campaign (pre-C8)"
+    },
+    "core.retrieval": {
+      "total": 8,
+      "killed": 7,
+      "survived": 1,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 87.5,
+      "target": 75,
+      "meets_target": true,
+      "source": "post-C8 re-run"
+    },
+    "core.session": {
+      "total": 359,
+      "killed": 294,
+      "survived": 62,
+      "timeout": 0,
+      "no_tests": 3,
+      "score_excl_timeout": 81.9,
+      "target": 75,
+      "meets_target": true,
+      "source": "post-C8 re-run"
+    },
+    "core.truncator": {
+      "total": 274,
+      "killed": 190,
+      "survived": 84,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 69.3,
+      "target": 90,
+      "meets_target": false,
+      "source": "post-C8 re-run"
+    },
+    "mcp.server": {
+      "total": 220,
+      "killed": 158,
+      "survived": 48,
+      "timeout": 14,
+      "no_tests": 0,
+      "score_excl_timeout": 76.7,
+      "target": 80,
+      "meets_target": false,
+      "source": "full campaign (pre-C8)"
+    },
+    "memory.bm25": {
+      "total": 139,
+      "killed": 128,
+      "survived": 11,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 92.1,
+      "target": 75,
+      "meets_target": true,
+      "source": "full campaign (pre-C8)"
+    },
+    "memory.semantic": {
+      "total": 862,
+      "killed": 652,
+      "survived": 210,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 75.6,
+      "target": 75,
+      "meets_target": true,
+      "source": "full campaign (pre-C8)"
+    },
+    "reasoning.astar": {
+      "total": 139,
+      "killed": 86,
+      "survived": 53,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 61.9,
+      "target": 80,
+      "meets_target": false,
+      "source": "full campaign (pre-C8)"
+    },
+    "reasoning.mcts": {
+      "total": 278,
+      "killed": 212,
+      "survived": 63,
+      "timeout": 3,
+      "no_tests": 0,
+      "score_excl_timeout": 77.1,
+      "target": 75,
+      "meets_target": true,
+      "source": "full campaign (pre-C8)"
+    },
+    "reflection.critic": {
+      "total": 184,
+      "killed": 169,
+      "survived": 15,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 91.8,
+      "target": 75,
+      "meets_target": true,
+      "source": "full campaign (pre-C8)"
+    },
+    "reflection.llm_patcher": {
+      "total": 294,
+      "killed": 191,
+      "survived": 102,
+      "timeout": 0,
+      "no_tests": 1,
+      "score_excl_timeout": 65.0,
+      "target": 75,
+      "meets_target": false,
+      "source": "post-C8 re-run"
+    },
+    "reflection.reflector": {
+      "total": 512,
+      "killed": 331,
+      "survived": 181,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 64.6,
+      "target": 75,
+      "meets_target": false,
+      "source": "full campaign (pre-C8)"
+    },
+    "sdk.ingestion": {
+      "total": 546,
+      "killed": 340,
+      "survived": 202,
+      "timeout": 4,
+      "no_tests": 0,
+      "score_excl_timeout": 62.7,
+      "target": 75,
+      "meets_target": false,
+      "source": "full campaign (pre-C8)"
+    },
+    "sdk.registry": {
+      "total": 239,
+      "killed": 178,
+      "survived": 61,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 74.5,
+      "target": 75,
+      "meets_target": false,
+      "source": "full campaign (pre-C8)"
+    },
+    "sdk.scanner": {
+      "total": 614,
+      "killed": 598,
+      "survived": 16,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 97.4,
+      "target": 75,
+      "meets_target": true,
+      "source": "full campaign (pre-C8)"
+    },
+    "skills.registry": {
+      "total": 487,
+      "killed": 286,
+      "survived": 201,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 58.7,
+      "target": 75,
+      "meets_target": false,
+      "source": "full campaign (pre-C8)"
+    },
+    "storage.sqlite_store": {
+      "total": 127,
+      "killed": 73,
+      "survived": 54,
+      "timeout": 0,
+      "no_tests": 0,
+      "score_excl_timeout": 57.5,
+      "target": 85,
+      "meets_target": false,
+      "source": "full campaign (pre-C8)"
+    }
+  },
+  "notes": [
+    "timeouts are reported separately and not counted as killed",
+    "post-C8 re-run used the same mutmut config on four modules only; other modules reflect pre-C8 tests",
+    "sqlite_store, mcp.server, astar, skills.registry, sdk.ingestion, reflection.reflector, sdk.registry, llm_patcher (module) below target; survivors not individually triaged in this run"
+  ]
+}
