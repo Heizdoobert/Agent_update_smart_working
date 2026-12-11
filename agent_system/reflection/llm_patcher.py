@@ -1,13 +1,25 @@
 """Opt-in LLM patcher for SelfReflector: asks a cheap Claude model to fix diagnostics the rule patcher cannot.
 
-Security posture (see docs/reports/REFACTOR_AUDIT_2026-12-11.md):
-- The model's output is untrusted. A candidate is accepted only if it adds no
-  import and no call absent from the original, keeps every top-level def/class,
-  and is not drastically shorter. Anything else falls back to the original artifact.
-- The child process runs in an empty scratch directory, so project-local Claude
-  settings in the caller's working directory are not picked up.
-- The child environment is an allowlist; secrets in the parent environment are not forwarded.
-- The binary is AGENT_SYSTEM_CLAUDE if set, else the `claude` found on PATH. No hidden host paths.
+What is enforced on every model candidate (see docs/reports/REFACTOR_AUDIT_2026-12-11.md):
+- Exact-call allowlist: every Call node in the candidate must also occur, with identical
+  AST, in the original. Any new or changed call, or any call whose callee is not a dotted
+  name (e.g. ``x[0]()``, ``f()()``), rejects the candidate.
+- Dangerous builtins (``__builtins__``, ``__import__``, ``getattr``, ``eval``, ``exec``, ...)
+  and dunder attributes may appear only if the original already contains them.
+- No new import, and no attribute or subscript assignment/deletion rooted in an imported name
+  (which would rebind a module function such as ``os.system``).
+- Top-level def/class names are a superset of the original's, and the candidate is at least
+  50% of the original's length.
+- Consequence: fixes that add or change a call are rejected. The LLM cannot repair syntax
+  errors, because an unparseable original cannot be compared and is never patched.
+
+Other safeguards:
+- The claude child runs in an empty scratch directory. ``--setting-sources project`` still
+  loads project settings from the working directory; the empty cwd is what keeps the
+  caller's project settings out of reach.
+- The child environment is an allowlist (names and prefixes below); API keys and other
+  secrets in the parent environment are not forwarded.
+- The binary must be an absolute path: AGENT_SYSTEM_CLAUDE if set, else ``claude`` on PATH.
 """
 
 from __future__ import annotations
@@ -30,15 +42,29 @@ RULE_FIXABLE = {"FORBIDDEN_IMPORT", "FORBIDDEN_CALL", "MISSING_RETURN_TYPE", "BA
 
 # Environment allowlist for the child: exact names plus prefixes. Everything else
 # (API keys, tokens, AGENT_SYSTEM_* switches) is withheld from the model process.
-_ENV_NAMES = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"})
+_ENV_NAMES = frozenset({
+    "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR",
+    "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY",
+    "https_proxy", "http_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+})
 _ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "XDG_")
 _MIN_LENGTH_RATIO = 0.5
+_FORBIDDEN_NAMES = frozenset({
+    "__builtins__", "__import__", "globals", "locals", "vars", "getattr", "setattr",
+    "delattr", "compile", "eval", "exec", "open",
+})
 
 
 @dataclass
 class _Facts:
+    calls: set[str] = field(default_factory=set)  # ast.dump of every Call node
+    non_dotted_calls: int = 0
+    names: set[str] = field(default_factory=set)
+    dunder_attrs: set[str] = field(default_factory=set)
     imports: set[str] = field(default_factory=set)
-    calls: set[str] = field(default_factory=set)
+    import_bound: set[str] = field(default_factory=set)
+    mutated_targets: set[str] = field(default_factory=set)  # ast.dump of Attribute/Subscript targets
     top_level: set[str] = field(default_factory=set)
 
 
@@ -51,8 +77,34 @@ def _dotted(node: ast.expr) -> str | None:
     return None
 
 
+def _root_name(node: ast.expr) -> str | None:
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _assign_targets(node: ast.AST) -> list[ast.expr]:
+    if isinstance(node, ast.Assign):
+        raw = list(node.targets)
+    elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+        raw = [node.target]
+    elif isinstance(node, ast.Delete):
+        raw = list(node.targets)
+    else:
+        return []
+    targets: list[ast.expr] = []
+    stack = raw
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (ast.Tuple, ast.List)):
+            stack.extend(item.elts)
+        else:
+            targets.append(item)
+    return targets
+
+
 def _facts(source: str) -> _Facts | None:
-    """Collect imports, call names and top-level definitions; None if the source does not parse."""
+    """Collect the capability inventory of a source; None if it does not parse."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -60,15 +112,27 @@ def _facts(source: str) -> _Facts | None:
     facts = _Facts()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            facts.imports.update(alias.name for alias in node.names)
+            for alias in node.names:
+                facts.imports.add(alias.name)
+                facts.import_bound.add(alias.asname or alias.name.split(".")[0])
         elif isinstance(node, ast.ImportFrom):
             module = "." * node.level + (node.module or "")
             facts.imports.add(module)
-            facts.imports.update(f"{module}.{alias.name}" for alias in node.names)
+            for alias in node.names:
+                facts.imports.add(f"{module}.{alias.name}")
+                facts.import_bound.add(alias.asname or alias.name)
         elif isinstance(node, ast.Call):
-            name = _dotted(node.func)
-            if name:
-                facts.calls.add(name)
+            facts.calls.add(ast.dump(node))
+            if _dotted(node.func) is None:
+                facts.non_dotted_calls += 1
+        elif isinstance(node, ast.Name):
+            facts.names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("__") and node.attr.endswith("__"):
+                facts.dunder_attrs.add(node.attr)
+        for target in _assign_targets(node):
+            if isinstance(target, (ast.Attribute, ast.Subscript)):
+                facts.mutated_targets.add(ast.dump(target))
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             facts.top_level.add(node.name)
@@ -84,15 +148,37 @@ def _accept(original: str, candidate: str) -> bool:
     before = _facts(original)
     after = _facts(candidate)
     if before is None:
-        _note("original does not parse; LLM candidate not validated, keeping original")
+        _note("original does not parse; LLM output cannot be validated, keeping original")
         return False
     if after is None:
         _note("candidate does not parse; keeping original")
         return False
-    added = (after.imports - before.imports) | (after.calls - before.calls)
-    if added:
-        _note(f"candidate adds capabilities {sorted(added)}; keeping original")
+    if after.non_dotted_calls:
+        _note("candidate calls a non-dotted callee; keeping original")
         return False
+    new_calls = after.calls - before.calls
+    if new_calls:
+        _note(f"candidate adds or changes {len(new_calls)} call(s); keeping original")
+        return False
+    new_imports = after.imports - before.imports
+    if new_imports:
+        _note(f"candidate adds imports {sorted(new_imports)}; keeping original")
+        return False
+    forbidden = (after.names & _FORBIDDEN_NAMES) - before.names
+    if forbidden:
+        _note(f"candidate introduces {sorted(forbidden)}; keeping original")
+        return False
+    new_dunders = after.dunder_attrs - before.dunder_attrs
+    if new_dunders:
+        _note(f"candidate introduces dunder attributes {sorted(new_dunders)}; keeping original")
+        return False
+    new_mutations = after.mutated_targets - before.mutated_targets
+    if new_mutations:
+        # Attribute/subscript writes are only a risk when rooted in an imported name.
+        rooted = [t for t in new_mutations if _mutation_root_is_import(candidate, t, after.import_bound)]
+        if rooted:
+            _note("candidate rebinds attributes of an imported name; keeping original")
+            return False
     dropped = before.top_level - after.top_level
     if dropped:
         _note(f"candidate drops top-level definitions {sorted(dropped)}; keeping original")
@@ -103,8 +189,25 @@ def _accept(original: str, candidate: str) -> bool:
     return True
 
 
+def _mutation_root_is_import(source: str, target_dump: str, import_bound: set[str]) -> bool:
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        for target in _assign_targets(node):
+            if ast.dump(target) == target_dump:
+                root = _root_name(target)
+                return root is not None and root in import_bound
+    return False
+
+
 def _resolve_binary() -> str | None:
-    return os.environ.get("AGENT_SYSTEM_CLAUDE") or shutil.which("claude")
+    """Absolute path of the claude binary, or None. A relative path is refused."""
+    exe = os.environ.get("AGENT_SYSTEM_CLAUDE") or shutil.which("claude")
+    if exe is None:
+        return None
+    if not os.path.isabs(exe):
+        _note("claude binary path is not absolute; refusing to run it")
+        return None
+    return exe
 
 
 def _child_env() -> dict[str, str]:
@@ -133,7 +236,7 @@ def claude_patcher(model: str = "haiku", max_usd: float = 0.20, timeout: int = 1
         calls += 1
         exe = _resolve_binary()
         if exe is None:
-            _note("no claude binary found (set AGENT_SYSTEM_CLAUDE or install claude); keeping original")
+            _note("no usable claude binary (set AGENT_SYSTEM_CLAUDE or install claude); keeping original")
             return artifact
         issues = "\n".join(f"- line {d.line}: {d.code} {d.message}" for d in diagnostics)
         prompt = (
@@ -150,9 +253,10 @@ def claude_patcher(model: str = "haiku", max_usd: float = 0.20, timeout: int = 1
                     cwd=scratch, env=_child_env(),
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
-                _note(f"claude invocation failed: {exc}; keeping original")
+                _note(f"claude invocation failed: {type(exc).__name__}; keeping original")
                 return artifact
         if proc.returncode != 0:
+            _note(f"claude exited with status {proc.returncode}; keeping original")
             return artifact
         try:
             payload = json.loads(proc.stdout)
