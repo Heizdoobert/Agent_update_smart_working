@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [Unreleased]
+
+### Changed (refactor-only, no behavior change)
+- **Packaging (C1):** wheel discovery now explicitly includes `agent_system` and all subpackages; guarded by `tests/test_packaging.py`.
+- **Single-source version (C2):** `__version__` is read from installed package metadata (`importlib.metadata`, fallback `0.5.0+dev`); `agent_plugin.json` aligned to `0.5.1`.
+- **Type safety (C3/C8):** resolved all baseline mypy errors (typed `sqlite3.Cursor` row callbacks, `cast` for Any-returning APIs) and enabled `strict = true` globally in `[tool.mypy]`. `mypy agent_system/` is clean in strict mode.
+- **CI (C4):** mypy config centralized in `pyproject.toml`; CI gate runs `mypy agent_system/` under strict config.
+- **Layering (C5):** new dependency-free `agent_system/core/budget.py` (`CONTEXT_WARN`/`CONTEXT_CRITICAL`/`context_usage`); `metrics.context_usage_pct` delegates to it and re-exports for public API. `core/session.py` no longer imports `metrics`/`storage` at runtime (lazy `SQLiteStore`).
+
+### Removed
+- **Dead code (C6/C7):** dropped unused `MCTSNode.uct_score` (kept public `q_value`); deleted unreferenced `agent_system/feature_flags.py`.
+
 ## [0.5.1] - 2026-12-07
 
 ### Fixed
