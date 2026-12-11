@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_system.core.contracts import MemoryItem
+from agent_system.core.retrieval import RRF_K
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
 from agent_system.memory.bm25 import PurePythonBM25
@@ -31,7 +32,6 @@ from agent_system.memory.polarity import _normalize_ascii as _normalize_ascii  #
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.storage.sqlite_store import SQLiteStore
 
-RRF_K = 60  # standard RRF constant
 DEDUP_THRESHOLD = 0.90  # cosine >= this merges into the existing record instead of inserting
 
 

@@ -35,6 +35,7 @@ from agent_system.reasoning.transition import (
     ActionDefinition,
     StateMachineTransitionModel,
     StateNode,
+    goal_predicate,
 )
 from agent_system.reflection.adapters.config_rules import (
     MarkdownRulesCritic,
@@ -140,9 +141,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             goal_val = args.goal_value
 
     # Hàm kiểm tra trạng thái đã đạt goal chưa
-    def is_goal(state: StateNode) -> bool:
-        val = state.get(goal_key)
-        return bool(val == goal_val)
+    is_goal = goal_predicate(goal_key, goal_val)
 
     # Chọn thuật toán: MCTS (mô phỏng ngẫu nhiên) hoặc A* (tìm đường tối ưu)
     # Priors kinh nghiệm từ Semantic/Episodic memory (batch 1 lần trước vòng lặp search)

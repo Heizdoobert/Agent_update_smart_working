@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import math
-import re
 from collections import Counter, defaultdict
 
 from agent_system.core.contracts import MemoryItem
+from agent_system.core.retrieval import tokenize
 
 
 class PurePythonBM25:
@@ -23,7 +23,7 @@ class PurePythonBM25:
         self.doc_count: int = 0
 
     def _tokenize(self, text: str) -> list[str]:
-        return re.findall(r"\w+", text.lower(), re.UNICODE)
+        return tokenize(text)
 
     def add_document(self, item: MemoryItem) -> None:
         if item.item_id in self.docs:

@@ -13,17 +13,15 @@ from __future__ import annotations
 
 import hashlib
 import math
-import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
+from agent_system.core.paths import is_within_roots
+from agent_system.core.retrieval import RRF_K, tokenize
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 
-# RRF constant, identical to the SemanticMemory hybrid search (k=60) so the two
-# ranking surfaces fuse consistently.
-_RRF_K = 60
 # How many leading characters of ``instructions`` participate in the searchable
 # representation (catches terms that live in the skill body, not just metadata).
 _INSTRUCTIONS_SNIPPET_CHARS = 200
@@ -86,11 +84,6 @@ def parse_markdown_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     return metadata, body
 
 
-def _tokenize(text: str) -> list[str]:
-    """Lowercase unicode word tokens, matching the BM25 fallback tokenizer."""
-    return re.findall(r"\w+", text.lower(), re.UNICODE)
-
-
 class SkillRegistry:
     """Safe dynamic skill repository preventing unauthorized file access and injection.
 
@@ -111,14 +104,7 @@ class SkillRegistry:
         self._vec_cache: dict[str, tuple[str, list[float]]] = {}
 
     def _is_path_whitelisted(self, path: Path) -> bool:
-        resolved = path.resolve()
-        for root in self.allowed_roots:
-            try:
-                resolved.relative_to(root)
-                return True
-            except ValueError:
-                continue
-        return False
+        return is_within_roots(path, self.allowed_roots)
 
     def register_skill_file(self, skill_path: str | Path) -> SkillDefinition:
         p = Path(skill_path).resolve()
@@ -232,11 +218,11 @@ class SkillRegistry:
         skills: list[SkillDefinition], query: str
     ) -> list[tuple[str, float]]:
         """BM25 over the small in-memory skill corpus (keyword branch)."""
-        qterms = _tokenize(query)
+        qterms = tokenize(query)
         if not qterms or not skills:
             return []
 
-        docs = [(s.name, _tokenize(SkillRegistry._repr_text(s))) for s in skills]
+        docs = [(s.name, tokenize(SkillRegistry._repr_text(s))) for s in skills]
         doc_count = len(docs)
         if doc_count == 0:
             return []
@@ -325,9 +311,9 @@ class SkillRegistry:
         by_name = {s.name: s for s in skills}
         fused: dict[str, float] = {}
         for rank, (name, _score) in enumerate(kw_ranked, start=1):
-            fused[name] = fused.get(name, 0.0) + 1.0 / (_RRF_K + rank)
+            fused[name] = fused.get(name, 0.0) + 1.0 / (RRF_K + rank)
         for rank, (name, _score) in enumerate(vec_ranked, start=1):
-            fused[name] = fused.get(name, 0.0) + 1.0 / (_RRF_K + rank)
+            fused[name] = fused.get(name, 0.0) + 1.0 / (RRF_K + rank)
 
         ordered = sorted(fused.items(), key=lambda x: x[1], reverse=True)[:top_k]
         results: list[SkillDefinition] = []

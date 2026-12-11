@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -93,3 +94,12 @@ class StateMachineTransitionModel:
         cost = action.cost
         reward = -cost
         return next_state, reward, next_state.is_terminal, {}
+
+
+def goal_predicate(goal_key: str, goal_val: Any) -> Callable[[StateNode], bool]:
+    """Build a goal test: True when ``state[goal_key] == goal_val``."""
+
+    def is_goal(state: StateNode) -> bool:
+        return bool(state.get(goal_key) == goal_val)
+
+    return is_goal

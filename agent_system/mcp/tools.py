@@ -22,6 +22,7 @@ from agent_system.reasoning.transition import (
     ActionDefinition,
     StateMachineTransitionModel,
     StateNode,
+    goal_predicate,
 )
 from agent_system.reflection.adapters.config_rules import (
     MarkdownRulesCritic,
@@ -498,9 +499,7 @@ class CognitiveToolsDispatcher:
 
         model = StateMachineTransitionModel(action_defs)
 
-        def is_goal(state: StateNode) -> bool:
-            val = state.get(goal_key)
-            return bool(val == goal_val)
+        is_goal = goal_predicate(goal_key, goal_val)
 
         # Experience priors (batched once, before the search loop — zero LLM).
         priors: PriorEstimationResult = PriorEstimationResult()
