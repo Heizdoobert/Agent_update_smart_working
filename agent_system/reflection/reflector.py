@@ -7,7 +7,7 @@ import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from agent_system.core.contracts import CriticReport, DiagnosticItem
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
@@ -25,6 +25,19 @@ class ReflectionResult:
     message: str = ""
     insight_id: str | None = None  # SemanticMemory item_id when the insight was persisted
     recipe_recorded: bool = False  # True when a recovery recipe was auto-recorded in episodic memory
+    llm_patched: bool = False  # True when an LLM-produced candidate passed validation during this run
+
+    @property
+    def requires_review(self) -> bool:
+        """LLM-produced code is untrusted: it must be reviewed before use."""
+        return self.llm_patched
+
+
+@runtime_checkable
+class LLMProvenance(Protocol):
+    """Implemented by patchers that call a model; True once their output was accepted."""
+
+    produced_candidate: bool
 
 
 def _issue_key_from_report(report: CriticReport) -> str | None:
@@ -175,6 +188,17 @@ class SelfReflector:
         )
 
     def reflect_and_patch(
+        self,
+        initial_artifact: str,
+        context: dict[str, Any] | None = None,
+    ) -> ReflectionResult:
+        """Run the reflection loop and record whether LLM-produced code was accepted."""
+        result = self._reflect(initial_artifact, context)
+        patcher = self.custom_patcher
+        result.llm_patched = isinstance(patcher, LLMProvenance) and patcher.produced_candidate
+        return result
+
+    def _reflect(
         self,
         initial_artifact: str,
         context: dict[str, Any] | None = None,

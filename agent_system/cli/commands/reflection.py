@@ -112,6 +112,8 @@ def cmd_reflect(args: argparse.Namespace) -> int:
     res = reflector.reflect_and_patch(content, context={"language": "python"})
 
     # --output-code: in thẳng code đã vá; ngược lại in báo cáo JSON
+    if res.llm_patched:
+        sys.stderr.write("LLM-patched output: review before use\n")
     if args.output_code:
         sys.stdout.write(res.final_artifact + "\n")
     else:
@@ -121,6 +123,8 @@ def cmd_reflect(args: argparse.Namespace) -> int:
             "patched": res.patched,
             "message": res.message,
             "final_artifact": res.final_artifact,
+            "llm_patched": res.llm_patched,
+            "requires_review": res.requires_review,
         }
         sys.stdout.write(json.dumps(output, indent=2, ensure_ascii=False) + "\n")
 

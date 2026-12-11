@@ -218,25 +218,31 @@ def _child_env() -> dict[str, str]:
     }
 
 
-def claude_patcher(model: str = "haiku", max_usd: float = 0.20, timeout: int = 120) -> Patcher:
-    """Return a patcher that calls `claude -p` (no tools, no session, empty scratch cwd).
+class ClaudePatcher:
+    """One-run LLM patcher: at most one `claude -p` call per instance.
 
-    Spend cap: one model call per patcher instance. Callers create a fresh patcher
-    per reflect run (see default_patcher), so this is one call per run.
+    ``produced_candidate`` becomes True once a candidate passed the validator and was
+    returned. Callers must treat that output as untrusted code (see the reflector's
+    ``llm_patched`` / ``requires_review`` result fields).
     """
-    calls = 0
 
-    def patch(artifact: str, diagnostics: list[DiagnosticItem]) -> str:
-        nonlocal calls
+    def __init__(self, model: str = "haiku", max_usd: float = 0.20, timeout: int = 120) -> None:
+        self.model = model
+        self.max_usd = max_usd
+        self.timeout = timeout
+        self.calls = 0
+        self.produced_candidate = False
+
+    def __call__(self, artifact: str, diagnostics: list[DiagnosticItem]) -> str:
         diagnostics = [d for d in diagnostics if d.code not in RULE_FIXABLE]
         if not diagnostics:  # the reflector's rule patcher handles these for free
             return artifact
         if _facts(artifact) is None:  # parse first: an unparseable original is never sent or patched
             _note("original does not parse; keeping original without calling the model")
             return artifact
-        if calls >= 1:
+        if self.calls >= 1:
             return artifact
-        calls += 1
+        self.calls += 1
         exe = _resolve_binary()
         if exe is None:
             _note("no usable claude binary (set AGENT_SYSTEM_CLAUDE or install claude); keeping original")
@@ -249,10 +255,10 @@ def claude_patcher(model: str = "haiku", max_usd: float = 0.20, timeout: int = 1
         with tempfile.TemporaryDirectory(prefix="llm-patch-") as scratch:
             try:
                 proc = subprocess.run(
-                    [exe, "-p", "--model", model, "--output-format", "json", "--no-session-persistence",
-                     "--max-budget-usd", str(max_usd), "--setting-sources", "project", "--strict-mcp-config",
+                    [exe, "-p", "--model", self.model, "--output-format", "json", "--no-session-persistence",
+                     "--max-budget-usd", str(self.max_usd), "--setting-sources", "project", "--strict-mcp-config",
                      "--disable-slash-commands", "--tools", ""],
-                    input=prompt, capture_output=True, text=True, timeout=timeout,
+                    input=prompt, capture_output=True, text=True, timeout=self.timeout,
                     cwd=scratch, env=_child_env(),
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
@@ -274,9 +280,13 @@ def claude_patcher(model: str = "haiku", max_usd: float = 0.20, timeout: int = 1
         candidate = fenced.group(1) if fenced else text or artifact
         if candidate == artifact or not _accept(artifact, candidate):
             return artifact
+        self.produced_candidate = True
         return candidate
 
-    return patch
+
+def claude_patcher(model: str = "haiku", max_usd: float = 0.20, timeout: int = 120) -> ClaudePatcher:
+    """Return a one-run patcher that calls `claude -p` (no tools, no session, empty scratch cwd)."""
+    return ClaudePatcher(model=model, max_usd=max_usd, timeout=timeout)
 
 
 def default_patcher() -> Patcher | None:

@@ -96,5 +96,7 @@ class ReflectionHandlers(HandlerBase):
             "artifact": result.final_artifact,
             "message": result.message,
             "recipe_recorded": result.recipe_recorded,
+            "llm_patched": result.llm_patched,
+            "requires_review": result.requires_review,
         }
         return json.dumps(payload, indent=2)
