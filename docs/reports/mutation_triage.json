@@ -365,12 +365,12 @@
   {
    "mutant": "truncate_json_6",
    "diff": "candidate = trimmed_list + [item, {\"XX_truncatedXX\": f\"{len(data) - len(trimmed_list)} omitted\"}]",
-   "note": "NOT equivalent: killed by exact key assertion in tests/test_truncator_killers.py (round 2)"
+   "note": "KILLED, not equivalent: changes the _truncated key asserted at tests/test_truncator_killers.py:52,60 (moved here from equiv_literal)"
   },
   {
    "mutant": "truncate_json_7",
    "diff": "candidate = trimmed_list + [item, {\"_TRUNCATED\": f\"{len(data) - len(trimmed_list)} omitted\"}]",
-   "note": "NOT equivalent: killed by exact key assertion in tests/test_truncator_killers.py (round 2)"
+   "note": "KILLED, not equivalent: changes the _truncated key asserted at tests/test_truncator_killers.py:52,60 (moved here from equiv_literal)"
   }
  ]
 }
