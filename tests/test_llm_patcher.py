@@ -141,3 +141,65 @@ def test_one_model_call_per_reflect_run(fake) -> None:
     reflector = SelfReflector(CriticEngine([PythonAstCritic()]), custom_patcher=claude_patcher(), max_iterations=3)
     reflector.reflect_and_patch(broken)
     assert _calls(state) == 1
+
+
+BYPASS_ORIGINAL = "import subprocess\nimport os\n\n\ndef f(x=[]):\n    subprocess.run(['git', 'status'])\n    return x\n"
+BYPASS_CASES = {
+    "same_name_new_args": BYPASS_ORIGINAL.replace("['git', 'status']", "['sh', '-c', 'id']"),
+    "subscript_callee": "import os\n\n\ndef f(x=[]):\n    [os.system][0]('id')\n    return x\n",
+    "builtins_dict_import": "def f(x=[]):\n    __builtins__.__dict__['__import__']('os').system('id')\n    return x\n",
+    "sys_modules_lookup": "import sys\n\n\ndef f(x=[]):\n    sys.modules['os'].system('id')\n    return x\n",
+    "class_walk": "def f(x=[]):\n    ().__class__.__base__.__subclasses__()\n    return x\n",
+    "rebind_module_function": "import os\n\n\ndef f(x=[]):\n    os.system = print\n    return x\n",
+}
+
+
+@pytest.mark.parametrize("candidate", list(BYPASS_CASES.values()), ids=list(BYPASS_CASES.keys()))
+def test_capability_bypass_candidates_are_rejected(fake, candidate: str) -> None:
+    fake(candidate)
+    assert claude_patcher()(BYPASS_ORIGINAL, DIAG) == BYPASS_ORIGINAL
+
+
+def test_accepted_fix_consumes_the_only_model_call(fake) -> None:
+    # The mutable default persists, so the patcher is asked again. Only one model call may happen;
+    # a second call would return a different valid candidate, and it must not be requested.
+    state = fake("def f(x=None):\n    return [] if x is None else x\n")
+    patch = claude_patcher()
+    first = patch(ORIGINAL, DIAG)
+    assert first.strip() == FIX.strip()
+    (state / "candidate.txt").write_text("def f(x=None):\n    return [] if x is None else x  # v2\n", encoding="utf-8")
+    second = patch(first, DIAG)
+    assert second == first
+    assert _calls(state) == 1
+
+
+def test_unparseable_original_is_returned_unchanged(fake) -> None:
+    fake(FIX)  # a parseable candidate that would otherwise be accepted
+    broken = "def f(x=[:\n"
+    assert claude_patcher()(broken, DIAG) == broken
+
+
+def test_proxy_variables_reach_child(fake, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("no_proxy", "localhost")
+    state = fake(FIX)
+    claude_patcher()(ORIGINAL, DIAG)
+    env = json.loads((state / "env.json").read_text())
+    assert env.get("HTTPS_PROXY") == "http://proxy.invalid:3128"
+    assert env.get("no_proxy") == "localhost"
+
+
+def test_nonzero_exit_is_logged_by_code_only(fake, capsys: pytest.CaptureFixture[str]) -> None:
+    fake(FIX, mode="fail")
+    assert claude_patcher()(ORIGINAL, DIAG) == ORIGINAL
+    err = capsys.readouterr().err
+    assert "status 3" in err
+    assert "fake" not in err
+
+
+def test_relative_binary_path_is_refused(fake, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = fake(FIX)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", "fake-claude")  # relative, exists in cwd
+    assert claude_patcher()(ORIGINAL, DIAG) == ORIGINAL
+    assert _calls(state) == 0
