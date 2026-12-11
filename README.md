@@ -17,7 +17,7 @@ agent-system doctor              # health: python>=3.14, schema-v2 tables, prior
 Env:
 - `AGENT_SYSTEM_DB_DIR` — move DB (default `~/.agent_system/agent_system.db`)
 - `AGENT_SYSTEM_NO_EMBED=1` — force BM25
-- `AGENT_SYSTEM_LLM_PATCH=1` — `reflect` calls Claude to patch what rule-patcher can't
+- `AGENT_SYSTEM_LLM_PATCH=1` — `reflect` calls Claude to patch what rule-patcher can't (sends the artifact source to the Anthropic API via the `claude` CLI; the model's output is only accepted if it adds no new imports or calls)
 
 ## Core flow
 
