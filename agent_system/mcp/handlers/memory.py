@@ -1,0 +1,63 @@
+"""Semantic and episodic memory tool handlers."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from agent_system.core.truncator import ContextBudget, StructuralTruncator
+from agent_system.mcp.handlers.base import HandlerBase
+from agent_system.memory.episodic import EpisodicMemory
+from agent_system.memory.semantic import SemanticMemory
+
+
+class MemoryHandlers(HandlerBase):
+    """Handlers for agent_memory_* tools."""
+
+    def _tool_agent_memory_search(self, args: dict[str, Any]) -> list[dict[str, Any]]:
+        query = str(args.get("query", ""))
+        category = args.get("category")
+        top_k = max(1, min(int(args.get("top_k", 5)), 10))  # output tokens are the cost
+        expand_parents = bool(args.get("expand_parents", False))
+        if args.get("detail_level") == "expanded":
+            expand_parents = True
+
+        memory = SemanticMemory(store=self.store)
+        results = memory.search(
+            query,
+            category=category,
+            top_k=top_k,
+            expand_parents=expand_parents,
+            max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
+        )
+        return [self._memory_item_payload(r) for r in results]
+
+    def _tool_agent_memory_index(self, args: dict[str, Any]) -> str:
+        text = StructuralTruncator.truncate_text(str(args.get("text", "")), max_bytes=4096)
+        if not text:
+            return "error: empty text"
+        task_id = str(args.get("task_id", "bridge"))
+        issue_key = args.get("issue_key")
+        metadata = {"task_id": task_id}
+        if issue_key:
+            metadata["issue_key"] = str(issue_key)
+        SemanticMemory(store=self.store).index_document(
+            item_id=f"ins-{uuid.uuid4().hex[:12]}",
+            content=text,
+            category="core_knowledge",
+            metadata=metadata,
+        )
+        return "indexed 1"
+
+    def _tool_agent_memory_recipe_record(self, args: dict[str, Any]) -> str:
+        key = args.get("key", "")
+        recipe = args.get("recipe", "")
+        memory = EpisodicMemory(store=self.store)
+        memory.record_recipe(key, recipe)
+        return f"Successfully recorded recovery recipe for key '{key}'."
+
+    def _tool_agent_memory_recipe_get(self, args: dict[str, Any]) -> str:
+        key = args.get("key", "")
+        memory = EpisodicMemory(store=self.store)
+        found = memory.lookup_recipe(key)
+        return found["recipe"] if found else f"No recipe found for key '{key}'."

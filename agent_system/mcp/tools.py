@@ -1,43 +1,47 @@
-"""Cognitive tools dispatcher and JSON Schema declarations for MCP server."""
+"""Cognitive tools dispatcher and JSON Schema declarations for MCP server.
+
+Tool handlers live in ``agent_system.mcp.handlers`` as domain mixins; this module
+composes them and owns name-based dispatch, egress budgeting and session accounting.
+"""
 
 from __future__ import annotations
 
 import json
 import sys
-import uuid
-from pathlib import Path
 from typing import Any
 
-from agent_system import flow
-from agent_system.core.contracts import CriticProtocol, MemoryItem
-from agent_system.core.session import SessionManager
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
-from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory
-from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
-from agent_system.reasoning.astar import AStarPlanner
-from agent_system.reasoning.mcts import MCTSPlanner
-from agent_system.reasoning.priors import MemoryPriorEstimator, PriorEstimationResult
-from agent_system.reasoning.transition import (
-    ActionDefinition,
-    StateMachineTransitionModel,
-    StateNode,
-    goal_predicate,
+from agent_system.mcp.handlers import (
+    ContextHandlers,
+    FlowHandlers,
+    MemoryHandlers,
+    ProjectHandlers,
+    ReasoningHandlers,
+    ReflectionHandlers,
 )
-from agent_system.reflection.adapters.config_rules import (
-    MarkdownRulesCritic,
-    PluginManifestCritic,
-)
-from agent_system.reflection.adapters.python_ast import PythonAstCritic
-from agent_system.reflection.critic import CriticEngine, SchemaCritic
-from agent_system.reflection.llm_patcher import default_patcher
-from agent_system.reflection.reflector import SelfReflector
-from agent_system.sdk.ingestion import KnowledgeIngester
-from agent_system.sdk.registry import PluginRegistry
-from agent_system.sdk.scanner import CodebaseScanner
-from agent_system.storage.sqlite_store import SQLiteStore
+from agent_system.mcp.handlers.context import clear_skill_cache
 
-TOOLS_SCHEMA: list[dict[str, Any]] = [
+__all__ = ["TOOLS_SCHEMA", "CognitiveToolsDispatcher", "clear_skill_cache"]
+
+# Optional ``session_id`` advertised on every tool (never required) so MCP clients
+# send it and the dispatcher can drive Session Token Accounting.
+_SESSION_ID_PROP = {
+    "type": "string",
+    "description": "Optional session ID for cumulative token accounting.",
+}
+
+
+def _with_session_id(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add the optional ``session_id`` property to each tool schema, never as required."""
+    for tool in tools:
+        schema = tool["inputSchema"]
+        schema["properties"]["session_id"] = _SESSION_ID_PROP
+        if "session_id" in schema.get("required", []):
+            schema["required"].remove("session_id")
+    return tools
+
+
+TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
     {
         "name": "agent_plan",
         "description": "Synthesize optimal action plan using A* Search or MCTS rollout reasoning.",
@@ -287,57 +291,18 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
-]
-
-# ── P1-1: declare `session_id` on every tool (optional, never required) ──────
-# The dispatcher already reads `arguments.get("session_id")` (line 345) to
-# drive Session Token Accounting, but no tool advertised the field in its
-# inputSchema — so MCP clients (Claude Desktop, Cursor, …) never sent it.
-# Adding it to `properties` (NOT `required`) makes the field discoverable via
-# tools/list while remaining fully backward-compatible.
-_SESSION_ID_PROP = {
-    "type": "string",
-    "description": "Optional session ID for cumulative token accounting.",
-}
-for _tool in TOOLS_SCHEMA:
-    _tool["inputSchema"]["properties"]["session_id"] = _SESSION_ID_PROP
-    # Explicitly ensure `session_id` is NOT in required (defensive; the
-    # normalization above only adds to properties, but a future edit might
-    # accidentally add it — this guard keeps the contract intact).
-    if "session_id" in _tool["inputSchema"].get("required", []):
-        _tool["inputSchema"]["required"].remove("session_id")
-del _tool, _SESSION_ID_PROP  # don't leak module-level names
-
-# Module-level registry cache: root path -> (SkillRegistry, hits). Avoids
-# re-scanning the skill tree on every _match_skills call within a session.
-_SKILL_REGISTRY_CACHE: dict[str, tuple[Any, int]] = {}
+])
 
 
-def clear_skill_cache() -> None:
-    """Drop all cached skill registries (used by tests; also safe for hot reload)."""
-    _SKILL_REGISTRY_CACHE.clear()
-
-
-class CognitiveToolsDispatcher:
+class CognitiveToolsDispatcher(
+    MemoryHandlers,
+    ReasoningHandlers,
+    ReflectionHandlers,
+    FlowHandlers,
+    ProjectHandlers,
+    ContextHandlers,
+):
     """Dispatches MCP tool invocations to the in-memory agent_system cognitive modules."""
-
-    def __init__(
-        self,
-        root_path: str | Path = ".",
-        session_manager: SessionManager | None = None,
-        telemetry: RuntimeTelemetryCollector | None = None,
-    ) -> None:
-        self.root_path = Path(root_path).resolve()
-        self._store: SQLiteStore | None = None
-        self.session_manager = session_manager
-        self._telemetry = telemetry if telemetry is not None else get_default_telemetry()
-
-    @property
-    def store(self) -> SQLiteStore:
-        """Lazily initialize shared concurrency-safe SQLite store."""
-        if self._store is None:
-            self._store = SQLiteStore()
-        return self._store
 
     def get_tool_definitions(self) -> list[dict[str, Any]]:
         """Return MCP compliant tools specification list."""
@@ -400,369 +365,3 @@ class CognitiveToolsDispatcher:
             return StructuralTruncator.truncate_payload(text, max_bytes=max_bytes)
         except (json.JSONDecodeError, TypeError, ValueError):
             return StructuralTruncator.truncate_text(text, max_bytes=max_bytes)
-
-    @staticmethod
-    def _memory_item_payload(r: MemoryItem) -> dict[str, Any]:
-        """Serialize one MemoryItem for MCP egress (full content when expanded)."""
-        return {
-            "item_id": r.item_id,
-            "score": r.score,
-            "category": r.category,
-            "content": r.content,
-            "source_task_id": r.source_task_id,
-            "source_issue_key": r.source_issue_key,
-            "reinforcement_count": r.reinforcement_count,
-        }
-
-    def _get_skill_registry(self, root: Path) -> Any:
-        """Return a cached SkillRegistry for ``root`` (avoids re-scanning disk per call)."""
-        entry = _SKILL_REGISTRY_CACHE.get(str(root))
-        if entry is not None:
-            return entry[0]
-        try:
-            from agent_system.skills.registry import SkillRegistry
-
-            registry = SkillRegistry(allowed_roots=[root])
-            registry.scan_directory(root)
-        except (PermissionError, OSError, ValueError):
-            return None
-        _SKILL_REGISTRY_CACHE[str(root)] = (registry, 1)
-        return registry
-
-    @staticmethod
-    def _skill_embedder() -> Any:
-        """Shared optional embedder for vector skill search (None -> keyword-only)."""
-        try:
-            from agent_system.memory import embedder as _embedder_mod
-
-            return _embedder_mod
-        except Exception:
-            return None
-
-    def _match_skills(self, goal: str, root: Path, expanded: bool = False) -> list[dict[str, str]]:
-        """Hybrid skill match (keyword + vector RRF) over a cached registry.
-
-        Returns name/description/path plus an ``instructions`` excerpt — clamped
-        to a 200-char snippet by default, full body when ``expanded``.
-        """
-        registry = self._get_skill_registry(root)
-        if registry is None:
-            return []
-        try:
-            matches = registry.search_skills(goal, top_k=5, embedder=self._skill_embedder())
-        except Exception:
-            matches = []
-        results: list[dict[str, str]] = []
-        for skill in matches:
-            entry: dict[str, str] = {
-                "name": skill.name,
-                "description": skill.description,
-                "path": skill.path,
-            }
-            instructions = skill.instructions if expanded else skill.instructions[:200]
-            if instructions:
-                entry["instructions"] = instructions
-            results.append(entry)
-        return results
-
-    def _tool_agent_plan(self, args: dict[str, Any]) -> str:
-        initial_dict = args.get("initial", {})
-        goal_key = args.get("goal_key", "")
-        goal_val = args.get("goal_value", True)
-        method = args.get("method", "astar")
-
-        initial_state = StateNode("init", initial_dict)
-        actions_raw = args.get("actions")
-        action_defs: list[ActionDefinition] = []
-
-        if actions_raw:
-            action_defs = [
-                ActionDefinition(
-                    name=a["name"],
-                    cost=a.get("cost", 1.0),
-                    preconditions=a.get("preconditions", {}),
-                    effects=a.get("effects", {}),
-                )
-                for a in actions_raw
-            ]
-        else:
-            try:
-                registry = PluginRegistry(allowed_roots=[self.root_path])
-                plugin = registry.load_plugin(self.root_path)
-                if plugin:
-                    action_defs = registry.get_all_actions()
-            except Exception:
-                pass
-
-        if not action_defs:
-            return "Error: No actions provided via arguments or project plugin."
-
-        model = StateMachineTransitionModel(action_defs)
-
-        is_goal = goal_predicate(goal_key, goal_val)
-
-        # Experience priors (batched once, before the search loop — zero LLM).
-        priors: PriorEstimationResult = PriorEstimationResult()
-        if args.get("use_memory_priors", True):
-            try:
-                priors = MemoryPriorEstimator(
-                    semantic_memory=SemanticMemory(store=self.store),
-                    episodic_memory=EpisodicMemory(store=self.store),
-                ).estimate(action_defs, goal_context=goal_key)
-            except Exception:
-                priors = PriorEstimationResult()  # storage unavailable -> plain planner
-
-        planner: AStarPlanner | MCTSPlanner
-        if method == "mcts":
-            planner = MCTSPlanner(model, max_rollout_depth=15, action_priors=priors.action_bonuses or None)
-            plan = planner.plan(initial_state, is_goal, simulations=50)
-        else:
-            planner = AStarPlanner(model, cost_multipliers=priors.cost_multipliers or None)
-            plan = planner.plan(initial_state, is_goal)
-
-        if plan is None:
-            # Unreachable goal: clean JSON instead of AttributeError on plan.steps
-            return json.dumps(
-                {
-                    "plan_id": None,
-                    "status": "unreachable",
-                    "score": 0.0,
-                    "step_count": 0,
-                    "steps": [],
-                    "warnings": priors.warnings,
-                },
-                indent=2,
-            )
-
-        steps = [
-            {"step_id": s.step_id, "action": s.action_type, "params": s.parameters}
-            for s in plan.steps
-        ]
-        payload: dict[str, Any] = {
-            "plan_id": plan.plan_id,
-            "score": plan.total_score,
-            "step_count": len(steps),
-            "steps": steps,
-        }
-        if priors.warnings:
-            payload["memory_warnings"] = priors.warnings
-        return json.dumps(payload, indent=2)
-
-    def _tool_agent_critic(self, args: dict[str, Any]) -> str:
-        code = args.get("code", "")
-        language = args.get("language", "auto")
-        strict = args.get("strict", False)
-
-        if language == "auto":
-            clean = code.strip()
-            if clean.startswith("# "):
-                language = "markdown"
-            elif clean.startswith("{") and ("rules_path" in clean or "entrypoint" in clean):
-                language = "manifest"
-            elif clean.startswith("{") or clean.startswith("["):
-                language = "json"
-            else:
-                language = "python"
-
-        critics: list[CriticProtocol] = []
-        if language == "python":
-            critics.append(PythonAstCritic(require_type_annotations=strict))
-        elif language == "markdown":
-            critics.append(MarkdownRulesCritic())
-        elif language == "manifest":
-            critics.append(PluginManifestCritic())
-        elif language == "json":
-            critics.append(SchemaCritic())
-        else:
-            critics.append(PythonAstCritic())
-
-        engine = CriticEngine(critics)
-        report = engine.evaluate(code)
-        diagnostics = [
-            {"code": d.code, "message": d.message, "severity": d.severity, "line": d.line}
-            for d in report.diagnostics
-        ]
-        return json.dumps(
-            {
-                "status": report.verdict.status.value,
-                "score": report.verdict.score,
-                "summary": report.verdict.summary,
-                "diagnostics": diagnostics,
-                "suggestions": report.suggestions,
-            },
-            indent=2,
-        )
-
-    def _tool_agent_reflect(self, args: dict[str, Any]) -> str:
-        code = args.get("code", "")
-        max_iter = min(args.get("max_iterations", 3), 5)
-        task_id = args.get("task_id")
-        issue_key = args.get("issue_key")
-
-        engine = CriticEngine([PythonAstCritic()])
-        reflector = SelfReflector(
-            engine,
-            custom_patcher=default_patcher(),
-            max_iterations=max_iter,
-            semantic=SemanticMemory(store=self.store),
-            episodic=EpisodicMemory(store=self.store),
-            task_id=str(task_id) if task_id else None,
-            issue_key=str(issue_key) if issue_key else None,
-        )
-        result = reflector.reflect_and_patch(code)
-        # Return a structured JSON payload, consistent with _tool_agent_critic and
-        # _tool_agent_plan (both emit json.dumps(...)), instead of the bare
-        # repaired artifact string. Consumers can read success/score/recipe_recorded
-        # directly without scraping the artifact.
-        final_report = result.history[-1] if result.history else None
-        payload = {
-            "success": result.success,
-            "status": final_report.verdict.status.value if final_report else "UNKNOWN",
-            "score": final_report.verdict.score if final_report else None,
-            "artifact": result.final_artifact,
-            "message": result.message,
-            "recipe_recorded": result.recipe_recorded,
-        }
-        return json.dumps(payload, indent=2)
-
-    def _tool_agent_memory_search(self, args: dict[str, Any]) -> list[dict[str, Any]]:
-        query = str(args.get("query", ""))
-        category = args.get("category")
-        top_k = max(1, min(int(args.get("top_k", 5)), 10))  # output tokens are the cost
-        expand_parents = bool(args.get("expand_parents", False))
-        if args.get("detail_level") == "expanded":
-            expand_parents = True
-
-        memory = SemanticMemory(store=self.store)
-        results = memory.search(
-            query,
-            category=category,
-            top_k=top_k,
-            expand_parents=expand_parents,
-            max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
-        )
-        return [self._memory_item_payload(r) for r in results]
-
-    def _tool_agent_memory_index(self, args: dict[str, Any]) -> str:
-        text = StructuralTruncator.truncate_text(str(args.get("text", "")), max_bytes=4096)
-        if not text:
-            return "error: empty text"
-        task_id = str(args.get("task_id", "bridge"))
-        issue_key = args.get("issue_key")
-        metadata = {"task_id": task_id}
-        if issue_key:
-            metadata["issue_key"] = str(issue_key)
-        SemanticMemory(store=self.store).index_document(
-            item_id=f"ins-{uuid.uuid4().hex[:12]}",
-            content=text,
-            category="core_knowledge",
-            metadata=metadata,
-        )
-        return "indexed 1"
-
-    def _tool_agent_memory_recipe_record(self, args: dict[str, Any]) -> str:
-        key = args.get("key", "")
-        recipe = args.get("recipe", "")
-        memory = EpisodicMemory(store=self.store)
-        memory.record_recipe(key, recipe)
-        return f"Successfully recorded recovery recipe for key '{key}'."
-
-    def _tool_agent_memory_recipe_get(self, args: dict[str, Any]) -> str:
-        key = args.get("key", "")
-        memory = EpisodicMemory(store=self.store)
-        found = memory.lookup_recipe(key)
-        return found["recipe"] if found else f"No recipe found for key '{key}'."
-
-    def _tool_flow_task_submit(self, args: dict[str, Any]) -> str:
-        message = str(args.get("message", "")).strip()
-        if not message:
-            return "error: empty message"
-        if args.get("confirmed") is not True:
-            return ("awaiting your OK: ask the user which model to use and get their explicit confirmation, "
-                    "then call flow_task_submit again with confirmed=true (and the user's model id)")
-        model = str(args.get("model", "")).strip()
-        return flow.run("enqueue", message, *(["--model", model] if model else []), "--confirm")
-
-    def _tool_flow_task_status(self, args: dict[str, Any]) -> str:
-        return flow.run("status", str(args.get("task_id", "")))
-
-    def _tool_flow_plan_create(self, args: dict[str, Any]) -> str:
-        goal = str(args.get("goal", "")).strip()
-        if not goal:
-            return "error: empty goal"
-        model = str(args.get("model", "")).strip()
-        return flow.run("plan", goal, *(["--model", model] if model else []), timeout=400)
-
-    def _tool_flow_plan_approve(self, args: dict[str, Any]) -> str:
-        if args.get("confirmed") is not True:
-            return ("awaiting your OK: show the plan to the user, get their explicit approval, "
-                    "then call flow_plan_approve again with confirmed=true")
-        return flow.run("approve", str(args.get("plan_id", "")), "--confirm")
-
-    def _tool_flow_plan_status(self, args: dict[str, Any]) -> str:
-        return flow.run("status", str(args.get("plan_id", "")))
-
-    def _tool_agent_scan(self, args: dict[str, Any]) -> str:
-        root = args.get("root") or str(self.root_path)
-        scanner = CodebaseScanner(root_path=root)
-        manifest = scanner.scan()
-        return json.dumps(manifest.to_dict(), indent=2)
-
-    def _tool_agent_init_auto(self, args: dict[str, Any]) -> str:
-        root = args.get("root") or str(self.root_path)
-        scanner = CodebaseScanner(root_path=root)
-        manifest = scanner.scan()
-        ingester = KnowledgeIngester(root_path=root)
-        res = ingester.ingest(manifest)
-        return json.dumps(
-            {
-                "status": "SUCCESS",
-                "rules_path": str(res.rules_path),
-                "rules_bytes": res.rules_bytes,
-                "chunks_indexed": res.chunks_indexed,
-                "manifest": manifest.to_dict(),
-            },
-            indent=2,
-        )
-
-    def _tool_agent_context_prepare(self, args: dict[str, Any]) -> dict[str, Any]:
-        goal = str(args.get("goal", "")).strip()
-        if not goal:
-            return {"error": "empty goal"}
-        root = Path(args.get("root") or str(self.root_path)).resolve()
-        detail_level = args.get("detail_level") or "expanded"
-        if detail_level not in ("summary", "expanded"):
-            detail_level = "expanded"
-        expand_parents = detail_level == "expanded"
-
-        # 1. Memories (semantic + parent expansion, budgeted inside SemanticMemory)
-        memory = SemanticMemory(store=self.store)
-        results = memory.search(
-            goal,
-            top_k=5,
-            expand_parents=expand_parents,
-            max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
-        )
-        items = [self._memory_item_payload(r) for r in results]
-
-        # 2. Anti 'Lost in the Middle' ordering: best memory first, second-best last.
-        if len(items) > 2:
-            items = [items[0], *items[2:], items[1]]
-        elif len(items) == 2:
-            items = [items[0], items[1]]
-
-        # 3. Skills matched against the goal (best-effort, never fatal);
-        #    'expanded' also returns the full skill instructions.
-        skills = self._match_skills(goal, root, expanded=detail_level == "expanded")
-
-        payload = {
-            "goal": goal,
-            "detail_level": detail_level,
-            "memories": items,
-            "matched_skills": skills,
-        }
-        payload["budget_info"] = {
-            "bytes_used": len(json.dumps(payload, ensure_ascii=False).encode("utf-8")),
-            "budget_bytes": ContextBudget.MCP_EXPANDED_BYTES,
-        }
-        return payload
