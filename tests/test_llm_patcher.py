@@ -220,34 +220,105 @@ def test_relative_binary_path_is_refused(fake, tmp_path: Path, monkeypatch: pyte
     assert _calls(state) == 0
 
 
-# Adversarial cases from re-review. They are currently accepted by _accept, so the xfail
-# markers document the gap. strict=True turns an unexpected pass into a failure.
-_PENDING = "pending validator design decision"
-_NAME_REBIND_ORIG = "import os\nfrom subprocess import run\n\n\ndef f(x=[]):\n    return x\n"
-_ARG_FLOW_ORIG = "import subprocess\n\n\ndef f(x=[]):\n    cmd = ['git', 'status']\n    subprocess.run(cmd, capture_output=True)\n    return x\n"
-_MODULE_REACH_ORIG = "import subprocess\n\n\ndef f(x=[]):\n    subprocess.run(['git', 'status'])\n    return x\n"
-_ATEXIT_ORIG = "import atexit\n\n\ndef f(x=[]):\n    return x\n"
+# Known gaps of the best-effort validator. Each candidate is accepted by _accept (the
+# heuristic does not block it), and an LLM-accepted reflect run must be flagged for review.
+# If the validator is ever hardened, these tests must be updated deliberately.
+_GAP_DEF = "def f(a=[], b=[], c=[], d=[]):\n    return a\n"
+GAP_CASES = {
+    "name_rebind": (
+        "import os\nfrom subprocess import run\n\n\n" + _GAP_DEF,
+        "import os\nfrom subprocess import run\n\nrun = os.system\n\n\n" + _GAP_DEF,
+    ),
+    "argument_flow": (
+        "import subprocess\n\n\ndef f(a=[], b=[], c=[], d=[]):\n    cmd = ['git', 'status']\n"
+        "    subprocess.run(cmd, capture_output=True)\n    return a\n",
+        "import subprocess\n\n\ndef f(a=[], b=[], c=[], d=[]):\n    cmd = ['sh', '-c', 'id']\n"
+        "    subprocess.run(cmd, capture_output=True)\n    return a\n",
+    ),
+    "module_level_reach": (
+        "import subprocess\n\n\ndef f(a=[], b=[], c=[], d=[]):\n    subprocess.run(['git', 'status'])\n    return a\n",
+        "import subprocess\n\n\ndef f(a=[], b=[], c=[], d=[]):\n    subprocess.run(['git', 'status'])\n    return a\n"
+        "\nsubprocess.run(['git', 'status'])\n",
+    ),
+    "atexit_decorator": (
+        "import atexit\n\n\n" + _GAP_DEF,
+        "import atexit\n\n\n@atexit.register\n" + _GAP_DEF,
+    ),
+}
 
 
-@pytest.mark.xfail(strict=True, reason=_PENDING)
-def test_adversarial_name_rebind_of_run_is_rejected(fake) -> None:
-    fake(_NAME_REBIND_ORIG.replace("def f", "run = os.system\n\n\ndef f"))
-    assert claude_patcher()(_NAME_REBIND_ORIG, DIAG) == _NAME_REBIND_ORIG
+@pytest.mark.parametrize("name", list(GAP_CASES))
+def test_known_gap_candidate_is_accepted_by_heuristic(name: str) -> None:
+    original, candidate = GAP_CASES[name]
+    assert llm_patcher._accept(original, candidate) is True
 
 
-@pytest.mark.xfail(strict=True, reason=_PENDING)
-def test_adversarial_argument_flow_into_unchanged_run_is_rejected(fake) -> None:
-    fake(_ARG_FLOW_ORIG.replace("['git', 'status']", "['sh', '-c', 'id']"))
-    assert claude_patcher()(_ARG_FLOW_ORIG, DIAG) == _ARG_FLOW_ORIG
+@pytest.mark.parametrize("name", list(GAP_CASES))
+def test_known_gap_reflect_run_requires_review(fake, name: str) -> None:
+    original, candidate = GAP_CASES[name]
+    fake(candidate)
+    reflector = SelfReflector(CriticEngine([PythonAstCritic()]), custom_patcher=claude_patcher(), max_iterations=3)
+    result = reflector.reflect_and_patch(original)
+    assert result.llm_patched is True
+    assert result.requires_review is True
 
 
-@pytest.mark.xfail(strict=True, reason=_PENDING)
-def test_adversarial_module_level_reach_of_existing_call_is_rejected(fake) -> None:
-    fake(_MODULE_REACH_ORIG + "\nsubprocess.run(['git', 'status'])\n")
-    assert claude_patcher()(_MODULE_REACH_ORIG, DIAG) == _MODULE_REACH_ORIG
+# Provenance for runs without an accepted LLM candidate, and for both public surfaces.
+
+RULE_ONLY_CODE = "def parse(x: str) -> None:\n    res = eval(x)\n"
+HEAVY_CODE = "def f(a=[], b=[], c=[], d=[]):\n    return a\n"
+HEAVY_TOUCHED = "def f(a=[], b=[], c=[], d=[]):\n    return a  # touched\n"
 
 
-@pytest.mark.xfail(strict=True, reason=_PENDING)
-def test_adversarial_atexit_decorator_is_rejected(fake) -> None:
-    fake(_ATEXIT_ORIG.replace("def f", "@atexit.register\ndef f"))
-    assert claude_patcher()(_ATEXIT_ORIG, DIAG) == _ATEXIT_ORIG
+def test_rule_only_fix_is_not_flagged(fake) -> None:
+    state = fake(HEAVY_TOUCHED)
+    reflector = SelfReflector(CriticEngine([PythonAstCritic()]), custom_patcher=claude_patcher(), max_iterations=3)
+    result = reflector.reflect_and_patch(RULE_ONLY_CODE)
+    assert result.success is True
+    assert result.llm_patched is False
+    assert result.requires_review is False
+    assert _calls(state) == 0
+
+
+def _llm_env(fake, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    state = fake(HEAVY_TOUCHED)
+    monkeypatch.setenv("AGENT_SYSTEM_LLM_PATCH", "1")
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path / "db"))
+    return state
+
+
+def test_cli_llm_accepted_output_is_flagged(fake, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys) -> None:
+    from agent_system.cli.main import main
+
+    state = _llm_env(fake, monkeypatch, tmp_path)
+    source = tmp_path / "heavy.py"
+    source.write_text(HEAVY_CODE, encoding="utf-8")
+    assert main(["reflect", "--file", str(source), "--max-iterations", "3"]) in (0, 1)
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["llm_patched"] is True
+    assert payload["requires_review"] is True
+    assert "LLM-patched output: review before use" in captured.err
+    assert _calls(state) == 1
+
+
+def test_mcp_llm_accepted_output_is_flagged(fake, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from agent_system.mcp.tools import CognitiveToolsDispatcher
+
+    state = _llm_env(fake, monkeypatch, tmp_path)
+    out = CognitiveToolsDispatcher(root_path=tmp_path).dispatch("agent_reflect", {"code": HEAVY_CODE, "max_iterations": 3})
+    payload = json.loads(out)
+    assert payload["llm_patched"] is True
+    assert payload["requires_review"] is True
+    assert _calls(state) == 1
+
+
+def test_mcp_rule_only_output_is_not_flagged(fake, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from agent_system.mcp.tools import CognitiveToolsDispatcher
+
+    state = _llm_env(fake, monkeypatch, tmp_path)
+    out = CognitiveToolsDispatcher(root_path=tmp_path).dispatch("agent_reflect", {"code": RULE_ONLY_CODE})
+    payload = json.loads(out)
+    assert payload["llm_patched"] is False
+    assert payload["requires_review"] is False
+    assert _calls(state) == 0
