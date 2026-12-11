@@ -11,7 +11,7 @@ Branch: `refactor/audit-structure-types` (from `806268c`). Behavior-preserving r
 **Top risks (details in section 6):**
 1. Accepted output changes: wizard template text, uninstalled-tree version fallback, root reports moved to `docs/reports/` (external links to old root paths break).
 2. `tool_count` reports the CLI subcommand count (12), which is not the MCP tool count (15). Label mismatch; separate behavior fix.
-3. Security findings in `reflection/llm_patcher.py` remain open (out of scope; separate audit).
+3. `reflection/llm_patcher.py` hardening (section 8): the AST check is a heuristic, not a security boundary. LLM-accepted output is untrusted and flagged `llm_patched` / `requires_review`. Known validator gaps remain by decision.
 4. Import-time names dropped from some modules (not public API, but any external `from module import <incidental name>` breaks).
 
 ## 2. Findings Register
@@ -44,7 +44,7 @@ Planner severities are not recorded in this repository, so the Severity column i
 | F-21 | Portability | — | PEP 758 unparenthesized `except A, B:` in 3 places; fails `compileall` on 3.11 | Parenthesized | DONE (`a4a3577`) |
 | F-22 | Patterns | — | (planner item, no change planned) | — | ACCEPTED |
 | F-23 | Out of scope | — | Doctor raw SQLite | — | OUT-OF-SCOPE |
-| F-24 | Out of scope | — | `reflection/llm_patcher.py` (under separate security audit) | — | OUT-OF-SCOPE |
+| F-24 | Security follow-up | — | `reflection/llm_patcher.py` (see section 8) | Heuristic check plus untrusted-output marking | DONE (`140bab6`..`6adffc2`, section 8) |
 | F-25 | Duplication | — | `is_goal` closure duplicated in CLI and MCP | `reasoning/transition.goal_predicate` | DONE (`89abe79`) |
 | F-26 | Docs / labels | — | `tool_count(12)` hard-coded in CLI metrics | Derived from parser subcommands (`0941654`, revised via `tool_surface` default; reviewer R1 `976a802`) | DONE |
 | F-27 | Docs | — | `metrics.py` docstring listed a source the code never reads | Docstring corrected | DONE (`6989faf`) |
@@ -128,12 +128,11 @@ The 21 changed bodies (by name): `_cached_vector`, `_get`, `_get_skill_registry`
 **Labeling mismatch (separate behavior fix, not done here)**
 - `tool_count` in CLI metrics reports the number of CLI subcommands (12). The MCP surface exposes 15 tools. The metric label implies the MCP tool count. A label or value fix is a behavior change and was intentionally not made in this refactor.
 
-**Security findings in `reflection/llm_patcher.py` (out of scope; separate audit; reported by the coordinator, not re-verified on this branch)**
-- HIGH: LLM-added imports and calls are accepted by the critic. Candidates that add imports or calls should be rejected via an AST diff.
-- MEDIUM: child process inherits the project's settings from the working directory. Run it in an empty temp directory.
-- MEDIUM: no aggregate spend cap.
-- MEDIUM: a dead `claude.real` path and a vestigial `NO_SANDBOX=1` switch remain.
-- LOW: full environment is forwarded to the child; JSON parse failures are silent; whole-file rewrite is unbounded; data egress is undocumented; no patcher tests.
+**`reflection/llm_patcher.py` (follow-up in section 8)**
+- Accepted by decision: the AST validator is a best-effort heuristic and is not a security boundary. Four known gaps (name rebinding, argument flow via new assignments, import-time reach, decorators) are pinned by `test_known_gap_*`.
+- Mitigated: LLM-accepted output is flagged `llm_patched` and `requires_review` on CLI and MCP; the CLI prints a stderr warning.
+- Mitigated: child runs in an empty scratch cwd, uses an env allowlist, requires an absolute binary path, and makes at most one model call per patcher instance.
+- Open: no aggregate spend cap across runs (the cap is per patcher instance, and the CLI and MCP build one patcher per run).
 
 **Test-suite issue (main checkout, not this branch)**
 - The user's uncommitted deep-fuzz test `test_seeded_fuzz[mcp]` hangs on case 21 in the main checkout. This branch does not contain that test.
@@ -150,3 +149,36 @@ Recorded to the agent-system memory after the branch was verified:
 - Recipe `refactor-audit-mixin-split`: how the MCP dispatcher was split into domain mixins over `HandlerBase` while keeping getattr `_tool_` dispatch and re-exports, and how it was verified (schema byte-compare, CLI help diff, AST body-hash compare).
 - Recipe `static-gate-path-mypy`: `check_static.py` exit 2 with "No such file: mypy" means the venv `bin` is not on `PATH`. It is not a gate failure.
 - Recorded and indexed through `agent-system memory recipe-record` and `agent-system memory index` (outputs in the hand-off message).
+
+## 8. llm_patcher security hardening (follow-up)
+
+Scope: `agent_system/reflection/llm_patcher.py`, `reflection/reflector.py`, CLI `reflect`, MCP `agent_reflect`, and their tests. Commits `140bab6..6adffc2` (11 commits, including superseded intermediate commits).
+
+**Fixed findings**
+- Model output could add imports or calls and was accepted. Now: exact-call allowlist via AST dump, new-import rejection, non-dotted callee rejection, and rejection of dangerous names and new dunder attributes (`dd3443a`, `53c3153`).
+- Attribute or subscript assignments rooted in imported names could rebind module functions. Now rejected (`dd3443a`).
+- Child process inherited the caller's project settings. Now runs in an empty `tempfile.TemporaryDirectory` cwd (`140bab6`).
+- Full parent environment was forwarded. Now an allowlist of names and prefixes (`140bab6`); tests cover that secrets are dropped and proxy and API variables are kept.
+- `claude.real` path and `NO_SANDBOX` injection removed. A relative binary path is refused (`dd3443a`).
+- JSON parse failures and non-zero exits were silent. Now logged by exit status only; the output is never logged (`dd3443a`, `53c3153`).
+- Unparseable original was sent to the model. Now parsed first; no model call or binary lookup happens for it (`fa71863`).
+- No per-run spend cap. Now at most one model call per `ClaudePatcher` instance (`18102eb`; the reflect path builds one patcher per run). Tests: `test_one_model_call_per_reflect_run`, `test_second_patch_call_on_same_patcher_is_capped`.
+- Output was trusted. Now LLM-accepted output sets `ReflectionResult.llm_patched` and `requires_review`; CLI prints `LLM-patched output: review before use` to stderr; JSON and MCP payloads gain `llm_patched` and `requires_review` (`0da0520`).
+
+**Decision: untrusted output**
+- The AST validator in `_accept` is a best-effort heuristic and not a security boundary. It is not extended. Output that passes it is treated as untrusted: flagged, warned, and to be reviewed before use. Recorded by user decision.
+
+**Known gaps (accepted by the heuristic; pinned by `test_known_gap_*` in `tests/test_llm_patcher.py`)**
+- Name rebinding of an imported callable (`run = os.system`).
+- Argument flow: a new assignment changes the values passed into an unchanged call.
+- Import-time reach: a new module-level call that duplicates an existing call.
+- Decorators (for example `@atexit.register`) are not inspected.
+
+**Tests**
+- Full suite: 688 passed, 1 skipped, 0 xfailed (was 676 passed, 1 skipped, 4 xfailed before `0da0520`; the four xfail cases were converted to `test_known_gap_*`). Baseline `806268c`: 649 passed, 1 skipped.
+- New provenance tests: rule-only fixes are not flagged (CLI and MCP); LLM-accepted fixes are flagged on both CLI and MCP paths. All use a fake `claude` via `AGENT_SYSTEM_CLAUDE` and `AGENT_SYSTEM_DB_DIR` isolation. The real `claude` binary is never called.
+- `check_static.py`: exit 0, 14 warnings (unchanged).
+
+**Residual risks**
+- The heuristic can be bypassed; reviewers must treat `requires_review` output as untrusted.
+- No aggregate spend cap across separate reflect runs.
