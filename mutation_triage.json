@@ -1,0 +1,374 @@
+{
+ "equiv_literal": [
+  {
+   "mutant": "truncate_json_6",
+   "diff": "candidate = trimmed_list + [item, {\"XX_truncatedXX\": f\"{len(data) - len(trimmed_list)} omitted\"}]"
+  },
+  {
+   "mutant": "truncate_json_7",
+   "diff": "candidate = trimmed_list + [item, {\"_TRUNCATED\": f\"{len(data) - len(trimmed_list)} omitted\"}]"
+  },
+  {
+   "mutant": "truncate_payload_27",
+   "diff": "res = json.dumps(truncated_obj, ensure_ascii=None)"
+  },
+  {
+   "mutant": "truncate_payload_33",
+   "diff": "fallbacks = ['XX{\"_truncated\":true}XX', '{}']"
+  },
+  {
+   "mutant": "truncate_payload_34",
+   "diff": "fallbacks = ['{\"_TRUNCATED\":TRUE}', '{}']"
+  },
+  {
+   "mutant": "truncate_payload_35",
+   "diff": "fallbacks = ['{\"_truncated\":true}', 'XX{}XX']"
+  },
+  {
+   "mutant": "truncate_payload_37",
+   "diff": "fallbacks = ['XX[{\"_truncated\":true}]XX', '[]']"
+  },
+  {
+   "mutant": "truncate_payload_38",
+   "diff": "fallbacks = ['[{\"_TRUNCATED\":TRUE}]', '[]']"
+  },
+  {
+   "mutant": "truncate_payload_39",
+   "diff": "fallbacks = ['[{\"_truncated\":true}]', 'XX[]XX']"
+  },
+  {
+   "mutant": "truncate_payload_4",
+   "diff": "raw = json.dumps(raw, ensure_ascii=None)"
+  },
+  {
+   "mutant": "truncate_payload_45",
+   "diff": "fallbacks = ['null', 'XX0XX', '{}']"
+  },
+  {
+   "mutant": "truncate_payload_46",
+   "diff": "fallbacks = ['null', '0', 'XX{}XX']"
+  },
+  {
+   "mutant": "truncate_payload_52",
+   "diff": "return \"XX{}XX\" if isinstance(parsed, dict) else \"[]\""
+  },
+  {
+   "mutant": "truncate_payload_53",
+   "diff": "return \"{}\" if isinstance(parsed, dict) else \"XX[]XX\""
+  },
+  {
+   "mutant": "truncate_payload_6",
+   "diff": "raw = json.dumps(raw, )"
+  },
+  {
+   "mutant": "truncate_payload_7",
+   "diff": "raw = json.dumps(raw, ensure_ascii=True)"
+  },
+  {
+   "mutant": "truncate_text_103",
+   "diff": "truncated_raw = None"
+  },
+  {
+   "mutant": "truncate_text_108",
+   "diff": "if truncated_raw.count(\"XX```XX\") % 2 == 1:"
+  },
+  {
+   "mutant": "truncate_text_11",
+   "diff": "suffix_bytes = suffix.encode(\"UTF-8\")"
+  },
+  {
+   "mutant": "truncate_text_16",
+   "diff": "truncated = suffix_bytes[:max_bytes].decode(errors=\"ignore\")"
+  },
+  {
+   "mutant": "truncate_text_19",
+   "diff": "truncated = suffix_bytes[:max_bytes].decode(\"UTF-8\", errors=\"ignore\")"
+  },
+  {
+   "mutant": "truncate_text_32",
+   "diff": "truncated_raw = encoded[:target_bytes].decode(errors=\"ignore\")"
+  },
+  {
+   "mutant": "truncate_text_35",
+   "diff": "truncated_raw = encoded[:target_bytes].decode(\"UTF-8\", errors=\"ignore\")"
+  },
+  {
+   "mutant": "truncate_text_59",
+   "diff": "marker_bytes = (marker + close_fence).encode(\"UTF-8\")"
+  },
+  {
+   "mutant": "truncate_text_6",
+   "diff": "encoded = text.encode(\"UTF-8\")"
+  },
+  {
+   "mutant": "truncate_text_74",
+   "diff": "truncated_raw = encoded[:adjusted_target].decode(errors=\"ignore\")"
+  },
+  {
+   "mutant": "truncate_text_75",
+   "diff": "truncated_raw = encoded[:adjusted_target].decode(\"utf-8\", )"
+  },
+  {
+   "mutant": "truncate_text_77",
+   "diff": "truncated_raw = encoded[:adjusted_target].decode(\"UTF-8\", errors=\"ignore\")"
+  },
+  {
+   "mutant": "truncate_text_78",
+   "diff": "truncated_raw = encoded[:adjusted_target].decode(\"utf-8\", errors=\"XXignoreXX\")"
+  },
+  {
+   "mutant": "truncate_text_79",
+   "diff": "truncated_raw = encoded[:adjusted_target].decode(\"utf-8\", errors=\"IGNORE\")"
+  }
+ ],
+ "dead_defensive": [
+  {
+   "mutant": "truncate_json_19",
+   "diff": "while trimmed_list and _json_bytes(None) > max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_21",
+   "diff": "while trimmed_list and _json_bytes(trimmed_list + [indicator]) >= max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_66",
+   "diff": "while _json_bytes(trimmed_dict) > max_bytes and len(trimmed_dict) >= 1:"
+  },
+  {
+   "mutant": "truncate_json_67",
+   "diff": "while _json_bytes(trimmed_dict) > max_bytes and len(trimmed_dict) > 2:"
+  },
+  {
+   "mutant": "truncate_json_73",
+   "diff": "return"
+  },
+  {
+   "mutant": "truncate_text_101",
+   "diff": "while len(result.encode(\"utf-8\")) > max_bytes and len(truncated_raw) >= 0:"
+  },
+  {
+   "mutant": "truncate_text_102",
+   "diff": "while len(result.encode(\"utf-8\")) > max_bytes and len(truncated_raw) > 1:"
+  },
+  {
+   "mutant": "truncate_text_104",
+   "diff": "truncated_raw = truncated_raw[:+1]"
+  },
+  {
+   "mutant": "truncate_text_105",
+   "diff": "truncated_raw = truncated_raw[:-2]"
+  },
+  {
+   "mutant": "truncate_text_112",
+   "diff": "candidate = None"
+  },
+  {
+   "mutant": "truncate_text_113",
+   "diff": "candidate = truncated_raw + close_fence - suffix"
+  },
+  {
+   "mutant": "truncate_text_114",
+   "diff": "candidate = truncated_raw - close_fence + suffix"
+  },
+  {
+   "mutant": "truncate_text_116",
+   "diff": "result = None"
+  },
+  {
+   "mutant": "truncate_text_117",
+   "diff": "return"
+  },
+  {
+   "mutant": "truncate_text_118",
+   "diff": "result = None"
+  },
+  {
+   "mutant": "truncate_text_24",
+   "diff": "truncated = None"
+  },
+  {
+   "mutant": "truncate_text_25",
+   "diff": "truncated = truncated[:+1]"
+  },
+  {
+   "mutant": "truncate_text_26",
+   "diff": "truncated = truncated[:-2]"
+  }
+ ],
+ "boundary_tie": [
+  {
+   "mutant": "truncate_chars_4",
+   "diff": "if max_chars < 0:"
+  },
+  {
+   "mutant": "truncate_chars_8",
+   "diff": "if len(suffix) > max_chars:"
+  },
+  {
+   "mutant": "truncate_json_10",
+   "diff": "if _json_bytes(candidate) >= max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_22",
+   "diff": "if _json_bytes(None) <= max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_24",
+   "diff": "if _json_bytes(trimmed_list + [indicator]) < max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_26",
+   "diff": "if _json_bytes(None) > max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_27",
+   "diff": "if _json_bytes(trimmed_list) >= max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_36",
+   "diff": "if _json_bytes(candidate_dict) >= max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_50",
+   "diff": "if _json_bytes(None) <= max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_51",
+   "diff": "if _json_bytes(candidate_dict) < max_bytes:"
+  },
+  {
+   "mutant": "truncate_json_58",
+   "diff": "if omitted >= 0:"
+  },
+  {
+   "mutant": "truncate_payload_12",
+   "diff": "if len(text.encode(\"utf-8\")) < max_bytes:"
+  },
+  {
+   "mutant": "truncate_payload_31",
+   "diff": "if len(res.encode(\"utf-8\")) < max_bytes:"
+  },
+  {
+   "mutant": "truncate_payload_48",
+   "diff": "if max_bytes > 2:"
+  },
+  {
+   "mutant": "truncate_payload_49",
+   "diff": "if max_bytes >= 3:"
+  },
+  {
+   "mutant": "truncate_text_106",
+   "diff": "if truncated_raw.count(\"```\") / 2 == 1:"
+  },
+  {
+   "mutant": "truncate_text_115",
+   "diff": "if len(candidate.encode(\"utf-8\")) < max_bytes:"
+  },
+  {
+   "mutant": "truncate_text_12",
+   "diff": "if len(suffix_bytes) > max_bytes:"
+  },
+  {
+   "mutant": "truncate_text_44",
+   "diff": "if last_newline != +1 and last_newline >= len(truncated_raw) * 0.7:"
+  },
+  {
+   "mutant": "truncate_text_45",
+   "diff": "if last_newline != -2 and last_newline >= len(truncated_raw) * 0.7:"
+  },
+  {
+   "mutant": "truncate_text_82",
+   "diff": "last_nl = truncated_raw.find(\"\\n\")"
+  },
+  {
+   "mutant": "truncate_text_86",
+   "diff": "if last_nl != +1 and last_nl >= len(truncated_raw) * 0.7:"
+  },
+  {
+   "mutant": "truncate_text_87",
+   "diff": "if last_nl != -2 and last_nl >= len(truncated_raw) * 0.7:"
+  }
+ ],
+ "candidate_killable": [
+  {
+   "mutant": "truncate_json_13",
+   "diff": "if len(trimmed_list) <= len(data):"
+  },
+  {
+   "mutant": "truncate_json_40",
+   "diff": "budget = max_bytes - _json_bytes(None) - 32"
+  },
+  {
+   "mutant": "truncate_json_41",
+   "diff": "budget = max_bytes - _json_bytes(trimmed_dict) - 33"
+  },
+  {
+   "mutant": "truncate_json_42",
+   "diff": "if budget >= 64:"
+  },
+  {
+   "mutant": "truncate_json_43",
+   "diff": "if budget > 65:"
+  },
+  {
+   "mutant": "truncate_json_44",
+   "diff": "sub = None"
+  },
+  {
+   "mutant": "truncate_json_45",
+   "diff": "sub = cls.truncate_json(None, max_bytes=budget)"
+  },
+  {
+   "mutant": "truncate_json_49",
+   "diff": "candidate_dict[k] = None"
+  },
+  {
+   "mutant": "truncate_json_52",
+   "diff": "trimmed_dict[k] = None"
+  },
+  {
+   "mutant": "truncate_json_8",
+   "diff": "candidate = trimmed_list + [item, {\"_truncated\": f\"{len(data) + len(trimmed_list)} omitted\"}]"
+  },
+  {
+   "mutant": "truncate_payload_17",
+   "diff": "is_json = None"
+  },
+  {
+   "mutant": "truncate_payload_19",
+   "diff": "parsed = \"\""
+  },
+  {
+   "mutant": "truncate_payload_50",
+   "diff": "return \"{}\" if (isinstance(parsed, dict)) and False else \"[]\""
+  },
+  {
+   "mutant": "truncate_payload_51",
+   "diff": "return \"{}\" if (isinstance(parsed, dict)) or True else \"[]\""
+  },
+  {
+   "mutant": "truncate_text_107",
+   "diff": "if truncated_raw.count(None) % 2 == 1:"
+  },
+  {
+   "mutant": "truncate_text_109",
+   "diff": "if truncated_raw.count(\"```\") % 3 == 1:"
+  },
+  {
+   "mutant": "truncate_text_110",
+   "diff": "if truncated_raw.count(\"```\") % 2 != 1:"
+  },
+  {
+   "mutant": "truncate_text_111",
+   "diff": "if truncated_raw.count(\"```\") % 2 == 2:"
+  },
+  {
+   "mutant": "truncate_text_119",
+   "diff": "result = truncated_raw - suffix"
+  },
+  {
+   "mutant": "truncate_text_88",
+   "diff": "if last_nl != -1 and last_nl > len(truncated_raw) * 0.7:"
+  }
+ ]
+}

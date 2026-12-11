@@ -1,0 +1,114 @@
+{
+  "vscode": "1.149.1",
+  "languageId": "python",
+  "trusted": true,
+  "activation": {
+    "ms-python.python": {
+      "version": "2026.14.0",
+      "before": false,
+      "after": true
+    },
+    "ms-python.vscode-pylance": {
+      "version": "2026.4.1",
+      "before": true,
+      "after": true
+    },
+    "charliermarsh.ruff": {
+      "version": "2026.100.0",
+      "before": true,
+      "after": true
+    }
+  },
+  "extensions": [
+    {
+      "id": "charliermarsh.ruff",
+      "version": "2026.100.0",
+      "isActive": true
+    },
+    {
+      "id": "ms-python.debugpy",
+      "version": "2026.6.0",
+      "isActive": false
+    },
+    {
+      "id": "ms-python.python",
+      "version": "2026.14.0",
+      "isActive": true
+    },
+    {
+      "id": "ms-python.vscode-pylance",
+      "version": "2026.4.1",
+      "isActive": true
+    },
+    {
+      "id": "ms-python.vscode-python-envs",
+      "version": "1.46.0",
+      "isActive": true
+    }
+  ],
+  "settings": {
+    "typeCheckingMode": "strict",
+    "pythonLanguageBlock": {
+      "diffEditor.ignoreTrimWhitespace": false,
+      "editor.defaultColorDecorators": "never",
+      "editor.formatOnType": true,
+      "editor.wordBasedSuggestions": "off",
+      "editor.defaultFormatter": "charliermarsh.ruff",
+      "editor.formatOnSave": true
+    },
+    "formatOnSave": false
+  },
+  "initial": {
+    "elapsedMs": 5000,
+    "diagnostics": []
+  },
+  "mismatchBeforeSave": {
+    "elapsedMs": 0,
+    "diagnostics": [
+      {
+        "message": "Undefined name `unknown_name`",
+        "source": "Ruff",
+        "severity": 0
+      }
+    ]
+  },
+  "mismatch": {
+    "elapsedMs": 0,
+    "diagnostics": [
+      {
+        "message": "Undefined name `unknown_name`",
+        "source": "Ruff",
+        "severity": 0
+      },
+      {
+        "message": "Type \"Literal['bad']\" is not assignable to declared type \"int\"\n  \"Literal['bad']\" is not assignable to \"int\"",
+        "source": "Pylance",
+        "severity": 0
+      },
+      {
+        "message": "\"unknown_name\" is not defined",
+        "source": "Pylance",
+        "severity": 0
+      },
+      {
+        "message": "Argument type is unknown\n  Argument corresponds to parameter \"values\" in function \"print\"",
+        "source": "Pylance",
+        "severity": 0
+      }
+    ]
+  },
+  "clean": {
+    "elapsedMs": 5013,
+    "diagnostics": []
+  },
+  "formatProbe": "answer: int = 1\n",
+  "verification_context": {
+    "method": "Actual isolated VS Code extension-development host, repository settings and Ruff policy copied to temporary workspace",
+    "settings_sha256": "9400657ddfa1ca9a4a9766915d506e0f2adafc36b253e8f10cc568fa52d73deb",
+    "ruff_policy_tables_match": true,
+    "timing_limit": "elapsedMs measures diagnostic query/wait time, not edit-to-diagnostic latency",
+    "scope_limit": "Behavioral probe verifies feedback and formatting; canonical whole-package type checker remains mypy",
+    "normal_profile_ruff_version": "2026.100.0",
+    "review_record": "tasks/static-analysis-evaluation.md"
+  }
+}

@@ -7,6 +7,8 @@ dependencies = []
 
 [project.optional-dependencies]
 embed = ["fastembed>=0.3"]  # semantic memory; without it search falls back to BM25
+test = ["pytest", "hypothesis>=6.100"]  # property-based tests (test-only)
+mutation = ["mutmut>=3.1"]  # mutation testing (test-only, run locally)
 
 [project.scripts]
 agent-system = "agent_system.cli.main:main"
@@ -56,9 +58,39 @@ ignore = [
 # Strict per-module settings are opted into gradually (see overrides below).
 [tool.mypy]
 python_version = "3.14"
-ignore_missing_imports = true
-follow_imports = "silent"
 show_error_codes = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 strict = true
+
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*", "fastembed", "fastembed.*"]
+ignore_missing_imports = true
+
+# ── Mutation testing (test-only signal, not a CI gate) ──
+# Feed the focused property/integration suite so the score reflects the
+# strongest tests, not the whole legacy suite (keeps the run tractable).
+[tool.mutmut]
+source_paths = ["agent_system"]
+pytest_add_cli_args_test_selection = ["tests"]
+# Tests that launch `python -m agent_system` in a subprocess load the real
+# source tree, not the mutated copy, so they can never kill a mutant and only
+# add fork-isolation flakiness (pipe timeouts). Exclude them from the mutation
+# signal; they still run in normal CI. In-process pipe tests are kept.
+pytest_add_cli_args = [
+    "--ignore=tests/test_cli.py",
+    "--ignore=tests/test_cli_scan.py",
+    "--ignore=tests/test_mcp_e2e.py",
+    "--ignore=tests/test_mcp_open_pipe.py",
+    "--ignore=tests/test_mypy_fix.py",
+    "--ignore=tests/test_round20_e2e.py",
+    "--ignore=tests/test_sdk_brownfield_e2e.py",
+    "--ignore=tests/test_static_gate.py",
+    "--ignore=tests/test_tier3_adversarial.py",
+]
+# Per-mutant running the full (excluded-subprocess) suite under fork isolation is
+# slow; a 15x multiplier starves mutants into "timeout" (counted as killed, i.e.
+# falsely credited or falsely timed out). Give each mutant a generous CPU budget
+# so a hit is a real behavioural difference, not quota starvation.
+timeout_multiplier = 40.0
+timeout_constant = 5.0

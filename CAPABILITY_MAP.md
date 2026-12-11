@@ -17,6 +17,10 @@
 17|17|| 7 | `mcp/` | Budgeted stdio MCP gateway | `server.MCPServer`, `tools.CognitiveToolsDispatcher` |
 18|18|
 19|19|Plus `flow.py` — FLOW_SKILL task-engine bridge (`flow_task_submit` / `flow_plan_approve` human gate).
+
+**Internal / experimental:** `distillation/` — offline batch prompt distillation (teacher→student optimizer);
+exports `DistillationEngine`, `PromptCandidate`. Not wired into CLI/MCP; covered by `tests/test_distiller.py`
+and `tests/test_tier2_adversarial.py`. Retained as a tested library surface, not a shipped capability.
 20|20|
 21|21|## Capability → code map
 22|22|

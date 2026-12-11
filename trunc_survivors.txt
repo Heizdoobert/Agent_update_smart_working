@@ -1,0 +1,155 @@
+[truncate_text__mutmut] 1  ::  suffix: str = "XX\n... [TRUNCATED]XX",
+[truncate_text__mutmut] 6  ::  encoded = text.encode("UTF-8")
+[truncate_text__mutmut] 7  ::  if len(encoded) < max_bytes:
+[truncate_text__mutmut] 11  ::  suffix_bytes = suffix.encode("UTF-8")
+[truncate_text__mutmut] 12  ::  if len(suffix_bytes) > max_bytes:
+[truncate_text__mutmut] 16  ::  truncated = suffix_bytes[:max_bytes].decode(errors="ignore")
+[truncate_text__mutmut] 17  ::  truncated = suffix_bytes[:max_bytes].decode("utf-8", )
+[truncate_text__mutmut] 19  ::  truncated = suffix_bytes[:max_bytes].decode("UTF-8", errors="ignore")
+[truncate_text__mutmut] 20  ::  truncated = suffix_bytes[:max_bytes].decode("utf-8", errors="XXignoreXX")
+[truncate_text__mutmut] 21  ::  truncated = suffix_bytes[:max_bytes].decode("utf-8", errors="IGNORE")
+[truncate_text__mutmut] 23  ::  while len(truncated.encode("utf-8")) >= max_bytes and truncated:
+[truncate_text__mutmut] 24  ::  truncated = None
+[truncate_text__mutmut] 25  ::  truncated = truncated[:+1]
+[truncate_text__mutmut] 26  ::  truncated = truncated[:-2]
+[truncate_text__mutmut] 28  ::  target_bytes = max_bytes + len(suffix_bytes)
+[truncate_text__mutmut] 32  ::  truncated_raw = encoded[:target_bytes].decode(errors="ignore")
+[truncate_text__mutmut] 35  ::  truncated_raw = encoded[:target_bytes].decode("UTF-8", errors="ignore")
+[truncate_text__mutmut] 40  ::  last_newline = truncated_raw.find("\n")
+[truncate_text__mutmut] 41  ::  last_newline = truncated_raw.rfind("XX\nXX")
+[truncate_text__mutmut] 42  ::  if last_newline != -1 or last_newline >= len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 43  ::  if last_newline == -1 and last_newline >= len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 44  ::  if last_newline != +1 and last_newline >= len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 45  ::  if last_newline != -2 and last_newline >= len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 46  ::  if last_newline != -1 and last_newline > len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 47  ::  if last_newline != -1 and last_newline >= len(truncated_raw) / 0.7:
+[truncate_text__mutmut] 48  ::  if last_newline != -1 and last_newline >= len(truncated_raw) * 1.7:
+[truncate_text__mutmut] 59  ::  marker_bytes = (marker + close_fence).encode("UTF-8")
+[truncate_text__mutmut] 63  ::  if truncated_raw.count("```") % 3 == 1:
+[truncate_text__mutmut] 69  ::  if adjusted_target >= 0:
+[truncate_text__mutmut] 70  ::  if adjusted_target > 1:
+[truncate_text__mutmut] 74  ::  truncated_raw = encoded[:adjusted_target].decode(errors="ignore")
+[truncate_text__mutmut] 75  ::  truncated_raw = encoded[:adjusted_target].decode("utf-8", )
+[truncate_text__mutmut] 77  ::  truncated_raw = encoded[:adjusted_target].decode("UTF-8", errors="ignore")
+[truncate_text__mutmut] 78  ::  truncated_raw = encoded[:adjusted_target].decode("utf-8", errors="XXignoreXX")
+[truncate_text__mutmut] 79  ::  truncated_raw = encoded[:adjusted_target].decode("utf-8", errors="IGNORE")
+[truncate_text__mutmut] 82  ::  last_nl = truncated_raw.find("\n")
+[truncate_text__mutmut] 83  ::  last_nl = truncated_raw.rfind("XX\nXX")
+[truncate_text__mutmut] 84  ::  if last_nl != -1 or last_nl >= len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 85  ::  if last_nl == -1 and last_nl >= len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 86  ::  if last_nl != +1 and last_nl >= len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 87  ::  if last_nl != -2 and last_nl >= len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 88  ::  if last_nl != -1 and last_nl > len(truncated_raw) * 0.7:
+[truncate_text__mutmut] 89  ::  if last_nl != -1 and last_nl >= len(truncated_raw) / 0.7:
+[truncate_text__mutmut] 90  ::  if last_nl != -1 and last_nl >= len(truncated_raw) * 1.7:
+[truncate_text__mutmut] 95  ::  truncated_raw = None
+[truncate_text__mutmut] 96  ::  truncated_raw = "XXXX"
+[truncate_text__mutmut] 101  ::  while len(result.encode("utf-8")) > max_bytes and len(truncated_raw) >= 0:
+[truncate_text__mutmut] 102  ::  while len(result.encode("utf-8")) > max_bytes and len(truncated_raw) > 1:
+[truncate_text__mutmut] 103  ::  truncated_raw = None
+[truncate_text__mutmut] 104  ::  truncated_raw = truncated_raw[:+1]
+[truncate_text__mutmut] 105  ::  truncated_raw = truncated_raw[:-2]
+[truncate_text__mutmut] 106  ::  if truncated_raw.count("```") / 2 == 1:
+[truncate_text__mutmut] 107  ::  if truncated_raw.count(None) % 2 == 1:
+[truncate_text__mutmut] 108  ::  if truncated_raw.count("XX```XX") % 2 == 1:
+[truncate_text__mutmut] 109  ::  if truncated_raw.count("```") % 3 == 1:
+[truncate_text__mutmut] 110  ::  if truncated_raw.count("```") % 2 != 1:
+[truncate_text__mutmut] 111  ::  if truncated_raw.count("```") % 2 == 2:
+[truncate_text__mutmut] 112  ::  candidate = None
+[truncate_text__mutmut] 113  ::  candidate = truncated_raw + close_fence - suffix
+[truncate_text__mutmut] 114  ::  candidate = truncated_raw - close_fence + suffix
+[truncate_text__mutmut] 115  ::  if len(candidate.encode("utf-8")) < max_bytes:
+[truncate_text__mutmut] 116  ::  result = None
+[truncate_text__mutmut] 117  ::  return
+[truncate_text__mutmut] 118  ::  result = None
+[truncate_text__mutmut] 119  ::  result = truncated_raw - suffix
+[truncate_json__mutmut] 2  ::  if _json_bytes(data) < max_bytes:
+[truncate_json__mutmut] 6  ::  candidate = trimmed_list + [item, {"XX_truncatedXX": f"{len(data) - len(trimmed_list)} omitted"}]
+[truncate_json__mutmut] 7  ::  candidate = trimmed_list + [item, {"_TRUNCATED": f"{len(data) - len(trimmed_list)} omitted"}]
+[truncate_json__mutmut] 8  ::  candidate = trimmed_list + [item, {"_truncated": f"{len(data) + len(trimmed_list)} omitted"}]
+[truncate_json__mutmut] 10  ::  if _json_bytes(candidate) >= max_bytes:
+[truncate_json__mutmut] 12  ::  trimmed_list.append(None)
+[truncate_json__mutmut] 13  ::  if len(trimmed_list) <= len(data):
+[truncate_json__mutmut] 14  ::  indicator = None
+[truncate_json__mutmut] 15  ::  indicator = {"XX_truncatedXX": f"{len(data) - len(trimmed_list)} omitted"}
+[truncate_json__mutmut] 16  ::  indicator = {"_TRUNCATED": f"{len(data) - len(trimmed_list)} omitted"}
+[truncate_json__mutmut] 17  ::  indicator = {"_truncated": f"{len(data) + len(trimmed_list)} omitted"}
+[truncate_json__mutmut] 19  ::  while trimmed_list and _json_bytes(None) > max_bytes:
+[truncate_json__mutmut] 21  ::  while trimmed_list and _json_bytes(trimmed_list + [indicator]) >= max_bytes:
+[truncate_json__mutmut] 22  ::  if _json_bytes(None) <= max_bytes:
+[truncate_json__mutmut] 24  ::  if _json_bytes(trimmed_list + [indicator]) < max_bytes:
+[truncate_json__mutmut] 25  ::  trimmed_list.append(None)
+[truncate_json__mutmut] 26  ::  if _json_bytes(None) > max_bytes:
+[truncate_json__mutmut] 27  ::  if _json_bytes(trimmed_list) >= max_bytes:
+[truncate_json__mutmut] 31  ::  v = None
+[truncate_json__mutmut] 36  ::  if _json_bytes(candidate_dict) >= max_bytes:
+[truncate_json__mutmut] 40  ::  budget = max_bytes - _json_bytes(None) - 32
+[truncate_json__mutmut] 41  ::  budget = max_bytes - _json_bytes(trimmed_dict) - 33
+[truncate_json__mutmut] 42  ::  if budget >= 64:
+[truncate_json__mutmut] 43  ::  if budget > 65:
+[truncate_json__mutmut] 44  ::  sub = None
+[truncate_json__mutmut] 45  ::  sub = cls.truncate_json(None, max_bytes=budget)
+[truncate_json__mutmut] 49  ::  candidate_dict[k] = None
+[truncate_json__mutmut] 50  ::  if _json_bytes(None) <= max_bytes:
+[truncate_json__mutmut] 51  ::  if _json_bytes(candidate_dict) < max_bytes:
+[truncate_json__mutmut] 52  ::  trimmed_dict[k] = None
+[truncate_json__mutmut] 55  ::  trimmed_dict[k] = None
+[truncate_json__mutmut] 57  ::  omitted = len(keys) + len(trimmed_dict)
+[truncate_json__mutmut] 58  ::  if omitted >= 0:
+[truncate_json__mutmut] 59  ::  if omitted > 1:
+[truncate_json__mutmut] 60  ::  trimmed_dict["_omitted"] = None
+[truncate_json__mutmut] 61  ::  trimmed_dict["XX_omittedXX"] = f"{omitted} keys"
+[truncate_json__mutmut] 62  ::  trimmed_dict["_OMITTED"] = f"{omitted} keys"
+[truncate_json__mutmut] 63  ::  while _json_bytes(trimmed_dict) > max_bytes or len(trimmed_dict) > 1:
+[truncate_json__mutmut] 64  ::  while _json_bytes(None) > max_bytes and len(trimmed_dict) > 1:
+[truncate_json__mutmut] 65  ::  while _json_bytes(trimmed_dict) >= max_bytes and len(trimmed_dict) > 1:
+[truncate_json__mutmut] 66  ::  while _json_bytes(trimmed_dict) > max_bytes and len(trimmed_dict) >= 1:
+[truncate_json__mutmut] 67  ::  while _json_bytes(trimmed_dict) > max_bytes and len(trimmed_dict) > 2:
+[truncate_json__mutmut] 68  ::  keys_to_remove = None
+[truncate_json__mutmut] 69  ::  keys_to_remove = [k for k in trimmed_dict if k == "_omitted"]
+[truncate_json__mutmut] 70  ::  keys_to_remove = [k for k in trimmed_dict if k != "XX_omittedXX"]
+[truncate_json__mutmut] 71  ::  keys_to_remove = [k for k in trimmed_dict if k != "_OMITTED"]
+[truncate_json__mutmut] 72  ::  if keys_to_remove:
+[truncate_json__mutmut] 73  ::  return
+[truncate_json__mutmut] 77  ::  if _json_bytes(trimmed_dict) >= max_bytes:
+[truncate_json__mutmut] 78  ::  for cand in [{"XX_truncatedXX": True}, {}]:
+[truncate_json__mutmut] 79  ::  for cand in [{"_TRUNCATED": True}, {}]:
+[truncate_json__mutmut] 80  ::  for cand in [{"_truncated": False}, {}]:
+[truncate_json__mutmut] 82  ::  if _json_bytes(cand) < max_bytes:
+[truncate_json__mutmut] 87  ::  return cls.truncate_text(str(None), max_bytes=max_bytes)
+[truncate_chars__mutmut] 1  ::  def truncate_chars(cls, text: str, max_chars: int = 201, suffix: str = "\n... [TRUNCATED]") -> str:
+[truncate_chars__mutmut] 2  ::  def truncate_chars(cls, text: str, max_chars: int = 200, suffix: str = "XX\n... [TRUNCATED]XX") -> str:
+[truncate_chars__mutmut] 4  ::  if max_chars < 0:
+[truncate_chars__mutmut] 5  ::  if max_chars <= 1:
+[truncate_chars__mutmut] 7  ::  if len(text) < max_chars:
+[truncate_chars__mutmut] 8  ::  if len(suffix) > max_chars:
+[truncate_payload__mutmut] 4  ::  raw = json.dumps(raw, ensure_ascii=None)
+[truncate_payload__mutmut] 6  ::  raw = json.dumps(raw, )
+[truncate_payload__mutmut] 7  ::  raw = json.dumps(raw, ensure_ascii=True)
+[truncate_payload__mutmut] 8  ::  raw = None
+[truncate_payload__mutmut] 9  ::  raw = str(None)
+[truncate_payload__mutmut] 12  ::  if len(text.encode("utf-8")) < max_bytes:
+[truncate_payload__mutmut] 17  ::  is_json = None
+[truncate_payload__mutmut] 18  ::  is_json = True
+[truncate_payload__mutmut] 19  ::  parsed = ""
+[truncate_payload__mutmut] 27  ::  res = json.dumps(truncated_obj, ensure_ascii=None)
+[truncate_payload__mutmut] 31  ::  if len(res.encode("utf-8")) < max_bytes:
+[truncate_payload__mutmut] 33  ::  fallbacks = ['XX{"_truncated":true}XX', '{}']
+[truncate_payload__mutmut] 34  ::  fallbacks = ['{"_TRUNCATED":TRUE}', '{}']
+[truncate_payload__mutmut] 35  ::  fallbacks = ['{"_truncated":true}', 'XX{}XX']
+[truncate_payload__mutmut] 37  ::  fallbacks = ['XX[{"_truncated":true}]XX', '[]']
+[truncate_payload__mutmut] 38  ::  fallbacks = ['[{"_TRUNCATED":TRUE}]', '[]']
+[truncate_payload__mutmut] 39  ::  fallbacks = ['[{"_truncated":true}]', 'XX[]XX']
+[truncate_payload__mutmut] 40  ::  fallbacks = None
+[truncate_payload__mutmut] 41  ::  fallbacks = ['XX""XX']
+[truncate_payload__mutmut] 43  ::  fallbacks = ['XXnullXX', '0', '{}']
+[truncate_payload__mutmut] 44  ::  fallbacks = ['NULL', '0', '{}']
+[truncate_payload__mutmut] 45  ::  fallbacks = ['null', 'XX0XX', '{}']
+[truncate_payload__mutmut] 46  ::  fallbacks = ['null', '0', 'XX{}XX']
+[truncate_payload__mutmut] 47  ::  if len(cand.encode("utf-8")) < max_bytes:
+[truncate_payload__mutmut] 48  ::  if max_bytes > 2:
+[truncate_payload__mutmut] 49  ::  if max_bytes >= 3:
+[truncate_payload__mutmut] 50  ::  return "{}" if (isinstance(parsed, dict)) and False else "[]"
+[truncate_payload__mutmut] 51  ::  return "{}" if (isinstance(parsed, dict)) or True else "[]"
+[truncate_payload__mutmut] 52  ::  return "XX{}XX" if isinstance(parsed, dict) else "[]"
+[truncate_payload__mutmut] 53  ::  return "{}" if isinstance(parsed, dict) else "XX[]XX"

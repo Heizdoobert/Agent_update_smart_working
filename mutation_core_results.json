@@ -1,0 +1,72 @@
+{
+ "core.truncator": {
+  "killed": 183,
+  "survived": 91,
+  "timeout": 0,
+  "not_checked": 0,
+  "total": 274
+ },
+ "mcp.server": {
+  "killed": 154,
+  "survived": 54,
+  "timeout": 12,
+  "not_checked": 0,
+  "total": 220
+ },
+ "memory.semantic": {
+  "killed": 656,
+  "survived": 425,
+  "timeout": 0,
+  "not_checked": 0,
+  "total": 1081
+ },
+ "reasoning.astar": {
+  "killed": 85,
+  "survived": 54,
+  "timeout": 0,
+  "not_checked": 0,
+  "total": 139
+ },
+ "reasoning.mcts": {
+  "killed": 149,
+  "survived": 129,
+  "timeout": 0,
+  "not_checked": 0,
+  "total": 278
+ },
+ "reflection.critic": {
+  "killed": 169,
+  "survived": 15,
+  "timeout": 0,
+  "not_checked": 0,
+  "total": 184
+ },
+ "reflection.reflector": {
+  "killed": 321,
+  "survived": 183,
+  "timeout": 0,
+  "not_checked": 0,
+  "total": 504
+ },
+ "sdk.ingestion": {
+  "killed": 340,
+  "survived": 202,
+  "timeout": 4,
+  "not_checked": 0,
+  "total": 546
+ },
+ "sdk.scanner": {
+  "killed": 320,
+  "survived": 294,
+  "timeout": 0,
+  "not_checked": 0,
+  "total": 614
+ },
+ "storage.sqlite_store": {
+  "killed": 73,
+  "survived": 54,
+  "timeout": 0,
+  "not_checked": 0,
+  "total": 127
+ }
+}

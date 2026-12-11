@@ -77,6 +77,23 @@ MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_p
 pytest -q   # 445 passed, 1 skipped (Python 3.14)
 ```
 
+## Static gate
+
+Run the shared authoring/CI gate after activating the environment:
+
+```bash
+python scripts/check_static.py
+python scripts/check_static.py --root agent_system --imports --exports
+```
+
+The gate runs Ruff, strict mypy, `compileall`, then a standard-library AST
+check for local imports, cycles, declared dependencies, and literal package
+exports. Dynamic imports and computed exports are reported as unverified.
+Enable the repository hook explicitly with `git config core.hooksPath .githooks`;
+first record any existing value with `git config --get core.hooksPath`. It
+refuses partial staging or unstaged tracked edits before running the gate.
+Restore the recorded value, or unset it only when there was no prior hook path.
+
 ## Docs
 
 - `QUICKSTART.md` — install + usage (verified commands)

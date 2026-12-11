@@ -149,22 +149,7 @@ def token_shift_to_verification(verify_tokens: int | None, total_tokens: int | N
                    "well below ~70% — verification under-invested; add verify_cli checks")
 
 
-# ── Aggregate dashboard (M3/M6) ────────────────────────────────────────────
-
-def compute_dashboard() -> list[Metric]:
-    """8-metric dashboard with whatever data is available (never crashes on missing files)."""
-    return [
-        context_usage_pct(None, None),
-        kv_cache_hit_rate(None, None),
-        input_output_ratio(None, None),
-        tool_count(None),
-        rollback_rate(None, None),
-        self_verification_rate(None, None),
-        token_shift_to_verification(None, None),
-        Metric(name="flow_retry_ceiling", value=float(FLOW_RETRY_CEILING), level="safe",
-               action="parallel FLOW loop: 2 fails -> Human Gate (THIẾT §18.5)"),
-    ]
-
+# ── FLOW human-gate policy (M4) ────────────────────────────────────────────
 
 def flow_should_handoff(failed_rounds: int, parallel: bool = True) -> bool:
     """Human Gate policy (M4): parallel FLOW loop -> handoff after 2 failed rounds;
@@ -339,7 +324,7 @@ def compute_runtime_metrics(collector: RuntimeTelemetryCollector | None = None) 
 
     Returns ``level="no_data"`` for every entry when no runtime call has been
     recorded yet, so ``cmd_metrics`` can append a Runtime Telemetry section
-    without altering the 8-metric default of :func:`compute_dashboard`.
+    without altering the 8-metric default produced by ``agent-system metrics``.
     """
     c = collector if collector is not None else get_default_telemetry()
     s = c.snapshot()
