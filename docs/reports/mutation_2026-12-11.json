@@ -26,97 +26,108 @@
     "core.paths": {
       "total": 5,
       "killed": 5,
-      "survived": 0,
+      "survived_plus_no_tests": 0,
       "timeout": 0,
-      "no_tests": 0,
       "score_excl_timeout": 100.0,
       "target": 75,
       "meets_target": true,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 5,
+      "campaign_2026-12-11_original": {
         "total": 5,
+        "killed": 5,
+        "survived": 0,
         "timeout": 0,
+        "no_tests": 0,
         "score_excl_timeout": 100.0,
-        "meets_target": true
+        "meets_target": true,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "core.retrieval": {
       "total": 8,
       "killed": 7,
-      "survived": 1,
+      "survived_plus_no_tests": 1,
       "timeout": 0,
-      "no_tests": 0,
       "score_excl_timeout": 87.5,
       "target": 75,
       "meets_target": true,
-      "source": "post-C8 re-run",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 7,
+      "campaign_2026-12-11_original": {
         "total": 8,
+        "killed": 7,
+        "survived": 1,
         "timeout": 0,
+        "no_tests": 0,
         "score_excl_timeout": 87.5,
-        "meets_target": true
+        "meets_target": true,
+        "source": "post-C8 re-run",
+        "target": 75
       }
     },
     "core.session": {
       "total": 359,
       "killed": 294,
-      "survived": 62,
+      "survived_plus_no_tests": 65,
       "timeout": 0,
-      "no_tests": 3,
       "score_excl_timeout": 81.9,
       "target": 75,
       "meets_target": true,
-      "source": "post-C8 re-run",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 294,
+      "campaign_2026-12-11_original": {
         "total": 359,
+        "killed": 294,
+        "survived": 62,
         "timeout": 0,
+        "no_tests": 3,
         "score_excl_timeout": 81.9,
-        "meets_target": true
+        "meets_target": true,
+        "source": "post-C8 re-run",
+        "target": 75
       }
     },
     "core.truncator": {
       "total": 274,
       "killed": 190,
-      "survived": 84,
+      "survived_plus_no_tests": 84,
       "timeout": 0,
-      "no_tests": 0,
       "score_excl_timeout": 69.3,
       "target": 90,
       "meets_target": false,
-      "source": "post-C8 re-run",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 190,
+      "campaign_2026-12-11_original": {
         "total": 274,
+        "killed": 190,
+        "survived": 84,
         "timeout": 0,
+        "no_tests": 0,
         "score_excl_timeout": 69.3,
-        "meets_target": false
+        "meets_target": false,
+        "source": "post-C8 re-run",
+        "target": 90
       }
     },
     "mcp.server": {
       "total": 220,
-      "killed": 158,
-      "survived": 48,
-      "timeout": 14,
-      "no_tests": 0,
-      "score_excl_timeout": 76.7,
+      "killed": 189,
+      "survived_plus_no_tests": 25,
+      "timeout": 6,
+      "score_excl_timeout": 88.3,
       "target": 80,
-      "meets_target": false,
-      "source": "full campaign (pre-C8)",
+      "meets_target": true,
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "re-measured",
         "after": {
@@ -134,45 +145,51 @@
         "meets_target": true,
         "note": "before = round-2 start run (timeouts 12); after = 22 survived + 8 timeout"
       },
-      "evaluator_e26e647": {
-        "killed": 189,
+      "campaign_2026-12-11_original": {
         "total": 220,
-        "timeout": 6,
-        "score_excl_timeout": 88.3,
-        "meets_target": true
+        "killed": 158,
+        "survived": 48,
+        "timeout": 14,
+        "no_tests": 0,
+        "score_excl_timeout": 76.7,
+        "meets_target": false,
+        "source": "full campaign (pre-C8)",
+        "target": 80
       }
     },
     "memory.bm25": {
       "total": 139,
       "killed": 128,
-      "survived": 11,
+      "survived_plus_no_tests": 11,
       "timeout": 0,
-      "no_tests": 0,
       "score_excl_timeout": 92.1,
       "target": 75,
       "meets_target": true,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 128,
+      "campaign_2026-12-11_original": {
         "total": 139,
+        "killed": 128,
+        "survived": 11,
         "timeout": 0,
+        "no_tests": 0,
         "score_excl_timeout": 92.1,
-        "meets_target": true
+        "meets_target": true,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "memory.semantic": {
       "total": 862,
-      "killed": 652,
-      "survived": 210,
+      "killed": 648,
+      "survived_plus_no_tests": 214,
       "timeout": 0,
-      "no_tests": 0,
-      "score_excl_timeout": 75.6,
+      "score_excl_timeout": 75.2,
       "target": 75,
       "meets_target": true,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "re-measured",
         "after": {
@@ -185,150 +202,171 @@
         "meets_target": true,
         "note": "after only; RRF exact-score killers; no round-2 start-run row"
       },
-      "evaluator_e26e647": {
-        "killed": 648,
+      "campaign_2026-12-11_original": {
         "total": 862,
+        "killed": 652,
+        "survived": 210,
         "timeout": 0,
-        "score_excl_timeout": 75.2,
-        "meets_target": true
+        "no_tests": 0,
+        "score_excl_timeout": 75.6,
+        "meets_target": true,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "reasoning.astar": {
       "total": 139,
-      "killed": 86,
-      "survived": 53,
+      "killed": 85,
+      "survived_plus_no_tests": 54,
       "timeout": 0,
-      "no_tests": 0,
-      "score_excl_timeout": 61.9,
+      "score_excl_timeout": 61.2,
       "target": 80,
       "meets_target": false,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 85,
+      "campaign_2026-12-11_original": {
         "total": 139,
+        "killed": 86,
+        "survived": 53,
         "timeout": 0,
-        "score_excl_timeout": 61.2,
-        "meets_target": false
+        "no_tests": 0,
+        "score_excl_timeout": 61.9,
+        "meets_target": false,
+        "source": "full campaign (pre-C8)",
+        "target": 80
       }
     },
     "reasoning.mcts": {
       "total": 278,
       "killed": 212,
-      "survived": 63,
+      "survived_plus_no_tests": 63,
       "timeout": 3,
-      "no_tests": 0,
       "score_excl_timeout": 77.1,
       "target": 75,
       "meets_target": true,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 212,
+      "campaign_2026-12-11_original": {
         "total": 278,
+        "killed": 212,
+        "survived": 63,
         "timeout": 3,
+        "no_tests": 0,
         "score_excl_timeout": 77.1,
-        "meets_target": true
+        "meets_target": true,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "reflection.critic": {
       "total": 184,
       "killed": 169,
-      "survived": 15,
+      "survived_plus_no_tests": 15,
       "timeout": 0,
-      "no_tests": 0,
       "score_excl_timeout": 91.8,
       "target": 75,
       "meets_target": true,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 169,
+      "campaign_2026-12-11_original": {
         "total": 184,
+        "killed": 169,
+        "survived": 15,
         "timeout": 0,
+        "no_tests": 0,
         "score_excl_timeout": 91.8,
-        "meets_target": true
+        "meets_target": true,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "reflection.llm_patcher": {
       "total": 294,
       "killed": 191,
-      "survived": 102,
-      "timeout": 0,
-      "no_tests": 1,
-      "score_excl_timeout": 65.0,
+      "survived_plus_no_tests": 102,
+      "timeout": 1,
+      "score_excl_timeout": 65.2,
       "target": 75,
       "meets_target": false,
-      "source": "post-C8 re-run",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 191,
+      "campaign_2026-12-11_original": {
         "total": 294,
-        "timeout": 1,
-        "score_excl_timeout": 65.2,
-        "meets_target": false
+        "killed": 191,
+        "survived": 102,
+        "timeout": 0,
+        "no_tests": 1,
+        "score_excl_timeout": 65.0,
+        "meets_target": false,
+        "source": "post-C8 re-run",
+        "target": 75
       }
     },
     "reflection.reflector": {
       "total": 512,
       "killed": 331,
-      "survived": 181,
+      "survived_plus_no_tests": 181,
       "timeout": 0,
-      "no_tests": 0,
       "score_excl_timeout": 64.6,
       "target": 75,
       "meets_target": false,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 331,
+      "campaign_2026-12-11_original": {
         "total": 512,
+        "killed": 331,
+        "survived": 181,
         "timeout": 0,
+        "no_tests": 0,
         "score_excl_timeout": 64.6,
-        "meets_target": false
+        "meets_target": false,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "sdk.ingestion": {
       "total": 546,
       "killed": 340,
-      "survived": 202,
+      "survived_plus_no_tests": 202,
       "timeout": 4,
-      "no_tests": 0,
       "score_excl_timeout": 62.7,
       "target": 75,
       "meets_target": false,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 340,
+      "campaign_2026-12-11_original": {
         "total": 546,
+        "killed": 340,
+        "survived": 202,
         "timeout": 4,
+        "no_tests": 0,
         "score_excl_timeout": 62.7,
-        "meets_target": false
+        "meets_target": false,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "sdk.registry": {
       "total": 239,
-      "killed": 178,
-      "survived": 61,
+      "killed": 214,
+      "survived_plus_no_tests": 25,
       "timeout": 0,
-      "no_tests": 0,
-      "score_excl_timeout": 74.5,
+      "score_excl_timeout": 89.5,
       "target": 75,
-      "meets_target": false,
-      "source": "full campaign (pre-C8)",
+      "meets_target": true,
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "re-measured",
         "after": {
@@ -346,45 +384,51 @@
         "meets_target": true,
         "note": "before = round-2 start run"
       },
-      "evaluator_e26e647": {
-        "killed": 214,
+      "campaign_2026-12-11_original": {
         "total": 239,
+        "killed": 178,
+        "survived": 61,
         "timeout": 0,
-        "score_excl_timeout": 89.5,
-        "meets_target": true
+        "no_tests": 0,
+        "score_excl_timeout": 74.5,
+        "meets_target": false,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "sdk.scanner": {
       "total": 614,
       "killed": 598,
-      "survived": 16,
+      "survived_plus_no_tests": 16,
       "timeout": 0,
-      "no_tests": 0,
       "score_excl_timeout": 97.4,
       "target": 75,
       "meets_target": true,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "not re-measured"
       },
-      "evaluator_e26e647": {
-        "killed": 598,
+      "campaign_2026-12-11_original": {
         "total": 614,
+        "killed": 598,
+        "survived": 16,
         "timeout": 0,
+        "no_tests": 0,
         "score_excl_timeout": 97.4,
-        "meets_target": true
+        "meets_target": true,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "skills.registry": {
       "total": 487,
-      "killed": 286,
-      "survived": 201,
+      "killed": 308,
+      "survived_plus_no_tests": 179,
       "timeout": 0,
-      "no_tests": 0,
-      "score_excl_timeout": 58.7,
+      "score_excl_timeout": 63.2,
       "target": 75,
       "meets_target": false,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "re-measured",
         "after": {
@@ -397,24 +441,27 @@
         "meets_target": false,
         "note": "after only; RRF order killers; no round-2 start-run row"
       },
-      "evaluator_e26e647": {
-        "killed": 308,
+      "campaign_2026-12-11_original": {
         "total": 487,
+        "killed": 286,
+        "survived": 201,
         "timeout": 0,
-        "score_excl_timeout": 63.2,
-        "meets_target": false
+        "no_tests": 0,
+        "score_excl_timeout": 58.7,
+        "meets_target": false,
+        "source": "full campaign (pre-C8)",
+        "target": 75
       }
     },
     "storage.sqlite_store": {
       "total": 127,
-      "killed": 73,
-      "survived": 54,
+      "killed": 89,
+      "survived_plus_no_tests": 38,
       "timeout": 0,
-      "no_tests": 0,
-      "score_excl_timeout": 57.5,
+      "score_excl_timeout": 70.1,
       "target": 85,
       "meets_target": false,
-      "source": "full campaign (pre-C8)",
+      "source": "Evaluator independent campaign @ e26e647",
       "round2": {
         "status": "re-measured",
         "after": {
@@ -432,12 +479,16 @@
         "meets_target": false,
         "note": "before = round-2 start run (campaign baseline 73/54 = 57.5)"
       },
-      "evaluator_e26e647": {
-        "killed": 89,
+      "campaign_2026-12-11_original": {
         "total": 127,
+        "killed": 73,
+        "survived": 54,
         "timeout": 0,
-        "score_excl_timeout": 70.1,
-        "meets_target": false
+        "no_tests": 0,
+        "score_excl_timeout": 57.5,
+        "meets_target": false,
+        "source": "full campaign (pre-C8)",
+        "target": 85
       }
     }
   },
@@ -446,7 +497,8 @@
     "post-C8 re-run used the same mutmut config on four modules only; other modules reflect pre-C8 tests",
     "round2: five modules re-measured; other twelve marked 'not re-measured' and their campaign numbers stand unchanged.",
     "Headline is the Evaluator campaign @ e26e647. The 74.0 campaign headline is superseded (kept under campaign_headline_superseded).",
-    "Targets not met per Evaluator campaign: core.truncator, reasoning.astar, reflection.llm_patcher, reflection.reflector, sdk.ingestion, skills.registry, storage.sqlite_store."
+    "Targets not met per Evaluator campaign: core.truncator, reasoning.astar, reflection.llm_patcher, reflection.reflector, sdk.ingestion, skills.registry, storage.sqlite_store.",
+    "modules: top-level fields are the Evaluator campaign @ e26e647. survived_plus_no_tests = total - killed - timeout (Evaluator global: 1272 survived + 3 no-tests). Per-module no-test split not reported. Original campaign values kept under campaign_2026-12-11_original."
   ],
   "round2": {
     "headline": "not recomputed: 12 of 17 targets not re-measured in round 2",
