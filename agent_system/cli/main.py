@@ -136,7 +136,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if args.goal_value is not None:
         try:
             goal_val = json.loads(args.goal_value)
-        except json.JSONDecodeError, TypeError:
+        except (json.JSONDecodeError, TypeError):
             goal_val = args.goal_value
 
     # Hàm kiểm tra trạng thái đã đạt goal chưa
@@ -744,7 +744,7 @@ def cmd_metrics(args: argparse.Namespace) -> int:
             if feats:
                 total = len(feats)
                 proven = sum(1 for f in feats if f.get("status") == "done")
-        except json.JSONDecodeError, AttributeError:
+        except (json.JSONDecodeError, AttributeError):
             pass
 
     # rollback — no revert source configured yet => no_data (documented, not fabricated)
