@@ -89,20 +89,21 @@ def test_arbitrary_text_obeys_envelope_or_is_silent(server: MCPServer, text: str
     if not text.strip():
         assert reply is None
         return
-    assert reply is not None
     try:
         decoded = json.loads(text)
     except ValueError:
-        parsed = _assert_envelope(reply, None)
+        parsed = _assert_envelope(reply or "", None)
         assert parsed["error"]["code"] == -32700
         return
     if not isinstance(decoded, dict):
-        parsed = _assert_envelope(reply, None)
+        parsed = _assert_envelope(reply or "", None)
         assert parsed["error"]["code"] == -32600
         return
     if decoded.get("id") is None:
+        # Absent or null id is a notification: no reply at all.
         assert reply is None
     else:
+        assert reply is not None
         _assert_envelope(reply, decoded["id"])
 
 
