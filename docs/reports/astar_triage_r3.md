@@ -9,11 +9,11 @@ Committed mutmut config unchanged. Killers: `tests/test_astar_oracle_killers.py`
 | Measure | Killed | Total | Score |
 |---|---|---|---|
 | Baseline (committed tests, HEAD 518c6d2) | 85 | 139 | 61.2% |
-| After r3 killers, raw | 127 | 139 | 91.4% |
-| After r3 killers, equivalents excluded | 127 | 128 | 99.2% |
+| After r3 killers, raw | 128 | 139 | 92.1% |
+| After r3 killers, equivalents excluded | 128 | 128 | 100% |
 
-Survivors: 12. Eleven are equivalent (argued below). One is killable but not
-pinned because it depends on undocumented tie-breaking.
+Survivors: 11, all equivalent (argued below). The one tie-break survivor
+(`counter -= 1`) is killed by a labelled current-behaviour pin.
 
 Mutant ids are shown as `AStarPlanner.plan__mutmut_N` (the full mutmut name is
 `agent_system.reasoning.astar.xǁAStarPlannerǁplan__mutmut_N`); the
@@ -33,7 +33,7 @@ Mutant ids are shown as `AStarPlanner.plan__mutmut_N` (the full mutmut name is
 | `AStarPlanner.plan__mutmut_82` | prune check `best_cost.get(id, )` | equivalent | `get(id, )` is the same call as `get(id)`, so the default is `None`. As in mutant 80, that default is never used. |
 | `AStarPlanner.plan__mutmut_85` | prune default `float("INF")` | equivalent | `float("INF") == math.inf`, so the value is identical to the original. |
 | `AStarPlanner.plan__mutmut_119` | push default `float("INF")` | equivalent | Same as mutant 85. |
-| `AStarPlanner.plan__mutmut_122` | `counter -= 1` instead of `+= 1` (push site) | killable, not pinned | Changes the order among equal-`f` entries, so it can change which of several equal-cost optimal paths is returned, and the expansion count. Tie-breaking is not documented in `astar.py`, so this test suite does not pin it. The tie fixture asserts only that the returned path is a valid optimal walk, which both orders satisfy. |
+| `AStarPlanner.plan__mutmut_122` | `counter -= 1` instead of `+= 1` (push site) | killed | Killed by `test_equal_cost_optima_current_behaviour_earliest_inserted_path_returned`, which pins the earliest-inserted equal-cost optimum (`S>A,A>G`, expansions 4). Labelled as current behaviour, not documented contract. |
 | `AStarPlanner.plan__mutmut_123` | `counter += 2` instead of `+= 1` | equivalent | The counter remains strictly increasing, so the relative order of entries is unchanged. |
 
 ## Killed by r3 tests (were survivors at baseline)
@@ -52,7 +52,7 @@ Mutant ids are shown as `AStarPlanner.plan__mutmut_N` (the full mutmut name is
 - `plan__mutmut_6` and `plan__mutmut_79` were survivors in an earlier pass; the
   current list keeps them as equivalent (above).
 
-## Not pinned, by choice
+## Pinned as current behaviour
 
-- `plan__mutmut_122` (tie-break order): undocumented behaviour. Pinning it
-  would lock in an implementation detail that the contract does not promise.
+- `plan__mutmut_122` (tie-break order): pinned in the labelled test above.
+  The contract does not promise this order; a future heap change must update it deliberately.
