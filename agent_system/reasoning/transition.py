@@ -6,8 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from agent_system.core.contracts import ActionSpace, TransitionModel
-
 
 def _make_hashable(val: Any) -> Any:
     if isinstance(val, dict):
@@ -99,6 +97,7 @@ class StateMachineTransitionModel:
 
 
 if TYPE_CHECKING:
+    from agent_system.core.contracts import ActionSpace, TransitionModel
 
     def _static_conformance(model: StateMachineTransitionModel) -> None:
         # Type-only check (never executed): mypy fails here if the concrete model
