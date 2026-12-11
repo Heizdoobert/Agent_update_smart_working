@@ -26,5 +26,5 @@ pytest tests/ -q
 - **Branch from origin/main** (never a stale local main). **Final decision is always the user.** Commit/push only on explicit "duyệt"/"approve".
 
 ## 4. Known State (2026-12-11, "khóa sổ")
-- mypy 0/67 files (strict) · ruff clean · 650 passed, 1 skipped (full `pytest` run, 2026-12-11, branch `refactor/audit-structure-types`).
+- mypy 0/67 files (strict) · ruff clean · 651 passed, 1 skipped (full `pytest` run, 2026-12-11, branch `refactor/audit-structure-types`).
 - `docs/MIGRATION-LOG.md` is the **canonical cross-repo ledger** (Supabase/Light-Story house rules) — intentional, do NOT "clean" it. Its bullets will reappear in any regenerated `.agent/rules.md`; if that happens, rewrite this file by hand.
