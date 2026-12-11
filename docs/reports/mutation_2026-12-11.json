@@ -3,12 +3,24 @@
   "date": "2026-12-11",
   "config": "pyproject [tool.mutmut] of test/deep-validation (timeout_multiplier 40, deep fuzz and subprocess tests excluded, one deselect)",
   "headline": {
+    "source": "Evaluator independent campaign @ e26e647",
     "total": 5287,
-    "killed": 3898,
-    "timeout": 21,
-    "score_excl_timeout": 74.0,
+    "killed": 3998,
+    "survived": 1272,
+    "no_tests": 3,
+    "timeout": 14,
+    "score_excl_timeout": 75.8,
     "target": 75,
-    "meets_target": false
+    "meets_target": true,
+    "targets_not_met": [
+      "core.truncator",
+      "reasoning.astar",
+      "reflection.llm_patcher",
+      "reflection.reflector",
+      "sdk.ingestion",
+      "skills.registry",
+      "storage.sqlite_store"
+    ]
   },
   "modules": {
     "core.paths": {
@@ -23,6 +35,13 @@
       "source": "full campaign (pre-C8)",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 5,
+        "total": 5,
+        "timeout": 0,
+        "score_excl_timeout": 100.0,
+        "meets_target": true
       }
     },
     "core.retrieval": {
@@ -37,6 +56,13 @@
       "source": "post-C8 re-run",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 7,
+        "total": 8,
+        "timeout": 0,
+        "score_excl_timeout": 87.5,
+        "meets_target": true
       }
     },
     "core.session": {
@@ -51,6 +77,13 @@
       "source": "post-C8 re-run",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 294,
+        "total": 359,
+        "timeout": 0,
+        "score_excl_timeout": 81.9,
+        "meets_target": true
       }
     },
     "core.truncator": {
@@ -65,6 +98,13 @@
       "source": "post-C8 re-run",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 190,
+        "total": 274,
+        "timeout": 0,
+        "score_excl_timeout": 69.3,
+        "meets_target": false
       }
     },
     "mcp.server": {
@@ -93,6 +133,13 @@
         },
         "meets_target": true,
         "note": "before = round-2 start run (timeouts 12); after = 22 survived + 8 timeout"
+      },
+      "evaluator_e26e647": {
+        "killed": 189,
+        "total": 220,
+        "timeout": 6,
+        "score_excl_timeout": 88.3,
+        "meets_target": true
       }
     },
     "memory.bm25": {
@@ -107,6 +154,13 @@
       "source": "full campaign (pre-C8)",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 128,
+        "total": 139,
+        "timeout": 0,
+        "score_excl_timeout": 92.1,
+        "meets_target": true
       }
     },
     "memory.semantic": {
@@ -130,6 +184,13 @@
         "before_round2_run": null,
         "meets_target": true,
         "note": "after only; RRF exact-score killers; no round-2 start-run row"
+      },
+      "evaluator_e26e647": {
+        "killed": 648,
+        "total": 862,
+        "timeout": 0,
+        "score_excl_timeout": 75.2,
+        "meets_target": true
       }
     },
     "reasoning.astar": {
@@ -144,6 +205,13 @@
       "source": "full campaign (pre-C8)",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 85,
+        "total": 139,
+        "timeout": 0,
+        "score_excl_timeout": 61.2,
+        "meets_target": false
       }
     },
     "reasoning.mcts": {
@@ -158,6 +226,13 @@
       "source": "full campaign (pre-C8)",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 212,
+        "total": 278,
+        "timeout": 3,
+        "score_excl_timeout": 77.1,
+        "meets_target": true
       }
     },
     "reflection.critic": {
@@ -172,6 +247,13 @@
       "source": "full campaign (pre-C8)",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 169,
+        "total": 184,
+        "timeout": 0,
+        "score_excl_timeout": 91.8,
+        "meets_target": true
       }
     },
     "reflection.llm_patcher": {
@@ -186,6 +268,13 @@
       "source": "post-C8 re-run",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 191,
+        "total": 294,
+        "timeout": 1,
+        "score_excl_timeout": 65.2,
+        "meets_target": false
       }
     },
     "reflection.reflector": {
@@ -200,6 +289,13 @@
       "source": "full campaign (pre-C8)",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 331,
+        "total": 512,
+        "timeout": 0,
+        "score_excl_timeout": 64.6,
+        "meets_target": false
       }
     },
     "sdk.ingestion": {
@@ -214,6 +310,13 @@
       "source": "full campaign (pre-C8)",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 340,
+        "total": 546,
+        "timeout": 4,
+        "score_excl_timeout": 62.7,
+        "meets_target": false
       }
     },
     "sdk.registry": {
@@ -242,6 +345,13 @@
         },
         "meets_target": true,
         "note": "before = round-2 start run"
+      },
+      "evaluator_e26e647": {
+        "killed": 214,
+        "total": 239,
+        "timeout": 0,
+        "score_excl_timeout": 89.5,
+        "meets_target": true
       }
     },
     "sdk.scanner": {
@@ -256,6 +366,13 @@
       "source": "full campaign (pre-C8)",
       "round2": {
         "status": "not re-measured"
+      },
+      "evaluator_e26e647": {
+        "killed": 598,
+        "total": 614,
+        "timeout": 0,
+        "score_excl_timeout": 97.4,
+        "meets_target": true
       }
     },
     "skills.registry": {
@@ -279,6 +396,13 @@
         "before_round2_run": null,
         "meets_target": false,
         "note": "after only; RRF order killers; no round-2 start-run row"
+      },
+      "evaluator_e26e647": {
+        "killed": 308,
+        "total": 487,
+        "timeout": 0,
+        "score_excl_timeout": 63.2,
+        "meets_target": false
       }
     },
     "storage.sqlite_store": {
@@ -307,14 +431,22 @@
         },
         "meets_target": false,
         "note": "before = round-2 start run (campaign baseline 73/54 = 57.5)"
+      },
+      "evaluator_e26e647": {
+        "killed": 89,
+        "total": 127,
+        "timeout": 0,
+        "score_excl_timeout": 70.1,
+        "meets_target": false
       }
     }
   },
   "notes": [
     "timeouts are reported separately and not counted as killed",
     "post-C8 re-run used the same mutmut config on four modules only; other modules reflect pre-C8 tests",
-    "sqlite_store, mcp.server, astar, skills.registry, sdk.ingestion, reflection.reflector, sdk.registry, llm_patcher (module) below target; survivors not individually triaged in this run",
-    "round2: five modules re-measured; other twelve marked 'not re-measured' and their campaign numbers stand unchanged."
+    "round2: five modules re-measured; other twelve marked 'not re-measured' and their campaign numbers stand unchanged.",
+    "Headline is the Evaluator campaign @ e26e647. The 74.0 campaign headline is superseded (kept under campaign_headline_superseded).",
+    "Targets not met per Evaluator campaign: core.truncator, reasoning.astar, reflection.llm_patcher, reflection.reflector, sdk.ingestion, skills.registry, storage.sqlite_store."
   ],
   "round2": {
     "headline": "not recomputed: 12 of 17 targets not re-measured in round 2",
@@ -332,5 +464,13 @@
       "tests/test_rrf_fusion_order.py"
     ],
     "commit": "dfed005"
+  },
+  "campaign_headline_superseded": {
+    "total": 5287,
+    "killed": 3898,
+    "timeout": 21,
+    "score_excl_timeout": 74.0,
+    "target": 75,
+    "meets_target": false
   }
 }
