@@ -59,6 +59,21 @@ def _query(db: Path, sql: str, params: tuple[object, ...] = ()) -> list[tuple[An
         conn.close()
 
 
+def _guard_embed(monkeypatch: pytest.MonkeyPatch, max_calls: int) -> list[list[str]]:
+    """Count embed calls on the real embedder; fail fast past max_calls (turns a livelock into a failure)."""
+    real_embed = embedder.embed
+    calls: list[list[str]] = []
+
+    def guarded(texts: list[str], query: bool = False) -> list[list[float]] | None:
+        calls.append(texts)
+        if len(calls) > max_calls:
+            raise AssertionError(f"embed called {len(calls)} times, at most {max_calls} expected")
+        return real_embed(texts, query)
+
+    monkeypatch.setattr(embedder, "embed", guarded)
+    return calls
+
+
 def _repo(tmp_path: Path) -> Path:
     root = (tmp_path / "repo").resolve()
     root.mkdir()
@@ -456,11 +471,14 @@ def test_chunk_sections_do_not_leak_lines_into_each_other() -> None:
 # ── Tier 2: row-level contract for a fresh ingest ─────────────────────────
 
 
-def test_fresh_ingest_writes_exact_parent_chunk_and_fingerprint_rows(tmp_path: Path) -> None:
+def test_fresh_ingest_writes_exact_parent_chunk_and_fingerprint_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     (root / "README.md").write_text(README_TEXT, encoding="utf-8")
     manifest = _manifest(root, documentation_files=["README.md"])
+    calls = _guard_embed(monkeypatch, max_calls=1)
     result = KnowledgeIngester(root_path=root, memory_only=False).ingest(manifest)
+    assert len(calls) == 1
+    assert calls == [[f"[README.md > {heading}]\n{body}" for heading, body in README_CHUNKS]]
     db = root / ".agent" / "memory.db"
 
     assert result.chunks_indexed == 3
@@ -556,11 +574,13 @@ def test_non_utf8_bytes_are_dropped_from_chunk_text(tmp_path: Path) -> None:
     assert _query(db, "SELECT content FROM semantic_memories") == [("[notes.md > Keep]\nvalue here",)]
 
 
-def test_empty_document_records_parent_and_empty_fingerprint_without_chunks(tmp_path: Path) -> None:
+def test_empty_document_records_parent_and_empty_fingerprint_without_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     (root / "empty.md").write_bytes(b"")
     manifest = _manifest(root, documentation_files=["empty.md"])
+    calls = _guard_embed(monkeypatch, max_calls=0)  # current behaviour: embed is not invoked for an empty batch
     first = KnowledgeIngester(root_path=root).ingest(manifest)
+    assert calls == []
     db = root / ".agent" / "memory.db"
     assert first.chunks_indexed == 0
     assert first.files_skipped == 0
@@ -612,25 +632,29 @@ def test_non_private_db_namespaces_parent_and_chunk_ids_by_checkout(tmp_path: Pa
 # ── Tier 2: incremental skip, force, change, deletion ─────────────────────
 
 
-def test_unchanged_document_is_skipped_on_second_run(tmp_path: Path) -> None:
+def test_unchanged_document_is_skipped_on_second_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     (root / "README.md").write_text(README_TEXT, encoding="utf-8")
     manifest = _manifest(root, documentation_files=["README.md"])
     KnowledgeIngester(root_path=root).ingest(manifest)
     db = root / ".agent" / "memory.db"
     before = _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id")
+    calls = _guard_embed(monkeypatch, max_calls=0)  # no re-embed on unchanged files (module docstring: 0 re-embed)
     second = KnowledgeIngester(root_path=root).ingest(manifest)
+    assert calls == []
     assert second.files_skipped == 1
     assert second.chunks_indexed == 0
     assert _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id") == before
 
 
-def test_force_reindexes_unchanged_document_without_duplicates(tmp_path: Path) -> None:
+def test_force_reindexes_unchanged_document_without_duplicates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     (root / "README.md").write_text(README_TEXT, encoding="utf-8")
     manifest = _manifest(root, documentation_files=["README.md"])
     KnowledgeIngester(root_path=root).ingest(manifest)
+    calls = _guard_embed(monkeypatch, max_calls=1)
     forced = KnowledgeIngester(root_path=root, force=True).ingest(manifest)
+    assert len(calls) == 1
     db = root / ".agent" / "memory.db"
     assert forced.files_skipped == 0
     assert forced.chunks_indexed == 3
@@ -640,7 +664,7 @@ def test_force_reindexes_unchanged_document_without_duplicates(tmp_path: Path) -
     assert _query(db, "SELECT COUNT(*) FROM traces") == [(1,)]
 
 
-def test_changed_document_replaces_old_rows_without_orphans(tmp_path: Path) -> None:
+def test_changed_document_replaces_old_rows_without_orphans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     doc = root / "README.md"
     doc.write_text(README_TEXT, encoding="utf-8")
@@ -649,7 +673,9 @@ def test_changed_document_replaces_old_rows_without_orphans(tmp_path: Path) -> N
 
     updated = "# Gateway\n\nNew intro.\n\n## Retired\nOld body.\n"
     doc.write_text(updated, encoding="utf-8")
+    calls = _guard_embed(monkeypatch, max_calls=1)
     again = KnowledgeIngester(root_path=root).ingest(manifest)
+    assert len(calls) == 1
     db = root / ".agent" / "memory.db"
 
     assert again.files_skipped == 0
