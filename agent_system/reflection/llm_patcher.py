@@ -272,7 +272,7 @@ class ClaudePatcher:
                     [exe, "-p", "--model", self.model, "--output-format", "json", "--no-session-persistence",
                      "--max-budget-usd", str(self.max_usd), "--setting-sources", "project", "--strict-mcp-config",
                      "--disable-slash-commands", "--tools", ""],
-                    input=prompt, capture_output=True, text=True, timeout=self.timeout,
+                    input=prompt.encode("utf-8"), capture_output=True, timeout=self.timeout,
                     cwd=scratch, env=_child_env(),
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
@@ -283,7 +283,7 @@ class ClaudePatcher:
             return artifact
         try:
             payload = json.loads(proc.stdout)
-        except (json.JSONDecodeError, RecursionError):
+        except (json.JSONDecodeError, RecursionError, UnicodeDecodeError):
             _note("claude output is not JSON; keeping original")
             return artifact
         if not isinstance(payload, dict) or payload.get("is_error") or not isinstance(payload.get("result"), str):

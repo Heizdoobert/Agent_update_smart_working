@@ -57,7 +57,7 @@ with open(os.path.join(state, "record.json"), "w", encoding="utf-8") as f:
 with open(os.path.join(state, "reply.json"), encoding="utf-8") as f:
     reply = json.load(f)
 time.sleep(reply["sleep"])
-sys.stdout.write(reply["stdout"])
+sys.stdout.buffer.write(reply["stdout"].encode("utf-8", "surrogateescape"))
 sys.exit(reply["exit"])
 """
 
@@ -128,6 +128,14 @@ def test_call_chain_candidate_keeps_original_with_note(rig: Rig, capsys: pytest.
 
 def test_deep_nested_json_stdout_keeps_original_with_note(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
     rig.reply(DEEP_JSON_STDOUT)
+    patch = claude_patcher()
+    assert patch(ORIGINAL, DIAG) == ORIGINAL
+    assert patch.produced_candidate is False
+    assert capsys.readouterr().err == NOTE_NOT_JSON
+
+
+def test_undecodable_stdout_keeps_original_with_note(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    rig.reply('{"is_error": false, "result": "\udcff\udcfe"}')  # written as raw bytes 0xff 0xfe
     patch = claude_patcher()
     assert patch(ORIGINAL, DIAG) == ORIGINAL
     assert patch.produced_candidate is False
