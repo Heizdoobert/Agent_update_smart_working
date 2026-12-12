@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+import agent_system
 from agent_system.memory import embedder
 from agent_system.sdk.ingestion import DEFAULT_RULES_BUDGET, IngestionResult, KnowledgeIngester
 from agent_system.sdk.scanner import MAX_DOC_READ_BYTES, ProjectManifest
@@ -1021,7 +1022,8 @@ def _ingest_under_c_locale(root: Path, mode: str) -> str:
         "LC_ALL": "C",
         "PYTHONUTF8": "0",
         "PYTHONCOERCECLOCALE": "0",
-        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+        # Use the package the parent process imported, so the subprocess runs the same (possibly mutated) tree.
+        "PYTHONPATH": str(Path(agent_system.__file__).resolve().parents[1]),
         "AGENT_SYSTEM_NO_EMBED": "1",
     }
     proc = subprocess.run(
