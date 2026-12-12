@@ -2,8 +2,7 @@
 
 Invariants for every reply: one line, a JSON object, jsonrpc "2.0", exactly one
 of result/error, id echoed (null on parse/shape errors). Notifications (id
-absent or null) produce no reply. Pinned S2/S3 assert current behaviour that
-has not been approved as the contract.
+member absent) produce no reply; "id": null is a request and gets a reply.
 """
 from __future__ import annotations
 
@@ -40,6 +39,7 @@ def _assert_envelope(reply: str, expected_id: Any) -> dict[str, Any]:
 
 
 ID = st.one_of(
+    st.none(),
     st.integers(min_value=-3, max_value=3),
     st.text(max_size=4),
     st.booleans(),
@@ -99,8 +99,8 @@ def test_arbitrary_text_obeys_envelope_or_is_silent(server: MCPServer, text: str
         parsed = _assert_envelope(reply or "", None)
         assert parsed["error"]["code"] == -32600
         return
-    if decoded.get("id") is None:
-        # Absent or null id is a notification: no reply at all.
+    if "id" not in decoded:
+        # Absent id is a notification: no reply at all. Null id is a request.
         assert reply is None
     else:
         assert reply is not None
@@ -130,9 +130,10 @@ def test_notification_without_id_is_silent(server: MCPServer) -> None:
     assert server.handle_message('{"jsonrpc":"2.0","method":"ping"}') is None
 
 
-def test_pinned_s2_null_id_is_treated_as_notification(server: MCPServer) -> None:
-    """S2: current behaviour, pending owner decision. A request with "id": null gets no reply."""
-    assert server.handle_message('{"jsonrpc":"2.0","id":null,"method":"ping"}') is None
+def test_null_id_request_is_answered_with_null_id(server: MCPServer) -> None:
+    """S2: owner-approved. "id": null is a request, not a notification; reply echoes null."""
+    parsed = _assert_envelope(server.handle_message('{"jsonrpc":"2.0","id":null,"method":"ping"}'), None)
+    assert parsed["result"] == {}
 
 
 def test_pinned_s3_object_id_is_echoed(server: MCPServer) -> None:
