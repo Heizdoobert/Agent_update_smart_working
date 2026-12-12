@@ -115,39 +115,39 @@ def _assign_targets(node: ast.AST) -> list[ast.expr]:
 
 
 def _facts(source: str) -> _Facts | None:
-    """Collect the capability inventory of a source; None if it does not parse."""
+    """Collect the capability inventory of a source; None if it cannot be parsed or analysed."""
     try:
         tree = ast.parse(source)
+        facts = _Facts()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    facts.imports.add(alias.name)
+                    facts.import_bound.add(alias.asname or alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                module = "." * node.level + (node.module or "")
+                facts.imports.add(module)
+                for alias in node.names:
+                    facts.imports.add(f"{module}.{alias.name}")
+                    facts.import_bound.add(alias.asname or alias.name)
+            elif isinstance(node, ast.Call):
+                facts.calls.add(ast.dump(node))
+                if _dotted(node.func) is None:
+                    facts.non_dotted_calls += 1
+            elif isinstance(node, ast.Name):
+                facts.names.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                if node.attr.startswith("__") and node.attr.endswith("__"):
+                    facts.dunder_attrs.add(node.attr)
+            for target in _assign_targets(node):
+                if isinstance(target, (ast.Attribute, ast.Subscript)):
+                    facts.mutated_targets.add(ast.dump(target))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                facts.top_level.add(node.name)
+        return facts
     except (SyntaxError, ValueError, MemoryError, RecursionError):
         return None
-    facts = _Facts()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                facts.imports.add(alias.name)
-                facts.import_bound.add(alias.asname or alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom):
-            module = "." * node.level + (node.module or "")
-            facts.imports.add(module)
-            for alias in node.names:
-                facts.imports.add(f"{module}.{alias.name}")
-                facts.import_bound.add(alias.asname or alias.name)
-        elif isinstance(node, ast.Call):
-            facts.calls.add(ast.dump(node))
-            if _dotted(node.func) is None:
-                facts.non_dotted_calls += 1
-        elif isinstance(node, ast.Name):
-            facts.names.add(node.id)
-        elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("__") and node.attr.endswith("__"):
-                facts.dunder_attrs.add(node.attr)
-        for target in _assign_targets(node):
-            if isinstance(target, (ast.Attribute, ast.Subscript)):
-                facts.mutated_targets.add(ast.dump(target))
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            facts.top_level.add(node.name)
-    return facts
 
 
 def _note(message: str) -> None:
@@ -201,12 +201,15 @@ def _accept(original: str, candidate: str) -> bool:
 
 
 def _mutation_root_is_import(source: str, target_dump: str, import_bound: set[str]) -> bool:
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        for target in _assign_targets(node):
-            if ast.dump(target) == target_dump:
-                root = _root_name(target)
-                return root is not None and root in import_bound
+    try:
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            for target in _assign_targets(node):
+                if ast.dump(target) == target_dump:
+                    root = _root_name(target)
+                    return root is not None and root in import_bound
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return True  # unanalysable: fail closed, treat as rooted in an import
     return False
 
 
@@ -280,7 +283,7 @@ class ClaudePatcher:
             return artifact
         try:
             payload = json.loads(proc.stdout)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             _note("claude output is not JSON; keeping original")
             return artifact
         if not isinstance(payload, dict) or payload.get("is_error") or not isinstance(payload.get("result"), str):

@@ -20,7 +20,13 @@ from typing import Any
 import pytest
 
 from agent_system.core.contracts import DiagnosticItem
-from agent_system.reflection.llm_patcher import ClaudePatcher, _accept, claude_patcher, default_patcher
+from agent_system.reflection.llm_patcher import (
+    ClaudePatcher,
+    _accept,
+    _mutation_root_is_import,
+    claude_patcher,
+    default_patcher,
+)
 
 ORIGINAL = "def f(x=[]):\n    return x\n"
 FIX = "def f(x=None):\n    return [] if x is None else x\n"
@@ -104,6 +110,32 @@ def test_parser_overflow_candidate_keeps_original_with_note(
     assert patch(ORIGINAL, DIAG) == ORIGINAL
     assert patch.produced_candidate is False
     assert capsys.readouterr().err == NOTE_CANDIDATE_UNPARSEABLE
+
+
+# ── Regression: recursion in candidate analysis and stdout decode ─────────
+
+CALL_CHAIN_CANDIDATE = "x = a" + "()" * 3000 + "\n"
+DEEP_JSON_STDOUT = "[" * 100000 + "]" * 100000
+
+
+def test_call_chain_candidate_keeps_original_with_note(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    rig.reply(ok(CALL_CHAIN_CANDIDATE))
+    patch = claude_patcher()
+    assert patch(ORIGINAL, DIAG) == ORIGINAL
+    assert patch.produced_candidate is False
+    assert capsys.readouterr().err == NOTE_CANDIDATE_UNPARSEABLE
+
+
+def test_deep_nested_json_stdout_keeps_original_with_note(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    rig.reply(DEEP_JSON_STDOUT)
+    patch = claude_patcher()
+    assert patch(ORIGINAL, DIAG) == ORIGINAL
+    assert patch.produced_candidate is False
+    assert capsys.readouterr().err == NOTE_NOT_JSON
+
+
+def test_unanalysable_source_fails_closed_in_root_check() -> None:
+    assert _mutation_root_is_import("x = " + "-" * 100000 + "1\n", "t", set()) is True
 
 
 # ── Child argument list and prompt ────────────────────────────────────────
