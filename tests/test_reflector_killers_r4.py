@@ -744,6 +744,36 @@ def test_same_artifact_with_different_diagnostics_is_not_oscillation_current_beh
     assert res.message == "Max iteration limit (3) reached without achieving pass score."
 
 
+def test_oscillation_signature_width_is_twelve_hex_chars_current_behaviour() -> None:
+    # CURRENT BEHAVIOUR: oscillation signature width is 12 hex chars. These two
+    # artifacts have SHA-256 hex prefixes that agree on the first 12 characters
+    # (7992bfc967eb) and differ at the 13th (4 vs b). Equal 12-char prefixes plus
+    # equal diagnostics make the signature repeat at iteration 2.
+    art_a = "4312b7a9a9ef"
+    art_b = "093fd17ac563"
+    assert hashlib.sha256(art_a.encode("utf-8")).hexdigest()[:12] == "7992bfc967eb"
+    assert hashlib.sha256(art_b.encode("utf-8")).hexdigest()[:12] == "7992bfc967eb"
+    assert hashlib.sha256(art_a.encode("utf-8")).hexdigest()[12] != (
+        hashlib.sha256(art_b.encode("utf-8")).hexdigest()[12]
+    )
+    critic = ScriptedCritic(
+        {
+            art_a: [report(60, diag("E1", line=1))],
+            art_b: [report(60, diag("E1", line=1))],
+        }
+    )
+    refl = _reflector(critic, custom_patcher=patch_map({art_a: art_b}), max_iterations=3)
+
+    res = refl.reflect_and_patch(art_a)
+
+    assert res.success is False
+    assert res.iterations == 2
+    assert res.final_artifact == art_a
+    assert res.message == (
+        "Oscillation detected: conflicting rule corrections produced recurring state."
+    )
+
+
 # ── _apply_fixes: deterministic fix recipes ───────────────────────────────
 
 
