@@ -28,6 +28,11 @@ def _same_json(a: Any, b: Any) -> bool:
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
+def _valid_id(value: Any) -> bool:
+    """JSON-RPC 2.0 ids: string, number or null (bool is not a number here)."""
+    return value is None or (isinstance(value, (str, int, float)) and not isinstance(value, bool))
+
+
 def _assert_envelope(reply: str, expected_id: Any) -> dict[str, Any]:
     assert "\n" not in reply, "reply must be a single line"
     parsed = json.loads(reply)
@@ -72,6 +77,9 @@ def test_structured_messages_obey_envelope(
         assert reply is None
         return
     assert reply is not None
+    if not _valid_id(req_id):
+        assert _assert_envelope(reply, None)["error"]["code"] == -32600
+        return
     parsed = _assert_envelope(reply, req_id)
     effective_params = params if has_params else {}
     if method == "tools/call" and not isinstance(effective_params, dict):
@@ -102,6 +110,8 @@ def test_arbitrary_text_obeys_envelope_or_is_silent(server: MCPServer, text: str
     if "id" not in decoded:
         # Absent id is a notification: no reply at all. Null id is a request.
         assert reply is None
+    elif not _valid_id(decoded["id"]):
+        assert _assert_envelope(reply or "", None)["error"]["code"] == -32600
     else:
         assert reply is not None
         _assert_envelope(reply, decoded["id"])
@@ -136,9 +146,8 @@ def test_null_id_request_is_answered_with_null_id(server: MCPServer) -> None:
     assert parsed["result"] == {}
 
 
-def test_pinned_s3_object_id_is_echoed(server: MCPServer) -> None:
-    """S3: current behaviour, pending owner decision. Non-scalar ids are echoed back unchanged."""
-    parsed = _assert_envelope(
-        server.handle_message('{"jsonrpc":"2.0","id":{"a":[1]},"method":"ping"}'), {"a": [1]}
-    )
-    assert parsed["result"] == {}
+@pytest.mark.parametrize("raw_id", ['{"a":[1]}', "[1]", "true", "false"])
+def test_non_scalar_id_is_invalid_request_with_null_id(server: MCPServer, raw_id: str) -> None:
+    """S3: owner-approved. id must be String, Number or Null; otherwise -32600 with id null."""
+    parsed = _assert_envelope(server.handle_message('{"jsonrpc":"2.0","id":' + raw_id + ',"method":"ping"}'), None)
+    assert parsed["error"] == {"code": -32600, "message": "Invalid Request: id must be a string, number or null"}
