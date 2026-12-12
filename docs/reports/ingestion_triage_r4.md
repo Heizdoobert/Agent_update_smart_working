@@ -4,7 +4,8 @@ Scope: `agent_system/sdk/ingestion.py`, mutmut 3.10 run restricted to this modul
 (`mutmut run "agent_system.sdk.ingestion.*" --max-children 3`) in a disposable
 rsync copy without `.git`. Committed `[tool.mutmut]` config unchanged. Killers:
 `tests/test_ingestion_killers_r4.py`. Environment: Python 3.14.10 venv, UTF-8
-default text encoding, fastembed model available.
+default text encoding, fastembed model available. The locale tests force
+`LC_CTYPE=C` in-process via a fixture that restores the saved locale.
 
 Mutant ids use the shorthand `KnowledgeIngester.<method>__mutmut_N`; the full
 mutmut name is `agent_system.sdk.ingestion.xǁKnowledgeIngesterǁ<method>__mutmut_N`.
@@ -16,20 +17,27 @@ mutmut name is `agent_system.sdk.ingestion.xǁKnowledgeIngesterǁ<method>__mutmu
 | Baseline (committed tests, HEAD 402fd43) | 340 | 546 | 62.7% (340/542, 4 timeouts excluded) |
 | After r4 killers, raw (timeouts excluded) | 492 | 542 | 90.8% |
 | After r4 killers, equivalents also excluded | 492 | 492 | 100% |
+| Final run (fresh full mutmut on e58c596, stopped by hand while 104 was still running) | 495 | 542 | 91.3% (timeouts and unfinished 56/57/98/104 excluded) |
 
-Timeouts: 4 (unchanged from baseline). They are excluded from the denominator
-as the brief requires. Survivors: 50, all equivalent (argued below). Target
-75%: met.
+Final run counts (from `mutmut results` in the copy and the live progress counter):
+45 survived, 3 timeouts, 1 unfinished (104, not checked when the run was stopped by hand),
+495 killed. The 495 killed figure is from the live counter and was not re-read after the
+stop. The copy's results show no status for 2 mutant ids out of the 546 baseline total.
 
-Timeouts (all in the publish loop, mutant makes the `while True` never converge):
-`_ingest_documentation_to_memory__mutmut_56` (`expected = None`),
+Timeouts and unfinished (all in the publish loop; the mutant makes the `while True` never
+converge): `_ingest_documentation_to_memory__mutmut_56` (`expected = None`),
 `_ingest_documentation_to_memory__mutmut_57` (`known.get(None)`),
 `_ingest_documentation_to_memory__mutmut_98` (`current == expected`),
-`_ingest_documentation_to_memory__mutmut_104` (`latest == fingerprint`).
-Follow-up (not done this round): a call-count guard on the embed seam (see
-"Seams") would turn 56 and 57 into failures instead of hangs.
+`_ingest_documentation_to_memory__mutmut_104` (`latest == fingerprint`, unfinished when stopped).
+These are real livelocks, not equivalent mutants. The in-process embed-call guards in
+`tests/test_ingestion_killers_r4.py` do not reach them: mutmut runs the test selection
+under `-x`, and the existing unbounded re-ingest tests in other files
+(`test_v051_safe_bootstrap.py`, `test_sdk_ingestion.py`, `test_fuzz_and_e2e.py`,
+`test_tier1_adversarial.py`) hang first. Root cause in production: the publish loop
+`agent_system/sdk/ingestion.py:284-316` has no retry bound. Pending owner decision; the
+other test files were not edited in this round.
 
-## Triage table (50 survivors)
+## Triage table (45 survivors in the final run)
 
 | id | mutation | class | reason |
 |---|---|---|---|
@@ -41,14 +49,10 @@ Follow-up (not done this round): a call-count guard on the embed seam (see
 | `ingest__mutmut_15` | `plugin_path` initial value `if (self.memory_only) or True` | equivalent | Line 156 reassigns `plugin_path = self.root_path / "agent_plugin.json"` before any read. Memory-only value unchanged. |
 | `ingest__mutmut_20` | `plugin_path` else-branch `"XXagent_plugin.jsonXX"` | equivalent | Dead: line 156 overwrites it before use. |
 | `ingest__mutmut_21` | `plugin_path` else-branch `"AGENT_PLUGIN.JSON"` | equivalent | Dead: same as `ingest__mutmut_20`. |
-| `ingest__mutmut_48` | `rules_path.write_text(..., encoding=None)` | equivalent on UTF-8 default | `None` selects the locale default, which is UTF-8 here (`locale.getencoding()` = `UTF-8`, UTF-8 mode off). Distinguishing input needs non-ASCII rule text under a non-UTF-8 default; a portable test cannot switch locale. Not pinned. |
-| `ingest__mutmut_50` | `rules_path.write_text` encoding argument removed | equivalent on UTF-8 default | Default encoding is the locale default, which is UTF-8 (see `ingest__mutmut_48`). |
 | `ingest__mutmut_52` | `rules_path.write_text(..., encoding="UTF-8")` | equivalent | `"UTF-8"` is the same codec as `"utf-8"`. |
-| `ingest__mutmut_68` | AGENTS.md fallback `encoding=None` | equivalent on UTF-8 default | Same as `ingest__mutmut_48`. |
-| `ingest__mutmut_70` | AGENTS.md fallback encoding argument removed | equivalent on UTF-8 default | Same as `ingest__mutmut_50`. |
 | `ingest__mutmut_72` | AGENTS.md fallback `encoding="UTF-8"` | equivalent | Same codec as `"utf-8"`. |
-| `ingest__mutmut_126` | `plugin_path.write_text` `encoding=None` | equivalent on UTF-8 default | Same as `ingest__mutmut_48`. |
-| `ingest__mutmut_128` | `plugin_path.write_text` encoding argument removed | equivalent on UTF-8 default | Same as `ingest__mutmut_50`. |
+| `ingest__mutmut_126` | `plugin_path.write_text` `encoding=None` | equivalent (argued; Evaluator to rule) | `json.dumps(..., indent=2)` defaults to `ensure_ascii=True`, so the plugin JSON is pure ASCII. Any ASCII-compatible codec, including the ASCII locale default, writes identical bytes. |
+| `ingest__mutmut_128` | `plugin_path.write_text` encoding argument removed | equivalent (argued; Evaluator to rule) | Same argument as `ingest__mutmut_126`: ASCII-only output under any ASCII-compatible default. |
 | `ingest__mutmut_135` | `plugin_path.write_text(..., encoding="UTF-8")` | equivalent | Same codec as `"utf-8"`. |
 | `_ingest_documentation_to_memory__mutmut_71` | `data.decode(errors="ignore")` (explicit `"utf-8"` dropped) | equivalent | `bytes.decode` defaults to UTF-8. |
 | `_ingest_documentation_to_memory__mutmut_74` | `data.decode("UTF-8", errors="ignore")` | equivalent | Same codec as `"utf-8"`. |
@@ -57,7 +61,6 @@ Follow-up (not done this round): a call-count guard on the embed seam (see
 | `_write_document__mutmut_22` | `zip(chunks, texts, strict=None)` | equivalent | `texts` is built by one comprehension over the same `chunks`, so the lengths always match and `strict` never fires. |
 | `_write_document__mutmut_25` | `zip(chunks, texts)` (strict removed) | equivalent | Same as `_write_document__mutmut_22`. |
 | `_write_document__mutmut_26` | `zip(chunks, texts, strict=False)` | equivalent | Same as `_write_document__mutmut_22`. |
-| `_ingest_documentation_to_memory__mutmut_82` | `embed(texts) if (texts) or True else None` | equivalent | `embedder.embed([])` returns `[]` (checked). `_write_document` tests `if vectors`, so `[]` and `None` both skip `pack` and the `memory_vectors` insert. |
 | `_ingest_documentation_to_memory__mutmut_31` | SELECT keywords/identifiers lowercased | equivalent | SQLite keywords and identifiers are case-insensitive. Literals unchanged. |
 | `_ingest_documentation_to_memory__mutmut_32` | SELECT keywords/identifiers uppercased | equivalent | Same as `_ingest_documentation_to_memory__mutmut_31`. |
 | `_ingest_documentation_to_memory__mutmut_92` | row SELECT keywords lowercased | equivalent | Same as `_ingest_documentation_to_memory__mutmut_31`. |
@@ -84,9 +87,12 @@ Follow-up (not done this round): a call-count guard on the embed seam (see
 | `_clear_document__mutmut_29` | `DELETE FROM traces` lowercased | equivalent | Keyword casing only. |
 | `_clear_document__mutmut_30` | `DELETE FROM TRACES` identifiers uppercased | equivalent | Identifiers are case-insensitive. |
 
-Equivalence summary: 8 dead-assignment (rules/plugin paths), 11 default-encoding
-(equivalent on a UTF-8 default; not pinnable portably), 2 dataclass defaults, 3
-zip-strict, 1 empty-embed, 25 SQL casing. Total 50.
+Equivalence summary (45 survivors): 8 dead assignments (rules/plugin paths), 3 encoding
+mutants with the same codec name (`ingest_52`, `_72`, `_135`), 2 plugin-JSON encoding
+mutants argued equivalent (`ingest_126`, `_128`, see the table), 2 dataclass defaults,
+3 zip-strict, 2 `bytes.decode` default-encoding mutants (`_ingest_documentation_to_memory`
+`_71`, `_74`; `bytes.decode()` is UTF-8 regardless of locale), 25 SQL casing. Total 45.
+
 
 ## Killed by r4 tests (were survivors at baseline)
 
@@ -103,6 +109,9 @@ zip-strict, 1 empty-embed, 25 SQL casing. Total 50.
 - Skip, force, change, deletion, stale-entry pruning, `max_doc_files` cap: `test_unchanged_document_is_skipped_on_second_run`, `test_force_reindexes_unchanged_document_without_duplicates`, `test_changed_document_replaces_old_rows_without_orphans`, `test_deleted_document_is_removed_from_every_table`, `test_stale_entry_after_existing_unselected_doc_is_still_pruned`, `test_stale_entry_with_non_directory_parent_is_kept_and_later_entries_still_pruned`.
 - Publish transaction: lock spy, edit-during-embed re-read, foreign checkout row adoption, publish-time OSError: `test_publish_transaction_takes_write_lock_before_reading_checkout_state`, `test_document_edited_during_embedding_is_reread_before_publish`, `test_stored_fingerprint_changed_during_embedding_is_adopted_and_retried`, `test_document_unreadable_at_publish_time_keeps_previous_index_current_behaviour`.
 - Fake clock for stored timestamps: `test_stored_timestamps_come_from_one_clock_read`.
+- Encoding under a C LC_CTYPE (in-process; the fixture restores the locale): `test_rules_written_exactly_under_c_ctype_locale` and `test_agents_fallback_written_exactly_under_c_ctype_locale` kill `ingest__mutmut_48`, `_50`, `_68`, `_70`. Verified by hand on a copy: the original passes, each mutant fails.
+- Embed-call guards (exact counts for fresh ingest, unchanged rerun `calls == []`, forced rerun, changed doc, empty doc) kill `_ingest_documentation_to_memory__mutmut_82` (embed of `[]`).
+- Killed in the final run: `ingest__mutmut_71` (`encoding="XXutf-8XX"`, LookupError on the AGENTS.md fallback) and `ingest__mutmut_74` (`root_path * "agent_plugin.json"`, TypeError). An earlier draft grouped `_ingest_documentation_to_memory__mutmut_71/74` with these; those are the `bytes.decode` survivors and remain in the survivor table as equivalent.
 
 ## Pinned as current behaviour (undocumented; labelled in the test name or comment)
 
@@ -128,4 +137,8 @@ Three tests use a seam to inject an interleaving the single-threaded test cannot
 
 - No production bug was found. The dedup quirk above and the silent publish-time break are behaviour the team should decide on. Neither is pinned as a contract.
 - After the final mutmut run, the test file received typing-only edits (`tuple[Any, ...]`, `import time`) and one removed scanner-constant pin (`MAX_DOC_READ_BYTES == 50_000`) that targeted no `sdk.ingestion` mutant. Ingestion-related tests were re-run after these edits (71 passed).
+- Production livelock, not fixed: the publish loop `agent_system/sdk/ingestion.py:284-316` has no retry bound. Low severity (needs a concurrent writer that keeps changing the stored fingerprint). Owner decision.
+- Production bug, confirmed, low severity, not fixed: the pinned rules dedup at `agent_system/sdk/ingestion.py:230-234` runs before the `- ` prefix cleanup, so `"- Use tabs"` and `"Use tabs"` both render and use two slots of the 8-rule cap. Pinned as current behaviour in `test_rules_dedup_runs_before_prefix_cleanup_current_behaviour`. Owner decision.
+- Silent-failure smell, not fixed: a publish-time OSError breaks the loop silently. The previous index stays and nothing is counted. Pinned in `test_document_unreadable_at_publish_time_keeps_previous_index_current_behaviour`. Owner decision.
+- `test_index_stores_packed_vectors_when_embedder_available` depends on the environment: it skips when the fastembed model is absent.
 - The single-mutant rerun for `_ingest_documentation_to_memory__mutmut_103` (killed) reset the mutmut status DB for the other mutants. The counts above come from the saved full-run snapshot (51 survived, 4 timeouts) minus that one kill.
