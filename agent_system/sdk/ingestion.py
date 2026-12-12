@@ -226,11 +226,9 @@ class KnowledgeIngester:
         )
 
         if manifest.detected_rules:
-            # Dedup and pick top 8 rules
-            dedup_rules = list(dict.fromkeys(manifest.detected_rules))[:8]
-            for rule in dedup_rules:
-                # Clean prefix
-                clean = re.sub(r"^[-*]\s+", "", rule).strip()
+            # Clean prefix first so "- X" and "X" dedup together; keep first occurrence, top 8
+            cleaned = [re.sub(r"^[-*]\s+", "", rule).strip() for rule in manifest.detected_rules]
+            for clean in list(dict.fromkeys(cleaned))[:8]:
                 lines.append(f"- {clean}")
         else:
             lines.extend(
