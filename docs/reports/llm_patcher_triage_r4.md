@@ -52,9 +52,16 @@ by a direct private-helper call.
 ## Production bugs and notes
 
 - `889f0fd`: `_facts` let `MemoryError` and `RecursionError` escape on
-  100k-character candidates (Python 3.14 `ast.parse` overflow), so a reflect run
-  crashed instead of keeping the original. Fixed by catching both in `_facts`,
-  with a regression test that pins the exact result and stderr note.
+  100k-character candidates (Python 3.14 `ast.parse` overflow). Direct
+  `ClaudePatcher` callers got the exception. A reflect run did not crash:
+  `reflector.py` `_apply_fixes` catches `Exception` around the custom patcher.
+  The `889f0fd` commit message says the run crashed; that is wrong. The
+  correction is in the follow-up commit body (history not rewritten).
+- Follow-up fix: the same class in the other analysis paths. `_facts` now
+  covers the whole analysis (`ast.dump` and recursive `_dotted` raise
+  RecursionError on deep call chains, e.g. `"x = a" + "()" * 3000`).
+  `_mutation_root_is_import` fails closed on unanalysable source. The
+  `json.loads` of claude stdout also catches RecursionError (deep nesting).
 - The `ValueError` branch in `_facts` is effectively dead on 3.14: null bytes
   raise `SyntaxError`. Left in place (harmless, documents intent).
 - Observed, not pinned: an unchanged artifact with a trailing newline yields a
