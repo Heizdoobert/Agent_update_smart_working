@@ -146,7 +146,7 @@ def test_null_id_request_is_answered_with_null_id(server: MCPServer) -> None:
     assert parsed["result"] == {}
 
 
-@pytest.mark.parametrize("raw_id", ['{"a":[1]}', "[1]", "true", "false"])
+@pytest.mark.parametrize("raw_id", ['{"a":[1]}', "[1]", "true", "false", "NaN", "Infinity", "-Infinity"])
 def test_non_scalar_id_is_invalid_request_with_null_id(server: MCPServer, raw_id: str) -> None:
     """S3: owner-approved. id must be String, Number or Null; otherwise -32600 with id null."""
     parsed = _assert_envelope(server.handle_message('{"jsonrpc":"2.0","id":' + raw_id + ',"method":"ping"}'), None)

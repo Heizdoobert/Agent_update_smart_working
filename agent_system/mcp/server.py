@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, TextIO
@@ -65,7 +66,9 @@ class MCPServer:
         req_id = req.get("id")
         # JSON-RPC 2.0: id MUST be a String, Number or Null. Bool, object and array are Invalid Request.
         if "id" in req and (
-            isinstance(req_id, bool) or not isinstance(req_id, (str, int, float, type(None)))
+            isinstance(req_id, bool)
+            or not isinstance(req_id, (str, int, float, type(None)))
+            or (isinstance(req_id, float) and not math.isfinite(req_id))
         ):
             return _json_error(None, -32600, "Invalid Request: id must be a string, number or null")
         method = req.get("method", "")
