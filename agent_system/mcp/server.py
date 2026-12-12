@@ -66,8 +66,9 @@ class MCPServer:
         method = req.get("method", "")
         params = req.get("params", {})
 
-        # Handle notifications (requests without 'id')
-        if req_id is None:
+        # JSON-RPC 2.0: a notification is a request with the id member ABSENT.
+        # "id": null is a real request and must be answered with "id": null.
+        if "id" not in req:
             if method == "notifications/initialized":
                 self._log("Client completed MCP initialization.")
             return None
