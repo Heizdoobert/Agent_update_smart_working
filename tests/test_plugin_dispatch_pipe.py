@@ -4,9 +4,7 @@ Each plugin is written to tmp_path as agent_plugin.json + plugin.py and loaded
 through PluginRegistry.load_plugin, so the manifest, entrypoint import and
 containment checks run for real.
 
-Pinned S4: SystemExit (BaseException) from a plugin propagates out of the
-dispatch pipe; only Exception is contained. Current behaviour, pending owner
-decision.
+SystemExit from a plugin hook is contained by the dispatch pipe like Exception.
 """
 from __future__ import annotations
 
@@ -81,9 +79,15 @@ def test_trigger_after_plan_returns_value_when_plugin_raises(
     assert "Exception in plugin 'bad2' on_after_plan: nope" in capsys.readouterr().err
 
 
-def test_pinned_s4_system_exit_propagates_from_plugin(tmp_path: Path, registry: PluginRegistry) -> None:
-    """S4: current behaviour, pending owner decision. Only Exception is contained."""
+def test_plugin_system_exit_is_contained_and_others_still_run(
+    tmp_path: Path, registry: PluginRegistry, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """S4: owner-approved. SystemExit from a plugin hook is reported like any plugin exception."""
     exiting = _write_plugin(tmp_path, "exiting", "ExitPlugin", "raise SystemExit(3)")
+    good = _write_plugin(tmp_path, "good_after_exit", "GoodPlugin", "return None")
     registry.load_plugin(exiting)
-    with pytest.raises(SystemExit):
-        registry.trigger_before_plan({}, "goal")
+    registry.load_plugin(good)
+    registry.trigger_before_plan({}, "goal")
+    assert "Exception in plugin 'exiting' on_before_plan: 3" in capsys.readouterr().err
+    marker = Path(__import__("os").environ["PLUGIN_MARKER_DIR"])
+    assert (marker / "good_after_exit.called").read_text(encoding="utf-8") == "called"
