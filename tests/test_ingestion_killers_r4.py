@@ -991,6 +991,40 @@ def test_document_unreadable_at_publish_time_is_counted_as_failed(
     ]
 
 
+def test_document_changing_on_every_embed_is_bounded_and_counted_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # S8 (owner-approved): a file that changes on every embed must not livelock the publish loop.
+    # Three attempts (embed calls), then the document is counted failed and its row is left alone.
+    root = _repo(tmp_path)
+    doc = root / "README.md"
+    doc.write_text(README_TEXT, encoding="utf-8")
+    manifest = _manifest(root, documentation_files=["README.md"])
+    KnowledgeIngester(root_path=root).ingest(manifest)
+    db = root / ".agent" / "memory.db"
+    stored_before = _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id")
+    fingerprint_before = _query(db, "SELECT fingerprint FROM checkout_documents")
+
+    doc.write_text("# Gateway\n\nRevision 0.\n", encoding="utf-8")
+    real_embed = embedder.embed
+    calls: list[list[str]] = []
+
+    def embed_then_mutate(texts: list[str], query: bool = False) -> list[list[float]] | None:
+        calls.append(texts)
+        if len(calls) > 3:
+            raise AssertionError(f"embed called {len(calls)} times, at most 3 expected")
+        doc.write_text(f"# Gateway\n\nRevision {len(calls)}.\n", encoding="utf-8")
+        return real_embed(texts, query)
+
+    monkeypatch.setattr(embedder, "embed", embed_then_mutate)
+    result = KnowledgeIngester(root_path=root).ingest(manifest)
+
+    assert len(calls) == 3
+    assert (result.chunks_indexed, result.files_skipped, result.documents_failed) == (0, 0, 1)
+    assert _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id") == stored_before
+    assert _query(db, "SELECT fingerprint FROM checkout_documents") == fingerprint_before
+
+
 # ── Locale: explicit encoding must not depend on the process default ──────
 
 _NON_ASCII_RULES_TEXT = (
