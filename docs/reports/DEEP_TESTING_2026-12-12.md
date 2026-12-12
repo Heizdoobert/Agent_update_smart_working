@@ -86,3 +86,35 @@ Recorded to the real semantic store, keys:
 - `sqlite-index-after-alter`: create indexes on migrated columns after the guarded ALTER migration.
 
 Indexed: this report, under id `deep-testing-2026-12-12`.
+
+## 8. Round 3 (branch test/deep-validation, generator round 3)
+
+Per-module status against target. Numbers are killed/total, timeouts excluded. Aggregate mutation score is **stale**: it is not recomputed for round 3.
+
+| Module | Round 3 | Target | Status | Detail |
+|---|---|---|---|---|
+| storage.sqlite_store | 109/127 (85.8%) | 85 | pass | 18 survivors, behavior-equivalent and text-only (`sqlite_master.sql` keeps DDL case); killable only by asserting DDL text, not done |
+| reasoning.astar | 128/139 (92.1%) | 80 | pass | `docs/reports/astar_triage_r3.md`; 11 survivors all equivalent |
+| core.truncator | 212/274 (77.4% raw; 100% with equivalents excluded) | 90 | raw below target, unreachable | `docs/reports/truncator_triage_r3.md`; raw ceiling 77.4 |
+| skills.registry | 439/487 (90.1%) | 75 | pass | Evaluator measure; replaces the claimed 425 |
+| reflection.reflector | not re-measured | 75 | below target (64.6, baseline) | not attempted |
+| sdk.ingestion | not re-measured | 75 | below target (62.7, baseline) | not attempted |
+| reflection.llm_patcher | not re-measured | 75 | below target (65.2, baseline) | not attempted |
+
+Raw data: `docs/reports/mutation_2026-12-11.json` (`round3` blocks); narrative: `docs/reports/MUTATION_2026-12-11.md` ("Round 3").
+
+### Suite
+
+- Full suite at HEAD 0cbebdd (includes the astar tie-break pin): 989 passed, 1 skipped, 3 failed (805 s, load average up to 54).
+- The 3 failures are STARTUP_HANG-class deep-fuzz cases (see below). Rerun alone under load ~16: `test_seeded_fuzz[mcp]`, `[scanner]`, `[graph]` all pass (3 passed, 165 s).
+- Counting: 989 + 3 flaky = 992 collected non-skipped tests; 989 is the count with the flake excluded from pass.
+
+### Flake: STARTUP_HANG in `tests/test_deep_fuzz.py`
+
+- Failures vary by run. Run at 04f3df3: `test_corpus_replay[scanner]`, `test_seeded_fuzz[mcp]`, `test_seeded_fuzz[truncator]` (STARTUP_HANG). Run at 0cbebdd: `test_seeded_fuzz[mcp]` (INCOMPLETE), `[scanner]` and `[graph]` (HANG). All are child-process timeouts in the same harness.
+- Load at failure: run at 04f3df3 about 14; run at 0cbebdd 1-minute load 38.3 and 5-minute load 54.3 (04:05, just after the 805 s run; other agents' pytest and mutmut jobs were active).
+- Pass alone: at 0cbebdd the three failing cases were rerun alone at load ~16 and all passed (3 passed, 165 s). At 04f3df3 the earlier three also passed alone (101 s).
+- Not reproduced on an idle machine. No clean full-suite run without the flake exists, so no "clean run" claim is made.
+- Child startup measured at 0.37 to 0.74 s. The 60 s cap therefore means blocked, not slow.
+- Latent hazard: stdout and stderr pipes are not drained before READY. A 64 KB buffer can fill and stall the child.
+- Decision: no quarantine. Owner: test infra. Plan: add STARTUP_HANG diagnostics (capture child stderr and pid state on timeout), then repeat the deep-fuzz file 10 times under load.

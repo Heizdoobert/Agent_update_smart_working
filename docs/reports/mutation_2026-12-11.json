@@ -45,6 +45,9 @@
         "meets_target": true,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "core.retrieval": {
@@ -69,6 +72,9 @@
         "meets_target": true,
         "source": "post-C8 re-run",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "core.session": {
@@ -93,6 +99,9 @@
         "meets_target": true,
         "source": "post-C8 re-run",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "core.truncator": {
@@ -117,6 +126,16 @@
         "meets_target": false,
         "source": "post-C8 re-run",
         "target": 90
+      },
+      "round3": {
+        "killed": 212,
+        "total": 274,
+        "score_pct_raw": 77.4,
+        "score_pct_equivalents_excluded": 100.0,
+        "meets_target": false,
+        "target": 90,
+        "source": "docs/reports/truncator_triage_r3.md (Generator B)",
+        "note": "raw 90 unreachable: 62 equivalent survivors, raw ceiling 77.4"
       }
     },
     "mcp.server": {
@@ -155,6 +174,9 @@
         "meets_target": false,
         "source": "full campaign (pre-C8)",
         "target": 80
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "memory.bm25": {
@@ -179,6 +201,9 @@
         "meets_target": true,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "memory.semantic": {
@@ -212,6 +237,9 @@
         "meets_target": true,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "reasoning.astar": {
@@ -236,6 +264,16 @@
         "meets_target": false,
         "source": "full campaign (pre-C8)",
         "target": 80
+      },
+      "round3": {
+        "killed": 128,
+        "total": 139,
+        "score_pct": 92.1,
+        "meets_target": true,
+        "target": 80,
+        "source": "round-3 re-measure, mutmut 3.10, HEAD c676b8f tests",
+        "survivors": 11,
+        "survivor_class": "all equivalent (see docs/reports/astar_triage_r3.md)"
       }
     },
     "reasoning.mcts": {
@@ -260,6 +298,9 @@
         "meets_target": true,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "reflection.critic": {
@@ -284,6 +325,9 @@
         "meets_target": true,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "reflection.llm_patcher": {
@@ -308,6 +352,9 @@
         "meets_target": false,
         "source": "post-C8 re-run",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "reflection.reflector": {
@@ -332,6 +379,9 @@
         "meets_target": false,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "sdk.ingestion": {
@@ -356,6 +406,9 @@
         "meets_target": false,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "sdk.registry": {
@@ -394,6 +447,9 @@
         "meets_target": false,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "sdk.scanner": {
@@ -418,6 +474,9 @@
         "meets_target": true,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "status": "not re-measured in r3"
       }
     },
     "skills.registry": {
@@ -451,6 +510,14 @@
         "meets_target": false,
         "source": "full campaign (pre-C8)",
         "target": 75
+      },
+      "round3": {
+        "killed": 439,
+        "total": 487,
+        "score_pct": 90.1,
+        "meets_target": true,
+        "target": 75,
+        "source": "Evaluator measure (replaces claimed 425); not re-measured by Generator A"
       }
     },
     "storage.sqlite_store": {
@@ -489,6 +556,17 @@
         "meets_target": false,
         "source": "full campaign (pre-C8)",
         "target": 85
+      },
+      "round3": {
+        "killed": 109,
+        "total": 127,
+        "score_pct": 85.8,
+        "meets_target": true,
+        "target": 85,
+        "source": "round-3 re-measure, mutmut 3.10 in disposable copy, HEAD 04f3df3 tests",
+        "survivor_class": "behavior-equivalent; text-only difference (sqlite_master.sql keeps DDL case); killable only by asserting DDL text",
+        "survivors": 18,
+        "note": "round-3 start 98/127 measured on a copy with uncommitted contention test; 89 is the campaign figure"
       }
     }
   },
@@ -524,5 +602,20 @@
     "score_excl_timeout": 74.0,
     "target": 75,
     "meets_target": false
+  },
+  "round3": {
+    "status": "partial",
+    "aggregate": "stale: not recomputed; per-module round-3 values only",
+    "modules_remeasured": [
+      "storage.sqlite_store",
+      "reasoning.astar",
+      "core.truncator",
+      "skills.registry"
+    ],
+    "still_below_target_not_attempted": [
+      "reflection.reflector 331/512 64.6",
+      "sdk.ingestion 340/546 62.7",
+      "reflection.llm_patcher 191/294 65.2"
+    ]
   }
 }
