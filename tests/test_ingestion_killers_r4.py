@@ -169,15 +169,14 @@ def test_rules_golden_text_with_commands_test_framework_and_dedup(tmp_path: Path
     assert result.rules_bytes == len(expected.encode("utf-8"))
 
 
-def test_rules_dedup_runs_before_prefix_cleanup_current_behaviour(tmp_path: Path) -> None:
-    # Current behaviour (undocumented): dedup keys on the raw rule string, so
-    # "Always type hints" and "- Always type hints" both survive and render twice.
+def test_rules_dedup_runs_after_prefix_cleanup(tmp_path: Path) -> None:
+    # S6 (owner-approved): prefix is cleaned before dedup, so "- X" and "X" collapse to one rule.
     root = _repo(tmp_path)
     result = KnowledgeIngester(root_path=root).ingest(
         _manifest(root, detected_rules=["Always type hints", "- Always type hints"])
     )
     rule_lines = result.rules_path.read_text(encoding="utf-8").split("## 3. Core Coding Conventions\n", 1)[1]
-    assert rule_lines == "- Always type hints\n- Always type hints\n"
+    assert rule_lines == "- Always type hints\n"
 
 
 def test_rules_defaults_for_unknown_language_no_stack_no_commands_no_rules(tmp_path: Path) -> None:
