@@ -10,9 +10,11 @@ import os
 import random
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import IO
 
 import pytest
 
@@ -78,6 +80,12 @@ def _worker(target: str, case: dict, ready: Callable[[], None]) -> dict:
         assert names == [f"step_{i}" for i in range(len(costs))]
         assert plan.metadata["cost"] == sum(costs)
         return {"kind": "optimal", "cost": plan.metadata["cost"]}
+    if target == "stderr_flood":
+        # Writes well past the 64 KB pipe buffer before READY, as a noisy import would.
+        sys.stderr.write("E" * 160_000)
+        sys.stderr.flush()
+        ready()
+        return {"kind": "flooded"}
     if target == "sleep_probe":
         ready()
         time.sleep(10)
@@ -96,6 +104,13 @@ def _save_failure(target: str, case: dict, tmp_path: Path, index: int, detail: s
 STARTUP_CAP = 60.0  # interpreter start + imports + SQLite init; not a hang signal
 
 
+def _drain(stream: IO[str], sink: list[str]) -> threading.Thread:
+    # Read to EOF on a thread from spawn onward, so the child never blocks on a full pipe.
+    thread = threading.Thread(target=lambda: sink.append(stream.read()), daemon=True)
+    thread.start()
+    return thread
+
+
 def _run(target: str, case: dict, tmp_path: Path, index: int, limit: float | None = None) -> dict:
     deadline = 5 if target == "scanner" else 2
     if limit is not None:
@@ -104,12 +119,16 @@ def _run(target: str, case: dict, tmp_path: Path, index: int, limit: float | Non
     env["AGENT_SYSTEM_DB_DIR"] = str(tmp_path / "db")
     env["AGENT_SYSTEM_NO_EMBED"] = "1"
     ready_file = tmp_path / f"ready_{target}_{index}_{time.monotonic_ns()}"
+    spawned = time.monotonic()
     proc = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--worker", target, str(ready_file)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", env=env,
     )
-    assert proc.stdin is not None
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    out_buf: list[str] = []
+    err_buf: list[str] = []
+    readers = [_drain(proc.stdout, out_buf), _drain(proc.stderr, err_buf)]
     proc.stdin.write(json.dumps(case, ensure_ascii=False))
     proc.stdin.close()
     # Start-up phase: wait for READY under a generous cap. A child that exits early is a crash.
@@ -119,20 +138,31 @@ def _run(target: str, case: dict, tmp_path: Path, index: int, limit: float | Non
             break
         time.sleep(0.01)
     if not ready_file.exists() and proc.poll() is None:
+        elapsed = time.monotonic() - spawned
         proc.kill()
-        proc.communicate()
-        _save_failure(target, case, tmp_path, index,
-                      f"STARTUP_HANG reaped pid={proc.pid} after {STARTUP_CAP}s")
-        pytest.fail(f"STARTUP_HANG {target} case {index}; reaped pid {proc.pid}")
+        proc.wait()
+        for thread in readers:
+            thread.join()
+        err_tail = "".join(err_buf)[-2048:]
+        detail = (f"STARTUP_HANG reaped pid={proc.pid} after {elapsed:.1f}s elapsed "
+                  f"(cap {STARTUP_CAP}s, ready=False, poll_before_kill=None, "
+                  f"returncode={proc.returncode}); stderr_tail={err_tail!r}")
+        _save_failure(target, case, tmp_path, index, detail, returncode=proc.returncode)
+        pytest.fail(f"{detail}; {target} case {index}")
     # Case phase: the per-case deadline applies only after READY.
     try:
-        out, err = proc.communicate(timeout=deadline)
+        proc.wait(timeout=deadline)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.communicate()
+        proc.wait()
+        for thread in readers:
+            thread.join()
         _save_failure(target, case, tmp_path, index,
                       f"HANG reaped pid={proc.pid}", returncode=proc.poll())
         pytest.fail(f"HANG {target} case {index}; reaped pid {proc.pid}")
+    for thread in readers:
+        thread.join()
+    out, err = "".join(out_buf), "".join(err_buf)
     if proc.returncode or not out:
         _save_failure(target, case, tmp_path, index, f"CRASH: {err[-2000:]}")
         pytest.fail(f"CRASH {target} case {index}: {err[-1000:]}")
@@ -210,6 +240,15 @@ def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
             pytest.fail(f"INCOMPLETE {target}: group or batch deadline before case {index}")
         case = _generated(target, rng, tmp_path, index)
         _run(target, case, tmp_path, index, limit=remaining)
+
+
+def test_startup_stderr_flood_is_not_startup_hang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 160 KB on stderr before READY exceeds the 64 KB pipe buffer. With the old
+    # post-READY drain the child blocks in write() and hits STARTUP_CAP. The short
+    # cap keeps the old failure bounded to a few seconds.
+    monkeypatch.setattr(sys.modules[__name__], "STARTUP_CAP", 3.0)
+    result = _run("stderr_flood", {}, tmp_path, 0)
+    assert result == {"kind": "flooded"}
 
 
 def test_timeout_probe_reaps_child(tmp_path: Path) -> None:
