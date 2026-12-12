@@ -4,6 +4,7 @@ monotonic score guard (safe rollback) and auto-recipe feedback loop."""
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -279,7 +280,7 @@ class SelfReflector:
                 )
 
             # Generate state signature to detect rule oscillation loops
-            diag_sig = "|".join(sorted(f"{d.code}:{d.line}" for d in report.diagnostics))
+            diag_sig = json.dumps(sorted(f"{d.code}:{d.line}" for d in report.diagnostics))
             content_hash = hashlib.sha256(current_artifact.encode("utf-8")).hexdigest()[:12]
             combined_sig = f"{content_hash}_{diag_sig}"
 
