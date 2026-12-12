@@ -132,6 +132,11 @@ def test_default_patcher_attributes_are_pinned() -> None:
     assert (patch.calls, patch.produced_candidate) == (0, False)
 
 
+def test_class_constructor_defaults_are_pinned() -> None:
+    patch = ClaudePatcher()
+    assert (patch.model, patch.max_usd, patch.timeout) == ("haiku", 0.2, 120)
+
+
 def test_prompt_is_exact_and_excludes_rule_fixable_diagnostics(rig: Rig) -> None:
     diags = [
         MUTABLE,
@@ -537,6 +542,14 @@ def test_rooted_mutation_of_imported_name_is_rejected(stmt: str, capsys: pytest.
 def test_mutation_rooted_outside_imports_is_accepted(stmt: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert _accept(IMPORT_ORIGINAL, IMPORT_ORIGINAL + stmt) is True
     assert capsys.readouterr().err == ""
+
+
+def test_dotted_import_binds_only_its_root_name(capsys: pytest.CaptureFixture[str]) -> None:
+    original = "import os.path\nx = {}\n"
+    assert _accept(original, original + "os.sep = 1\n") is False
+    assert capsys.readouterr().err == (
+        "[llm-patcher] candidate rebinds attributes of an imported name; keeping original\n"
+    )
 
 
 def test_pre_existing_rooted_mutation_is_not_new(capsys: pytest.CaptureFixture[str]) -> None:
