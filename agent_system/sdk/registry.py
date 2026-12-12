@@ -249,7 +249,7 @@ class PluginRegistry:
                 res = invoker(plugin, current)
                 if res is not None:
                     current = res
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 sys.stderr.write(
                     f"Warning: Exception in plugin '{plugin.manifest.name}' {hook_name}: {e}\n"
                 )
