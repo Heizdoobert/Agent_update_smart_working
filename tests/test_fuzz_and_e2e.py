@@ -125,8 +125,11 @@ def test_fuzz_mcp_handle_message_no_crash(tmp_path: Path) -> None:
         assert "result" in parsed or "error" in parsed
         req = _safe_json(msg)
         if "error" in parsed and req is not None:
-            # A well-formed request that produced an error must still echo its id.
-            assert parsed.get("id") == req.get("id")
+            # A request that produced an error echoes its id when it is a string,
+            # number or null; any other id is an Invalid Request with id null.
+            rid = req.get("id")
+            valid = rid is None or (isinstance(rid, (str, int, float)) and not isinstance(rid, bool))
+            assert parsed.get("id") == (rid if valid else None)
         outcomes["OK"] += 1
 
     assert outcomes["CRASH"] == 0 and outcomes["BADSHAPE"] == 0
