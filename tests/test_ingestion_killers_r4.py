@@ -1036,6 +1036,19 @@ def _ingest_under_c_locale(root: Path, mode: str) -> str:
     return proc.stdout.strip().splitlines()[0]
 
 
+def _ingest_in_process(root: Path, mode: str) -> None:
+    """Same fixture as the subprocess, run in-process so coverage (and mutmut's test selection) sees these lines."""
+    if mode == "dangling":
+        (root / "AGENTS.md").symlink_to("missing-target.md")
+    manifest = ProjectManifest(
+        root_path=str(root),
+        primary_language="Python",
+        tech_stack=["Python"],
+        detected_rules=["Use caf\u00e9 au lait", "Keep \u4e2d\u6587 notes"],
+    )
+    KnowledgeIngester(root_path=root).ingest(manifest)
+
+
 def _require_ascii_default(reported: str) -> None:
     # The subprocess forces the C locale; some platforms still default to UTF-8 and cannot show the bug.
     if codecs.lookup(reported).name != "ascii":
@@ -1043,6 +1056,8 @@ def _require_ascii_default(reported: str) -> None:
 
 
 def test_rules_written_exactly_under_ascii_default_locale(tmp_path: Path) -> None:
+    (tmp_path / "in_process").mkdir()
+    _ingest_in_process(_repo(tmp_path / "in_process"), "plain")
     root = _repo(tmp_path)
     reported = _ingest_under_c_locale(root, "plain")
     _require_ascii_default(reported)
@@ -1050,6 +1065,8 @@ def test_rules_written_exactly_under_ascii_default_locale(tmp_path: Path) -> Non
 
 
 def test_agents_fallback_written_exactly_under_ascii_default_locale(tmp_path: Path) -> None:
+    (tmp_path / "in_process").mkdir()
+    _ingest_in_process(_repo(tmp_path / "in_process"), "dangling")
     root = _repo(tmp_path)
     reported = _ingest_under_c_locale(root, "dangling")
     _require_ascii_default(reported)
