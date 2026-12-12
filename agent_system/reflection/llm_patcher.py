@@ -118,7 +118,7 @@ def _facts(source: str) -> _Facts | None:
     """Collect the capability inventory of a source; None if it does not parse."""
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
         return None
     facts = _Facts()
     for node in ast.walk(tree):
