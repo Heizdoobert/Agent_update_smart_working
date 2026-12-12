@@ -41,6 +41,9 @@ from agent_system.sdk.scanner import MAX_DOC_FILES, MAX_DOC_READ_BYTES, ProjectM
 from agent_system.storage.sqlite_store import SQLiteStore
 
 DEFAULT_RULES_BUDGET = 3072
+# ponytail: fixed ceiling on publish retries per document; a file that keeps changing
+# during embedding is counted in documents_failed and retried on the next run.
+MAX_PUBLISH_ATTEMPTS = 3
 
 
 @dataclass
@@ -284,7 +287,7 @@ class KnowledgeIngester:
                     pass
                 except OSError:
                     continue
-            while True:
+            for _ in range(MAX_PUBLISH_ATTEMPTS):
                 try:
                     data, fingerprint = self._read_document(path)
                 except OSError:
@@ -319,6 +322,8 @@ class KnowledgeIngester:
                     cur.execute("INSERT OR REPLACE INTO checkout_documents VALUES(?,?,?)", (*key, fingerprint))
                 indexed += len(chunks)
                 break
+            else:
+                failed += 1
         return indexed, skipped, failed
 
     @staticmethod
