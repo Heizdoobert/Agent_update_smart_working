@@ -10,10 +10,13 @@ docs/reports/ingestion_triage_r4.md.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -957,3 +960,71 @@ def test_document_unreadable_at_publish_time_keeps_previous_index_current_behavi
     assert _query(db, "SELECT fingerprint FROM checkout_documents") == [
         (f"{_sha(README_TEXT.encode('utf-8'))}:{len(README_TEXT.encode('utf-8'))}",)
     ]
+
+
+# ── Locale: explicit encoding must not depend on the process default ──────
+
+_INGEST_IN_SUBPROCESS = """
+import codecs, locale, sys
+from pathlib import Path
+from agent_system.sdk.ingestion import KnowledgeIngester
+from agent_system.sdk.scanner import ProjectManifest
+root = Path(sys.argv[1])
+if sys.argv[2] == "dangling":
+    (root / "AGENTS.md").symlink_to("missing-target.md")
+manifest = ProjectManifest(
+    root_path=str(root),
+    primary_language="Python",
+    tech_stack=["Python"],
+    detected_rules=["Use caf\\u00e9 au lait", "Keep \\u4e2d\\u6587 notes"],
+)
+print(codecs.lookup(locale.getencoding()).name)
+KnowledgeIngester(root_path=root).ingest(manifest)
+"""
+
+_NON_ASCII_RULES_TEXT = (
+    "# Project Rules: Python\n\n## 1. Environment & Tech Stack\n- **Primary Language:** Python\n"
+    "- **Core Stack:** Python\n\n## 2. Standard Commands\n```bash\n# No custom build/test commands detected\n```\n\n"
+    "## 3. Core Coding Conventions\n- Use caf\u00e9 au lait\n- Keep \u4e2d\u6587 notes\n"
+)
+
+
+def _ingest_under_c_locale(root: Path, mode: str) -> str:
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+        "AGENT_SYSTEM_NO_EMBED": "1",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", _INGEST_IN_SUBPROCESS, str(root), mode],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip().splitlines()[0]
+
+
+def _require_ascii_default(reported: str) -> None:
+    # The subprocess forces the C locale; some platforms still default to UTF-8 and cannot show the bug.
+    if codecs.lookup(reported).name != "ascii":
+        pytest.skip(f"platform default text encoding is {reported}; locale-sensitivity cannot be exercised here")
+
+
+def test_rules_written_exactly_under_ascii_default_locale(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    reported = _ingest_under_c_locale(root, "plain")
+    _require_ascii_default(reported)
+    assert (root / ".agent" / "rules.md").read_bytes() == _NON_ASCII_RULES_TEXT.encode("utf-8")
+
+
+def test_agents_fallback_written_exactly_under_ascii_default_locale(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    reported = _ingest_under_c_locale(root, "dangling")
+    _require_ascii_default(reported)
+    assert (root / "missing-target.md").read_bytes() == _NON_ASCII_RULES_TEXT.encode("utf-8")
