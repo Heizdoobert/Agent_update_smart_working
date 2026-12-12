@@ -118,3 +118,50 @@ Raw data: `docs/reports/mutation_2026-12-11.json` (`round3` blocks); narrative: 
 - Child startup measured at 0.37 to 0.74 s. The 60 s cap therefore means blocked, not slow.
 - Latent hazard: stdout and stderr pipes are not drained before READY. A 64 KB buffer can fill and stall the child.
 - Decision: no quarantine. Owner: test infra. Plan: add STARTUP_HANG diagnostics (capture child stderr and pid state on timeout), then repeat the deep-fuzz file 10 times under load.
+
+## 9. Round 4
+
+Scope: mutation killers and production fixes for the three modules that were still below the 75% per-module target after round 3. Aggregate mutation score is **stale**: not recomputed for round 4.
+
+### Per-module status against the 75% target
+
+Numbers are killed/total with timeouts excluded (`killed / (killed + survived)`).
+
+| Module | Before (campaign) | Round 4 | Target | Status | Triage |
+|---|---|---|---|---|---|
+| reflection.reflector | 331/512 (64.6%) | 498/512 (97.3%), 0 timeouts | 75 | pass (was below) | `docs/reports/reflector_triage_r4.md` |
+| sdk.ingestion | 340/542 (62.7%), 4 timeouts | 497/542 (91.7%), 4 timeouts | 75 | pass (was below) | `docs/reports/ingestion_triage_r4.md` |
+| reflection.llm_patcher | 191/294 (65.2%), 1 timeout | 285/294 (96.9%), 1 timeout; 285/293 (97.3%) excluding equivalent alias `__call____mutmut_69` | 75 | pass (was below) | `docs/reports/llm_patcher_triage_r4.md` |
+
+- Ingestion timeouts are real livelocks in the publish loop (`_ingest_documentation_to_memory__mutmut_56`, `_57`, `_98`, `_104`). See S8.
+- llm_patcher timeout `_assign_targets__mutmut_8` is a real infinite loop.
+- Raw data: `round4` blocks in `docs/reports/mutation_2026-12-11.json`; narrative: `docs/reports/MUTATION_2026-12-11.md` ("Round 4").
+
+### Production fix series (reflection.llm_patcher)
+
+Killers alone were not enough: the mutation work exposed untrusted-output crash paths in `agent_system/reflection/llm_patcher.py`.
+
+- `889f0fd`: parser `MemoryError` and `RecursionError` on large candidates are treated as unparseable.
+- `cff4748`: whole-`_facts` guard; fail-closed root check for unanalysable source; `RecursionError` and `UnicodeDecodeError` on claude stdout decode; UTF-8 stdin.
+- `47758ed`: undecodable claude stdout is treated as non-JSON.
+
+Evaluator sign-off: **PASS-WITH-NOTES**. Notes:
+
+- The broad `try` in `_facts` also hides our own `ValueError` and `MemoryError`.
+- Stdin is assumed UTF-8 for the claude CLI. This is not verified against the real binary, and the tests never run it.
+- The `889f0fd` commit message says a reflect run crashed. That is wrong: `reflector.py` `_apply_fixes` catches `Exception`, so the reflect run did not crash. Direct `ClaudePatcher` callers did get the exception. The correction is in the follow-up commit body; history was not rewritten.
+
+### Suite
+
+- Full run `python -m pytest -q -p no:cacheprovider` on the round-4 HEAD (after the three cherry-picks and the docs commits): **1249 passed, 1 skipped, 0 failed**, 136 s.
+- No `STARTUP_HANG` failures this run, so no rerun was needed.
+- Load average before 0.25, after 5.79 (1-minute value; it includes the run itself).
+
+### Owner decisions pending
+
+- **S2, S3, S4 (existing):** see the entries above.
+- **S6 (low severity, confirmed bug):** rules dedup runs before the `- ` prefix cleanup at `agent_system/sdk/ingestion.py:230-234`. `"- Use tabs"` and `"Use tabs"` both render and use two of the 8 rule slots. Pinned as current behaviour by `test_rules_dedup_runs_before_prefix_cleanup_current_behaviour`.
+- **S7:** a publish-time `OSError` breaks the loop silently at `agent_system/sdk/ingestion.py:287-288` and `305-306`. The previous index stays and nothing is counted. Pinned by `test_document_unreadable_at_publish_time_keeps_previous_index_current_behaviour`.
+- **S8:** the publish loop at `agent_system/sdk/ingestion.py:284-316` has no retry bound. It livelocks if a file keeps changing. Low severity; needs a concurrent writer. Causes the four ingestion timeouts.
+- **S9 (latent, low):** the reflector join at `agent_system/reflection/reflector.py:282` is non-injective for codes that contain `"|"`.
+- **S10 (latent):** the deep-fuzz parent drains child pipes only after READY, so a 64 KB buffer can stall the child. This is the latent `STARTUP_HANG` hazard in `tests/test_deep_fuzz.py`.

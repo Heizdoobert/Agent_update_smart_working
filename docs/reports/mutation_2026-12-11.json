@@ -355,6 +355,28 @@
       },
       "round3": {
         "status": "not re-measured in r3"
+      },
+      "round4": {
+        "status": "re-measured in round 4",
+        "killed": 285,
+        "total": 295,
+        "survived": 9,
+        "timeout": 1,
+        "score_excl_timeout": 96.9,
+        "target": 75,
+        "meets_target": true,
+        "before": "191/294, 65.2",
+        "source": "round-4 Evaluator run at 47758ed, test/deep-mut-r4-llmpatcher",
+        "triage": "docs/reports/llm_patcher_triage_r4.md",
+        "score_excl_equivalent_alias": {
+          "killed": 285,
+          "survived_plus_killed": 293,
+          "score": 97.3,
+          "excluded": "__call____mutmut_69"
+        },
+        "timeouts": [
+          "_assign_targets__mutmut_8"
+        ]
       }
     },
     "reflection.reflector": {
@@ -382,6 +404,19 @@
       },
       "round3": {
         "status": "not re-measured in r3"
+      },
+      "round4": {
+        "status": "re-measured in round 4",
+        "killed": 498,
+        "total": 512,
+        "survived": 14,
+        "timeout": 0,
+        "score_excl_timeout": 97.3,
+        "target": 75,
+        "meets_target": true,
+        "before": "331/512, 64.6",
+        "source": "round-4 Evaluator run, test/deep-mut-r4-reflector",
+        "triage": "docs/reports/reflector_triage_r4.md"
       }
     },
     "sdk.ingestion": {
@@ -409,6 +444,25 @@
       },
       "round3": {
         "status": "not re-measured in r3"
+      },
+      "round4": {
+        "status": "re-measured in round 4",
+        "killed": 497,
+        "total": 546,
+        "survived": 45,
+        "timeout": 4,
+        "score_excl_timeout": 91.7,
+        "target": 75,
+        "meets_target": true,
+        "before": "340/542, 62.7",
+        "source": "round-4 Evaluator full run on e58c596, test/deep-mut-r4-ingestion",
+        "triage": "docs/reports/ingestion_triage_r4.md",
+        "timeouts": [
+          "_ingest_documentation_to_memory__mutmut_56",
+          "_ingest_documentation_to_memory__mutmut_57",
+          "_ingest_documentation_to_memory__mutmut_98",
+          "_ingest_documentation_to_memory__mutmut_104"
+        ]
       }
     },
     "sdk.registry": {
@@ -617,5 +671,15 @@
       "sdk.ingestion 340/546 62.7",
       "reflection.llm_patcher 191/294 65.2"
     ]
+  },
+  "round4": {
+    "status": "partial",
+    "aggregate": "stale: not recomputed; per-module round-4 values only",
+    "modules_remeasured": [
+      "reflection.reflector",
+      "sdk.ingestion",
+      "reflection.llm_patcher"
+    ],
+    "note": "Campaign and round-2/3 blocks are unchanged. Score = killed / (killed + survived + timeout excluded)."
   }
 }
