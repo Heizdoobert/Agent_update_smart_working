@@ -593,13 +593,15 @@ def test_empty_document_records_parent_and_empty_fingerprint_without_chunks(tmp_
     assert second.chunks_indexed == 0
 
 
-def test_documentation_entry_that_is_a_directory_is_silently_ignored(tmp_path: Path) -> None:
+def test_documentation_entry_that_is_a_directory_is_counted_as_failed(tmp_path: Path) -> None:
+    # S7: a listed entry that cannot be read as a file is a failed document, not a silent skip.
     root = _repo(tmp_path)
     (root / "guides").mkdir()
     result = KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["guides"]))
     db = root / ".agent" / "memory.db"
     assert result.chunks_indexed == 0
     assert result.files_skipped == 0
+    assert result.documents_failed == 1
     assert _query(db, "SELECT COUNT(*) FROM checkout_documents") == [(0,)]
     assert _query(db, "SELECT COUNT(*) FROM traces") == [(0,)]
 
@@ -956,11 +958,11 @@ def test_publish_transaction_takes_write_lock_before_reading_checkout_state(
     assert outcomes == ["database is locked"]
 
 
-def test_document_unreadable_at_publish_time_keeps_previous_index_current_behaviour(
+def test_document_unreadable_at_publish_time_is_counted_as_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Current behaviour (undocumented): if the publish-time re-read raises OSError, the
-    # loop breaks silently. The previous index and checkout row stay, and nothing is counted.
+    # S7 (owner-approved): a publish-time re-read OSError is counted in documents_failed.
+    # The previous index and checkout row stay, so the next run retries the document.
     root = _repo(tmp_path)
     doc = root / "README.md"
     doc.write_text(README_TEXT, encoding="utf-8")
@@ -981,7 +983,8 @@ def test_document_unreadable_at_publish_time_keeps_previous_index_current_behavi
     monkeypatch.setattr(embedder, "embed", embed_then_replace_with_directory)
     result = KnowledgeIngester(root_path=root).ingest(manifest)
 
-    assert (result.chunks_indexed, result.files_skipped) == (0, 0)
+    assert (result.chunks_indexed, result.files_skipped, result.documents_failed) == (0, 0, 1)
+    assert result.success is True
     assert _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id") == stored_before
     assert _query(db, "SELECT fingerprint FROM checkout_documents") == [
         (f"{_sha(README_TEXT.encode('utf-8'))}:{len(README_TEXT.encode('utf-8'))}",)

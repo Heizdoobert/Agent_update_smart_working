@@ -53,6 +53,9 @@ class IngestionResult:
     * ``files_skipped``  — number of documentation files skipped as unchanged.
     * ``chunks_skipped`` — number of chunk index operations skipped (0 in v0.5.1
       because the skip is per-file, not per-chunk; kept for API stability).
+    * ``documents_failed`` — documents that could not be read at index or publish
+      time. Their previous index and checkout row are kept, so the next run retries them.
+      ``success`` stays True: the run itself completed, and the count is the signal.
     """
 
     rules_path: Path
@@ -63,6 +66,7 @@ class IngestionResult:
     memory_only: bool = False
     files_skipped: int = 0
     chunks_skipped: int = 0
+    documents_failed: int = 0
 
 
 class KnowledgeIngester:
@@ -171,7 +175,7 @@ class KnowledgeIngester:
                 plugin_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
 
         # 2. Ingest Tier 2 Documentation into Semantic Memory (always runs).
-        indexed, files_skipped = self._ingest_documentation_to_memory(manifest)
+        indexed, files_skipped, documents_failed = self._ingest_documentation_to_memory(manifest)
 
         return IngestionResult(
             rules_path=rules_path,
@@ -182,6 +186,7 @@ class KnowledgeIngester:
             memory_only=self.memory_only,
             files_skipped=files_skipped,
             chunks_skipped=0,
+            documents_failed=documents_failed,
         )
 
     # ── Tier 1 helpers ──────────────────────────────────────────────────────
@@ -254,7 +259,7 @@ class KnowledgeIngester:
             return b"", None
         return data, f"{hashlib.sha256(data).hexdigest()}:{size}"
 
-    def _ingest_documentation_to_memory(self, manifest: ProjectManifest) -> tuple[int, int]:
+    def _ingest_documentation_to_memory(self, manifest: ProjectManifest) -> tuple[int, int, int]:
         store = SQLiteStore(db_path=self.db_path)
         memory = SemanticMemory(store=store)
         checkout = os.path.normcase(str(self.root_path))
@@ -263,7 +268,7 @@ class KnowledgeIngester:
         prefix = "" if private else hashlib.sha256(os.fsencode(checkout)).hexdigest() + ":"
         with store.transaction() as cur:
             known = dict(cur.execute("SELECT rel_doc, fingerprint FROM checkout_documents WHERE checkout=?", (checkout,)))
-        indexed = skipped = 0
+        indexed = skipped = failed = 0
         selected = manifest.documentation_files[: self.max_doc_files]
         stored_paths = {os.path.normcase(rel): rel for rel in known}
         selected = [stored_paths.get(os.path.normcase(rel), rel) for rel in selected]
@@ -283,6 +288,7 @@ class KnowledgeIngester:
                 try:
                     data, fingerprint = self._read_document(path)
                 except OSError:
+                    failed += 1
                     break
                 expected = known.get(rel)
                 if fingerprint == expected and (fingerprint is None or not self.force):
@@ -301,6 +307,7 @@ class KnowledgeIngester:
                     try:
                         _, latest = self._read_document(path)
                     except OSError:
+                        failed += 1
                         break
                     if latest != fingerprint:
                         continue
@@ -312,7 +319,7 @@ class KnowledgeIngester:
                     cur.execute("INSERT OR REPLACE INTO checkout_documents VALUES(?,?,?)", (*key, fingerprint))
                 indexed += len(chunks)
                 break
-        return indexed, skipped
+        return indexed, skipped, failed
 
     @staticmethod
     def _write_document(
