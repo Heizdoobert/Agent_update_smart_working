@@ -14,8 +14,8 @@ CLI (AGENT_SYSTEM_CLAUDE) for the LLM patch path. The real claude binary is
 never run.
 
 Labels: "current behaviour" marks pinned behaviour that is coded but not
-documented as a contract. The security finding (agent_init_auto writes outside
-the server root) is a strict xfail; it is not fixed here.
+documented as a contract. The security finding (agent_init_auto writes outside the server root) is
+fixed: the root is containment-checked and refused with an isError reply.
 """
 
 from __future__ import annotations
@@ -571,8 +571,8 @@ def test_init_auto_writes_tier1_files_and_reports_exact_payload(server: MCPServe
     assert (server.root_path / "agent_plugin.json").is_file()
 
 
-def test_init_auto_uses_explicit_root(server: MCPServer, tmp_path: Path) -> None:
-    target = tmp_path / "target"
+def test_init_auto_uses_explicit_root(server: MCPServer) -> None:
+    target = server.root_path / "target"
     target.mkdir()
     _write_python_project(target)
     payload = _json_ok(server, "agent_init_auto", {"root": str(target)})
@@ -594,18 +594,31 @@ def test_init_auto_payload_does_not_exceed_budget_for_many_rules(server: MCPServ
     assert json.loads(text)["status"] == "SUCCESS"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "SECURITY (r5 finding): agent_init_auto writes agent_plugin.json, .agent/rules.md and "
-        ".agent/memory.db under a caller-supplied root that is not contained in the server root. "
-        "Remove this xfail once containment is enforced."
-    ),
-)
 def test_init_auto_refuses_root_outside_server_root(server: MCPServer, tmp_path: Path) -> None:
     victim = tmp_path / "elsewhere"
     victim.mkdir()
     result = _rpc(server, "agent_init_auto", {"root": str(victim)})
+    assert result["isError"] is True
+    assert not (victim / "agent_plugin.json").exists()
+    assert not (victim / ".agent").exists()
+
+
+def test_init_auto_refuses_dotdot_traversal_out_of_server_root(server: MCPServer, tmp_path: Path) -> None:
+    victim = tmp_path / "elsewhere"
+    victim.mkdir()
+    traversal = str(server.root_path / ".." / "elsewhere")
+    result = _rpc(server, "agent_init_auto", {"root": traversal})
+    assert result["isError"] is True
+    assert not (victim / "agent_plugin.json").exists()
+    assert not (victim / ".agent").exists()
+
+
+def test_init_auto_refuses_symlink_escaping_server_root(server: MCPServer, tmp_path: Path) -> None:
+    victim = tmp_path / "elsewhere"
+    victim.mkdir()
+    link = server.root_path / "link"
+    link.symlink_to(victim, target_is_directory=True)
+    result = _rpc(server, "agent_init_auto", {"root": str(link)})
     assert result["isError"] is True
     assert not (victim / "agent_plugin.json").exists()
     assert not (victim / ".agent").exists()
