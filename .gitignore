@@ -26,7 +26,7 @@ wheels/
 
 # Virtual Environments
 venv/
-.venv/
+.venv
 ENV/
 env/
 
@@ -68,7 +68,6 @@ brain/
 !.agent/rules.md
 
 # virtualenvs are per-machine
-.venv/
 venv/
 
 # v2.0 remediation (cleanup module)

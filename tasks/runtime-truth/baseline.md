@@ -75,3 +75,14 @@ Thresholds, set from the measurements above:
 4. Correlation id server-generated, `null` outside a request. Resolved.
 5. Flag-off cost. Measured in Slice 0.
 6. Closed-stream behavior. Resolved: drop and count (plan, Violation policy).
+
+## Base re-check (finding 10, 2026-12-13)
+
+- Base SHA `38381a7`, run from `git archive` copy (no worktree), `.venv` symlinked, `AGENT_SYSTEM_NO_EMBED=1`, fresh `AGENT_SYSTEM_DB_DIR` and `HYPOTHESIS_STORAGE_DIRECTORY` (prefix `s0fix_`), `timeout 900`, `-p no:cacheprovider`, one run.
+- Result: **1609 passed, 2 skipped**, rc=0. Pytest-reported time 206.54 s; wall time 207 s.
+- Log: `/home/alexheiz/.claude/jobs/ae784125/tmp/s0fix_base.log`.
+- Known limit: the earlier base logs `base1.log`..`base3.log` were overwritten, so the 264.8 / 246.2 / 208.3 s medians above are not re-checkable from logs. This re-run adds one data point, not a median.
+
+## Normalization note
+
+- The `<ROOT>` normalization in `tests/test_mcp_golden.py` is currently inert: the golden contains no `<ROOT>` tokens. Minor and untested.

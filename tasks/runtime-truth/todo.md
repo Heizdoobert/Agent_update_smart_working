@@ -19,7 +19,7 @@ Every slice also records a mutation proof (contract rule 11) in `tasks/runtime-t
 
 ## Slices
 
-- [x] 0. Baseline capture (test-only, on base SHA)
+- [ ] 0. Baseline capture (test-only, on base SHA)
 
   - Description: Create golden responses for a fixed MCP request list and monkeypatched oversize case. `serverInfo.version` normalized to `<VERSION>`; regeneration only with `GOLDEN_UPDATE=1`. Record suite counts, full-run wall time (median of 3), flag-off `os.environ.get` cost, and dispatch median in `baseline.md`.
   - Acceptance: golden test passes on base SHA; measurements filled; no thresholds invented.

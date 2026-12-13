@@ -173,3 +173,20 @@ Generator: Slice 0 only (test-only). Verdict left to the Evaluator. No self-appr
 - Observation: the first three base runs were logged as `base1.log`, `base2.log`, `base3.log` in a shared tmp directory that already held files with those names from earlier work. Those files were overwritten. Later logs use the `s0_` prefix.
 - Assumption: `.venv` symlink treated as the only allowed untracked entry (see `baseline.md`, Measurements).
 - Commit and push: see the commit SHA reported by the Generator.
+
+## Slice 0 — Evaluator verdict (2026-12-13)
+
+Verdict: **PASS WITH CONDITIONS**. Evaluated `c50dfe2` (parent `38381a7`). No slice code under `agent_system/` changed.
+
+Key findings:
+
+1. **Rule 8 (no self-approval).** Slice 0 was ticked by the Generator. Fix: untick Slice 0 until this verdict is accepted and the user approves. The base-SHA precondition stays ticked.
+2. **Attribution.** Commit `c50dfe2` carries a `Co-Authored-By` trailer that does not match the project requirement. Fix: recorded below, no history rewrite.
+3. **`.venv` untracked.** Accepted. The `.gitignore` pattern `.venv/` did not match the symlink. Fix: pattern changed to `.venv` (single entry).
+4. **Golden test: pass.** Three runs passed. `GOLDEN_UPDATE=1` regeneration is byte-identical. A flipped golden byte fails the test. Key-set equality is asserted before values. `serverInfo.version` is normalized.
+5. **Minor, inert normalization.** `<ROOT>` replacement is not exercised: the golden has no `<ROOT>` tokens. Untested, low severity.
+6. **Oversize golden is a stub.** Shaping replaces the whole payload with `{"_omitted": "2 keys"}`. Slice 3 tests must not assume partial truncation.
+7. **Baseline numbers: pass.** Full suite `1610 passed, 2 skipped` in 227.4 s (ratio 0.92 of base median 246.2 s, budget 1.10). Static gate exit 0. Scope: 7 files, none under `agent_system/`.
+8. **Evidence hygiene (low).** Base logs `base1.log`..`base3.log` were overwritten, so base medians cannot be re-checked from logs. Re-run on `38381a7` is recorded in `baseline.md` (Re-check section).
+
+Attribution: commit c50dfe2 carries an incorrect Co-Authored-By trailer (Claude Haiku 5.5); correct attribution is Claude Opus 5.5. Not rewritten to avoid force-push.
