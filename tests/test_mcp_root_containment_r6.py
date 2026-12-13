@@ -151,3 +151,15 @@ def test_handler_base_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert handler.store is handler.store
     collector = RuntimeTelemetryCollector()
     assert HandlerBase(telemetry=collector)._telemetry is collector
+
+
+@pytest.mark.parametrize("name", HANDLERS)
+def test_tool_schema_root_describes_server_root_contract(name: str) -> None:
+    """The advertised root contract matches the enforced one (server root default, containment)."""
+    from agent_system.mcp.tools import CognitiveToolsDispatcher
+
+    tool = next(t for t in CognitiveToolsDispatcher().get_tool_definitions() if t["name"] == name)
+    description = tool["inputSchema"]["properties"]["root"]["description"]
+    assert "default current directory" not in description
+    assert "Defaults to the server root; relative paths resolve under the server root; " in description
+    assert description.endswith("paths outside the server root are refused.")
