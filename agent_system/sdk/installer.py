@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -105,21 +106,40 @@ def write_hermes_mcp_yaml(path: Path, command: str, args: list[str]) -> None:
     path.write_text(new, encoding="utf-8")
 
 
+class ConfigParseError(ValueError):
+    """An existing client config is not a JSON object; it is refused and left byte-identical."""
+
+
+def _load_json_object(path: Path) -> dict[str, Any]:
+    """Return the parsed config; ``{}`` when missing or blank. Refuses (never overwrites) unparseable content."""
+    if not path.is_file():
+        return {}
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+        data = json.loads(raw) if raw else {}
+    except ValueError as exc:
+        raise ConfigParseError(f"refusing to overwrite {path}: cannot parse JSON ({exc})") from exc
+    if not isinstance(data, dict):
+        raise ConfigParseError(f"refusing to overwrite {path}: top-level JSON value is not an object")
+    return data
+
+
+def _run_config_write(item: dict[str, Any], write: Callable[[], object]) -> None:
+    """Run one client-config write; a refused config marks only this target FAILED, the others still run."""
+    try:
+        write()
+    except ConfigParseError as exc:
+        item["status"] = f"FAILED: {exc}"
+
+
 def inject_opencode_mcp_json(path: Path, command: str, args: list[str]) -> None:
     """Insert or update the ``agent-system`` MCP server in OpenCode config.
 
     V2 schema (``mcp.servers``) preferred; V1 fallback (``mcp`` direct).
-    Preserves every other key in the file.
+    Preserves every other key in the file. Raises ConfigParseError on unparseable content.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    data: dict[str, Any] = {}
-    if path.is_file():
-        raw = path.read_text(encoding="utf-8").strip()
-        if raw:
-            try:
-                data = json.loads(raw)
-            except ValueError:
-                data = {}
+    data = _load_json_object(path)
     if not isinstance(data.get("mcp"), dict) or not isinstance(data["mcp"].get("servers"), dict):
         data["mcp"] = {"servers": {}}
     entry: dict[str, Any] = {"type": "local", "command": [command, *args]}
@@ -162,17 +182,12 @@ def write_managed_block(path: Path, text: str) -> None:
 
 
 def inject_mcp_config(config_path: Path, server_name: str = "agent-system") -> bool:
-    """Safely inject or update MCP server entry in a client JSON config file."""
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    data: dict[str, Any] = {}
+    """Safely inject or update MCP server entry in a client JSON config file.
 
-    if config_path.is_file():
-        try:
-            content = config_path.read_text(encoding="utf-8").strip()
-            if content:
-                data = json.loads(content)
-        except Exception:
-            data = {}
+    Raises ConfigParseError (file untouched) when the existing file is not a JSON object.
+    """
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    data = _load_json_object(config_path)
 
     if "mcpServers" not in data or not isinstance(data["mcpServers"], dict):
         data["mcpServers"] = {}
@@ -198,39 +213,35 @@ def install_agent_environment(
     # 0. MCP Configuration for Antigravity (AGY CLI)
     if target in ("all", "agy", "antigravity", "mcp"):
         agy_path = get_antigravity_config_path()
-        results["mcp_installed"].append(
-            {"client": "Antigravity (AGY CLI)", "path": str(agy_path), "status": "PENDING" if dry_run else "SUCCESS"}
-        )
+        item = {"client": "Antigravity (AGY CLI)", "path": str(agy_path), "status": "PENDING" if dry_run else "SUCCESS"}
+        results["mcp_installed"].append(item)
         if not dry_run:
-            inject_mcp_config(agy_path)
+            _run_config_write(item, lambda: inject_mcp_config(agy_path))
 
     # 1. MCP Configuration for Claude Desktop
     if target in ("all", "claude", "mcp"):
         claude_path = get_claude_desktop_config_path()
         if claude_path:
-            results["mcp_installed"].append(
-                {"client": "Claude Desktop", "path": str(claude_path), "status": "PENDING" if dry_run else "SUCCESS"}
-            )
+            item = {"client": "Claude Desktop", "path": str(claude_path), "status": "PENDING" if dry_run else "SUCCESS"}
+            results["mcp_installed"].append(item)
             if not dry_run:
-                inject_mcp_config(claude_path)
+                _run_config_write(item, lambda: inject_mcp_config(claude_path))
 
     # 2. MCP Configuration for Cursor
     if target in ("all", "cursor", "mcp"):
         cursor_path = get_cursor_config_path()
-        results["mcp_installed"].append(
-            {"client": "Cursor", "path": str(cursor_path), "status": "PENDING" if dry_run else "SUCCESS"}
-        )
+        item = {"client": "Cursor", "path": str(cursor_path), "status": "PENDING" if dry_run else "SUCCESS"}
+        results["mcp_installed"].append(item)
         if not dry_run:
-            inject_mcp_config(cursor_path)
+            _run_config_write(item, lambda: inject_mcp_config(cursor_path))
 
     # 3. MCP Configuration for Windsurf
     if target in ("all", "windsurf", "mcp"):
         windsurf_path = get_windsurf_config_path()
-        results["mcp_installed"].append(
-            {"client": "Windsurf", "path": str(windsurf_path), "status": "PENDING" if dry_run else "SUCCESS"}
-        )
+        item = {"client": "Windsurf", "path": str(windsurf_path), "status": "PENDING" if dry_run else "SUCCESS"}
+        results["mcp_installed"].append(item)
         if not dry_run:
-            inject_mcp_config(windsurf_path)
+            _run_config_write(item, lambda: inject_mcp_config(windsurf_path))
 
     # 4. MCP Configuration for Hermes Agent (config.yaml -> mcp_servers:)
     if target in ("all", "hermes", "mcp"):
@@ -244,11 +255,10 @@ def install_agent_environment(
     # 5. MCP Configuration for OpenCode (~/.config/opencode/opencode.json)
     if target in ("all", "opencode", "mcp"):
         opencode_path = get_opencode_config_path()
-        results["mcp_installed"].append(
-            {"client": "OpenCode", "path": str(opencode_path), "status": "PENDING" if dry_run else "SUCCESS"}
-        )
+        item = {"client": "OpenCode", "path": str(opencode_path), "status": "PENDING" if dry_run else "SUCCESS"}
+        results["mcp_installed"].append(item)
         if not dry_run:
-            inject_opencode_mcp_json(opencode_path, resolve_command(), ["mcp"])
+            _run_config_write(item, lambda: inject_opencode_mcp_json(opencode_path, resolve_command(), ["mcp"]))
 
     # 6. Global System Instructions / Rules
     if target in ("all", "rules", "agy", "antigravity"):

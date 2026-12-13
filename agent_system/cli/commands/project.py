@@ -121,7 +121,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         for item in results["rules_installed"]:
             sys.stdout.write(f"  - {item['path']} [{item['bytes']} bytes] ({item['status']})\n")
         sys.stdout.write("\nInstallation complete. Restart your AI client (Claude Desktop / Cursor) to activate.\n")
-    return 0
+    return 1 if any(item["status"].startswith("FAILED") for item in results["mcp_installed"]) else 0
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:

@@ -13,6 +13,7 @@ against the branch logic. Pins of questionable behaviour are labelled
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_system.cli.commands.project import cmd_install
 from agent_system.sdk import installer
 from agent_system.sdk.installer import (
     UNIVERSAL_SYSTEM_INSTRUCTION,
@@ -249,13 +251,24 @@ def test_opencode_new_file_exact_text(tmp_path: Path) -> None:
     )
 
 
-def test_opencode_invalid_json_is_discarded_current_behaviour(tmp_path: Path) -> None:
+def test_opencode_invalid_json_refused_file_byte_identical(tmp_path: Path) -> None:
     cfg = tmp_path / "opencode.json"
-    cfg.write_text("{not json", encoding="utf-8")
-    inject_opencode_mcp_json(cfg, "/abs/agent-system", ["mcp"])
-    assert json.loads(cfg.read_text(encoding="utf-8")) == {
-        "mcp": {"servers": {"agent-system": {"type": "local", "command": ["/abs/agent-system", "mcp"]}}}
-    }
+    original = b'{"keep": 1,}'  # trailing comma: unparseable, must not be replaced
+    cfg.write_bytes(original)
+    with pytest.raises(installer.ConfigParseError) as err:
+        inject_opencode_mcp_json(cfg, "/abs/agent-system", ["mcp"])
+    assert str(cfg) in str(err.value)
+    assert "cannot parse JSON" in str(err.value)
+    assert cfg.read_bytes() == original
+
+
+@pytest.mark.parametrize("content", [b"[1, 2]", b"null", b'"text"'])
+def test_opencode_non_object_top_level_refused(tmp_path: Path, content: bytes) -> None:
+    cfg = tmp_path / "opencode.json"
+    cfg.write_bytes(content)
+    with pytest.raises(installer.ConfigParseError, match="not an object"):
+        inject_opencode_mcp_json(cfg, "/abs/agent-system", ["mcp"])
+    assert cfg.read_bytes() == content
 
 
 def test_opencode_blank_file_treated_as_empty(tmp_path: Path) -> None:
@@ -325,11 +338,66 @@ def test_inject_mcp_config_custom_server_name(tmp_path: Path, fixed_cmd: str) ->
     assert list(data["mcpServers"]) == ["custom"]
 
 
-def test_inject_mcp_config_invalid_json_discarded_current_behaviour(tmp_path: Path, fixed_cmd: str) -> None:
+def test_inject_mcp_config_invalid_json_refused_file_byte_identical(tmp_path: Path, fixed_cmd: str) -> None:
+    cfg = tmp_path / "claude_desktop_config.json"
+    original = b'{\n  "theme": "dark",\n}\n'  # trailing comma: must not be wiped to {mcpServers only}
+    cfg.write_bytes(original)
+    with pytest.raises(installer.ConfigParseError) as err:
+        inject_mcp_config(cfg)
+    assert str(cfg) in str(err.value)
+    assert "cannot parse JSON" in str(err.value)
+    assert cfg.read_bytes() == original
+
+
+@pytest.mark.parametrize("content", [b"[1, 2]", b"null", b'"text"'])
+def test_inject_mcp_config_non_object_top_level_refused(tmp_path: Path, fixed_cmd: str, content: bytes) -> None:
     cfg = tmp_path / "mcp.json"
-    cfg.write_text("{oops", encoding="utf-8")
-    inject_mcp_config(cfg)
-    assert json.loads(cfg.read_text(encoding="utf-8")) == {"mcpServers": {"agent-system": {"command": FAKE_CMD, "args": ["mcp"]}}}
+    cfg.write_bytes(content)
+    with pytest.raises(installer.ConfigParseError, match="not an object"):
+        inject_mcp_config(cfg)
+    assert cfg.read_bytes() == content
+
+
+def test_install_refuses_broken_config_but_other_targets_still_install(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fixed_cmd: str
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setenv("HERMES_HOME", str(fake_home / ".hermes"))
+    broken = fake_home / ".cursor" / "mcp.json"
+    broken.parent.mkdir(parents=True)
+    original = b'{"mcpServers": {},}'
+    broken.write_bytes(original)
+
+    res = installer.install_agent_environment(target="mcp")
+
+    status = {item["client"]: item["status"] for item in res["mcp_installed"]}
+    assert status["Cursor"].startswith("FAILED: ") and str(broken) in status["Cursor"]
+    assert broken.read_bytes() == original
+    assert status["OpenCode"] == "SUCCESS"
+    assert status["Hermes Agent"] == "SUCCESS"
+    assert status["Windsurf"] == "SUCCESS"
+    assert (fake_home / ".config" / "opencode" / "opencode.json").is_file()
+    assert (fake_home / ".hermes" / "config.yaml").is_file()
+
+
+def test_cli_install_exit_code_is_one_when_config_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], fixed_cmd: str
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    broken = fake_home / ".cursor" / "mcp.json"
+    broken.parent.mkdir(parents=True)
+    original = b'{"mcpServers": {},}'
+    broken.write_bytes(original)
+    args = argparse.Namespace(print_instruction=False, target="cursor", dry_run=False, json=False)
+
+    assert cmd_install(args) == 1
+    out = capsys.readouterr().out
+    assert f"Cursor: {broken} (FAILED: " in out
+    assert broken.read_bytes() == original
 
 
 def test_inject_mcp_config_non_dict_servers_replaced_and_top_level_kept(tmp_path: Path, fixed_cmd: str) -> None:
