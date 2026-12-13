@@ -898,7 +898,7 @@ def test_match_skills_entry_omits_instructions_when_body_is_empty(env):
     matches = env["dispatcher"]._match_skills("zebra totally empty body", env["tmp"])
     hit = next(m for m in matches if m["name"] == "emptyone")
     assert set(hit) == {"name", "description", "path"}
-    assert hit["path"].endswith("empty-body-skill/SKILL.md")
+    assert Path(hit["path"]).parts[-2:] == ("empty-body-skill", "SKILL.md")
 
 
 # ── dispatch(): telemetry, session accounting, error and output shaping ────

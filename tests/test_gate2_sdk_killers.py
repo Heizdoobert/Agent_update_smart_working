@@ -15,6 +15,7 @@ import io
 import json
 import os
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,7 @@ def home_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     h = tmp_path / "home"
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))  # Windows Path.home() reads USERPROFILE
     monkeypatch.delenv("HERMES_HOME", raising=False)
     monkeypatch.delenv("APPDATA", raising=False)
     return h
@@ -79,14 +81,24 @@ def home_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def home(home_env: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(inst, "resolve_command", lambda: FAKE_CMD)
+    monkeypatch.setenv("APPDATA", str(home_env / "AppData" / "Roaming"))  # Claude Desktop path on Windows
     return home_env
+
+
+def _client_path(home: Path, key: str) -> Path:
+    """Config path the installer writes for a client, resolved per platform."""
+    if key == "claude":
+        path = inst.get_claude_desktop_config_path()
+        assert path is not None
+        return path
+    return home / CLIENTS[key][1]
 
 
 def _expected_result(home: Path, target: str, status: str, dry: bool) -> dict[str, Any]:
     rules = [{"path": str(home / r), "bytes": INSTR_BYTES, "status": status} for r in RULE_FILES] if target in RULE_TARGETS else []
     return {
         "mcp_installed": [
-            {"client": CLIENTS[k][0], "path": str(home / CLIENTS[k][1]), "status": status} for k in TARGET_CLIENTS.get(target, [])
+            {"client": CLIENTS[k][0], "path": str(_client_path(home, k)), "status": status} for k in TARGET_CLIENTS.get(target, [])
         ],
         "rules_installed": rules,
         "dry_run": dry,
@@ -103,8 +115,8 @@ def test_dry_run_reports_plan_and_writes_nothing(home: Path, target: str) -> Non
 def test_default_call_is_real_all_install(home: Path) -> None:
     res = inst.install_agent_environment()
     assert res == _expected_result(home, "all", "SUCCESS", False)
-    for _, rel in CLIENTS.values():
-        assert (home / rel).is_file()
+    for key in ALL_CLIENTS:
+        assert _client_path(home, key).is_file()
     for rel in RULE_FILES:
         assert (home / rel).is_file()
 
@@ -114,12 +126,12 @@ def test_real_install_file_contents(home: Path) -> None:
     mcp_obj = {"mcpServers": {"agent-system": {"command": FAKE_CMD, "args": ["mcp"]}}}
     mcp_text = json.dumps(mcp_obj, indent=2, ensure_ascii=False) + "\n"
     for key in ("agy", "claude", "cursor", "windsurf"):
-        assert (home / CLIENTS[key][1]).read_text(encoding="utf-8") == mcp_text
-    assert (home / CLIENTS["hermes"][1]).read_text(encoding="utf-8") == (
+        assert _client_path(home, key).read_text(encoding="utf-8") == mcp_text
+    assert (_client_path(home, "hermes")).read_text(encoding="utf-8") == (
         f'mcp_servers:\n  agent-system:\n    command: {FAKE_CMD}\n    args: ["mcp"]\n'
     )
     oc = {"mcp": {"servers": {"agent-system": {"type": "local", "command": [FAKE_CMD, "mcp"]}}}}
-    assert (home / CLIENTS["opencode"][1]).read_text(encoding="utf-8") == json.dumps(oc, indent=2, ensure_ascii=False) + "\n"
+    assert (_client_path(home, "opencode")).read_text(encoding="utf-8") == json.dumps(oc, indent=2, ensure_ascii=False) + "\n"
     block = f"{BEGIN}\n{inst.UNIVERSAL_SYSTEM_INSTRUCTION.strip()}\n{END}\n"
     for rel in RULE_FILES:
         assert (home / rel).read_text(encoding="utf-8") == block
@@ -127,7 +139,7 @@ def test_real_install_file_contents(home: Path) -> None:
 
 def test_real_install_is_idempotent(home: Path) -> None:
     inst.install_agent_environment(target="all")
-    paths = [home / rel for _, rel in CLIENTS.values()] + [home / r for r in RULE_FILES]
+    paths = [_client_path(home, k) for k in ALL_CLIENTS] + [home / r for r in RULE_FILES]
     first = {p: p.read_bytes() for p in paths}
     res = inst.install_agent_environment(target="all")
     assert res == _expected_result(home, "all", "SUCCESS", False)
@@ -174,7 +186,8 @@ def test_static_config_paths_exact(home_env: Path, monkeypatch: pytest.MonkeyPat
     assert inst.get_windsurf_config_path() == home_env / ".codeium" / "windsurf" / "mcp_config.json"
     assert inst.get_cursor_config_path() == home_env / ".cursor" / "mcp.json"
     assert inst.get_opencode_config_path() == home_env / ".config" / "opencode" / "opencode.json"
-    assert inst.get_claude_desktop_config_path() == home_env / ".config" / "Claude" / "claude_desktop_config.json"
+    if sys.platform == "linux":  # desktop path is OS-specific; per-platform cases are in test_claude_desktop_path_per_platform
+        assert inst.get_claude_desktop_config_path() == home_env / ".config" / "Claude" / "claude_desktop_config.json"
 
 
 def test_claude_desktop_path_per_platform(home_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -190,9 +203,10 @@ def test_claude_desktop_path_per_platform(home_env: Path, monkeypatch: pytest.Mo
 def test_resolve_command_prefers_sibling_of_interpreter(home_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     bin_dir = home_env / "bin"
     bin_dir.mkdir()
-    (bin_dir / "agent-system").write_text("#!/bin/sh\n", encoding="utf-8")
+    exe = "agent-system.exe" if os.name == "nt" else "agent-system"
+    (bin_dir / exe).write_text("#!/bin/sh\n", encoding="utf-8")
     monkeypatch.setattr(inst.sys, "executable", str(bin_dir / "python"))
-    assert inst.resolve_command() == str(bin_dir / "agent-system")
+    assert inst.resolve_command() == str(bin_dir / exe)
 
 
 def test_resolve_command_falls_back_to_path_lookup(home_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -575,7 +589,7 @@ def test_full_ingest_tier1_and_tier2_exact(env: Path) -> None:
     assert rules_text == DEFAULT_RULES_PY
     assert res.rules_bytes == len(rules_text.encode("utf-8"))
     assert (res.chunks_indexed, res.success, res.memory_only, res.files_skipped, res.chunks_skipped) == (2, True, False, 0, 0)
-    assert os.readlink(root / "AGENTS.md") == ".agent/rules.md"
+    assert Path(os.readlink(root / "AGENTS.md")) == Path(".agent/rules.md")
 
     plugin = {
         "name": "my_app_name",
@@ -640,7 +654,8 @@ def test_tier1_respects_max_rules_bytes(env: Path) -> None:
     root = env / "repo"
     root.mkdir()
     KnowledgeIngester(root_path=root, max_rules_bytes=120).ingest(_manifest(root))
-    text = (root / ".agent" / "rules.md").read_bytes()
+    # Windows writes CRLF via text mode; normalise so the byte bound is checked on LF content.
+    text = (root / ".agent" / "rules.md").read_bytes().decode("utf-8").replace("\r\n", "\n").encode("utf-8")
     assert len(text) <= 120
     assert text.decode("utf-8") == StructuralTruncator.truncate_text(DEFAULT_RULES_PY, max_bytes=120)
 
@@ -757,6 +772,7 @@ def test_concurrent_checkout_row_change_is_retried(env: Path, monkeypatch: pytes
     assert _q(db, "SELECT count(*) FROM memories") == [(1,)]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows env vars are case-insensitive; POSIX unreadable-stat semantics")
 def test_document_replaced_by_regular_file_is_kept_on_unreadable_stat(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = env / "repo"
     (root / "blocker").mkdir(parents=True)
@@ -895,7 +911,7 @@ def test_large_document_observation_is_bounded_to_parent_budget(env: Path) -> No
     root = env / "repo"
     root.mkdir()
     raw = "# Big\n" + "line of text\n" * 3000
-    (root / "big.md").write_text(raw, encoding="utf-8")
+    (root / "big.md").write_text(raw, encoding="utf-8", newline="\n")
     db = env / "m.db"
     KnowledgeIngester(root_path=root, db_path=db).ingest(_manifest(root, documentation_files=["big.md"]))
     obs = _q(db, "SELECT observation FROM traces")[0][0]
@@ -1261,7 +1277,8 @@ def test_wizard_default_run_exact_transcript_and_files(tmp_path: Path) -> None:
     target = tmp_path / "my-proj"
     w, out = _wizard(target, "\n\n\n\n")
     assert w.run() is True
-    assert out.getvalue() == HEADER + DEFAULT_PROMPTS + SUCCESS_TAIL
+    # Native separators on Windows (".agent\\rules.md"); compare with forward slashes.
+    assert out.getvalue().replace("\\", "/") == HEADER + DEFAULT_PROMPTS + SUCCESS_TAIL
     assert (target / ".agent" / "rules.md").read_text(encoding="utf-8") == DEFAULT_RULES_MD
     assert (target / "agent_plugin.json").read_text(encoding="utf-8") == json.dumps(DEFAULT_MANIFEST, indent=2)
     assert (target / "plugin.py").read_text(encoding="utf-8") == DEFAULT_PLUGIN_PY
@@ -1438,6 +1455,7 @@ def test_is_interactive_env_opt_out_values(tmp_path: Path, monkeypatch: pytest.M
     assert wiz.OnboardingWizard(target_dir=tmp_path, stdin=_Tty(), stdout=_Tty()).is_interactive() is False
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows env vars are case-insensitive, so the lowercase name is the same variable")
 def test_is_interactive_ignores_other_values_and_lowercase_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENT_SYSTEM_NO_WIZARD", "0")
     assert wiz.OnboardingWizard(target_dir=tmp_path, stdin=_Tty(), stdout=_Tty()).is_interactive() is True

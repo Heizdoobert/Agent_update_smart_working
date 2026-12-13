@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -1086,7 +1087,7 @@ def test_skill_list_and_get_with_root_dir(skill_root, capsys):
     assert res["name"] == "alpha"
     assert res["description"] == "Alpha skill"
     assert res["instructions"] == "Body of alpha skill here."
-    assert res["path"].endswith("alpha/SKILL.md")
+    assert Path(res["path"]).parts[-2:] == ("alpha", "SKILL.md")
     assert len(res["sha256"]) == 64
 
 
