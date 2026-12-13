@@ -6,15 +6,18 @@ Claude Desktop, Cursor, Windsurf, Hermes Agent, OpenCode, and global agent rules
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
+import stat
 import sys
+import uuid
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 UNIVERSAL_SYSTEM_INSTRUCTION = """# Universal Agent Cognitive Operating Protocol
 
@@ -85,6 +88,34 @@ def get_opencode_config_path() -> Path:
     return Path.home() / ".config" / "opencode" / "opencode.json"
 
 
+def _write_temp(fh: IO[str], text: str) -> None:
+    """Write step of ``_atomic_write_text``; split out so tests can simulate a partial write."""
+    fh.write(text)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Replace a user config atomically: temp file beside the target, fsync, ``os.replace``.
+
+    A symlink is resolved first, so the link stays and its target is replaced. The target's
+    permission bits are kept. On any failure the temp file is removed and the original is untouched.
+    """
+    target = path.resolve()
+    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)  # umask applies to new files
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            _write_temp(fh, text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        with contextlib.suppress(FileNotFoundError):
+            os.chmod(tmp, stat.S_IMODE(target.stat().st_mode))
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
 _HERMES_BLOCK = re.compile(
     r"(?m)^  agent-system:\n(?:^    .*(?:\n|\Z))*",
 )
@@ -104,7 +135,7 @@ def write_hermes_mcp_yaml(path: Path, command: str, args: list[str]) -> None:
         new = old.rstrip("\n") + "\n" + entry
     else:
         new = (old.rstrip("\n") + "\n\n" if old.strip() else "") + "mcp_servers:\n" + entry
-    path.write_text(new, encoding="utf-8")
+    _atomic_write_text(path, new)
 
 
 class ConfigParseError(ValueError):
@@ -147,7 +178,7 @@ def inject_opencode_mcp_json(path: Path, command: str, args: list[str]) -> None:
         data["mcp"] = {"servers": {}}
     entry: dict[str, Any] = {"type": "local", "command": [command, *args]}
     data["mcp"]["servers"]["agent-system"] = entry
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def resolve_command() -> str:
@@ -181,7 +212,7 @@ def write_managed_block(path: Path, text: str) -> None:
         new = old[:i] + block + old[j + len(RULES_END):].lstrip("\n")
     else:
         new = (old.rstrip("\n") + "\n\n" if old.strip() else "") + block
-    path.write_text(new, encoding="utf-8")
+    _atomic_write_text(path, new)
 
 
 def inject_mcp_config(config_path: Path, server_name: str = "agent-system") -> bool:
@@ -196,7 +227,7 @@ def inject_mcp_config(config_path: Path, server_name: str = "agent-system") -> b
         data["mcpServers"] = {}
 
     data["mcpServers"][server_name] = get_mcp_server_entry()
-    config_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _atomic_write_text(config_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return True
 
 
