@@ -139,3 +139,34 @@ def test_symlinked_config_keeps_link_and_replaces_target(tmp_path: Path, monkeyp
         installer.inject_mcp_config(link)
     assert link.is_symlink() and real.read_bytes() == before
     assert sorted(os.listdir(real_dir)) == ["mcp.json"]
+
+
+def test_temp_cleanup_failure_does_not_mask_original_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = tmp_path / "mcp.json"
+    cfg.write_bytes(ORIGINAL_JSON)
+    monkeypatch.setattr(installer, "_write_temp", _enospc_after_half)
+
+    def denied(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(Path, "unlink", denied)
+    with pytest.raises(OSError) as info:
+        installer.inject_mcp_config(cfg)
+
+    assert info.value.errno == errno.ENOSPC
+    assert cfg.read_bytes() == ORIGINAL_JSON
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda p: installer.inject_mcp_config(p),
+        lambda p: installer.inject_opencode_mcp_json(p, FAKE_CMD, ["mcp"]),
+    ],
+)
+def test_existing_non_ascii_user_data_is_written_unescaped(tmp_path: Path, write: Callable[[Path], object]) -> None:
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"theme": "Đậm"}, ensure_ascii=False), encoding="utf-8")
+    write(cfg)
+    assert "Đậm".encode() in cfg.read_bytes()
+    assert b"\\u0110" not in cfg.read_bytes()
