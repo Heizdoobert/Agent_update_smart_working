@@ -42,7 +42,7 @@ Classes below sum to 71 (installer 23, wizard 19, config_rules 9, python_ast 20)
 | Class | Count | Mutants (`__mutmut_N`) | Why it survives |
 |---|---|---|---|
 | A. Codec alias `"UTF-8"` for `"utf-8"` | 11 | installer hermes 14, 57; opencode 11, 52; managed block 12, 47; mcp config 13, 46; wizard run 103, 147, 163 | Same codec under another spelling, identical bytes. |
-| B. Locale default: `encoding=None` or argument dropped | 18 | installer hermes 12, 53, 55; opencode 9, 38, 40; managed block 10, 43, 45; mcp config 11, 32, 34; wizard run 99, 101, 138, 140, 159, 161 | `None` or no argument selects the locale codec, which equals UTF-8 on every UTF-8 locale. This machine has only `C`, `C.UTF-8` and `en_*.utf8` locales (no legacy 8-bit one), and the `C` locale is UTF-8 mode on 3.14. A distinguishing input needs a non-UTF-8 locale that cannot be selected in-process. Environment-dependent equivalent; killable only on a legacy 8-bit locale. Not pinned. |
+| B. Locale default: `encoding=None` or argument dropped | 18 | installer hermes 12, 53, 55; opencode 9, 38, 40; managed block 10, 43, 45; mcp config 11, 32, 34; wizard run 99, 101, 138, 140, 159, 161 | `None` or no argument selects the locale codec. Killable in-process: `locale.setlocale(LC_CTYPE, "C")` makes `open()` default to ASCII (checked on 3.14 with `sys.flags.utf8_mode == 0`), so a file holding non-ASCII text (`ệ ầ ü`) is written by the original and raises `UnicodeEncodeError` (or `UnicodeDecodeError` on read) under the mutant. Pinned in `tests/test_sdk_encoding_c_locale_r5.py` (8 tests, same fixture as `tests/test_ingestion_killers_r4.py`). A scratch copy with every `encoding="utf-8"` dropped from installer.py and wizard.py fails 7 of 8 tests; the one passing test writes ASCII-only content, so the drop is equivalent there. |
 | C. `ensure_ascii=None` | 2 | opencode 44; mcp config 38 | `None` is falsy; `json.dumps` treats it as `False`. Identical output. |
 | D. `j >= i` in managed block | 1 | installer managed block 24 | `find(RULES_BEGIN) == find(RULES_END)` cannot happen; the markers differ at their 10th character. |
 | E. Redundant `"breakpoint"` default element | 4 | python_ast `PythonAstAuditor.__init__` 14, 15; `PythonAstCritic.__init__` 16, 17 | Every read of `forbidden_calls` is paired with the literal `{"eval","exec","breakpoint"}` set, so the default element is never the only reason for a flag. |
@@ -61,8 +61,8 @@ Classes below sum to 71 (installer 23, wizard 19, config_rules 9, python_ast 20)
 | R. `round(score, 3)` | 1 | python_ast critic validate 152 | Scores are integer-valued floats, so rounding to 2 or 3 digits gives the same value. |
 
 Final call: no survivor is a killable behaviour left unpinned. Classes A to R are
-equivalent (A, C, D, E to R are equivalent for every input). Class B is equivalent
-on every UTF-8 locale and is the only class a legacy 8-bit locale would kill.
+equivalent (A, C, D, E to R are equivalent for every input). Class B is no longer
+equivalent: it is killed in-process under a C LC_CTYPE (see row B).
 
 ## Killed in this round
 
