@@ -154,7 +154,7 @@ class SelfReflector:
         artifact: str,
         iterations: int,
         history: list[CriticReport],
-        patched_any: bool,
+        initial_artifact: str,
         message: str,
         recipe_recorded: bool = False,
     ) -> ReflectionResult:
@@ -182,7 +182,8 @@ class SelfReflector:
             final_artifact=artifact,
             iterations=iterations,
             history=history,
-            patched=patched_any,
+            # Single place that reports `patched`: the returned artifact differs from the input.
+            patched=artifact != initial_artifact,
             message=message,
             insight_id=insight_id,
             recipe_recorded=recipe_recorded,
@@ -242,16 +243,13 @@ class SelfReflector:
             return False, ""
 
         def _rollback(message: str, iterations: int, initial_artifact: str) -> ReflectionResult:
-            # Report `patched` by the true net effect: the artifact we hand back
-            # (best_artifact) differs from the original. The old `patched_any or True`
-            # claimed a patch was applied even when the restored artifact was the
-            # untouched original.
+            # _finalize reports `patched` from the net effect (returned artifact vs input).
             return self._finalize(
                 success=False,
                 artifact=best_artifact,
                 iterations=iterations,
                 history=history,
-                patched_any=(best_artifact != initial_artifact),
+                initial_artifact=initial_artifact,
                 message=f"Monotonic Score Guard rollback ({message}); restored best artifact.",
             )
 
@@ -274,7 +272,7 @@ class SelfReflector:
                     artifact=current_artifact,
                     iterations=iteration,
                     history=history,
-                    patched_any=patched_any,
+                    initial_artifact=initial_artifact,
                     message=f"Achieved passing compliance score ({report.verdict.score}/100) on iteration {iteration}.",
                     recipe_recorded=recipe_recorded,
                 )
@@ -290,7 +288,7 @@ class SelfReflector:
                     artifact=best_artifact if best_artifact != current_artifact else current_artifact,
                     iterations=iteration,
                     history=history,
-                    patched_any=patched_any,
+                    initial_artifact=initial_artifact,
                     message="Oscillation detected: conflicting rule corrections produced recurring state.",
                 )
             seen_signatures.append(combined_sig)
@@ -308,7 +306,7 @@ class SelfReflector:
                     artifact=current_artifact,
                     iterations=iteration,
                     history=history,
-                    patched_any=patched_any,
+                    initial_artifact=initial_artifact,
                     message="Unresolvable diagnostics: deterministic patcher cannot fix remaining violations.",
                 )
 
@@ -331,7 +329,7 @@ class SelfReflector:
             iterations=self.max_iterations,
             history=history,
             # Net effect, same rule as the rollback path: the returned artifact differs from the input.
-            patched_any=(best_artifact != initial_artifact),
+            initial_artifact=initial_artifact,
             message=f"Max iteration limit ({self.max_iterations}) reached without achieving pass score.",
         )
 
