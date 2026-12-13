@@ -104,6 +104,18 @@ def _save_failure(target: str, case: dict, tmp_path: Path, index: int, detail: s
 
 
 STARTUP_CAP = 60.0  # interpreter start + imports + SQLite init; not a hang signal
+# Wall-clock cap for one target's seeded loop, start-up included. Measured under load
+# (12 to 16 CPU burners): start-up p50 about 5 s, p99 about 10 s, max 12 s, so 100
+# cases take about 550 s typically. 1500 s leaves about 2.7x over that typical
+# loaded total. Without it, 100 x (STARTUP_CAP + deadline) could reach about 6500 s.
+TARGET_WALL_CAP = 1500.0
+
+
+def _check_wall_cap(target: str, index: int, started: float, now: float | None = None) -> None:
+    elapsed = (time.monotonic() if now is None else now) - started
+    if elapsed > TARGET_WALL_CAP:
+        pytest.fail(f"WALL_CAP {target}: {elapsed:.1f}s elapsed (cap {TARGET_WALL_CAP}s) "
+                    f"before case {index}")
 
 
 def _drain(stream: IO[str], sink: list[str]) -> threading.Thread:
@@ -266,6 +278,7 @@ def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
     batch_startup = 0.0
     batch_size = 5 if target == "scanner" else 10
     for index in range(100):
+        _check_wall_cap(target, index, group_start)
         if index % batch_size == 0:
             batch_start = time.monotonic()
             batch_startup = sum(startup)
@@ -276,6 +289,13 @@ def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
             pytest.fail(f"INCOMPLETE {target}: group or batch deadline before case {index}")
         case = _generated(target, rng, tmp_path, index)
         _run(target, case, tmp_path, index, limit=remaining, startup_log=startup)
+
+
+def test_wall_cap_fires_with_fake_clock() -> None:
+    # Fake clock, no child processes: inside the cap passes, past it fails with a clear message.
+    _check_wall_cap("graph", 3, started=0.0, now=TARGET_WALL_CAP)
+    with pytest.raises(pytest.fail.Exception, match=r"WALL_CAP graph: 1600\.0s elapsed .* before case 7"):
+        _check_wall_cap("graph", 7, started=0.0, now=1600.0)
 
 
 def test_startup_stderr_flood_is_not_startup_hang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
