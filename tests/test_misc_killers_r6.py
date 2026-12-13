@@ -37,6 +37,7 @@ from agent_system.mcp.server import MCPServer
 from agent_system.memory import embedder
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.scratchpad import WorkingScratchpad
+from agent_system.memory.semantic import SemanticMemory
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.storage.sqlite_store import SQLiteStore
 
@@ -113,6 +114,8 @@ def test_doctor_unopenable_store_reports_error_text(isolated_env: Path, tmp_path
     rep = doctor.run()
     assert expected is not None and len(expected) > 201
     checks = _checks(rep)
+    assert checks["schema-v2"]["ok"] is False and checks["schema-v2"]["required"] is True
+    assert checks["priors-smoke"]["ok"] is False and checks["priors-smoke"]["required"] is True
     assert checks["memory-db"]["ok"] is False and checks["memory-db"]["required"] is True
     assert checks["memory-db"]["detail"] == expected[:200]
     assert checks["schema-v2"]["detail"] == f"could not initialize/inspect schema: {expected[:120]}"
@@ -775,6 +778,17 @@ def test_recipe_get_reads_the_same_store_the_episodic_layer_writes(server: MCPSe
 # ══════════════════════════════════════════════════════════════════════════
 
 
+def test_doctor_reinforced_semantic_memory_gives_non_neutral_prior(isolated_env: Path) -> None:
+    SemanticMemory(store=SQLiteStore()).index_document(item_id="doc-smoke", content="doctor_smoke ran earlier", category="core_knowledge")
+    assert _checks(doctor.run())["priors-smoke"]["detail"] == ("MemoryPriorEstimator.estimate() ran clean (non-neutral prior observed)")
+
+
+def test_doctor_goal_context_is_empty_for_the_smoke_query(isolated_env: Path) -> None:
+    # A memory that matches only the goal words must not change the smoke query (goal_context="").
+    SemanticMemory(store=SQLiteStore()).index_document(item_id="doc-goal", content="XXXX None words only", category="core_knowledge")
+    assert _checks(doctor.run())["priors-smoke"]["detail"] == ("MemoryPriorEstimator.estimate() ran clean (neutral prior on empty store)")
+
+
 def test_doctor_fresh_store_priors_neutral_detail_exact(isolated_env: Path) -> None:
     assert _checks(doctor.run())["priors-smoke"] == {
         "name": "priors-smoke",
@@ -811,13 +825,16 @@ def test_doctor_integrity_failure_is_reported(isolated_env: Path) -> None:
     for off in range(8192, len(data) - 64, 4096):
         data[off + 40 : off + 60] = b"\x7f" * 20
     db.write_bytes(bytes(data))
-    mem = _checks(doctor.run())["memory-db"]
-    assert mem == {
+    checks = _checks(doctor.run())
+    assert checks["memory-db"] == {
         "name": "memory-db",
         "ok": False,
         "detail": "DB integrity check failed (PRAGMA quick_check)",
         "required": True,
     }
+    assert checks["schema-v2"]["detail"] == (
+        "semantic_memories missing schema-v2 columns: embedding, reinforcement_count, source_issue_key, source_task_id"
+    )
 
 
 def test_doctor_registered_client_names_are_reported_exactly(isolated_env: Path) -> None:
@@ -900,3 +917,33 @@ def test_embedder_numpy_path_is_float32_exact(fresh_embedder: Any) -> None:
 def test_handler_base_default_root_is_current_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     assert HandlerBase().root_path == tmp_path.resolve()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda sp: sp.get("k", session_id="s1"),
+        lambda sp: sp.has("k", session_id="s1"),
+        lambda sp: sp.delete("k", session_id="s1"),
+        lambda sp: sp.export_dict("s1"),
+        lambda sp: sp.set("k", 1, session_id="s1"),
+        lambda sp: sp.clear("s1"),
+    ],
+    ids=["get", "has", "delete", "export_dict", "set", "clear"],
+)
+def test_scratchpad_per_session_operations_wait_for_the_session_lock(call: Any) -> None:
+    """A session() body holds that session's lock: other operations on it must block."""
+    sp = WorkingScratchpad()
+    sp.set("k", 0, session_id="s1")
+    done = threading.Event()
+
+    def worker() -> None:
+        call(sp)
+        done.set()
+
+    with sp.session("s1"):
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+        assert not done.wait(0.3)  # blocked while the session is held
+    assert done.wait(5)  # released once the session body exits
+    t.join(5)
