@@ -283,7 +283,7 @@ def test_startup_stderr_flood_is_not_startup_hang(tmp_path: Path, monkeypatch: p
     # post-READY drain the child blocks in write() and hits the cap. Loaded start-up
     # is about 5 s p50 and about 12 s max, so 20 s is well above normal load and far
     # below a real hang.
-    monkeypatch.setattr(sys.modules[__name__], "STARTUP_CAP", 3.0)
+    monkeypatch.setattr(sys.modules[__name__], "STARTUP_CAP", 20.0)
     result = _run("stderr_flood", {}, tmp_path, 0)
     assert result == {"kind": "flooded"}
 
