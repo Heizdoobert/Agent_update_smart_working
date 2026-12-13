@@ -763,3 +763,123 @@ def test_init_reports_unreadable_document_warning(tmp_path: Path, capsys: pytest
         locked.chmod(0o644)
     assert rc == 0
     assert out.endswith("- WARNING: 1 doc(s) failed to index; previous index kept, retried next run\n")
+
+
+# ── metrics raw JSON and init defaults (round 6) ───────────────────────────
+
+
+def test_metrics_json_raw_text_is_indented_and_unescaped(
+    capsys: pytest.CaptureFixture[str], fresh_telemetry: None
+) -> None:
+    rc, out, _ = run(capsys, ["metrics", "--json"])
+    assert rc == 0
+    lines = out.splitlines()
+    assert lines[:3] == ["[", "  {", '    "name": "context_usage_pct",']
+    assert "\\u2014" not in out
+    assert "no data — pass hits + total requests" in out
+
+
+def test_metrics_by_tool_json_keeps_non_ascii_tool_names(
+    capsys: pytest.CaptureFixture[str], fresh_telemetry: None
+) -> None:
+    get_default_telemetry().record_mcp_dispatch("công_cụ", 10, 100)
+    rc, out, _ = run(capsys, ["metrics", "--by-tool", "--json"])
+    assert rc == 0
+    assert out.startswith('{\n  "công_cụ": {\n    "calls": 1,\n')
+    assert "\\u00" not in out
+
+
+# ── init: direct calls with partial namespaces (getattr fallbacks) ────────
+
+
+def test_init_direct_call_without_optional_flags_writes_rules(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_system.cli.commands.project import cmd_init
+
+    _make_project(tmp_path)
+    rc = cmd_init(argparse.Namespace(auto=True, root=str(tmp_path), target_dir=None, json=False))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert (tmp_path / ".agent" / "rules.md").is_file()
+    assert out.splitlines()[1].startswith("- Tier 1 Rules: ")
+
+
+def test_init_direct_call_without_force_still_skips_unchanged_docs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agent_system.cli.commands.project import cmd_init
+
+    _make_project(tmp_path)
+    cmd_init(argparse.Namespace(auto=True, root=str(tmp_path), target_dir=None, json=False))
+    capsys.readouterr()
+    rc = cmd_init(argparse.Namespace(auto=True, root=str(tmp_path), target_dir=None, json=True))
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert payload["files_skipped"] > 0
+
+
+# ── project.scan: empty, multi-doc and build-command branches (round 6) ──
+
+
+def test_scan_empty_project_text_uses_none_and_not_detected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, out, _ = run(capsys, ["scan", "--root", str(tmp_path)])
+    assert rc == 0
+    assert out == (
+        "=== Project Scan Summary ===\n"
+        f"Root Path:        {tmp_path}\n"
+        "Primary Language: Unknown\n"
+        "Tech Stack:       None\n"
+        "Test Framework:   Not detected\n"
+        "Manifest Files:   None\n"
+        "Docs Found:       0 files ()\n"
+        "Rules Extracted:  0 conventions\n"
+    )
+
+
+def test_scan_multi_doc_project_lists_first_five_with_commas(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "docs").mkdir()
+    for i in range(6):
+        (tmp_path / "docs" / f"d{i}.md").write_text(f"# D{i}\n\nbody\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "a"\n', encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"name": "b", "scripts": {"test": "pytest", "build": "make"}}', encoding="utf-8")
+    rc, out, _ = run(capsys, ["scan", "--root", str(tmp_path)])
+    assert rc == 0
+    assert out == (
+        "=== Project Scan Summary ===\n"
+        f"Root Path:        {tmp_path}\n"
+        "Primary Language: Python\n"
+        "Tech Stack:       Python\n"
+        "Test Framework:   npm test\n"
+        "Manifest Files:   pyproject.toml, package.json\n"
+        "Docs Found:       6 files (docs/d0.md, docs/d1.md, docs/d2.md, docs/d3.md, docs/d4.md)\n"
+        "Rules Extracted:  0 conventions\n"
+        "Build Commands:\n"
+        "  - test: pytest\n"
+        "  - build: make\n"
+    )
+
+
+def test_scan_package_json_build_commands_are_listed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "web", "scripts": {"test": "jest", "build": "vite build", "dev": "vite"}}),
+        encoding="utf-8",
+    )
+    rc, out, _ = run(capsys, ["scan", "--root", str(tmp_path)])
+    assert rc == 0
+    assert out == (
+        "=== Project Scan Summary ===\n"
+        f"Root Path:        {tmp_path}\n"
+        "Primary Language: JavaScript\n"
+        "Tech Stack:       JavaScript\n"
+        "Test Framework:   jest\n"
+        "Manifest Files:   package.json\n"
+        "Docs Found:       0 files ()\n"
+        "Rules Extracted:  0 conventions\n"
+        "Build Commands:\n"
+        "  - test: jest\n"
+        "  - build: vite build\n"
+        "  - dev: vite\n"
+    )
