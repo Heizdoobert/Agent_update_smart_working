@@ -14,7 +14,7 @@ only). Final = HEAD of this branch after the third test batch.
 | module | base killed | base total | base score | final killed | final total | final score | timeouts |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `agent_system.doctor` | 150 | 341 | 44.0% | 305 | 341 | **89.4%** | 0 |
-| `agent_system.memory.scratchpad` | 39 | 88 | 44.3% | 80 | 88 | **90.9%** | 0 |
+| `agent_system.memory.scratchpad` | 39 | 88 | 44.3% | 81 | 88 | **92.0%** | 0 |
 | `agent_system.memory.embedder` | 35 | 79 (1 timeout) | 44.9% | 79 | 79 | **100%** | 0 |
 | `agent_system.mcp.handlers.base` | 20 | 23 | 87.0% | 23 | 23 | **100%** | 0 |
 | `agent_system.mcp.handlers.memory` | 113 | 153 | 73.9% | 151 | 153 | **98.7%** | 0 |
@@ -31,7 +31,7 @@ fake or an import failure).
 
 ## Survivor classes
 
-Remaining survivors after the final run: doctor 36, scratchpad 8, handlers.memory 2.
+Remaining survivors after the final run: doctor 36, scratchpad 7, handlers.memory 2.
 embedder and handlers.base have none.
 
 ### Equivalent (argument given)
@@ -72,16 +72,16 @@ the same codec as `"utf-8"` (case-insensitive codec lookup).
 - `_63`: `sqlite3.Row` column lookup is case-insensitive (checked: `r["NAME"]`
   and `r["name"]` return the same value).
 
-**scratchpad (8):**
+**scratchpad (7):**
 - `__init__` `_lock = None`: `self._lock` is never read (`grep`: only the
   assignment; all code uses `_meta_lock` or `_get_session_lock`).
-- `_get_session_lock` `if sid in self._sessions`: every caller calls
-  `_get_bucket` under the same meta lock, and both dicts are always keyed
-  identically (created together in `__init__`, `_get_session_lock`, `_get_bucket`).
-  So the branch that creates `_sessions[sid]` is either redundant or
-  unreachable in the other direction.
 - `_get_bucket` `_4`, `_5` (writes in the `sid not in self._sessions` branch):
-  by the key invariant above that branch is unreachable.
+  the key invariant holds in the original code: `sid in _session_locks` iff
+  `sid in _sessions`, because every path that creates one creates the other
+  under the meta lock (`__init__`, `_get_session_lock`, `_get_bucket`), and every
+  caller runs `_get_session_lock` first. So the branch is unreachable and no
+  input distinguishes these mutants. (The `_get_session_lock` mutant that breaks
+  this invariant is killed; see below.)
 - `_fit_value` `_2` (`<` for `<=` on str): `truncate_text` returns its input
   unchanged when `len(utf8) <= max_bytes` (`core/truncator.py:49-50`), so at the
   exact boundary both branches return the same string object. Checked for all
@@ -120,6 +120,18 @@ branch needs a mocked `sqlite3` boundary, which the brief rules out.
 `set`, `clear`): now killed by the lock-blocking tests, so these are not
 survivors in the final run. Noted only because `delete` is check-then-act and
 the lock is the only thing protecting it.
+
+### Reclassified: killed by the fresh-session lock test
+
+- `_get_session_lock` `if sid not in self._sessions` -> `if sid in ...`
+  (`scratchpad.py:37`, mutant `_5`). Previously listed as equivalent; that was
+  wrong. On a fresh id the lock is created but the bucket is not, and the
+  following `_get_bucket` call replaces the lock object. A holder of
+  `session("x")` then no longer excludes a second thread's `set("x")`.
+  Killed by `test_scratchpad_first_session_use_holds_the_same_lock`. The kill was
+  verified by applying the mutant by hand in a scratch copy: the test fails
+  under the mutant and passes on the unmutated code. Scratchpad after the fix:
+  81/88 killed (92.0%).
 
 ### Killed in this round
 
