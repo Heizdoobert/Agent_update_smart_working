@@ -1315,7 +1315,7 @@
     ]
   },
   "round5": {
-    "status": "per-module before/after; installer, wizard and mcp.handlers.project also re-measured by mutmut on HEAD 7ac36a9",
+    "status": "per-module before/after; installer re-measured by mutmut on HEAD b3d7290; wizard on HEAD 7ac36a9; mcp.handlers.project on HEAD 8e5a018 (55/55)",
     "score_formula": "killed / (total - timeout)",
     "modules": {
       "cli.commands.memory": {
@@ -1347,6 +1347,12 @@
           "total": 55,
           "survived": 2,
           "score": 96.4
+        },
+        "mutmut_head_8e5a018": {
+          "killed": 55,
+          "total": 55,
+          "survived": 0,
+          "score": 100.0
         }
       },
       "mcp.handlers.reasoning": {
@@ -1363,11 +1369,11 @@
       },
       "sdk.installer": {
         "before": 42.4,
-        "killed": 615,
-        "total": 629,
+        "killed": 624,
+        "total": 634,
         "timeout": 0,
-        "score": 97.8,
-        "source": "mutmut HEAD 7ac36a9"
+        "score": 98.4,
+        "source": "mutmut HEAD b3d7290"
       },
       "sdk.wizard": {
         "before": 44.0,

@@ -194,15 +194,17 @@ Each item below was approved by the owner and cherry-picked from its fix branch 
 
 Branch fix/r5-boundaries. Per-module before/after and the mutation numbers are in [MUTATION_2026-12-11.md, Round 5](file:///mnt/second_drive/Agent_system/.claude/worktrees/r5-fix/docs/reports/MUTATION_2026-12-11.md) and the `round5` block of `mutation_2026-12-11.json`.
 
-- Coverage gaps closed (killer suites `test_*_killers_r5.py`): cli.commands.memory 0% to 98.0% (150/153), cli.commands.session 98.3% (57/58), mcp.handlers reflection 98.5%, project 100% (coverage run), reasoning 95.7%, context 91.9%, adapters.config_rules 97.4%, adapters.python_ast 94.9%, sdk.installer 97.8% (mutmut, HEAD 7ac36a9), sdk.wizard 94.7% (mutmut).
+- Coverage gaps closed (killer suites `test_*_killers_r5.py`): cli.commands.memory 0% to 98.0% (150/153), cli.commands.session 98.3% (57/58), mcp.handlers reflection 98.5%, project 100% (coverage run), reasoning 95.7%, context 91.9%, adapters.config_rules 97.4%, adapters.python_ast 94.9%, sdk.installer 98.4% (624/634, mutmut, HEAD b3d7290), sdk.wizard 94.7% (mutmut, HEAD 7ac36a9), mcp.handlers project 100% (mutmut 55/55, HEAD 8e5a018).
 - Equivalent survivors: cli memory and session `ensure_ascii` None vs False (4 each); 22 in mcp handlers; installer and wizard `encoding="UTF-8"` spellings, ASCII-only manifest writes, falsy `ensure_ascii=None`.
 - Class B (locale-default encoding) is killable in-process under `LC_CTYPE=C`: `tests/test_sdk_encoding_c_locale_r5.py`, 8 tests, same fixture as the ingestion r4 killers. No subprocess.
-- Real gaps still open: installer `_run_config_write(None, ...)` survivors (broken-config path is pinned for Cursor only); `mcp.handlers.project` root-containment error message not pinned (2 survivors); cli.commands.project 108/244 (44.3%), 131 survivors, not a round-5 target.
+- Gaps closed after the first pass: the installer broken-config path is pinned for all 5 JSON targets (8e5a018; `_run_config_write` 8/8 killed); the `mcp.handlers.project` root-containment error text is pinned (8e5a018).
+- Real gaps still open: installer 10 survivors (not triaged this round); cli.commands.project 108/244 (44.3%), 131 survivors, not a round-5 target.
 
 ### Fixes in this round (owner-approved)
 - `9f3f5dc` agent_init_auto refuses a root outside the server root. It had written `agent_plugin.json` and `.agent/*` outside it.
 - `63865f2` installer refuses to overwrite an unparseable MCP client config; the other targets still install.
 - `7ac36a9` cmd_install prints "Installation finished with errors: N target(s) failed." when a target fails. Success output is unchanged.
+- `b3d7290` follow-up to `63865f2`: a UTF-8 BOM before a valid JSON object now merges (the file is rewritten as plain UTF-8, BOM dropped); an unreadable config (OSError) fails only its own target. The same commit carries a behaviour-identical `str()` in `reflection/adapters/python_ast.py` that clears a pre-existing mypy str-bytes error blocking the static gate.
 
 ### Owner decisions pending
 - `agent_scan` and `agent_context_prepare` read any root.
@@ -214,3 +216,13 @@ Branch fix/r5-boundaries. Per-module before/after and the mutation numbers are i
 ### Evaluator notes (weak tests)
 - Embedder stub at `tests/test_mcp_handlers_killers_r5.py:1189-1190`; constructor-kwarg recording at `:1131`, `:1147`; odd-behaviour pins at `:371`, `:380`, `:724`; inequality-only assertion at `tests/test_cli_session_killers_r5.py:155`.
 - Evaluator verdicts: cli PASS; mcp PASS-WITH-NOTES; sdk PASS-WITH-NOTES. Suites green on each branch.
+
+### Evaluator verdicts (round 5 commits)
+- `9f3f5dc` PASS. `63865f2` PASS-WITH-NOTES; its notes (BOM refused, unreadable config) are fixed in `b3d7290`. `7ac36a9` PASS.
+
+### Open notes (not fixed)
+- `agent_init_auto`: a relative root resolves against the process cwd. This is an over-refusal, not a bypass; not pinned by a test.
+- `scan` uses the raw root after the containment check: a small TOCTOU window.
+- 8 locale tests skip under `PYTHONUTF8=1`.
+- Installer writes are non-atomic (pre-existing): a crash mid-write can truncate a client config.
+- Hermes and rules-file writes are not wrapped by `_run_config_write`: an OSError there still propagates out of `install_agent_environment`.
