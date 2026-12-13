@@ -29,7 +29,9 @@ Every slice also records a mutation proof (contract rule 11) in `tasks/runtime-t
   - Files: `tests/golden/mcp_responses.json` (new), `tests/test_mcp_golden.py` (new)
   - Dependencies: preconditions above.
 
-- [ ] 1. Events module and flag ledger
+- [x] 1. Events module and flag ledger
+
+  - Note: approved by user 2026-12-13 (Evaluator PASS WITH CONDITIONS, C1 closed in 45a05ef).
 
   - Description: `agent_system/core/events.py` per contract "Event module contract" (stdlib `print` to `sys.stderr`, contextvar correlation, closed kind set, drop-and-count). `docs/reference/flags.md` with rows for `AGENT_SYSTEM_EVENTS` and `AGENT_SYSTEM_LLM_PATCH`. `tests/test_flag_ledger.py` literal-string check with config exempt list and expiry enforcement.
   - Acceptance: flag off writes nothing; flag on writes one line per event; a field whose `__str__` raises yields one event with a placeholder; closed stderr and `sys.stderr is None` never raise and never write stdout; unknown kind dropped and counted; ledger test passes on real ledger and fails on temp copy with a row removed.
