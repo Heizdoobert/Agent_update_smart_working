@@ -127,3 +127,31 @@ def test_non_int_values_are_strings(on: None, capfd: pytest.CaptureFixture[str])
     (record,) = _lines(capfd.readouterr().err)
     assert record["value"] == "1.5"
     assert record["items"] == "[1, 2]"
+
+
+class _RaisingStream:
+    def __init__(self, exc: BaseException) -> None:
+        self._exc = exc
+
+    def write(self, _text: str) -> int:
+        raise self._exc
+
+    def flush(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize("exc", [BrokenPipeError("pipe gone"), OSError(5, "io error")])
+def test_failing_stderr_write_is_dropped_and_counted(
+    on: None, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], exc: OSError
+) -> None:
+    monkeypatch.setattr(sys, "stderr", _RaisingStream(exc))
+    before = events.dropped_count()
+    events.emit("tool_error", "boom")  # must not raise
+    assert events.dropped_count() == before + 1
+    assert capfd.readouterr() == ("", "")
+
+
+def test_keyboard_interrupt_from_stderr_propagates(on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stderr", _RaisingStream(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        events.emit("tool_error", "boom")

@@ -146,3 +146,11 @@ None open. Defaults used are in D1 to D11 and are recorded in `baseline.md`.
 | R5 | Clean-tree precondition ignored untracked files | Precondition requires `git status` empty incl. untracked (todo.md, baseline.md) |
 | R6 | Citation `test_deep_fuzz.py:25-30` wrong | Root at `:30`, DB dir at `:127` (contract Slice 5, baseline claim 2) |
 | R7 | Golden breaks on version bump (`server.py:84`) | `serverInfo.version` normalized to `<VERSION>`; regen only with `GOLDEN_UPDATE=1` (contract Slice 0) |
+
+## Known limits and Slice 2 notes (from Slice 1 verdict)
+
+- No size cap on event lines. A huge `message` or field yields a huge stderr line while the flag is on. Ceiling is not set yet: Slice 2 call sites must cap `message` and string fields (value to be chosen in Slice 2).
+- Signature misuse (missing positional `message`, `message=` as keyword) raises `TypeError` at the call site. "Never raises" covers runtime data only.
+- Flag off: an unknown kind is not counted (`emit` returns before the kind check). Flag on: counted.
+- Ledger scan covers `agent_system/**/*.py` string literals only. Flags read from `scripts/`, `tests/`, non-`.py` files, or dynamically built names are not covered. Widen the scan to `scripts/` in Slice 2, or keep this as a known limit.
+- `_dropped += 1` is not atomic on free-threaded CPython builds. Fine on the pinned 3.14.10 GIL build. Revisit if the free-threaded build is adopted.

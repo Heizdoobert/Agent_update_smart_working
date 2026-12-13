@@ -206,3 +206,29 @@ Generator: Slice 1 only. Verdict left to the Evaluator. Slice 1 box in `todo.md`
 - Mutation proofs (throwaway copies, outputs in `progress.md`): M1 removed `enabled()` check → 7 failed; M2 removed per-field `str()` guard → 2 failed; M3 deleted `AGENT_SYSTEM_EVENTS` ledger row → 5 failed.
 - Assumption: the commit trailer is `Co-Authored-By: Claude Opus 5.5`, as the task brief requires. The harness attribution reminder names Haiku 5.5. The Evaluator's Slice 0 finding says Opus 5.5 is correct, so Opus is used.
 - Not done by the Generator: Evaluator review, user approval, Slice 1 tick in `todo.md`.
+
+## Slice 1 — Evaluator verdict (2026-12-13)
+
+Verdict: **PASS WITH CONDITIONS**. Evaluated `be7f3cc`. Ancestors `2c8b54f` and `bf467f0` verified. Scope: `events.py` (new), `flags.md` (new), `test_events.py` (new), `test_flag_ledger.py` (new), tasks docs. No existing production module changed; no production file imports `core.events` yet.
+
+Evidence (Evaluator's run):
+- Full suite: 1633 passed, 2 skipped, rc=0 (base 1609 + golden 1 + Slice 1 23).
+- Static gate: exit 0 (ruff, mypy strict surface, compileall).
+- Flag-off cost: `emit` 0.65 µs, `enabled()` 0.59 µs; under the 2 µs threshold (D13).
+- Generator mutants M1 (remove `enabled()`): 7 failed; M2 (remove per-field `str()` guard): 2 failed; M3 (delete ledger row): 5 failed. Reproduced.
+
+Key findings:
+1. **C1 (test gap).** BrokenPipe/OSError write path not pinned. Mutant X3 (outer `except Exception` narrowed to `except ValueError`) survived.
+2. **C2 (recommended).** No size cap on event lines. Recorded as a known limit in `plan.md`.
+3. Signature misuse raises `TypeError` at the call site (programmer error). Known limit.
+4. Flag-off unknown kind not counted. Wording added to `contract.md`.
+5. Ledger scan limited to `agent_system/**/*.py` literals. Known limit.
+6. `_dropped += 1` not atomic on free-threaded builds. Fine on GIL 3.14.10.
+7. KeyboardInterrupt propagation verified but untested. Test added with C1.
+8. Verified OK: exact `== "1"` per call; closed kind set; correlation reset via token; no stdout writes; `None` stderr handled; `flags.md` row valid; exemption list matches real config keys.
+
+Conditions:
+- **C1 closed** in this commit (`test(runtime-truth): slice 1 evaluator conditions`). New tests: BrokenPipeError and OSError stderr writes (dropped, counted, nothing on stdout) and KeyboardInterrupt propagation. X3 killed: 2 failed, 16 passed. Recorded in `progress.md`.
+- **C2 recorded** in `plan.md` "Known limits and Slice 2 notes".
+
+Slice 1 is not ticked in `todo.md`. User approval is still required (contract rule 8).

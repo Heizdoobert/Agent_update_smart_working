@@ -35,7 +35,7 @@ File: `agent_system/core/events.py`.
 - `_correlation: ContextVar[str | None]`, default `None`. `bind_correlation(cid) -> Token`, `reset_correlation(token) -> None`.
 - `emit(kind: str, message: object, **fields: object) -> None`. Never raises.
   - Returns immediately when disabled.
-  - Unknown `kind` (not in `EVENT_KINDS`): dropped and counted, nothing written.
+  - Unknown `kind` (not in `EVENT_KINDS`): with the flag on, dropped and counted, nothing written. With the flag off, `emit` returns before the kind check, so nothing is counted.
   - Record: `{"kind": kind, "correlation_id": <current id or null>, "message": ..., **fields}`. Every message and field value is formatted with `str()` inside emit's try (ints and bools kept as-is). A value whose `str()` raises becomes `"<unformattable: TypeName>"`, so the event is still written once. Then `json.dumps(record)`. A failure building or writing the whole record drops the event and counts it.
   - Written as exactly one line: `print(line, file=stream, flush=True)` where `stream = sys.stderr`. If `sys.stderr is None`, the event is dropped and counted (never falls back to stdout). Amendment 9.
   - Any exception in building, serializing, or writing is caught, and the in-process counter is incremented.

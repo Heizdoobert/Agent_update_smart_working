@@ -65,3 +65,17 @@ FAILED tests/test_flag_ledger.py::test_missing_owner_and_bad_expiry_fail
 E   AssertionError: assert ['AGENT_SYSTE...o ledger row'] == []
 E     Left contains one more item: 'AGENT_SYSTEM_EVENTS: used in source but has no ledger row'
 ```
+
+## Slice 1 conditions (C1) — mutant X3
+
+Added `test_failing_stderr_write_is_dropped_and_counted` (BrokenPipeError, OSError) and `test_keyboard_interrupt_from_stderr_propagates` to `tests/test_events.py`.
+
+Mutant X3: in a disposable copy (`tmp/s1fix_mut.*`), the outer `except Exception:` of `emit` narrowed to `except ValueError:`.
+
+```
+FAILED tests/test_events.py::test_failing_stderr_write_is_dropped_and_counted[exc0]
+FAILED tests/test_events.py::test_failing_stderr_write_is_dropped_and_counted[exc1]
+2 failed, 16 passed in 0.20s
+```
+
+Unmutated `tests/test_events.py`: 18 passed. X3 killed.
