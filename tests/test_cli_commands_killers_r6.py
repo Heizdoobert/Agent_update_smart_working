@@ -526,6 +526,7 @@ def test_init_auto_writes_rules_and_reports_success(tmp_path: Path, capsys: pyte
 def test_init_json_payload_fields(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _make_project(tmp_path)
     rc, out, _ = run(capsys, ["init", "--auto", "--root", str(tmp_path), "--json"])
+    assert out.splitlines()[:2] == ["{", '  "status": "SUCCESS",']  # raw indent=2 layout is part of the contract
     assert rc == 0
     payload = as_json(out)
     assert payload["status"] == "SUCCESS"
@@ -829,6 +830,15 @@ def test_init_parsed_args_without_force_still_skips_unchanged_docs(
     payload = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert payload["files_skipped"] > 0
+
+
+def test_scan_tech_stack_is_sorted_and_comma_joined(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "a"\n', encoding="utf-8")
+    (tmp_path / "go.mod").write_text("module a\n", encoding="utf-8")
+    rc, out, _ = run(capsys, ["scan", "--root", str(tmp_path)])
+    assert rc == 0
+    assert "Tech Stack:       Go, Rust\n" in out
+    assert "Primary Language: Go\n" in out
 
 
 # ── project.scan: empty, multi-doc and build-command branches (round 6) ──
