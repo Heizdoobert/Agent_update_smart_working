@@ -397,7 +397,25 @@ def test_cli_install_exit_code_is_one_when_config_refused(
     assert cmd_install(args) == 1
     out = capsys.readouterr().out
     assert f"Cursor: {broken} (FAILED: " in out
+    assert out.endswith("\nInstallation finished with errors: 1 target(s) failed.\n")
+    assert "Installation complete" not in out
     assert broken.read_bytes() == original
+
+
+def test_cli_install_success_prints_complete_line_and_returns_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], fixed_cmd: str
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    args = argparse.Namespace(print_instruction=False, target="cursor", dry_run=False, json=False)
+
+    assert cmd_install(args) == 0
+    out = capsys.readouterr().out
+    assert out.endswith(
+        "\nInstallation complete. Restart your AI client (Claude Desktop / Cursor) to activate.\n"
+    )
+    assert "finished with errors" not in out
 
 
 def test_inject_mcp_config_non_dict_servers_replaced_and_top_level_kept(tmp_path: Path, fixed_cmd: str) -> None:

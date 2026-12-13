@@ -120,7 +120,11 @@ def cmd_install(args: argparse.Namespace) -> int:
         sys.stdout.write("\n2. Global System Instructions & Rules:\n")
         for item in results["rules_installed"]:
             sys.stdout.write(f"  - {item['path']} [{item['bytes']} bytes] ({item['status']})\n")
-        sys.stdout.write("\nInstallation complete. Restart your AI client (Claude Desktop / Cursor) to activate.\n")
+        failed = sum(1 for item in results["mcp_installed"] if item["status"].startswith("FAILED"))
+        if failed:
+            sys.stdout.write(f"\nInstallation finished with errors: {failed} target(s) failed.\n")
+        else:
+            sys.stdout.write("\nInstallation complete. Restart your AI client (Claude Desktop / Cursor) to activate.\n")
     return 1 if any(item["status"].startswith("FAILED") for item in results["mcp_installed"]) else 0
 
 
