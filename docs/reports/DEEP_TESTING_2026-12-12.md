@@ -205,6 +205,7 @@ Branch fix/r5-boundaries. Per-module before/after and the mutation numbers are i
 - `63865f2` installer refuses to overwrite an unparseable MCP client config; the other targets still install.
 - `7ac36a9` cmd_install prints "Installation finished with errors: N target(s) failed." when a target fails. Success output is unchanged.
 - `b3d7290` follow-up to `63865f2`: a UTF-8 BOM before a valid JSON object now merges (the file is rewritten as plain UTF-8, BOM dropped); an unreadable config (OSError) fails only its own target. The same commit carries a behaviour-identical `str()` in `reflection/adapters/python_ast.py` that clears a pre-existing mypy str-bytes error blocking the static gate.
+- Note: `b3d7290`'s subject is misleading; it holds the installer BOM/OSError follow-up above, not only the mypy fix. Its `str()` edit in `python_ast.py` was reverted in a follow-up commit (`git checkout 8e5a018 -- agent_system/reflection/adapters/python_ast.py`); the static gate passes with venv tools.
 
 ### Owner decisions pending
 - `agent_scan` and `agent_context_prepare` read any root.
