@@ -159,9 +159,24 @@ Evaluator sign-off: **PASS-WITH-NOTES**. Notes:
 
 ### Owner decisions pending
 
+Resolved since: see section 10 for the commits and evaluator verdicts on S2–S10.
+
 - **S2, S3, S4 (existing):** see the entries above.
 - **S6 (low severity, confirmed bug):** rules dedup runs before the `- ` prefix cleanup at `agent_system/sdk/ingestion.py:230-234`. `"- Use tabs"` and `"Use tabs"` both render and use two of the 8 rule slots. Pinned as current behaviour by `test_rules_dedup_runs_before_prefix_cleanup_current_behaviour`.
 - **S7:** a publish-time `OSError` breaks the loop silently at `agent_system/sdk/ingestion.py:287-288` and `305-306`. The previous index stays and nothing is counted. Pinned by `test_document_unreadable_at_publish_time_keeps_previous_index_current_behaviour`.
 - **S8:** the publish loop at `agent_system/sdk/ingestion.py:284-316` has no retry bound. It livelocks if a file keeps changing. Low severity; needs a concurrent writer. Causes the four ingestion timeouts.
 - **S9 (latent, low):** the reflector join at `agent_system/reflection/reflector.py:282` is non-injective for codes that contain `"|"`.
 - **S10 (latent):** the deep-fuzz parent drains child pipes only after READY, so a 64 KB buffer can stall the child. This is the latent `STARTUP_HANG` hazard in `tests/test_deep_fuzz.py`.
+
+## 10. Owner decisions resolved (S2–S10)
+
+Each item below was approved by the owner and cherry-picked from its fix branch onto `test/deep-validation`. No behaviour changes beyond those listed.
+
+- **S2 (JSON-RPC `id: null`):** a request with `"id": null` now gets a reply. A `notifications/initialized` message with `id` null now gets -32601, which is spec-correct. Commits: `5ddb081`→`4b5b571`. Evaluator: **PASS-WITH-NOTES**.
+- **S3 (non-scalar and non-finite ids):** bool, object and array ids return -32600 with id null. Non-finite ids (NaN, Infinity) also return -32600. Commits: `b0107eb`→`78043f2`, `739ca7b`→`abbc853`, test alignment `0367e94`→`7b6fdfb`. Evaluator: **PASS**.
+- **S4 (plugin SystemExit):** SystemExit raised by a plugin is contained at dispatch, import, on_load and on_unload. KeyboardInterrupt and GeneratorExit are still not caught. Before the fix this was reproduced as an MCP stdio server exit (code 3). Commits: `55f09ac`→`700af3a`, `ced845c`→`2272966`, `dfd1e7e`→`3889236`. Evaluator: **PASS-WITH-NOTES**.
+- **S6 (rules dedup order):** rules are normalised (the `- ` prefix is cleaned) before dedup. This is defensive, because the scanner already dedups. Commit: `3ea9a67`→`822f7c7`. Evaluator: **PASS-WITH-NOTES**.
+- **S7 (unreadable documents):** `IngestionResult.documents_failed` is surfaced through a CLI WARNING line, the CLI JSON and the MCP payload. `success` and exit code 0 are unchanged, so scripts that gate only on the exit code will not notice. An optional strict mode is not implemented. Commits: `bffc6f8`→`719c9d4`, `3026a75`→`c49f70a`. Evaluator: **PASS-WITH-NOTES**.
+- **S8 (publish retries):** `MAX_PUBLISH_ATTEMPTS = 3`. Exhaustion counts as failed. Commits: `c9845b9`→`fb1272a`, `678a7aa`→`59e872d`. Evaluator: **PASS-WITH-NOTES**.
+- **S9 (oscillation signature):** the diagnostic signature is now `json.dumps(sorted(...))`, which is injective. Commit: `096e211`→`3be433f`. Evaluator: **PASS**.
+- **S10 (deep-fuzz pipes):** `tests/test_deep_fuzz.py` drains child pipes from spawn, uses try/finally reaping, and records measured STARTUP_HANG diagnostics. Commits: `7d3bba5`→`bee1770`, `3edd315`→`04720d4`. Evaluator: **PASS-WITH-NOTES**.
