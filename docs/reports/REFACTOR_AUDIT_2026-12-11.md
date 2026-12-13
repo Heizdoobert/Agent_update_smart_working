@@ -10,7 +10,7 @@ Branch: `refactor/audit-structure-types` (from `806268c`). Behavior-preserving r
 
 **Top risks (details in section 6):**
 1. Accepted output changes: wizard template text, uninstalled-tree version fallback, root reports moved to `docs/reports/` (external links to old root paths break).
-2. `tool_count` reports the CLI subcommand count (12), which is not the MCP tool count (15). Label mismatch; separate behavior fix.
+2. `tool_count` reports the CLI subcommand count (12), which is not the MCP tool count (15). Docs and a pinning test added on `fix/audit-open-items`; value/label change still needs a user decision (section 6).
 3. `reflection/llm_patcher.py` hardening (section 8): the AST check is a heuristic, not a security boundary. LLM-accepted output is untrusted and flagged `llm_patched` / `requires_review`. Known validator gaps remain by decision.
 4. Import-time names dropped from some modules (not public API, but any external `from module import <incidental name>` breaks).
 
@@ -125,14 +125,17 @@ The 21 changed bodies (by name): `_cached_vector`, `_get`, `_get_skill_registry`
 - F-08: `clear_skill_cache` stays in production (`mcp/handlers/context.py`, re-exported). Its public import path must survive, and tests depend on it.
 - F-16 `session.get_token_accounting`: not typed as a TypedDict, because the stored JSON key set is not guaranteed on read.
 
-**Labeling mismatch (separate behavior fix, not done here)**
-- `tool_count` in CLI metrics reports the number of CLI subcommands (12). The MCP surface exposes 15 tools. The metric label implies the MCP tool count. A label or value fix is a behavior change and was intentionally not made in this refactor.
+**Labeling mismatch (docs fixed 2026-12-13; value decision open)**
+- `tool_count` in CLI metrics reports the number of CLI subcommands (12). The MCP surface exposes 15 tools (`TOOLS_SCHEMA`).
+- Fixed: the `tool_count` docstring states it is the CLI subcommand count; `tests/test_metrics.py::test_tool_count_pins_cli_and_mcp_surfaces_separately` pins 12 (CLI) and 15 (MCP).
+- **Decision needed:** the thresholds (<15 safe, >30 prune) and the action text describe exposed MCP tools. Options: (a) feed `len(TOOLS_SCHEMA)` into the metric (value changes 12 to 15, JSON output changes); (b) rename the metric to `cli_subcommand_count` (JSON key changes); (c) keep as is. Not changed without that decision.
 
 **`reflection/llm_patcher.py` (follow-up in section 8)**
 - Accepted by decision: the AST validator is a best-effort heuristic and is not a security boundary. Four known gaps (name rebinding, argument flow via new assignments, import-time reach, decorators) are pinned by `test_known_gap_*`.
 - Mitigated: LLM-accepted output is flagged `llm_patched` and `requires_review` on CLI and MCP; the CLI prints a stderr warning.
 - Mitigated: child runs in an empty scratch cwd, uses an env allowlist, requires an absolute binary path, and makes at most one model call per patcher instance.
-- Open: no aggregate spend cap across runs (the cap is per patcher instance, and the CLI and MCP build one patcher per run).
+- Open (product decision, not fixed): no aggregate spend cap across runs. The cap is per patcher instance; a cross-run cap needs a budget value and a persistent ledger location.
+- Fixed 2026-12-13: the module docstring claimed API keys are not forwarded; the child does receive `ANTHROPIC_*` and `CLAUDE_*` on purpose (needed to authenticate). Docs corrected to match behavior; `test_child_env_is_allowlisted` pins it.
 
 **Test-suite issue (main checkout, not this branch)**
 - The user's uncommitted deep-fuzz test `test_seeded_fuzz[mcp]` hangs on case 21 in the main checkout. This branch does not contain that test.
@@ -182,3 +185,9 @@ Scope: `agent_system/reflection/llm_patcher.py`, `reflection/reflector.py`, CLI 
 **Residual risks**
 - The heuristic can be bypassed; reviewers must treat `requires_review` output as untrusted.
 - No aggregate spend cap across separate reflect runs.
+
+## 9. Open items closed (branch `fix/audit-open-items`, 2026-12-13)
+
+- Item 1 (`tool_count` label): docs corrected and a test pins CLI 12 and MCP 15. Metric value and JSON key unchanged, pending the decision in section 6.
+- Item 2 (llm_patcher): the only code-level defect found was the false env-forwarding claim in the docs (fixed, behavior unchanged). Remaining items need a decision: cross-run spend cap, and the four `test_known_gap_*` validator gaps (accepted by decision in section 8; extending the heuristic would reopen that decision).
+- Baseline on this branch: 688 passed, 1 skipped (the 651 figure above predates the section 8 commits).

@@ -28,8 +28,9 @@ Other safeguards (containment of the child process, not validation of its output
 - The claude child runs in an empty scratch directory. ``--setting-sources project`` still
   loads project settings from the working directory; the empty cwd is what keeps the
   caller's project settings out of reach.
-- The child environment is an allowlist (names and prefixes below); API keys and other
-  secrets in the parent environment are not forwarded.
+- The child environment is an allowlist (names and prefixes below). Anthropic credentials
+  (``ANTHROPIC_*``, ``CLAUDE_*``) are forwarded on purpose so the child can authenticate;
+  every other parent variable (other tokens, ``NO_SANDBOX``, ``AGENT_SYSTEM_*``) is withheld.
 - The binary must be an absolute path: AGENT_SYSTEM_CLAUDE if set, else ``claude`` on PATH.
 """
 
@@ -52,7 +53,8 @@ Patcher = Callable[[str, list[DiagnosticItem]], str]
 RULE_FIXABLE = {"FORBIDDEN_IMPORT", "FORBIDDEN_CALL", "MISSING_RETURN_TYPE", "BARE_EXCEPT"}  # fixed by SelfReflector rules
 
 # Environment allowlist for the child: exact names plus prefixes. Everything else
-# (API keys, tokens, AGENT_SYSTEM_* switches) is withheld from the model process.
+# (other tokens, AGENT_SYSTEM_* switches) is withheld. ANTHROPIC_* / CLAUDE_* credentials
+# are forwarded on purpose: the child needs them to authenticate (pinned by test_child_env_is_allowlisted).
 _ENV_NAMES = frozenset({
     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR",
     "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY",
