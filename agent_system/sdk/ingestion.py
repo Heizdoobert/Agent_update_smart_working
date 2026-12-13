@@ -323,6 +323,7 @@ class KnowledgeIngester:
                 indexed += len(chunks)
                 break
             else:
+                # for/else: reached only when all attempts are exhausted
                 failed += 1
         return indexed, skipped, failed
 
