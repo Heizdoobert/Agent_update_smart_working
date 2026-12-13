@@ -330,7 +330,8 @@ class SelfReflector:
             artifact=best_artifact,
             iterations=self.max_iterations,
             history=history,
-            patched_any=patched_any,
+            # Net effect, same rule as the rollback path: the returned artifact differs from the input.
+            patched_any=(best_artifact != initial_artifact),
             message=f"Max iteration limit ({self.max_iterations}) reached without achieving pass score.",
         )
 
