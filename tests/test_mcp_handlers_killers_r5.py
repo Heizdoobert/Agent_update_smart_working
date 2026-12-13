@@ -843,7 +843,7 @@ def test_context_summary_detail_level_byte_count_and_flag(server: MCPServer) -> 
     assert payload["budget_info"]["bytes_used"] == 88
 
 
-@pytest.mark.parametrize("level", ["zzz", None, 3])
+@pytest.mark.parametrize("level", ["zzz", "EXPANDED", "Summary", None, 3])
 def test_context_invalid_detail_level_becomes_expanded(server: MCPServer, level: Any) -> None:
     payload = _ctx(server, {"goal": "hello world", "detail_level": level})
     assert payload["detail_level"] == "expanded"
