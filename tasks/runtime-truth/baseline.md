@@ -4,7 +4,7 @@ Revision 2 (after HARD GATE 1 FAIL). Amendment numbers refer to the Amendment lo
 
 ## Base commit (amendment 1)
 
-- Base SHA: [FILL AT BASE COMMIT]
+- Base SHA: 38381a7b56b656535eb65d888d7d592e71991e53 (Slice 0 worktree `feat/runtime-truth-s0`, `git status` clean except the `.venv` symlink; see the assumption in the Measurements section)
 - Precondition: the operator commits the in-progress Gate 2 fixes in `agent_system/core/truncator.py` and `agent_system/storage/sqlite_store.py` first. Those are concurrent bug fixes, not runtime-truth work. Other modified files (`tests/test_mutation_killers.py`, `tests/test_storage.py`, `tasks/deep-testing/report.md`) are committed or parked by the operator too.
 - Clean-tree check (R5): `git status` must be empty, including untracked files. Currently untracked and in scope of the check: `tests/test_gate2_m80_killers.py`, `tasks/deep-testing/source-fix-contract.md`, `tasks/runtime-truth/`, `.venv`. The `tasks/runtime-truth/` planning docs are committed with the base. `.venv` is the only allowed untracked entry; preferred fix is adding `.venv/` to `.gitignore` in the base commit. Whatever is left is recorded here.
 - Generator starts only from a committed, clean tree at that SHA.
@@ -48,13 +48,18 @@ Other verified facts used by the plan:
 
 ## Measurements (fill on base SHA in Slice 0; do not invent)
 
+- [ASSUMPTION: the `.venv` symlink is the only untracked entry; the contract does not exempt it by name. `baseline.md` already allows `.venv` as the only untracked entry, so the Generator treated it as allowed. The Evaluator should confirm this reading.]
+- Timed runs: three sequential full runs on the base tree (no Slice 0 files present yet), `AGENT_SYSTEM_NO_EMBED=1`, `AGENT_SYSTEM_DB_DIR` and `HYPOTHESIS_STORAGE_DIRECTORY` set to fresh temp dirs, `timeout 900`, `-p no:cacheprovider`. Logs are in the Generator job tmp dir (`s0_` names where new; the base logs are `base1.log`..`base3.log`).
+- The Slice 0 tree run (after adding the golden test) is a single run, so it is not a median. Slice 6 uses a median of 3.
+- Timeit runs were taken on the base tree after the base suite runs finished. Machine load was not controlled.
+
 | Measure | Value | Method |
 |---|---|---|
-| Collected test items | [FILL] | `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=$(mktemp -d) .venv/bin/python -m pytest --collect-only -q` |
-| Full run result | [FILL] passed / skipped / xfailed | `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=$(mktemp -d) .venv/bin/python -m pytest -q` |
-| Full run wall time, median of 3 | [FILL] s | `time` around the full run above |
-| Flag-off lookup cost | [FILL] µs | `timeit` on `os.environ.get("AGENT_SYSTEM_EVENTS")`, 1e6 loops, median of 5 |
-| Dispatch median (`agent_memory_search`, empty DB) | [FILL] µs | `timeit` on `MCPServer.handle_message` for a fixed `tools/call` |
+| Collected test items | 1611 (base, before Slice 0 files) | `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=$(mktemp -d) .venv/bin/python -m pytest --collect-only -q` |
+| Full run result | Base: 1609 passed / 2 skipped / 0 xfailed (3 of 3 runs, rc=0). Slice 0 tree: 1610 passed / 2 skipped / 0 xfailed (rc=0) | `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=$(mktemp -d) .venv/bin/python -m pytest -q` |
+| Full run wall time, median of 3 | Base: 264.8 s, 246.2 s, 208.3 s; median 246.2 s. Slice 0 tree, one run: 219.7 s | `time` around the full run above |
+| Flag-off lookup cost | 0.74 µs median of 5 (5 timeit runs of 1e6: 0.75, 0.74, 0.59, 0.66, 0.78 µs) | `timeit` on `os.environ.get("AGENT_SYSTEM_EVENTS")`, 1e6 loops, median of 5 |
+| Dispatch median (`agent_memory_search`, empty DB) | 1048 µs median of 5 (runs of 200 calls: 1157, 1033, 1085, 974, 1048 µs) | `timeit` on `MCPServer.handle_message` for a fixed `tools/call` |
 
 Thresholds, set from the measurements above:
 - Flag off, added cost per dispatch: at most 2 µs. Single threshold (D13), checked at gate review against the Slice 0 measurement; not a CI assertion.

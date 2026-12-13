@@ -10,7 +10,7 @@ Make the agent-system MCP runtime observable and provably fault-tolerant without
 
 ## Base
 
-- Generator starts only from a committed SHA with `git status` empty, including untracked files: [FILL AT BASE COMMIT]. Details in `baseline.md`.
+- Generator starts only from a committed SHA with `git status` empty, including untracked files: 38381a7b56b656535eb65d888d7d592e71991e53 (`git status` clean except the `.venv` symlink). Details in `baseline.md`.
 - The operator commits the in-progress `truncator.py` and `sqlite_store.py` fixes first. They are concurrent Gate 2 work, not runtime-truth work.
 - Slice 0 captures goldens, timeit numbers, and suite counts and time on that SHA.
 - Interpreter: `.venv/bin/python` (CPython 3.14.10), per `pyproject.toml:5` and CI. This overrides the 3.11 default in the global protocol for this repo.

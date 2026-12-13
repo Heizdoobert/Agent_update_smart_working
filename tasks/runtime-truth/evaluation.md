@@ -157,3 +157,19 @@ Scope: revised `plan.md`, `contract.md`, `todo.md`, `baseline.md`, checked again
 - Slice 0 "fault proof" (flip a golden byte) tests the comparison, not a product guard. Acceptable as a harness proof, but say so.
 - Slice 5 normalization covers only the known uuid. Other sources of nondeterminism (timestamps in memory items, if any) are not checked. The test will reveal them; if it fails, widen the normalization in writing, not silently.
 - Ledger test expiry (2027-06-30) will fail CI after that date by design. Note in the ledger row that renewal is a one-line edit.
+
+
+## Slice 0 — Generator evidence
+
+Generator: Slice 0 only (test-only). Verdict left to the Evaluator. No self-approval.
+
+- Worktree: `/mnt/second_drive/Agent_system/.claude/worktrees/agent-a90df99de0b95620a`, branch `feat/runtime-truth-s0`, base `38381a7b56b656535eb65d888d7d592e71991e53`.
+- Files changed: `tests/test_mcp_golden.py` (new), `tests/golden/mcp_responses.json` (new, generated with `GOLDEN_UPDATE=1`, re-run without it passes twice), `tasks/runtime-truth/baseline.md` (Slice 0 measurements, base SHA, assumption), `tasks/runtime-truth/plan.md` (base SHA placeholder), `tasks/runtime-truth/todo.md` (base SHA and Slice 0 boxes), `tasks/runtime-truth/progress.md` (new, mutation proof), this section.
+- No production code changed (`agent_system/` untouched).
+- Suite: base 1611 collected, 1609 passed, 2 skipped, 0 xfailed (3 runs). Slice 0 tree: 1610 passed, 2 skipped, 0 xfailed, rc=0 (single run, 219.7 s). Base median wall 246.2 s; ratio 0.89 of base median, inside the 1.10 budget.
+- Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
+- Measurements (base tree): flag-off `os.environ.get` 0.74 µs median; dispatch median 1048 µs. Single 2 µs threshold (D13) is checked at gate review, not in CI.
+- Mutation: one golden byte flipped in a temp copy; `test_mcp_responses_match_golden` fails with `golden mismatch: ping`. This proves the comparison harness only, not a product guard (contract note).
+- Observation: the first three base runs were logged as `base1.log`, `base2.log`, `base3.log` in a shared tmp directory that already held files with those names from earlier work. Those files were overwritten. Later logs use the `s0_` prefix.
+- Assumption: `.venv` symlink treated as the only allowed untracked entry (see `baseline.md`, Measurements).
+- Commit and push: see the commit SHA reported by the Generator.

@@ -15,11 +15,11 @@ Every slice also records a mutation proof (contract rule 11) in `tasks/runtime-t
 
 - [ ] Operator commits the concurrent Gate 2 fixes (`agent_system/core/truncator.py`, `agent_system/storage/sqlite_store.py`, and related test edits).
 - [ ] `git status` empty, including untracked files (`tests/test_gate2_m80_killers.py`, `tasks/deep-testing/source-fix-contract.md`, `tasks/runtime-truth/`, `.venv`). `.venv` is the only allowed untracked entry and is recorded in `baseline.md`.
-- [ ] Base SHA written into `baseline.md` (replace `[FILL AT BASE COMMIT]` and the same placeholder in `plan.md`).
+- [x] Base SHA written into `baseline.md` (replace `[FILL AT BASE COMMIT]` and the same placeholder in `plan.md`).
 
 ## Slices
 
-- [ ] 0. Baseline capture (test-only, on base SHA)
+- [x] 0. Baseline capture (test-only, on base SHA)
 
   - Description: Create golden responses for a fixed MCP request list and monkeypatched oversize case. `serverInfo.version` normalized to `<VERSION>`; regeneration only with `GOLDEN_UPDATE=1`. Record suite counts, full-run wall time (median of 3), flag-off `os.environ.get` cost, and dispatch median in `baseline.md`.
   - Acceptance: golden test passes on base SHA; measurements filled; no thresholds invented.
