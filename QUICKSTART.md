@@ -86,6 +86,7 @@ agent-system memory search --query "note about db" --top-k 3
 agent-system memory recipe-record --key FORBIDDEN_CALL --recipe "replace eval with ast check"
 agent-system memory recipe-get --key FORBIDDEN_CALL
 ```
+`memory index` tags each document with the git checkout of `--root` (default cwd), and `memory search` only returns that checkout's documents. Use `--all` to search every checkout; outside a git repo nothing is filtered. Items indexed before this change have no tag: they stay visible everywhere (a stderr note counts them); re-index with `--root` to scope them.
 
 ### Skills & sessions
 ```bash

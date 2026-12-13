@@ -36,7 +36,7 @@ from pathlib import Path
 
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_key
 from agent_system.sdk.scanner import MAX_DOC_FILES, MAX_DOC_READ_BYTES, ProjectManifest
 from agent_system.storage.sqlite_store import SQLiteStore
 
@@ -259,7 +259,7 @@ class KnowledgeIngester:
     def _ingest_documentation_to_memory(self, manifest: ProjectManifest) -> tuple[int, int]:
         store = SQLiteStore(db_path=self.db_path)
         memory = SemanticMemory(store=store)
-        checkout = os.path.normcase(str(self.root_path))
+        checkout = checkout_key(self.root_path)
         # Keep parent links already used by readers of checkout-private databases.
         private = store.db_path.resolve() == self.root_path / ".agent" / "memory.db"
         prefix = "" if private else hashlib.sha256(os.fsencode(checkout)).hexdigest() + ":"

@@ -13,7 +13,7 @@ from agent_system.core.contracts import CriticProtocol, MemoryItem
 from agent_system.core.session import SessionManager
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_key, checkout_of, git_toplevel
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.reasoning.astar import AStarPlanner
 from agent_system.reasoning.mcts import MCTSPlanner
@@ -142,6 +142,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "expand_parents": {
                     "type": "boolean",
                     "description": "Expand top-3 results with parent trace/recipe context (default false).",
+                },
+                "all": {
+                    "type": "boolean",
+                    "description": "Search every checkout, not only the current git checkout (default false).",
                 },
                 "detail_level": {
                     "type": "string",
@@ -634,6 +638,8 @@ class CognitiveToolsDispatcher:
         if args.get("detail_level") == "expanded":
             expand_parents = True
 
+        # Scoped to this server's git checkout unless "all" is true; outside git nothing is filtered.
+        top = None if args.get("all") is True else git_toplevel(self.root_path)
         memory = SemanticMemory(store=self.store)
         results = memory.search(
             query,
@@ -641,6 +647,8 @@ class CognitiveToolsDispatcher:
             top_k=top_k,
             expand_parents=expand_parents,
             max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
+            checkout=checkout_key(top) if top else None,
+            include_untagged=True,  # pre-checkout insights have no owner; hiding them would lose them
         )
         return [self._memory_item_payload(r) for r in results]
 
@@ -650,7 +658,7 @@ class CognitiveToolsDispatcher:
             return "error: empty text"
         task_id = str(args.get("task_id", "bridge"))
         issue_key = args.get("issue_key")
-        metadata = {"task_id": task_id}
+        metadata = {"task_id": task_id, "checkout": checkout_of(self.root_path)}
         if issue_key:
             metadata["issue_key"] = str(issue_key)
         SemanticMemory(store=self.store).index_document(
