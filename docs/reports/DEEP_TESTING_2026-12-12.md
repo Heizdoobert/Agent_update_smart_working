@@ -183,3 +183,9 @@ Each item below was approved by the owner and cherry-picked from its fix branch 
   - **Commits:** `7d3bba5`→`bee1770`, `3edd315`→`04720d4`, `a1258cc` (diagnostics), `43e079d` (start-up excluded from budgets), `b0a2ab5` (flood cap 20 s), `b71111e` (per-target wall cap), `c507d2d` (cap at call sites and corpus replay).
   - **Red run on `1d25cc8`:** 4 failures, all in `test_deep_fuzz`. `seeded_fuzz[scanner]` and `[graph]` hit STARTUP_HANG at 60 s with empty stderr_tail. `seeded_fuzz[truncator]` hit INCOMPLETE. The stderr-flood test hit STARTUP_HANG at its 3 s cap. Root cause, measured under load: child start-up p50 about 5 s and max about 12 s (against about 0.7 s quiet). The batch budget counted start-up time, and the 3 s flood cap was below loaded p50.
   - **Not reproduced:** the silent 60 s STARTUP_HANG with empty stderr_tail did not recur in 6 quiet and 2 loaded full runs, nor in a 400-spawn probe. Its cause is unknown. A faulthandler dump is now armed at STARTUP_CAP - 5 s (`a1258cc`), so a recurrence captures the child's stack in stderr_tail.
+
+## 11. Final whole-repo mutation score (6bdc88b)
+
+- Whole repo: 8060 killed of 12477 non-timeout mutants (12491 total, 14 timeouts, 371 no tests, 1 suspicious, 4045 survived). **Score 64.6%**.
+- The 17 campaign targets, all re-measured in this run: 4666 of 5320 non-timeout mutants killed, **87.9%**. core.truncator is still below its 90 target (77.4, raw ceiling).
+- No module dropped more than 2 points against its latest verified number. Per-module table, timeout ids, survivors in the five touched modules and the run details: [MUTATION_2026-12-11.md, Final section](file:///mnt/second_drive/Agent_system/.claude/worktrees/agent-a344d0c51cdaba2b1/docs/reports/MUTATION_2026-12-11.md). Raw data: `final_6bdc88b` in `mutation_2026-12-11.json`.
