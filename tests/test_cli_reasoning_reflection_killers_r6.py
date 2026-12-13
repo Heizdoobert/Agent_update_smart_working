@@ -752,14 +752,6 @@ def test_plan_json_raw_text_keeps_unicode_and_two_space_indent(capsys: pytest.Ca
     assert "\\u01b0" not in out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG (round 6, not fixed): reflector max-iteration path sets patched_any=True after every "
-        "iteration, so patched is True even when the returned artifact equals the input. The rollback "
-        "path already uses the net-effect rule (best_artifact != initial_artifact)."
-    ),
-)
 def test_reflector_max_iteration_noop_patcher_reports_not_patched() -> None:
     from agent_system.reflection.adapters.python_ast import PythonAstCritic
     from agent_system.reflection.critic import CriticEngine

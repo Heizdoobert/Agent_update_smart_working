@@ -546,7 +546,7 @@ def test_max_iterations_exhaustion_bounds_evaluations_exactly() -> None:
     assert res.final_artifact == "A"
     assert res.iterations == 3
     assert len(res.history) == 3
-    assert res.patched is True
+    assert res.patched is False  # final_artifact is the input: net effect is no patch
     assert res.message == "Max iteration limit (3) reached without achieving pass score."
 
 
@@ -565,7 +565,7 @@ def test_no_improvement_keeps_earlier_best_on_max_iterations() -> None:
     assert res.final_artifact == "A"
     assert res.iterations == 2
     assert len(res.history) == 2
-    assert res.patched is True
+    assert res.patched is False  # final_artifact is the input: net effect is no patch
     assert res.message == "Max iteration limit (2) reached without achieving pass score."
 
 
@@ -675,7 +675,7 @@ def test_syntax_error_already_in_best_is_not_a_regression() -> None:
 
     assert res.final_artifact == "A"
     assert res.iterations == 2
-    assert res.patched is True
+    assert res.patched is False  # final_artifact is the input: net effect is no patch
     assert res.message == "Max iteration limit (2) reached without achieving pass score."
 
 
