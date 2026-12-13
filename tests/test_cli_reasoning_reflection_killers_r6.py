@@ -8,8 +8,10 @@ the stdin branches of ``_read_input``, which is the input boundary under test.
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,8 @@ from typing import Any
 import pytest
 
 from agent_system.cli.main import main
+from agent_system.memory.semantic import SemanticMemory
+from agent_system.storage.sqlite_store import SQLiteStore
 
 
 class FakeStdin(io.StringIO):
@@ -234,7 +238,9 @@ def test_plan_recipe_prior_warns_and_raises_cost(capsys: pytest.CaptureFixture[s
     assert err == "Memory warning for action 'step_a': step_a is flaky on CI\n"
     data = as_json(out)
     assert data["memory_warnings"] == [{"action": "step_a", "recipe": "step_a is flaky on CI"}]
-    assert data["score"] != 96.0
+    # step_a cost 1.5 x recipe multiplier 1.5 = 2.25, plus step_b 2.5 = 4.75
+    assert data["score"] == 95.25
+    assert data["rationale"].endswith("Total cost: 4.75")
 
 
 def test_plan_no_memory_priors_ignores_recorded_recipe(capsys: pytest.CaptureFixture[str]) -> None:
@@ -293,11 +299,53 @@ def test_critic_markdown_by_extension_uses_markdown_critic(capsys: pytest.Captur
     assert as_json(out)["status"] == "PASS"
 
 
-def test_critic_stdin_heading_is_markdown(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "stdin", FakeStdin("# head\nx\n"))
+def test_critic_stdin_heading_is_markdown_not_python(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # The body is not valid Python, so only the markdown critic can pass it.
+    monkeypatch.setattr(sys, "stdin", FakeStdin("# Title\n\nbody text\n"))
     rc, out, _ = run(capsys, ["critic"])
     assert rc == 0
     assert as_json(out)["score"] == 100.0
+
+
+def test_critic_markdown_extension_without_heading_uses_markdown(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    # Plain prose is not valid Python, so a pass here proves the markdown critic ran.
+    (tmp_path / "notes.md").write_text("plain words here\n", encoding="utf-8")
+    rc, out, _ = run(capsys, ["critic", "--file", "notes.md"])
+    rc2, out2, _ = run(capsys, ["critic", "--file", "notes.md", "--language", "markdown"])
+    assert rc == 0
+    assert (rc, out) == (rc2, out2)
+
+
+def test_critic_markdown_suffix_is_recognised_for_markdown_dot_extension(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    (tmp_path / "guide.markdown").write_text("plain words here\n", encoding="utf-8")
+    rc, out, _ = run(capsys, ["critic", "--file", "guide.markdown"])
+    rc2, out2, _ = run(capsys, ["critic", "--file", "guide.markdown", "--language", "markdown"])
+    assert (rc, out) == (rc2, out2)
+    assert rc == 0
+
+
+def test_critic_manifest_by_plain_manifest_json_name(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    (tmp_path / "manifest.json").write_text('{"name": 1}', encoding="utf-8")
+    rc, out, _ = run(capsys, ["critic", "--file", "manifest.json"])
+    assert rc == 1
+    assert [d["code"] for d in as_json(out)["diagnostics"]] == ["INVALID_NAME_IDENTIFIER", "MISSING_REQUIRED_FIELD"]
+
+
+def test_critic_namespace_without_language_still_autodetects(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from agent_system.cli.commands.reflection import cmd_critic
+
+    (tmp_path / "notes.md").write_text("plain words here\n", encoding="utf-8")
+    rc_direct = cmd_critic(argparse.Namespace(file="notes.md", strict=False))
+    direct = capsys.readouterr().out
+    rc_cli, cli_out, _ = run(capsys, ["critic", "--file", "notes.md"])
+    assert rc_direct == rc_cli == 0
+    assert direct == cli_out
 
 
 def test_critic_stdin_json_object_with_rules_path_is_manifest(
@@ -429,3 +477,199 @@ def test_reflect_empty_stdin_reports_no_artifact(capsys: pytest.CaptureFixture[s
     assert rc == 1
     assert out == ""
     assert err == "Error: No artifact provided to reflect and patch.\n"
+
+
+# ── reflect: LLM-patched path (fake claude binary, never the real CLI) ──
+
+FOUR_MUTABLE_DEFAULTS = "def f(a=[], b={}, c=[], d={}) -> int:\n    return a\n"
+FIXED_CANDIDATE = "def f(a=None, b=None, c=None, d=None) -> int:\n    return a\n"
+
+
+def _fake_claude(tmp_path: Path, reply: str) -> Path:
+    """Absolute, executable stand-in for ``claude -p``: reads the prompt, prints a JSON result."""
+    payload = json.dumps({"result": reply, "is_error": False})
+    script = tmp_path / "fake-claude"
+    script.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stdin.read()\nsys.stdout.write({payload!r})\n",
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+def test_reflect_llm_patch_reports_review_and_persists_recipe_and_insight(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_SYSTEM_LLM_PATCH", "1")
+    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", str(_fake_claude(tmp_path, FIXED_CANDIDATE)))
+    (tmp_path / "c.py").write_text(FOUR_MUTABLE_DEFAULTS, encoding="utf-8")
+
+    rc, out, err = run(
+        capsys, ["reflect", "--file", "c.py", "--task-id", "T1", "--issue-key", "K1"]
+    )
+    assert rc == 0
+    assert err == "LLM-patched output: review before use\n"
+    assert as_json(out) == {
+        "success": True,
+        "iterations": 2,
+        "patched": True,
+        "message": "Achieved passing compliance score (100.0/100) on iteration 2.",
+        "final_artifact": FIXED_CANDIDATE.rstrip("\n"),
+        "llm_patched": True,
+        "requires_review": True,
+    }
+
+    rc, out, _ = run(capsys, ["memory", "recipe-get", "--key", "K1"])
+    assert rc == 0
+    recipe = as_json(out)
+    assert recipe["issue_key"] == "K1"
+    assert recipe["tags"] == ["auto_reflect", "K1"]
+    assert recipe["recipe"] == (
+        "Auto-reflection recovery: MUTABLE_DEFAULT_ARG (line 1); MUTABLE_DEFAULT_ARG (line 1); "
+        "MUTABLE_DEFAULT_ARG (line 1) -> patched: MUTABLE_DEFAULT_ARG; outcome=PASS"
+    )
+
+    insights = SemanticMemory(store=SQLiteStore()).search("outcome", category="reflections")
+    assert len(insights) == 1
+    assert insights[0].metadata["task_id"] == "T1"
+    assert insights[0].metadata["source_task_id"] == "T1"
+    assert insights[0].metadata["source_issue_key"] == "K1"
+    assert insights[0].content.startswith("outcome=PASS; Achieved passing compliance score (100.0/100) on iteration 2.")
+
+
+def test_reflect_without_llm_switch_never_calls_the_binary(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = tmp_path / "called"
+    script = tmp_path / "fake-claude"
+    script.write_text(
+        f"#!{sys.executable}\nimport pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n",
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", str(script))
+    (tmp_path / "c.py").write_text(FOUR_MUTABLE_DEFAULTS, encoding="utf-8")
+
+    rc, out, err = run(capsys, ["reflect", "--file", "c.py"])
+    assert rc == 1
+    assert err == ""
+    assert not marker.exists()
+    assert as_json(out) == {
+        "success": False,
+        "iterations": 2,
+        "patched": True,
+        "message": "Unresolvable diagnostics: deterministic patcher cannot fix remaining violations.",
+        "final_artifact": FOUR_MUTABLE_DEFAULTS.rstrip("\n"),
+        "llm_patched": False,
+        "requires_review": False,
+    }
+
+
+def test_reflect_json_keeps_non_ascii_text_unescaped(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    (tmp_path / "c.py").write_text("def f(a=[], b={}, c=[], d={}) -> int:\n    return 'Thư'\n", encoding="utf-8")
+    rc, out, _ = run(capsys, ["reflect", "--file", "c.py", "--max-iterations", "1"])
+    assert rc == 1
+    assert as_json(out)["final_artifact"] == "def f(a=[], b={}, c=[], d={}) -> int:\n    return 'Thư'\n"
+    assert "Thư" in out
+    assert "\\u01b0" not in out
+
+
+def test_critic_non_ascii_identifier_is_not_escaped(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    (tmp_path / "t.py").write_text("def tên(a):\n    return a\n", encoding="utf-8")
+    rc, out, _ = run(capsys, ["critic", "--file", "t.py", "--strict"])
+    assert rc == 0
+    assert "Function 'tên' lacks return type annotation." in out
+    assert "\\u00" not in out
+
+
+def test_critic_diagnostic_object_is_exact(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    (tmp_path / "code.py").write_text("def f(a):\n    return a\n", encoding="utf-8")
+    rc, out, _ = run(capsys, ["critic", "--file", "code.py", "--strict"])
+    assert rc == 0
+    assert as_json(out) == {
+        "status": "PASS",
+        "score": 90.0,
+        "summary": "Aggregated evaluation across 1 critics: PASS (Score: 90.0/100)",
+        "diagnostics": [
+            {
+                "code": "MISSING_RETURN_TYPE",
+                "message": "Function 'f' lacks return type annotation.",
+                "severity": "WARNING",
+                "line": 1,
+                "fix": "Add return type annotation to def f(...) -> ...",
+            }
+        ],
+        "suggestions": [
+            "[MISSING_RETURN_TYPE] Function 'f' lacks return type annotation. -> Suggested fix: Add return type annotation to def f(...) -> ..."
+        ],
+    }
+
+
+# ── plan: more input, storage and default-field paths ─────────────────────
+
+
+def test_plan_plugin_manifest_parse_failure_is_reported_then_no_actions(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    (tmp_path / "agent_plugin.json").write_text("not json", encoding="utf-8")
+    rc, out, err = run(capsys, ["plan", "--initial", '{"x": 0}', "--goal-key", "x", "--no-memory-priors"])
+    assert rc == 1
+    assert out == ""
+    manifest = tmp_path.resolve() / "agent_plugin.json"
+    assert err == (
+        f"Warning: Failed to parse plugin manifest '{manifest}': Expecting value: line 1 column 1 (char 0)\n"
+        "Error: No action definitions found via --actions or project plugin.\n"
+    )
+
+
+def test_plan_actions_from_empty_stdin_reports_missing_actions(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
+    rc, out, err = run(capsys, ["plan", "--initial", '{"x": 0}', "--actions", "-", "--goal-key", "x", "--no-memory-priors"])
+    assert rc == 1
+    assert out == ""
+    assert err == "Error: Missing actions JSON (--actions).\n"
+
+
+def test_plan_survives_unusable_store_without_priors(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = tmp_path / "db-is-a-file"
+    broken.write_text("not a directory", encoding="utf-8")
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(broken))
+    rc, out, err = run(
+        capsys, ["plan", "--initial", '{"x": 0}', "--actions", ACTS_JSON, "--goal-key", "x", "--goal-value", "2"]
+    )
+    assert rc == 0
+    assert err == ""
+    data = as_json(out)
+    assert "memory_warnings" not in data
+    assert data["score"] == 96.0
+    assert [s["action"] for s in data["steps"]] == ["step_a", "step_b"]
+
+
+def test_plan_action_without_effects_is_a_no_op_step(capsys: pytest.CaptureFixture[str]) -> None:
+    acts = json.dumps([{"name": "noop", "cost": 0.5}, {"name": "set", "effects": {"done": True}}])
+    rc, out, err = run(
+        capsys,
+        ["plan", "--initial", '{"done": false}', "--actions", acts, "--goal-key", "done", "--goal-value", "true", "--no-memory-priors"],
+    )
+    assert rc == 0
+    assert err == ""
+    data = as_json(out)
+    assert data["steps"] == [{"step": "step_1", "action": "set", "params": {"done": True}}]
+    assert data["score"] == 99.0
+    assert data["rationale"].endswith("Total cost: 1.0")
+
+
+def test_plan_action_without_cost_defaults_to_one(capsys: pytest.CaptureFixture[str]) -> None:
+    acts = json.dumps([{"name": "a1", "effects": {"y": 1}}, {"name": "a2", "effects": {"z": 1}, "preconditions": {"y": 1}}])
+    rc, out, _ = run(
+        capsys, ["plan", "--initial", '{"y": 0}', "--actions", acts, "--goal-key", "z", "--goal-value", "1", "--no-memory-priors"]
+    )
+    assert rc == 0
+    data = as_json(out)
+    assert data["score"] == 98.0
+    assert data["rationale"].endswith("Total cost: 2.0")
+    assert [s["action"] for s in data["steps"]] == ["a1", "a2"]

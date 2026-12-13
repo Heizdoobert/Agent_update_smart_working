@@ -9,10 +9,13 @@ exit-code branches (the install test pins only the CLI output contract).
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import math
+import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,7 @@ import pytest
 from agent_system import __version__
 from agent_system.cli.commands.common import _read_input
 from agent_system.cli.main import build_parser, main
+from agent_system.metrics import get_default_telemetry
 from agent_system.sdk.installer import UNIVERSAL_SYSTEM_INSTRUCTION
 
 
@@ -595,3 +599,167 @@ def test_init_interactive_path_maps_wizard_result_to_exit_code(
     assert rc == 1
     assert targets == ["proj-x"]
     assert out == ""
+
+
+# ── metrics: full dashboard, telemetry and tolerant reads ──────────────────
+
+
+@pytest.fixture
+def fresh_telemetry() -> Iterator[None]:
+    get_default_telemetry().reset()
+    yield
+    get_default_telemetry().reset()
+
+
+def test_metrics_full_text_dashboard_is_exact(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], fresh_telemetry: None
+) -> None:
+    # A stray invalid UTF-8 byte must be replaced, not fatal; "55%" is still read.
+    (tmp_path / "claude-progress.txt").write_bytes(b"ctx \xff 55%\n")
+    (tmp_path / "features.json").write_text(
+        json.dumps({"features": [{"status": "done"}, {"status": "todo"}]}), encoding="utf-8"
+    )
+    rc, out, err = run(capsys, ["metrics"])
+    assert rc == 0
+    assert err == ""
+    assert out == "=== Agent System — KPI Dashboard ===\n  [critical] context_usage_pct            = 55.0\n               action: RESET SESSION NOW (context >40% — no summarization)\n  [no_data ] kv_cache_hit_rate            = n/a\n               action: no data — pass hits + total requests\n  [no_data ] input_output_ratio           = n/a\n               action: no data — pass in_tokens + out_tokens\n  [safe    ] tool_count                   = 12.0\n               action: continue\n  [no_data ] rollback_rate                = n/a\n               action: no data — count reverts (git 'Revert' + features.json rolled_back)\n  [critical] self_verification_rate       = 0.5\n               action: <<90% — verification theater; enforce SESSION_RITUAL step 3\n  [no_data ] token_shift_to_verification  = n/a\n               action: no data — estimate verify tokens from trace-log (marked estimate)\n  [safe    ] flow_retry_ceiling           = 2.0\n               action: parallel FLOW loop: 2 fails -> Human Gate; single loop keeps 3 (THIẾT §18.5)\n=== Runtime Telemetry (MCP in-process) ===\n  [no_data ] rrf_search_count             = n/a\n               action: no data — record RRF semantic searches\n  [no_data ] rrf_latency_ms_avg           = n/a\n               action: no data — record RRF semantic searches\n  [no_data ] rrf_latency_ms_max           = n/a\n               action: no data — record RRF semantic searches\n  [no_data ] parent_expansion_bytes_total = n/a\n               action: no data — expand parent traces/recipes\n  [no_data ] parent_expansion_bytes_avg   = n/a\n               action: no data — expand parent traces/recipes\n  [no_data ] prior_hit_rate               = n/a\n               action: no data — run memory-prior estimation\n  [no_data ] mcp_dispatch_count           = n/a\n               action: no data — dispatch MCP tools\n  [no_data ] token_budget_utilization_avg = n/a\n               action: no data — dispatch MCP tools\n  [no_data ] token_budget_utilization_max = n/a\n               action: no data — dispatch MCP tools\n=== flow retry ceiling ===\n  parallel  FLOW loop: max 2 failed rounds -> Human Gate\n  single-agent loop  : max 3 failed rounds (reflect ceiling)\n  handoff after 2 parallel fails? True\n"
+
+
+def test_metrics_by_tool_text_exact_with_recorded_dispatches(
+    capsys: pytest.CaptureFixture[str], fresh_telemetry: None
+) -> None:
+    telemetry = get_default_telemetry()
+    telemetry.record_mcp_dispatch("alpha", 100, 1000)
+    telemetry.record_mcp_dispatch("alpha", 300, 1000)
+    telemetry.record_mcp_dispatch("beta", 50, 500)
+    rc, out, _ = run(capsys, ["metrics", "--by-tool"])
+    assert rc == 0
+    assert out == '=== Per-Tool Telemetry (v0.5) ===\n  alpha                        calls=2  avg_bytes=200  utilization_avg=0.2\n  beta                         calls=1  avg_bytes=50  utilization_avg=0.1\n'
+
+
+def test_metrics_by_tool_json_exact_with_recorded_dispatches(
+    capsys: pytest.CaptureFixture[str], fresh_telemetry: None
+) -> None:
+    telemetry = get_default_telemetry()
+    telemetry.record_mcp_dispatch("alpha", 100, 1000)
+    telemetry.record_mcp_dispatch("alpha", 300, 1000)
+    telemetry.record_mcp_dispatch("beta", 50, 500)
+    rc, out, _ = run(capsys, ["metrics", "--by-tool", "--json"])
+    assert rc == 0
+    assert out == '{\n  "alpha": {\n    "calls": 2,\n    "total_bytes": 400,\n    "avg_bytes": 200,\n    "max_bytes": 300,\n    "utilization_avg": 0.2,\n    "utilization_max": 0.3\n  },\n  "beta": {\n    "calls": 1,\n    "total_bytes": 50,\n    "avg_bytes": 50,\n    "max_bytes": 50,\n    "utilization_avg": 0.1,\n    "utilization_max": 0.1\n  }\n}\n'
+
+
+def test_metrics_direct_call_tolerates_namespace_without_optional_flags(
+    capsys: pytest.CaptureFixture[str], fresh_telemetry: None
+) -> None:
+    from agent_system.cli.commands.system import cmd_metrics
+
+    rc = cmd_metrics(argparse.Namespace(tool_surface=12, json=False))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out.startswith("=== Agent System — KPI Dashboard ===\n")
+    assert "  [safe    ] tool_count                   = 12.0\n" in out
+
+
+# ── project: scan contract, root defaults, mcp forwarding, unreadable docs ──
+
+
+def _make_plain_project(root: Path) -> None:
+    (root / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
+    (root / "README.md").write_text("# Demo\n\nSome text.\n", encoding="utf-8")
+    (root / "m.py").write_text("def f(a):\n    return a\n", encoding="utf-8")
+
+
+def test_scan_text_summary_is_exact(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _make_plain_project(tmp_path)
+    rc, out, err = run(capsys, ["scan", "--root", str(tmp_path)])
+    assert rc == 0
+    assert err == ""
+    root = tmp_path.resolve()
+    assert out == (
+        "=== Project Scan Summary ===\n"
+        f"Root Path:        {root}\n"
+        "Primary Language: Python\n"
+        "Tech Stack:       Python\n"
+        "Test Framework:   Not detected\n"
+        "Manifest Files:   pyproject.toml\n"
+        "Docs Found:       1 files (README.md)\n"
+        "Rules Extracted:  0 conventions\n"
+    )
+
+
+def test_scan_json_is_exact_indent_two_manifest(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _make_plain_project(tmp_path)
+    rc, out, _ = run(capsys, ["scan", "--root", str(tmp_path), "--json"])
+    assert rc == 0
+    expected = {
+        "root_path": str(tmp_path.resolve()),
+        "primary_language": "Python",
+        "tech_stack": ["Python"],
+        "test_framework": None,
+        "build_commands": {},
+        "documentation_files": ["README.md"],
+        "detected_rules": [],
+        "extra_metadata": {"project_name": "demo", "manifest_files": ["pyproject.toml"]},
+    }
+    assert out == json.dumps(expected, indent=2) + "\n"
+
+
+def test_scan_direct_call_defaults_root_to_cwd(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_system.cli.commands.project import cmd_scan
+
+    _make_plain_project(tmp_path)
+    rc = cmd_scan(argparse.Namespace(root=None, json=False))
+    assert rc == 0
+    assert capsys.readouterr().out.startswith(f"=== Project Scan Summary ===\nRoot Path:        {tmp_path.resolve()}\n")
+
+
+def test_mcp_forwards_explicit_root_to_server(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_system.cli.commands import project
+
+    seen: list[str] = []
+
+    class FakeServer:
+        """Records the constructor argument and the stdio start; the real server is not replaced otherwise."""
+
+        def __init__(self, root_path: str) -> None:
+            seen.append(root_path)
+
+        def run_stdio(self) -> None:
+            seen.append("ran")
+
+    monkeypatch.setattr(project, "MCPServer", FakeServer)
+    rc, out, _ = run(capsys, ["mcp", "--root", "some/root"])
+    assert rc == 0
+    assert seen == ["some/root", "ran"]
+    assert out == ""
+
+
+def test_mcp_direct_call_without_root_uses_dot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_system.cli.commands import project
+
+    seen: list[str] = []
+
+    class FakeServer:
+        def __init__(self, root_path: str) -> None:
+            seen.append(root_path)
+
+        def run_stdio(self) -> None:
+            return None
+
+    monkeypatch.setattr(project, "MCPServer", FakeServer)
+    assert project.cmd_mcp(argparse.Namespace(root=None)) == 0
+    assert seen == ["."]
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can read chmod-000 files")
+def test_init_reports_unreadable_document_warning(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _make_project(tmp_path)
+    locked = tmp_path / "docs" / "guide.md"
+    locked.chmod(0)
+    try:
+        rc, out, _ = run(capsys, ["init", "--auto", "--root", str(tmp_path)])
+    finally:
+        locked.chmod(0o644)
+    assert rc == 0
+    assert out.endswith("- WARNING: 1 doc(s) failed to index; previous index kept, retried next run\n")
