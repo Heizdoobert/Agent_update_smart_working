@@ -5,6 +5,8 @@ under pytest's temporary directory, with the seed and exact input for replay.
 """
 from __future__ import annotations
 
+import codecs
+import faulthandler
 import json
 import os
 import random
@@ -106,7 +108,18 @@ STARTUP_CAP = 60.0  # interpreter start + imports + SQLite init; not a hang sign
 
 def _drain(stream: IO[str], sink: list[str]) -> threading.Thread:
     # Read to EOF on a thread from spawn onward, so the child never blocks on a full pipe.
-    thread = threading.Thread(target=lambda: sink.append(stream.read()), daemon=True)
+    # Chunks are appended as they arrive, so a live hang still has a real stderr tail.
+    def pump() -> None:
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        raw = stream.buffer  # type: ignore[attr-defined]
+        while True:
+            chunk = raw.read1(65536)
+            if not chunk:
+                break
+            sink.append(decoder.decode(chunk))
+        sink.append(decoder.decode(b"", final=True))
+
+    thread = threading.Thread(target=pump, daemon=True)
     thread.start()
     return thread
 
@@ -118,6 +131,8 @@ def _run(target: str, case: dict, tmp_path: Path, index: int, limit: float | Non
     env = os.environ.copy()
     env["AGENT_SYSTEM_DB_DIR"] = str(tmp_path / "db")
     env["AGENT_SYSTEM_NO_EMBED"] = "1"
+    # Child arms a faulthandler dump this long after start; it is cancelled at READY.
+    env["FUZZ_STARTUP_DUMP_AFTER"] = str(max(1.0, STARTUP_CAP - 5))
     ready_file = tmp_path / f"ready_{target}_{index}_{time.monotonic_ns()}"
     spawned = time.monotonic()
     proc = subprocess.Popen(
@@ -277,7 +292,15 @@ if __name__ == "__main__":
     try:
         case = json.loads(sys.stdin.read())
         ready_path = Path(sys.argv[3])
-        result = _worker(sys.argv[2], case, lambda: ready_path.write_text("ready", encoding="utf-8"))
+        # Dump all thread stacks to stderr if start-up stalls; the parent keeps it as stderr_tail.
+        faulthandler.dump_traceback_later(float(os.environ["FUZZ_STARTUP_DUMP_AFTER"]),
+                                          repeat=False, file=sys.stderr, exit=False)
+
+        def ready() -> None:
+            faulthandler.cancel_dump_traceback_later()
+            ready_path.write_text("ready", encoding="utf-8")
+
+        result = _worker(sys.argv[2], case, ready)
         print(json.dumps(result, ensure_ascii=False))
     except BaseException as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
