@@ -260,8 +260,11 @@ def test_corpus_replay(target: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("target", ["mcp", "truncator", "scanner", "graph"])
 def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
+    # One wall clock for the whole target, corpus replay included.
+    started = time.monotonic()
     # Replay here too, so -k selection and test ordering cannot skip the corpus.
     for index, entry in enumerate(json.loads(CORPUS.read_text(encoding="utf-8"))[target]):
+        _check_wall_cap(target, index, started)
         case = dict(entry)
         if target == "mcp":
             case["root"] = str(tmp_path)
@@ -278,7 +281,7 @@ def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
     batch_startup = 0.0
     batch_size = 5 if target == "scanner" else 10
     for index in range(100):
-        _check_wall_cap(target, index, group_start)
+        _check_wall_cap(target, index, started)
         if index % batch_size == 0:
             batch_start = time.monotonic()
             batch_startup = sum(startup)
@@ -291,11 +294,54 @@ def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
         _run(target, case, tmp_path, index, limit=remaining, startup_log=startup)
 
 
-def test_wall_cap_fires_with_fake_clock() -> None:
-    # Fake clock, no child processes: inside the cap passes, past it fails with a clear message.
-    _check_wall_cap("graph", 3, started=0.0, now=TARGET_WALL_CAP)
-    with pytest.raises(pytest.fail.Exception, match=r"WALL_CAP graph: 1600\.0s elapsed .* before case 7"):
-        _check_wall_cap("graph", 7, started=0.0, now=1600.0)
+class _FakeClock:
+    """Stands in for the time module inside test_deep_fuzz; only monotonic() is used."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _drive_seeded(target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                  corpus_cost: float, generated_cost: float) -> None:
+    """Run the real test_seeded_fuzz with a fake clock and a stub _run (no children).
+
+    Corpus calls are negative indexes; generated calls are non-negative. A stub call
+    advances the fake clock by its cost. Generated cost is booked as start-up, so it
+    counts toward the wall cap but not toward the case budgets.
+    """
+    clock = _FakeClock()
+    monkeypatch.setattr(sys.modules[__name__], "time", clock)
+
+    def fake_run(target_: str, case: dict, tmp: Path, index: int, limit: float | None = None,
+                 startup_log: list[float] | None = None) -> dict:
+        cost = corpus_cost if index < 0 else generated_cost
+        clock.now += cost
+        if startup_log is not None:
+            startup_log.append(cost)
+        return {"kind": "stub"}
+
+    monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
+    test_seeded_fuzz(target, tmp_path)
+
+
+def test_wall_cap_fires_in_generated_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Corpus is free. Each generated case books 700 s of start-up: the clock reads
+    # 0, 700, 1400, 2100 before cases 0..3, so the cap fires before case 3.
+    with pytest.raises(pytest.fail.Exception,
+                       match=r"^WALL_CAP graph: 2100\.0s elapsed \(cap 1500\.0s\) before case 3$"):
+        _drive_seeded("graph", tmp_path, monkeypatch, corpus_cost=0.0, generated_cost=700.0)
+
+
+def test_wall_cap_fires_in_corpus_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The first corpus case overruns the cap, so the check before corpus case 1 must fire.
+    assert len(json.loads(CORPUS.read_text(encoding="utf-8"))["graph"]) >= 2
+    with pytest.raises(pytest.fail.Exception,
+                       match=r"^WALL_CAP graph: 1600\.0s elapsed \(cap 1500\.0s\) before case 1$"):
+        _drive_seeded("graph", tmp_path, monkeypatch, corpus_cost=TARGET_WALL_CAP + 100.0,
+                      generated_cost=0.0)
 
 
 def test_startup_stderr_flood_is_not_startup_hang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
