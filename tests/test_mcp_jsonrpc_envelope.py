@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -151,3 +152,23 @@ def test_non_scalar_id_is_invalid_request_with_null_id(server: MCPServer, raw_id
     """S3: owner-approved. id must be String, Number or Null; otherwise -32600 with id null."""
     parsed = _assert_envelope(server.handle_message('{"jsonrpc":"2.0","id":' + raw_id + ',"method":"ping"}'), None)
     assert parsed["error"] == {"code": -32600, "message": "Invalid Request: id must be a string, number or null"}
+
+
+def test_agent_plan_with_exiting_root_plugin_keeps_server_alive(tmp_path: Path) -> None:
+    """SystemExit from a root plugin reached via agent_plan must not kill the MCP server."""
+    (tmp_path / "agent_plugin.json").write_text(
+        json.dumps({"name": "root_exit", "entrypoint": "plugin:RootExit"}), encoding="utf-8"
+    )
+    (tmp_path / "plugin.py").write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+    server = MCPServer(root_path=tmp_path, stdin=io.StringIO(), stdout=io.StringIO(), stderr=io.StringIO())
+
+    _assert_envelope(server.handle_message('{"jsonrpc":"2.0","id":1,"method":"ping"}'), 1)
+    plan_req = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "agent_plan", "arguments": {"goal_key": "done"}},
+    }
+    plan = _assert_envelope(server.handle_message(json.dumps(plan_req)), 2)
+    assert "result" in plan
+    _assert_envelope(server.handle_message('{"jsonrpc":"2.0","id":3,"method":"ping"}'), 3)
