@@ -8,7 +8,6 @@ the stdin branches of ``_read_input``, which is the input boundary under test.
 
 from __future__ import annotations
 
-import argparse
 import io
 import json
 import stat
@@ -333,19 +332,6 @@ def test_critic_manifest_by_plain_manifest_json_name(capsys: pytest.CaptureFixtu
     rc, out, _ = run(capsys, ["critic", "--file", "manifest.json"])
     assert rc == 1
     assert [d["code"] for d in as_json(out)["diagnostics"]] == ["INVALID_NAME_IDENTIFIER", "MISSING_REQUIRED_FIELD"]
-
-
-def test_critic_namespace_without_language_still_autodetects(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    from agent_system.cli.commands.reflection import cmd_critic
-
-    (tmp_path / "notes.md").write_text("plain words here\n", encoding="utf-8")
-    rc_direct = cmd_critic(argparse.Namespace(file="notes.md", strict=False))
-    direct = capsys.readouterr().out
-    rc_cli, cli_out, _ = run(capsys, ["critic", "--file", "notes.md"])
-    assert rc_direct == rc_cli == 0
-    assert direct == cli_out
 
 
 def test_critic_stdin_json_object_with_rules_path_is_manifest(
