@@ -713,14 +713,16 @@ def test_scan_json_is_exact_indent_two_manifest(tmp_path: Path, capsys: pytest.C
     assert out == json.dumps(expected, indent=2) + "\n"
 
 
+@pytest.mark.parametrize("argv", [["scan"], ["scan", "--root", ""]], ids=["default-dot", "empty-string-root"])
 def test_scan_parsed_args_without_root_defaults_to_cwd(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, argv: list[str]
 ) -> None:
+    # Parser default is "."; an explicit empty --root is real CLI input and must also fall back to cwd.
     from agent_system.cli.commands.project import cmd_scan
 
     _make_plain_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    rc = cmd_scan(build_parser().parse_args(["scan"]))
+    rc = cmd_scan(build_parser().parse_args(argv))
     assert rc == 0
     assert capsys.readouterr().out.startswith(f"=== Project Scan Summary ===\nRoot Path:        {tmp_path.resolve()}\n")
 
@@ -746,7 +748,8 @@ def test_mcp_forwards_explicit_root_to_server(monkeypatch: pytest.MonkeyPatch, c
     assert out == ""
 
 
-def test_mcp_direct_call_without_root_uses_dot(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("argv", [["mcp"], ["mcp", "--root", ""]], ids=["default-dot", "empty-string-root"])
+def test_mcp_parsed_args_without_root_uses_dot(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
     from agent_system.cli.commands import project
 
     seen: list[str] = []
@@ -759,7 +762,7 @@ def test_mcp_direct_call_without_root_uses_dot(monkeypatch: pytest.MonkeyPatch) 
             return None
 
     monkeypatch.setattr(project, "MCPServer", FakeServer)
-    assert project.cmd_mcp(build_parser().parse_args(["mcp"])) == 0
+    assert project.cmd_mcp(build_parser().parse_args(argv)) == 0
     assert seen == ["."]
 
 
