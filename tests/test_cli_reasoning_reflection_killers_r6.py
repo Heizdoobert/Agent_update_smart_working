@@ -673,3 +673,80 @@ def test_plan_action_without_cost_defaults_to_one(capsys: pytest.CaptureFixture[
     assert data["score"] == 98.0
     assert data["rationale"].endswith("Total cost: 2.0")
     assert [s["action"] for s in data["steps"]] == ["a1", "a2"]
+
+
+# ── critic: detection branches and raw JSON text (round 6 survivors) ─────
+
+
+def test_critic_py_suffix_keeps_python_even_when_content_looks_like_manifest(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    (tmp_path / "m.py").write_text('{"rules_path": 1}', encoding="utf-8")
+    rc, out, _ = run(capsys, ["critic", "--file", "m.py"])
+    assert rc == 0
+    assert as_json(out)["diagnostics"] == []
+
+
+def test_critic_braced_or_bracketed_invalid_text_is_json_not_python(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for text in ('{"a": 1', "[1,"):
+        monkeypatch.setattr(sys, "stdin", FakeStdin(text))
+        rc, out, _ = run(capsys, ["critic"])
+        assert rc == 1
+        assert [d["code"] for d in as_json(out)["diagnostics"]] == ["INVALID_JSON"]
+
+
+def test_critic_entrypoint_object_is_manifest(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stdin", FakeStdin('{"entrypoint": "x"}'))
+    rc, out, _ = run(capsys, ["critic"])
+    assert rc == 1
+    assert [d["code"] for d in as_json(out)["diagnostics"]][0] == "MISSING_REQUIRED_FIELD"
+
+
+def test_critic_heading_with_unclosed_fence_is_rejected_by_markdown_critic(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A "# " heading routes to the markdown critic, which rejects the open fence.
+    monkeypatch.setattr(sys, "stdin", FakeStdin("# Title\n\n```python\nprint('x')\n"))
+    rc, out, _ = run(capsys, ["critic"])
+    assert rc == 1
+    assert [d["code"] for d in as_json(out)["diagnostics"]] == ["UNCLOSED_CODE_FENCE"]
+
+
+def test_critic_language_text_skips_python_checks(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    # "text" is not python: the python critic is registered but skips AST checks for it.
+    (tmp_path / "broken.txt").write_text("def f(:\n", encoding="utf-8")
+    rc, out, _ = run(capsys, ["critic", "--file", "broken.txt", "--language", "text"])
+    assert rc == 0
+    assert as_json(out)["status"] == "PASS"
+
+
+# ── reflect and metrics: raw JSON text, not just parsed values ────────────
+
+
+def test_reflect_failure_json_raw_text_is_exact(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    (tmp_path / "bad.py").write_text("def f(:\n", encoding="utf-8")
+    rc, out, _ = run(capsys, ["reflect", "--file", "bad.py", "--max-iterations", "1"])
+    assert rc == 1
+    assert out == (
+        "{\n"
+        '  "success": false,\n'
+        '  "iterations": 1,\n'
+        '  "patched": false,\n'
+        '  "message": "Max iteration limit (1) reached without achieving pass score.",\n'
+        '  "final_artifact": "def f(:\\n",\n'
+        '  "llm_patched": false,\n'
+        '  "requires_review": false\n'
+        "}\n"
+    )
+
+
+def test_plan_json_raw_text_keeps_unicode_and_two_space_indent(capsys: pytest.CaptureFixture[str]) -> None:
+    acts = json.dumps([{"name": "bước", "effects": {"x": 1}}])
+    rc, out, _ = run(capsys, ["plan", "--initial", '{"x": 0}', "--actions", acts, "--goal-key", "x", "--goal-value", "1", "--no-memory-priors"])
+    assert rc == 0
+    lines = out.splitlines()
+    assert lines[2] == '  "goal_id": "goal",'
+    assert '"action": "bước"' in out
+    assert "\\u01b0" not in out
