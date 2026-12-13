@@ -2,7 +2,9 @@
 
 Scope: `agent_system/cli/commands/{common,project,reasoning,reflection,system}.py`
 and `agent_system/cli/main.py`. mutmut 3.10, one module per run, `--max-children 3`,
-run in a disposable `git archive` copy of HEAD 167b13f (no `.git`). Killers:
+run in a disposable `git archive` copy (no `.git`). Final pass for `cli.main`,
+`commands.reflection`, `commands.common` and `reflection.reflector` on HEAD dc6720f;
+`commands.project` and `commands.system` were last measured on 167b13f. Killers:
 `tests/test_cli_commands_killers_r6.py`, `tests/test_cli_reasoning_reflection_killers_r6.py`,
 `tests/test_cli_main_killers_r6.py`. Production code unchanged.
 
@@ -10,23 +12,37 @@ run in a disposable `git archive` copy of HEAD 167b13f (no `.git`). Killers:
 
 Score = killed / (total - timeout). No timeouts in any run.
 
-| module | baseline (killed/total) | after round 6 | survivors | equivalent | killable-but-unpinned |
-|---|---|---|---|---|---|
-| commands.common | 9/30 = 30.0% | 26/30 = 86.7% | 4 | 3 | 1 |
-| commands.project | 108/244 = 44.3% | 232/244 = 95.1% | 12 | 6 | 6 |
-| commands.reasoning | 48/169 = 28.4% | 153/169 = 90.5% | 16 | 7 | 9 |
-| commands.reflection | 57/222 = 25.7% | 212/222 = 95.5% | 10 | 10 | 0 |
-| commands.system | 91/225 = 40.4% | 213/225 = 94.7% | 12 | 10 | 2 |
-| cli.main | 423/1031 = 41.0% | 1019/1031 = 98.8% | 12 | 12 | 0 |
-| total | | | 66 | 48 | 18 |
+| module | measured on | baseline (killed/total) | after round 6 | survivors | E (equivalent) | U (killable, unpinned) |
+|---|---|---|---|---|---|---|
+| commands.common | dc6720f | 9/30 = 30.0% | 26/30 = 86.7% | 4 | 3 | 1 |
+| commands.project | 167b13f | 108/244 = 44.3% | 232/244 = 95.1% | 12 | 9 | 3 |
+| commands.reasoning | 167b13f | 48/169 = 28.4% | 153/169 = 90.5% | 16 | 7 | 9 |
+| commands.reflection | dc6720f | 57/222 = 25.7% | 208/222 = 93.7% | 14 | 14 | 0 |
+| commands.system | 167b13f | 91/225 = 40.4% | 213/225 = 94.7% | 12 | 10 | 2 |
+| cli.main | dc6720f | 423/1031 = 41.0% | 1019/1031 = 98.8% | 12 | 12 | 0 |
+| reflection.reflector | dc6720f | round 4: 498/512 = 97.3% | 499/512 = 97.5% | 13 | 13 | 0 |
 
-Notes on the baseline:
-- The brief's figures (main 31.2%, system 43.6%) do not match the measured baseline
-  (main 41.0%, system 40.4% counting the 18 no-tests mutants in the denominator, 44.0% if
-  they are excluded). The measured values are used here.
-- Project baseline has 5 no-tests mutants and system has 18. They stay in the denominator.
-- Each `after` run was measured on HEAD 167b13f. Commit f0d43f2 only adds an xfail test
-  to the reflection test file. It does not change any mutated module.
+Notes:
+- The reflector baseline is the round-4 result in `MUTATION_2026-12-11.md`. It rose from
+  97.3% to 97.5%, so it did not drop.
+- commands.project and commands.system were not re-run after dc6720f. That commit changed
+  their test files, so their figures may move on a re-run. This is a gap, not a verified result.
+- The brief's baselines (main 31.2%, system 43.6%) do not match the measured baseline
+  (main 41.0%; system 40.4% counting the 18 no-tests mutants, 44.0% if excluded). The
+  measured values are used here.
+- Commit f0d43f2 added a strict xfail. Commit f84d341 removed it when the bug was fixed.
+
+## Reclassified in this pass
+
+- `commands.project` `x_cmd_init__mutmut_11`, `_14`, `_36` were U. The hand-built
+  `argparse.Namespace` that pinned them was replaced by `build_parser().parse_args()`
+  (dc6720f). Under the real parser `memory_only` is always set, so the getattr default is
+  never taken. The mutants are now E (unreachable from the CLI). The tests were not
+  dropped; the direct-call tests run through the parser.
+- `commands.reflection` `x_cmd_critic__mutmut_12`, `_15`, `_18`, `_19` are new survivors
+  after `test_critic_namespace_without_language_still_autodetects` was dropped. The parser
+  always defines `--language` with `default="auto"` (`agent_system/cli/main.py:96-101`), so
+  the getattr default is unreachable from the CLI. E.
 
 ## Survivor classes
 
@@ -56,10 +72,10 @@ The full key is `agent_system.cli.<module>.x_<func>__mutmut_N`.
 | `x_cmd_scan__mutmut_36` | `get("manifest_files", None)` in join | E | `scanner.py:118` always sets `extra_metadata["manifest_files"]`, so the default is never read. |
 | `x_cmd_scan__mutmut_38` | `get("manifest_files", )` in join | E | Same as `_36`. |
 | `x_cmd_init__mutmut_8` | `getattr(args, "memory_only", None)` in `or` | E | None and False are both falsy in the `or`. The parser always defines `--memory-only`. |
-| `x_cmd_init__mutmut_11` | `getattr(args, "memory_only", )` | U | Equal for parser-built Namespaces. A hand-built Namespace without the attribute and without `auto` raises AttributeError in the mutant. Not written. |
-| `x_cmd_init__mutmut_14` | `getattr(args, "memory_only", True)` | U | Same class as `_11`. The default True takes the auto branch for a hand-built Namespace. |
+| `x_cmd_init__mutmut_11` | `getattr(args, "memory_only", )` | E | Unreachable from the CLI: the parser always sets `memory_only`. The direct-call tests now use `build_parser().parse_args()`. |
+| `x_cmd_init__mutmut_14` | `getattr(args, "memory_only", True)` | E | Unreachable from the CLI, same as `_11`. |
 | `x_cmd_init__mutmut_27` | `force=getattr(args, "force", None)` | E | `KnowledgeIngester` tests `not self.force` only (`ingestion.py:297`). |
-| `x_cmd_init__mutmut_36` | `memory_only=getattr(args, "memory_only", None)` | U | The ingester tests truthiness, but `memory_only` is echoed into init JSON (`project.py:67`). For a hand-built Namespace the output is `null` instead of `false`. Not written. |
+| `x_cmd_init__mutmut_36` | `memory_only=getattr(args, "memory_only", None)` | E | Unreachable from the CLI, same as `_11`. Would be observable only as JSON `null` for a hand-built Namespace (`project.py:67` echoes the value), which is no longer pinned. |
 | `x_cmd_init__mutmut_72` | `json.dumps(payload, indent=None)` | U | Only the parsed JSON is pinned. The raw text would differ. Killable by an exact stdout assert. Not written. |
 | `x_cmd_init__mutmut_74` | `json.dumps(payload, )` | E | Same call with no change. |
 | `x_cmd_init__mutmut_75` | `indent=3` | U | Same as `_72`. |
@@ -86,10 +102,14 @@ The full key is `agent_system.cli.<module>.x_<func>__mutmut_N`.
 | `x_cmd_plan__mutmut_113` | `action_bonuses and None` | U | Always falsy, so the same as `_109`. |
 | `x_cmd_plan__mutmut_162` | output `ensure_ascii=None` | E | `json` treats None like False. Both leave non-ASCII unescaped, which the non-ASCII test pins. |
 
-### commands.reflection (10)
+### commands.reflection (14)
 
 | mutant | mutation | class | reason |
 |---|---|---|---|
+| `x_cmd_critic__mutmut_12` | `getattr(args, "language", None)` | E | The parser always sets `language` (`default="auto"`, `main.py:96`), so the getattr default is unreachable from the CLI. The hand-built Namespace test that pinned it was dropped. |
+| `x_cmd_critic__mutmut_15` | `getattr(args, "language", )` (no default) | E | Same as `_12`. |
+| `x_cmd_critic__mutmut_18` | `getattr(args, "language", "XXautoXX")` | E | Same as `_12`. |
+| `x_cmd_critic__mutmut_19` | `getattr(args, "language", "AUTO")` | E | Same as `_12`. |
 | `x_cmd_critic__mutmut_26` | `(args.file or "XXXX").lower()` | E | With `args.file` None, neither `""` nor `"xxxx"` matches any suffix. |
 | `x_cmd_critic__mutmut_137` | output `ensure_ascii=None` | E | Same as `x_cmd_plan__mutmut_162`. |
 | `x_cmd_reflect__mutmut_12` | `store = None` | E | `SemanticMemory` and `EpisodicMemory` with `store=None` fall back to `SQLiteStore()`, the same default path. |
@@ -135,16 +155,42 @@ The full key is `agent_system.cli.<module>.x_<func>__mutmut_N`.
 | `x_build_parser__mutmut_995` | `--context-pct` default None removed | E | Same as `_151`. |
 | `x_main__mutmut_28` | no-func fallback `return 1` | E | Unreachable. `main.py:25` sets `required=True` on the subparsers, and every leaf calls `set_defaults(func=...)`. |
 
+### reflection.reflector (13, after round 6, dc6720f)
+
+Mutant numbers shifted by one from round 4 after the max-iteration edit, so ids are
+given as they appear now. Each argument was checked against the code in
+`agent_system/reflection/reflector.py`.
+
+| mutant | mutation | class | reason |
+|---|---|---|---|
+| `x__issue_key_from_report__mutmut_13` | sort key `0 if ERROR else 2` (was `1`) | E | `sorted` uses only the relative order; both values sort after 0. |
+| `SelfReflector._record_insight__mutmut_20` | `encode('UTF-8')` | E | Codec alias; same bytes and digest. |
+| `SelfReflector._finalize__mutmut_9` | `len(history) >= 1` (was `> 1`) | E | With one report, `history[0]` is the same object either way. |
+| `SelfReflector._reflect__mutmut_6` | `best_artifact = None` initially | E | The loop runs at least once; iteration 1 sets `best_artifact` before any read. |
+| `SelfReflector._reflect__mutmut_9` | `_better(candidate, None)` returns False | E | `_better` is only called with a non-None best; the None case is short-circuited first. |
+| `SelfReflector._reflect__mutmut_13` | `cand_score >= best_score` on a score difference | E | The branch runs only when scores differ, so `>=` and `>` agree. |
+| `SelfReflector._reflect__mutmut_46` | `return False, "XXXX"` in the syntax check | E | The reason string is read only when `regressed` is True. |
+| `SelfReflector._reflect__mutmut_67` | loop bound `max_iterations + 2` | E | `if iteration >= self.max_iterations: break` (before patching) stops the loop at the bound, so iteration `max+1` is never reached. |
+| `SelfReflector._reflect__mutmut_74` | `best_report is None and _better(...)` | E | From iteration 2 on, the current artifact was already compared as `next_report`, so the redundant update does not change best. Iteration 1 has `best_report is None` True, so behaviour is unchanged. |
+| `SelfReflector._reflect__mutmut_84` | recipe gate `not history[0].is_passed or patched_any` | E | History[0] failing means at least iteration 2 ran, so `patched_any` is already True. The two forms agree. |
+| `SelfReflector._reflect__mutmut_117` | `encode("UTF-8")` in the content hash | E | Codec alias. |
+| `SelfReflector._reflect__mutmut_135` | `best if (best != current) or True else current` | E | When best equals current the two branches return the same artifact. |
+| `SelfReflector._reflect__mutmut_185` | `best_report = None` after accepting a candidate | E | The next iteration's current report is that same candidate, so line 74 restores best_report before any comparison. |
+
 ## Bugs and observations
 
-- **BUG (reporting, not fixed).** `agent_system/reflection/reflector.py` max-iteration
+- **BUG (reporting). Fixed in f84d341.** The max-iteration return used `patched_any`,
+  which the loop sets True after every iteration. It now uses the net-effect rule
+  `best_artifact != initial_artifact`, the same rule as the rollback path. Three r4
+  tests that pinned the old `patched=True` were updated; each ends with
+  `final_artifact == input`. `agent_system/reflection/reflector.py` max-iteration
   path sets `patched_any = True` after every iteration (around line 326). With a no-op
   patcher and an unfixable artifact (`"def f(a) -> int:\n    return (a\n"`), the result is
   `success=False, patched=True` while `final_artifact` equals the input. The rollback path
   (around line 254) uses the net-effect rule `best_artifact != initial_artifact`, so the
   two paths disagree. Repro:
   `tests/test_cli_reasoning_reflection_killers_r6.py::test_reflector_max_iteration_noop_patcher_reports_not_patched`
-  (strict xfail, commit f0d43f2).
+  (strict xfail in f0d43f2, un-xfailed in f84d341).
 - **Observation (current behaviour, not a bug).** The no-LLM reflect run reports
   `patched=True` when the only change is trailing-newline stripping. Under the net-effect
   rule the returned bytes did differ, so the flag is consistent. It is pinned by
@@ -154,10 +200,12 @@ The full key is `agent_system.cli.<module>.x_<func>__mutmut_N`.
 
 ## Method and limits
 
-- Survivor diffs came from `mutmut show` on the after3 copy. Equivalence arguments were
+- Survivor diffs came from `mutmut show` on the measured copy (after4 for main, reflection,
+  common and reflector; after3 for project and system). Equivalence arguments were
   checked against the consuming code (`registry.py`, `ingestion.py`, `scanner.py`,
   `metrics.py`, `critic` adapter, `main.py`). No automated distinguishing-input search was
   run beyond the exact-output tests, which already pass under each mutant.
 - Locale mutants are argued from the UTF-8 test environment. They are not equivalent
   under other locales, so they stay U.
-- Survivor list: `r6-cli-mut/after3-survivors.txt` in the job directory (not committed).
+- Raw results: `r6-cli-mut/after4-*-results.txt`, `after3-*-results.txt` and the survivor
+  diffs in the job directory (not committed).
