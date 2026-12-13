@@ -147,7 +147,7 @@ class PluginRegistry:
                     return None
 
                 plugin_instance = plugin_cls(manifest=manifest, context=context)
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 sys.stderr.write(
                     f"Warning: Failed to load plugin entrypoint '{manifest.entrypoint}': {e}\n"
                 )
@@ -156,7 +156,13 @@ class PluginRegistry:
             # Default fallback plugin when no custom class entrypoint is specified
             plugin_instance = BasePlugin(manifest=manifest, context=context)
 
-        plugin_instance.on_load()
+        try:
+            plugin_instance.on_load()
+        except (Exception, SystemExit) as e:
+            sys.stderr.write(
+                f"Warning: Failed to load plugin entrypoint '{manifest.entrypoint}': {e}\n"
+            )
+            return None
         self._active_plugins[manifest.name] = plugin_instance
         return plugin_instance
 
