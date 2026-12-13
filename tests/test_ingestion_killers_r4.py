@@ -594,7 +594,7 @@ def test_empty_document_records_parent_and_empty_fingerprint_without_chunks(tmp_
 
 
 def test_documentation_entry_that_is_a_directory_is_counted_as_failed(tmp_path: Path) -> None:
-    # S7: a listed entry that cannot be read as a file is a failed document, not a silent skip.
+    # S7 (owner-approved): a listed entry that cannot be read as a file is a failed document, not a silent skip.
     root = _repo(tmp_path)
     (root / "guides").mkdir()
     result = KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["guides"]))
