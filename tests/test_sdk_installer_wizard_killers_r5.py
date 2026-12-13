@@ -1259,3 +1259,58 @@ def test_unreadable_config_fails_only_its_target_and_is_byte_identical(
     finally:
         os.chmod(cfg, 0o600)
     assert cfg.read_bytes() == original
+
+
+# ------------------------------------------------ Hermes + rules writes share the per-target failure path (r6)
+
+
+@pytest.mark.skipif(_ROOT or sys.platform == "win32", reason="chmod 000 is not enforced for root or on Windows")
+def test_unreadable_hermes_and_claude_md_fail_only_their_target(
+    home: Path, fixed_cmd: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hermes = home / ".hermes" / "config.yaml"
+    hermes.parent.mkdir(parents=True)
+    hermes_original = b"model: x\n"
+    hermes.write_bytes(hermes_original)
+    claude_md = home / ".claude" / "CLAUDE.md"
+    claude_md.parent.mkdir(parents=True)
+    claude_original = b"# mine\n"
+    claude_md.write_bytes(claude_original)
+    os.chmod(hermes, 0o000)
+    os.chmod(claude_md, 0o000)
+    try:
+        res = install_agent_environment(target="all", dry_run=False)
+
+        mcp = {item["client"]: item["status"] for item in res["mcp_installed"]}
+        assert mcp["Hermes Agent"] == f"FAILED: cannot access {hermes}: [Errno 13] Permission denied: '{hermes}'"
+        assert {c: s for c, s in mcp.items() if c != "Hermes Agent"} == {
+            "Antigravity (AGY CLI)": "SUCCESS",
+            "Claude Desktop": "SUCCESS",
+            "Cursor": "SUCCESS",
+            "Windsurf": "SUCCESS",
+            "OpenCode": "SUCCESS",
+        }
+        rules = {item["path"]: item["status"] for item in res["rules_installed"]}
+        assert rules[str(claude_md)] == f"FAILED: cannot access {claude_md}: [Errno 13] Permission denied: '{claude_md}'"
+        assert [s for p, s in rules.items() if p != str(claude_md)] == ["SUCCESS"] * 4
+        assert (home / ".agent" / "rules.md").is_file()
+        assert (home / ".cursorrules").is_file()
+
+        os.chmod(hermes, 0o600)
+        os.chmod(claude_md, 0o600)
+        assert hermes.read_bytes() == hermes_original
+        assert claude_md.read_bytes() == claude_original
+
+        os.chmod(hermes, 0o000)
+        os.chmod(claude_md, 0o000)
+        args = argparse.Namespace(print_instruction=False, target="all", dry_run=False, json=False)
+        assert cmd_install(args) == 1
+        out = capsys.readouterr().out
+        assert f"  - {claude_md} [{INSTRUCTION_BYTES} bytes] (FAILED: cannot access {claude_md}" in out
+        assert out.endswith("\nInstallation finished with errors: 2 target(s) failed.\n")
+        assert "Installation complete" not in out
+    finally:
+        os.chmod(hermes, 0o600)
+        os.chmod(claude_md, 0o600)
+    assert hermes.read_bytes() == hermes_original
+    assert claude_md.read_bytes() == claude_original
