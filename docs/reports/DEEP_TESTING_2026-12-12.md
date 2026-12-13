@@ -227,3 +227,54 @@ Branch fix/r5-boundaries. Per-module before/after and the mutation numbers are i
 - 8 locale tests skip under `PYTHONUTF8=1`.
 - Installer writes are non-atomic (pre-existing): a crash mid-write can truncate a client config.
 - Hermes and rules-file writes are not wrapped by `_run_config_write`: an OSError there still propagates out of `install_agent_environment`.
+
+## 13. Round 6
+
+Integration branch test/deep-validation (round 6 branches cherry-picked in order: test/r6-db-isolation, fix/r6-root-containment, fix/r6-installer-writes, test/deep-mut-r6-misc, test/deep-mut-r6-cli; one integration commit for the CLI exit-code contract). Per-module numbers are in [MUTATION_2026-12-11.md, Round 6](file:///mnt/second_drive/Agent_system/.claude/worktrees/agent-a344d0c51cdaba2b1/docs/reports/MUTATION_2026-12-11.md) and the `round6` block of `mutation_2026-12-11.json`.
+
+### Owner-approved production fixes
+- Root containment: `HandlerBase._resolve_root` is used by `agent_scan`, `agent_init_auto` and `agent_context_prepare`. A relative root resolves against the server root, a root outside the server root is refused, and the resolved path is the one used. Tool descriptions in `mcp/tools.py` now state the contract.
+- Installer per-target failures: Hermes and rules writes now fail only their own target. The exit code is 1 and the summary ends with "Installation finished with errors: N target(s) failed." when any target (rules included) fails.
+- Installer atomic writes: temp file, fsync, `os.replace`. The file mode is kept, a symlink target is replaced and the link is kept. Non-UTF-8 files fail only their target.
+- Reflector: `patched` is now the net effect on every return path (f84d341, 707f42c).
+
+### Test infrastructure
+- `tests/conftest.py` adds session and per-function autouse isolation of `HOME` and `AGENT_SYSTEM_DB_DIR`. The full suite run with `HOME` set to a sandbox no longer creates `.agent_system` in it. This closes the round 5 open item on the real `~/.agent_system`.
+- `tests/test_cli_commands_killers_r6.py::test_install_rules_failure_alone_fails_exit_code` now asserts the integrated contract (rc 1, exact final line).
+
+### Scores (before → after, measured)
+| Module | Before | After |
+|---|---|---|
+| cli.commands common | 30.0 | 86.7 |
+| cli.commands project | 44.3 | 95.1 |
+| cli.commands reasoning | 28.4 | 90.5 |
+| cli.commands reflection | 25.7 | 93.7 |
+| cli.commands system | 40.4 | 93.3 |
+| cli.main | 41.0 | 98.8 |
+| doctor | 44.0 | 89.4 |
+| memory.scratchpad | 44.3 | 92.0 |
+| memory.embedder | 44.9 | 100 |
+| mcp.handlers.base | 87.0 | 100 (33/33 with the helper) |
+| mcp.handlers.memory | 73.9 | 98.7 |
+| mcp.handlers.project | — | 100 (45/45) |
+| mcp.handlers.context | — | 92.5 (124/134) |
+| sdk.installer | — | 99.1 (673/679) |
+| reflection.reflector | 97.3 (r4) | 97.1 (496/511) |
+
+The reflector score dropped slightly from round 4 because the fix made 2 loop-flag mutants equivalent. This is accepted; no vanity metric was chased.
+
+### Evaluator verdicts
+- All branches PASS or PASS-WITH-NOTES.
+- 26 root bypass inputs are refused.
+- Installer atomicity held under ENOSPC, EIO, EXDEV and ELOOP.
+- Triage correction: scratchpad `_5` was wrongly classed as equivalent; it is now killed.
+- CLI score mismatch corrected in the triage records.
+
+### Open (owner decision)
+- The installer does not preserve file owner, ACLs or hard links. There is no parent-directory fsync. SIGKILL may leave a hidden `.tmp`. Concurrency is last-writer-wins.
+- `agent_init_auto` creates a nonexistent directory inside the root.
+- The reflector recipe gate can record a no-op recipe, but only with a nondeterministic critic.
+- `embedder.unpack` raises `struct.error` on a bad blob length, and the cosine ragged-input behaviour is pinned as current.
+- `sdk.installer` `ensure_ascii=None` survivor: non-ASCII config bytes are not pinned.
+- 18 + 5 killable-but-unpinned survivors are listed in the triage documents.
+- Locale-encoding survivors in `cli.system` remain.
