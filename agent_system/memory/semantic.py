@@ -431,8 +431,10 @@ class SemanticMemory:
             lambda cur: cur.execute("SELECT metadata_json FROM memories WHERE item_id = ?;", (item_id,)).fetchone()
         )
         if owner is not None:
+            # A write never changes an existing row's checkout: a tagged row is refused for any other
+            # writer, tagged or not. Untagged onto untagged stays a plain overwrite.
             old_checkout = json.loads(owner[0] or "{}").get("checkout")
-            if old_checkout is not None and new_checkout is not None and old_checkout != new_checkout:
+            if old_checkout is not None and old_checkout != new_checkout:
                 raise ValueError(f"item id {item_id!r} already belongs to another checkout; use a different id")
 
         merged_id = self._dedupe_or_none(content, embedding_blob, category, meta, now)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -66,8 +67,10 @@ class SelfReflector:
         episodic: Any | None = None,
         task_id: str | None = None,
         issue_key: str | None = None,
+        checkout: str | None = None,
     ) -> None:
         self.critic = critic
+        self.checkout = checkout  # git checkout tag of the caller's root; None = untagged insight
         self.custom_patcher = custom_patcher
         self.max_iterations = min(5, max(1, max_iterations))
         self.semantic = semantic
@@ -88,16 +91,18 @@ class SelfReflector:
             max_chars=ContextBudget.INSIGHT_MAX_CHARS,
         )
         insight_id = f"reflect-{hashlib.sha256(content.encode('utf-8')).hexdigest()[:10]}"
-        self.semantic.index_document(
-            item_id=insight_id,
-            content=content,
-            category="reflections",
-            metadata={
-                "task_id": self.task_id,
-                "source_task_id": self.task_id,
-                "source_issue_key": issue_key,
-            },
-        )
+        metadata: dict[str, Any] = {
+            "task_id": self.task_id,
+            "source_task_id": self.task_id,
+            "source_issue_key": issue_key,
+        }
+        if self.checkout is not None:
+            metadata["checkout"] = self.checkout
+        try:
+            self.semantic.index_document(item_id=insight_id, content=content, category="reflections", metadata=metadata)
+        except ValueError as exc:  # same insight text already stored by another checkout: keep the caller going
+            print(f"warning: reflection insight skipped ({exc})", file=sys.stderr)
+            return None
         return insight_id
 
     def _record_recovery_recipe(

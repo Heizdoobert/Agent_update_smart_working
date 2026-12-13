@@ -280,6 +280,7 @@ def cmd_reflect(args: argparse.Namespace) -> int:
         episodic=EpisodicMemory(store=store),
         task_id=args.task_id,
         issue_key=args.issue_key,
+        checkout=checkout_of(Path.cwd()),
     )
 
     res = reflector.reflect_and_patch(content, context={"language": "python"})

@@ -630,6 +630,7 @@ class CognitiveToolsDispatcher:
             episodic=EpisodicMemory(store=self.store),
             task_id=str(task_id) if task_id else None,
             issue_key=str(issue_key) if issue_key else None,
+            checkout=checkout_of(self.root_path),
         )
         result = reflector.reflect_and_patch(code)
         # Return a structured JSON payload, consistent with _tool_agent_critic and

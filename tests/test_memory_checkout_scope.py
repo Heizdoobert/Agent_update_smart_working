@@ -259,3 +259,57 @@ def test_mcp_plan_priors_scoped_by_checkout(tmp_path, monkeypatch):
         {"initial": {"x": 0}, "goal_key": "x", "goal_value": 1, "actions": [{"name": "set", "effects": {"x": 1}}]}
     )
     assert seen.get("checkout") == checkout_key(repo_a)
+
+
+# ── Round 3: a write never changes another checkout's row; reflector/distiller collisions ──
+
+
+def test_untagged_write_cannot_take_over_a_tagged_id(tmp_path):
+    store = SQLiteStore(tmp_path / "w.db")
+    mem = SemanticMemory(store=store)
+    mem.index_document("readme", "zebra alpha readme", metadata={"checkout": "/repo/a"})
+    with pytest.raises(ValueError, match="another checkout"):
+        mem.index_document("readme", "zebra untagged readme")  # no metadata: must not drop A's tag
+    assert _rows(store, "SELECT content, metadata_json FROM memories WHERE item_id = 'readme'")[0][0] == "zebra alpha readme"
+    assert json.loads(_rows(store, "SELECT metadata_json FROM memories WHERE item_id = 'readme'")[0][0])["checkout"] == "/repo/a"
+    assert {r.item_id for r in mem.search("zebra", checkout="/repo/b")} == set()  # invisible from B
+    assert {r.item_id for r in mem.search("zebra", checkout="/repo/a")} == {"readme"}
+    mem.index_document("legacy", "zebra legacy note")
+    mem.index_document("legacy", "zebra legacy note v2")  # untagged onto untagged is still a normal overwrite
+
+
+def test_reflector_insight_collision_is_skipped_not_raised(tmp_path, capsys):
+    from agent_system.core.contracts import CriticReport, CriticStatus, CriticVerdict
+    from agent_system.reflection.reflector import SelfReflector
+
+    class Capture:
+        def __init__(self):
+            self.ids = []
+
+        def index_document(self, item_id, content, **_kw):
+            self.ids.append(item_id)
+
+    report = CriticReport(verdict=CriticVerdict(status=CriticStatus.PASS, score=90.0, summary="ok"))
+    cap = Capture()
+    iid = SelfReflector(critic=None, semantic=cap, task_id="t")._record_insight(report, True, "ok")
+    assert iid == cap.ids[0]
+
+    mem = SemanticMemory(store=SQLiteStore(tmp_path / "r.db"))
+    mem.index_document(iid, "insight written by another repo", metadata={"checkout": "/repo/a"})
+    got = SelfReflector(critic=None, semantic=mem, task_id="t")._record_insight(report, True, "ok")
+    assert got is None  # skipped, the caller's flow goes on
+    assert "skipped" in capsys.readouterr().err
+    assert {r.item_id for r in mem.search("insight", checkout="/repo/a")} == {iid}
+
+
+def test_distiller_collision_is_skipped_not_raised(tmp_path, capsys):
+    from agent_system.distillation.distiller import DistillationEngine, PromptCandidate
+
+    mem = SemanticMemory(store=SQLiteStore(tmp_path / "d.db"))
+    mem.index_document("distilled:task-1:p1:0", "other repo example", metadata={"checkout": "/repo/a"})
+    cand = PromptCandidate(prompt_id="p1", system_prompt="s", few_shot_examples=[{"input": "i", "output": "o"}])
+    engine = object.__new__(DistillationEngine)
+    assert engine.persist_distilled_to_semantic(mem, cand, task_id="task-1") == 0  # untagged caller: skipped
+    assert "skipped" in capsys.readouterr().err
+    assert {r.item_id for r in mem.search("other", checkout="/repo/a")} == {"distilled:task-1:p1:0"}
+    assert engine.persist_distilled_to_semantic(mem, cand, task_id="task-1", checkout="/repo/a") == 1
