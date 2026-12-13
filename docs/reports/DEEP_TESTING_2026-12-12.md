@@ -189,3 +189,28 @@ Each item below was approved by the owner and cherry-picked from its fix branch 
 - Whole repo: 8060 killed of 12477 non-timeout mutants (12491 total, 14 timeouts, 371 no tests, 1 suspicious, 4045 survived). **Score 64.6%**.
 - The 17 campaign targets, all re-measured in this run: 4666 of 5320 non-timeout mutants killed, **87.9%**. core.truncator is still below its 90 target (77.4, raw ceiling).
 - No module dropped more than 2 points against its latest verified number. Per-module table, timeout ids, survivors in the five touched modules and the run details: [MUTATION_2026-12-11.md, Final section](file:///mnt/second_drive/Agent_system/.claude/worktrees/agent-a344d0c51cdaba2b1/docs/reports/MUTATION_2026-12-11.md). Raw data: `final_6bdc88b` in `mutation_2026-12-11.json`.
+
+## 12. Round 5 — coverage gaps
+
+Branch fix/r5-boundaries. Per-module before/after and the mutation numbers are in [MUTATION_2026-12-11.md, Round 5](file:///mnt/second_drive/Agent_system/.claude/worktrees/r5-fix/docs/reports/MUTATION_2026-12-11.md) and the `round5` block of `mutation_2026-12-11.json`.
+
+- Coverage gaps closed (killer suites `test_*_killers_r5.py`): cli.commands.memory 0% to 98.0% (150/153), cli.commands.session 98.3% (57/58), mcp.handlers reflection 98.5%, project 100% (coverage run), reasoning 95.7%, context 91.9%, adapters.config_rules 97.4%, adapters.python_ast 94.9%, sdk.installer 97.8% (mutmut, HEAD 7ac36a9), sdk.wizard 94.7% (mutmut).
+- Equivalent survivors: cli memory and session `ensure_ascii` None vs False (4 each); 22 in mcp handlers; installer and wizard `encoding="UTF-8"` spellings, ASCII-only manifest writes, falsy `ensure_ascii=None`.
+- Class B (locale-default encoding) is killable in-process under `LC_CTYPE=C`: `tests/test_sdk_encoding_c_locale_r5.py`, 8 tests, same fixture as the ingestion r4 killers. No subprocess.
+- Real gaps still open: installer `_run_config_write(None, ...)` survivors (broken-config path is pinned for Cursor only); `mcp.handlers.project` root-containment error message not pinned (2 survivors); cli.commands.project 108/244 (44.3%), 131 survivors, not a round-5 target.
+
+### Fixes in this round (owner-approved)
+- `9f3f5dc` agent_init_auto refuses a root outside the server root. It had written `agent_plugin.json` and `.agent/*` outside it.
+- `63865f2` installer refuses to overwrite an unparseable MCP client config; the other targets still install.
+- `7ac36a9` cmd_install prints "Installation finished with errors: N target(s) failed." when a target fails. Success output is unchanged.
+
+### Owner decisions pending
+- `agent_scan` and `agent_context_prepare` read any root.
+- `_HERMES_BLOCK.sub(count=1)` leaves duplicate blocks.
+- `PythonAstCritic([])` falls back to defaults.
+- `visit_FunctionDef` column is cosmetic.
+- 14 existing test files write to the real `~/.agent_system`, because `sqlite_store.py:22` falls back to `Path.home()` when `AGENT_SYSTEM_DB_DIR` is unset. Recommended: an autouse conftest isolation fixture (not done; needs owner OK).
+
+### Evaluator notes (weak tests)
+- Embedder stub at `tests/test_mcp_handlers_killers_r5.py:1189-1190`; constructor-kwarg recording at `:1131`, `:1147`; odd-behaviour pins at `:371`, `:380`, `:724`; inequality-only assertion at `tests/test_cli_session_killers_r5.py:155`.
+- Evaluator verdicts: cli PASS; mcp PASS-WITH-NOTES; sdk PASS-WITH-NOTES. Suites green on each branch.

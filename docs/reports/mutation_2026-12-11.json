@@ -1313,5 +1313,95 @@
       "Baseline comparison: latest verified per-module number; no module dropped by more than 2 points.",
       "sdk.ingestion round-4 91.7 counted timeouts in the denominator; brief formula gives 92.4 baseline."
     ]
+  },
+  "round5": {
+    "status": "per-module before/after; installer, wizard and mcp.handlers.project also re-measured by mutmut on HEAD 7ac36a9",
+    "score_formula": "killed / (total - timeout)",
+    "modules": {
+      "cli.commands.memory": {
+        "before": "0 (no tests)",
+        "killed": 150,
+        "total": 153,
+        "timeout": 0,
+        "score": 98.0
+      },
+      "cli.commands.session": {
+        "killed": 57,
+        "total": 58,
+        "timeout": 0,
+        "score": 98.3
+      },
+      "mcp.handlers.reflection": {
+        "before": 47.9,
+        "killed": 191,
+        "total": 194,
+        "score": 98.5
+      },
+      "mcp.handlers.project": {
+        "before": 51.1,
+        "killed": 47,
+        "total": 47,
+        "score": 100.0,
+        "mutmut_head_7ac36a9": {
+          "killed": 53,
+          "total": 55,
+          "survived": 2,
+          "score": 96.4
+        }
+      },
+      "mcp.handlers.reasoning": {
+        "before": 53.5,
+        "killed": 179,
+        "total": 187,
+        "score": 95.7
+      },
+      "mcp.handlers.context": {
+        "before": 60.3,
+        "killed": 125,
+        "total": 136,
+        "score": 91.9
+      },
+      "sdk.installer": {
+        "before": 42.4,
+        "killed": 615,
+        "total": 629,
+        "timeout": 0,
+        "score": 97.8,
+        "source": "mutmut HEAD 7ac36a9"
+      },
+      "sdk.wizard": {
+        "before": 44.0,
+        "killed": 269,
+        "total": 284,
+        "timeout": 0,
+        "score": 94.7,
+        "source": "mutmut HEAD 7ac36a9"
+      },
+      "adapters.config_rules": {
+        "before": 41.1,
+        "killed": 341,
+        "total": 350,
+        "score": 97.4
+      },
+      "reflection.adapters.python_ast": {
+        "before": 49.0,
+        "killed": 370,
+        "total": 390,
+        "score": 94.9
+      },
+      "cli.commands.project": {
+        "killed": 108,
+        "total": 244,
+        "timeout": 0,
+        "score": 44.3,
+        "source": "mutmut HEAD 7ac36a9",
+        "note": "no before in round-5 brief; 131 survived, 5 no tests"
+      }
+    },
+    "evaluator": {
+      "cli": "PASS",
+      "mcp": "PASS-WITH-NOTES",
+      "sdk": "PASS-WITH-NOTES"
+    }
   }
 }

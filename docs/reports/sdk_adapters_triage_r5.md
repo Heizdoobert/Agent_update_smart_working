@@ -64,6 +64,22 @@ Final call: no survivor is a killable behaviour left unpinned. Classes A to R ar
 equivalent (A, C, D, E to R are equivalent for every input). Class B is no longer
 equivalent: it is killed in-process under a C LC_CTYPE (see row B).
 
+### Residual after the round-5 mutmut re-run (HEAD 7ac36a9)
+
+Measured with mutmut 3.10 on a copy of HEAD (per-module key-prefix counts):
+installer 615 killed / 14 survived (629); wizard 269 / 15 (284).
+
+Class B is fully resolved: every dropped-`encoding` mutant is killed. The class-B
+survivors that remain are equivalent:
+- `encoding="UTF-8"` spelling (same codec): installer 7, wizard 1.
+- Manifest writes (`json.dumps(..., indent=2)` is ASCII-only, so any codec works): wizard 138, 140, 147 (`encoding=None` and dropped argument included).
+- `ensure_ascii=None` (falsy, same as `False`): installer 38, 32.
+
+Not class B, real gap, not fixed in this round:
+- `install_agent_environment` `_run_config_write(None, ...)` (installer 46, 81, 151, 222): the broken-config path is pinned only for Cursor. Under the mutant a refused Antigravity, Claude Desktop, Windsurf or OpenCode config raises `TypeError` instead of marking that target FAILED. Killable with a broken-config test per target.
+- `mcp.handlers.project` `_tool_agent_init_auto` 13 and 14: the root-containment message text (fix 9f3f5dc) is not pinned exactly.
+
+
 ## Killed in this round
 
 - Path literals and platform branches (`sys.platform` checks, `APPDATA`, `HERMES_HOME`
