@@ -19,6 +19,7 @@ import importlib.util
 import io
 import json
 import os
+import sqlite3
 import struct
 import sys
 import threading
@@ -101,7 +102,7 @@ def test_doctor_memory_counts_reflect_store_contents(isolated_env: Path) -> None
 
 
 def test_doctor_unopenable_store_reports_error_text(isolated_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    blocker = tmp_path / "not-a-dir"
+    blocker = tmp_path / ("n" * 200)  # long name so the OS error text exceeds 201 chars
     blocker.write_text("x")
     monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(blocker))
     expected = None
@@ -110,7 +111,7 @@ def test_doctor_unopenable_store_reports_error_text(isolated_env: Path, tmp_path
     except Exception as e:  # the exact error text doctor must echo (truncated to 200 / 160 / 120)
         expected = str(e)
     rep = doctor.run()
-    assert expected is not None
+    assert expected is not None and len(expected) > 201
     checks = _checks(rep)
     assert checks["memory-db"]["ok"] is False and checks["memory-db"]["required"] is True
     assert checks["memory-db"]["detail"] == expected[:200]
@@ -767,3 +768,135 @@ def test_recipe_get_reads_the_same_store_the_episodic_layer_writes(server: MCPSe
     _text(server, "agent_memory_recipe_record", {"key": "ERR-3", "recipe": "via-mcp"})
     found = EpisodicMemory(SQLiteStore()).lookup_recipe("ERR-3")
     assert found is not None and found["recipe"] == "via-mcp"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# second batch: killers for survivors of the first run (exact details)
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def test_doctor_fresh_store_priors_neutral_detail_exact(isolated_env: Path) -> None:
+    assert _checks(doctor.run())["priors-smoke"] == {
+        "name": "priors-smoke",
+        "ok": True,
+        "detail": "MemoryPriorEstimator.estimate() ran clean (neutral prior on empty store)",
+        "required": True,
+    }
+
+
+def test_doctor_legacy_semantic_table_reports_missing_columns(isolated_env: Path) -> None:
+    db = isolated_env / "agent_system.db"
+    with sqlite3.connect(str(db)) as c:
+        c.execute("CREATE TABLE semantic_memories (item_id TEXT)")
+    sv2 = _checks(doctor.run())["schema-v2"]
+    assert sv2 == {
+        "name": "schema-v2",
+        "ok": False,
+        "detail": "semantic_memories missing schema-v2 columns: embedding",
+        "required": True,
+    }
+
+
+def test_doctor_integrity_failure_is_reported(isolated_env: Path) -> None:
+    db = isolated_env / "agent_system.db"
+    SQLiteStore()
+    c = sqlite3.connect(str(db))
+    c.execute("CREATE TABLE zz(x TEXT)")
+    c.execute("CREATE INDEX zzi ON zz(x)")
+    for i in range(2000):
+        c.execute("INSERT INTO zz VALUES(?)", (f"row{i:06d}",))
+    c.commit()
+    c.close()
+    data = bytearray(db.read_bytes())
+    for off in range(8192, len(data) - 64, 4096):
+        data[off + 40 : off + 60] = b"\x7f" * 20
+    db.write_bytes(bytes(data))
+    mem = _checks(doctor.run())["memory-db"]
+    assert mem == {
+        "name": "memory-db",
+        "ok": False,
+        "detail": "DB integrity check failed (PRAGMA quick_check)",
+        "required": True,
+    }
+
+
+def test_doctor_registered_client_names_are_reported_exactly(isolated_env: Path) -> None:
+    home = Path(os.environ["HOME"])
+    for rel in (".cursor/mcp.json", ".codeium/windsurf/mcp_config.json"):
+        cfg = home / rel
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps({"mcpServers": {"agent-system": {}}}), encoding="utf-8")
+    assert _checks(doctor.run())["mcp-clients"]["detail"] == "cursor, windsurf"
+
+
+def test_scratchpad_dict_exactly_at_budget_stays_a_dict() -> None:
+    sp = WorkingScratchpad()
+    empty_json = len(json.dumps({"k": ""}, ensure_ascii=False).encode("utf-8"))
+    value = {"k": "x" * (BUDGET - empty_json)}
+    assert len(json.dumps(value, ensure_ascii=False).encode("utf-8")) == BUDGET
+    sp.set("exact", value)
+    assert sp.get("exact") is value
+
+
+def test_scratchpad_budget_counts_utf8_bytes_not_ascii_escapes() -> None:
+    sp = WorkingScratchpad()
+    value = {"k": "é" * 6000}  # 12 KB of UTF-8, 36 KB if escaped as \u00e9
+    assert len(json.dumps(value, ensure_ascii=False).encode("utf-8")) < BUDGET
+    sp.set("accent", value)
+    assert sp.get("accent") is value
+
+
+def test_scratchpad_big_dict_is_json_truncated_at_scratchpad_budget() -> None:
+    sp = WorkingScratchpad()
+    big = {f"k{i}": "v" * 50 for i in range(400)}
+    sp.set("big", big)
+    got = sp.get("big")
+    assert isinstance(got, str)
+    assert got.startswith('{"k0": "vvvv')  # JSON preserved, not a Python repr
+    size = len(got.encode("utf-8"))
+    assert 3072 < size <= BUDGET  # not clamped to the default 3 KB budget
+
+
+def test_scratchpad_big_string_is_truncated_at_scratchpad_budget() -> None:
+    sp = WorkingScratchpad()
+    sp.set("over", "x" * (BUDGET + 1))
+    got = sp.get("over")
+    assert got.endswith(MARK)
+    assert len(got.encode("utf-8")) == BUDGET  # not clamped to the default 3 KB budget
+
+
+def test_memory_search_without_query_matches_nothing(server: MCPServer) -> None:
+    _text(server, "agent_memory_index", {"text": "None marker"})
+    _text(server, "agent_memory_index", {"text": "XXXX marker"})
+    assert _search(server) == []
+    assert _search(server, query="") == []
+
+
+def test_memory_index_caps_stored_text_at_4096_bytes(server: MCPServer) -> None:
+    _text(server, "agent_memory_index", {"text": "zz " + "q" * 4094})  # exactly 4097 bytes
+    (row,) = _search(server, query="zz", top_k=1)
+    body = row["content"]
+    assert body.endswith("\n... [TRUNCATED]")
+    assert len(body.encode("utf-8")) <= 4096
+
+
+def test_recipe_record_without_key_uses_empty_key(server: MCPServer) -> None:
+    assert _text(server, "agent_memory_recipe_record", {"recipe": "R0"}) == ("Successfully recorded recovery recipe for key ''.")
+    assert _text(server, "agent_memory_recipe_get", {}) == "R0"
+
+
+def test_recipe_record_without_recipe_stores_empty_body(server: MCPServer) -> None:
+    assert _text(server, "agent_memory_recipe_record", {"key": "K0"}) == "Successfully recorded recovery recipe for key 'K0'."
+    assert _text(server, "agent_memory_recipe_get", {"key": "K0"}) == ""
+
+
+def test_embedder_numpy_path_is_float32_exact(fresh_embedder: Any) -> None:
+    fresh_embedder.setattr(embedder, "_np", embedder._np)
+    if embedder._np is None:
+        pytest.skip("numpy not installed: pure-Python path only")
+    assert embedder.cosine([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]) == 0.9746317863464355
+
+
+def test_handler_base_default_root_is_current_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert HandlerBase().root_path == tmp_path.resolve()
