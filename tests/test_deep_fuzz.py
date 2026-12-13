@@ -128,40 +128,52 @@ def _run(target: str, case: dict, tmp_path: Path, index: int, limit: float | Non
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
     out_buf: list[str] = []
     err_buf: list[str] = []
-    readers = [_drain(proc.stdout, out_buf), _drain(proc.stderr, err_buf)]
-    proc.stdin.write(json.dumps(case, ensure_ascii=False))
-    proc.stdin.close()
-    # Start-up phase: wait for READY under a generous cap. A child that exits early is a crash.
-    startup_end = time.monotonic() + STARTUP_CAP
-    while not ready_file.exists():
-        if proc.poll() is not None or time.monotonic() > startup_end:
-            break
-        time.sleep(0.01)
-    if not ready_file.exists() and proc.poll() is None:
-        elapsed = time.monotonic() - spawned
-        proc.kill()
-        proc.wait()
-        for thread in readers:
-            thread.join()
-        err_tail = "".join(err_buf)[-2048:]
-        detail = (f"STARTUP_HANG reaped pid={proc.pid} after {elapsed:.1f}s elapsed "
-                  f"(cap {STARTUP_CAP}s, ready=False, poll_before_kill=None, "
-                  f"returncode={proc.returncode}); stderr_tail={err_tail!r}")
-        _save_failure(target, case, tmp_path, index, detail, returncode=proc.returncode)
-        pytest.fail(f"{detail}; {target} case {index}")
-    # Case phase: the per-case deadline applies only after READY.
+    readers: list[threading.Thread] = []
     try:
-        proc.wait(timeout=deadline)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+        readers = [_drain(proc.stdout, out_buf), _drain(proc.stderr, err_buf)]
+        try:
+            proc.stdin.write(json.dumps(case, ensure_ascii=False))
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass  # child exited before reading stdin; the CRASH path below reports it
+        # Start-up phase: wait for READY under a generous cap. A child that exits early is a crash.
+        startup_end = time.monotonic() + STARTUP_CAP
+        while not ready_file.exists():
+            if proc.poll() is not None or time.monotonic() > startup_end:
+                break
+            time.sleep(0.01)
+        if not ready_file.exists() and proc.poll() is None:
+            elapsed = time.monotonic() - spawned
+            ready_now = ready_file.exists()
+            polled = proc.poll()
+            proc.kill()
+            proc.wait()
+            for thread in readers:
+                thread.join()
+            err_tail = "".join(err_buf)[-2048:]
+            detail = (f"STARTUP_HANG reaped pid={proc.pid} after {elapsed:.1f}s elapsed "
+                      f"(cap {STARTUP_CAP}s, ready={ready_now}, poll_before_kill={polled}, "
+                      f"returncode={proc.returncode}); stderr_tail={err_tail!r}")
+            _save_failure(target, case, tmp_path, index, detail, returncode=proc.returncode)
+            pytest.fail(f"{detail}; {target} case {index}")
+        # Case phase: the per-case deadline applies only after READY.
+        try:
+            proc.wait(timeout=deadline)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            for thread in readers:
+                thread.join()
+            _save_failure(target, case, tmp_path, index,
+                          f"HANG reaped pid={proc.pid}", returncode=proc.poll())
+            pytest.fail(f"HANG {target} case {index}; reaped pid {proc.pid}")
+    finally:
+        # Runs on every exit path, including a raised assertion or interrupt.
+        if proc.poll() is None:
+            proc.kill()
         proc.wait()
         for thread in readers:
             thread.join()
-        _save_failure(target, case, tmp_path, index,
-                      f"HANG reaped pid={proc.pid}", returncode=proc.poll())
-        pytest.fail(f"HANG {target} case {index}; reaped pid {proc.pid}")
-    for thread in readers:
-        thread.join()
     out, err = "".join(out_buf), "".join(err_buf)
     if proc.returncode or not out:
         _save_failure(target, case, tmp_path, index, f"CRASH: {err[-2000:]}")
