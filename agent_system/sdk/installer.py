@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -215,7 +216,7 @@ def install_agent_environment(
     # 0. MCP Configuration for Antigravity (AGY CLI)
     if target in ("all", "agy", "antigravity", "mcp"):
         agy_path = get_antigravity_config_path()
-        item = {"client": "Antigravity (AGY CLI)", "path": str(agy_path), "status": "PENDING" if dry_run else "SUCCESS"}
+        item: dict[str, Any] = {"client": "Antigravity (AGY CLI)", "path": str(agy_path), "status": "PENDING" if dry_run else "SUCCESS"}
         results["mcp_installed"].append(item)
         if not dry_run:
             _run_config_write(item, lambda: inject_mcp_config(agy_path))
@@ -248,11 +249,10 @@ def install_agent_environment(
     # 4. MCP Configuration for Hermes Agent (config.yaml -> mcp_servers:)
     if target in ("all", "hermes", "mcp"):
         hermes_path = get_hermes_config_path()
-        results["mcp_installed"].append(
-            {"client": "Hermes Agent", "path": str(hermes_path), "status": "PENDING" if dry_run else "SUCCESS"}
-        )
+        item = {"client": "Hermes Agent", "path": str(hermes_path), "status": "PENDING" if dry_run else "SUCCESS"}
+        results["mcp_installed"].append(item)
         if not dry_run:
-            write_hermes_mcp_yaml(hermes_path, resolve_command(), ["mcp"])
+            _run_config_write(item, lambda: write_hermes_mcp_yaml(hermes_path, resolve_command(), ["mcp"]))
 
     # 5. MCP Configuration for OpenCode (~/.config/opencode/opencode.json)
     if target in ("all", "opencode", "mcp"):
@@ -272,10 +272,9 @@ def install_agent_environment(
             Path.home() / ".config" / "opencode" / "AGENTS.md",
         ]
         for rp in rules_targets:
-            results["rules_installed"].append(
-                {"path": str(rp), "bytes": len(instruction.encode("utf-8")), "status": "PENDING" if dry_run else "SUCCESS"}
-            )
+            item = {"path": str(rp), "bytes": len(instruction.encode("utf-8")), "status": "PENDING" if dry_run else "SUCCESS"}
+            results["rules_installed"].append(item)
             if not dry_run:
-                write_managed_block(rp, instruction)
+                _run_config_write(item, partial(write_managed_block, rp, instruction))
 
     return results
