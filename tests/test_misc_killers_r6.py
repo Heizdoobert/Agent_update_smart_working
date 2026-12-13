@@ -229,10 +229,14 @@ def test_doctor_flow_task_found_and_missing(isolated_env: Path, tmp_path: Path, 
 def test_doctor_overall_ok_ignores_optional_failures(isolated_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENT_SYSTEM_NO_EMBED", "1")
     rep = doctor.run()
-    optional_failed = [c for c in rep["checks"] if not c["ok"] and not c["required"]]
-    assert optional_failed, "mcp-clients / embeddings are expected to fail here"
+    required = {c["name"] for c in rep["checks"] if c["required"]}
+    optional = {c["name"] for c in rep["checks"] if not c["required"]}
+    assert required == {"python", "version", "memory-db", "schema-v2", "priors-smoke"}
+    assert optional == {"embeddings", "mcp-clients", "llm-patcher", "flow-task"}
+    failed_optional = {c["name"] for c in rep["checks"] if not c["required"] and not c["ok"]}
+    assert {"embeddings", "mcp-clients"} <= failed_optional  # no backend, no client config
+    assert all(c["ok"] for c in rep["checks"] if c["name"] in required)
     assert rep["ok"] is True
-    assert all(c["ok"] for c in rep["checks"] if c["required"])
 
 
 def test_doctor_render_exact_lines() -> None:
@@ -416,10 +420,12 @@ def test_scratchpad_scalars_and_none_pass_through_unchanged() -> None:
         assert sp.get(key) is val
 
 
-def test_scratchpad_fit_value_is_classmethod_with_budget() -> None:
-    assert WorkingScratchpad._fit_value("short") == "short"
-    assert WorkingScratchpad._fit_value(b"ok") == b"ok"
-    assert WorkingScratchpad._fit_value(3) == 3
+def test_scratchpad_small_bytes_and_ints_are_stored_unchanged() -> None:
+    sp = WorkingScratchpad()
+    sp.set("b", b"ok")
+    sp.set("i", 3)
+    assert sp.get("b") == b"ok"
+    assert sp.get("i") == 3
 
 
 def test_scratchpad_concurrent_sets_keep_every_key() -> None:
@@ -590,7 +596,7 @@ def test_cosine_ragged_inputs_fall_back_without_raising() -> None:
 # ══════════════════════════════════════════════════════════════════════════
 
 
-def test_handler_base_resolves_root_and_keeps_session_manager(tmp_path: Path) -> None:
+def test_handler_base_resolves_root_and_keeps_session_manager(isolated_env: Path, tmp_path: Path) -> None:
     rel = tmp_path / "a" / ".." / "b"
     h = HandlerBase(root_path=str(rel), session_manager=None)
     assert h.root_path == (tmp_path / "b").resolve()
@@ -907,10 +913,9 @@ def test_recipe_record_without_recipe_stores_empty_body(server: MCPServer) -> No
     assert _text(server, "agent_memory_recipe_get", {"key": "K0"}) == ""
 
 
-def test_embedder_numpy_path_is_float32_exact(fresh_embedder: Any) -> None:
-    fresh_embedder.setattr(embedder, "_np", embedder._np)
+def test_embedder_numpy_path_is_float32_exact() -> None:
     if embedder._np is None:
-        pytest.skip("numpy not installed: pure-Python path only")
+        pytest.skip("numpy not installed: the float32 numpy path is not exercised")
     assert embedder.cosine([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]) == 0.9746317863464355
 
 
@@ -947,3 +952,36 @@ def test_scratchpad_per_session_operations_wait_for_the_session_lock(call: Any) 
         assert not done.wait(0.3)  # blocked while the session is held
     assert done.wait(5)  # released once the session body exits
     t.join(5)
+
+
+def test_scratchpad_first_session_use_holds_the_same_lock() -> None:
+    """Holding session("x") on a fresh id must block a second thread's set() on "x".
+
+    The first use of a session creates its lock and bucket together. If the lock
+    object were replaced at that point, a later set() would take a different lock
+    and run while the session body still holds the first one.
+    """
+    sp = WorkingScratchpad()
+    done = threading.Event()
+
+    def writer() -> None:
+        sp.set("k", 1, session_id="x")
+        done.set()
+
+    with sp.session("x"):  # fresh id: no prior set() call
+        t = threading.Thread(target=writer, daemon=True)
+        t.start()
+        assert not done.wait(0.3)  # blocked by the held session lock
+    assert done.wait(5)
+    t.join(5)
+    assert sp.get("k", session_id="x") == 1
+
+    # after the first write, the same session must still serialise against a holder
+    done.clear()
+    with sp.session("x"):
+        t2 = threading.Thread(target=lambda: (sp.set("k", 2, session_id="x"), done.set()), daemon=True)
+        t2.start()
+        assert not done.wait(0.3)
+    assert done.wait(5)
+    t2.join(5)
+    assert sp.get("k", session_id="x") == 2
