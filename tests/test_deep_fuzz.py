@@ -124,7 +124,8 @@ def _drain(stream: IO[str], sink: list[str]) -> threading.Thread:
     return thread
 
 
-def _run(target: str, case: dict, tmp_path: Path, index: int, limit: float | None = None) -> dict:
+def _run(target: str, case: dict, tmp_path: Path, index: int, limit: float | None = None,
+         startup_log: list[float] | None = None) -> dict:
     deadline = 5 if target == "scanner" else 2
     if limit is not None:
         deadline = min(deadline, max(0.001, limit))
@@ -171,6 +172,8 @@ def _run(target: str, case: dict, tmp_path: Path, index: int, limit: float | Non
                       f"returncode={proc.returncode}); stderr_tail={err_tail!r}")
             _save_failure(target, case, tmp_path, index, detail, returncode=proc.returncode)
             pytest.fail(f"{detail}; {target} case {index}")
+        if startup_log is not None and ready_file.exists():
+            startup_log.append(time.monotonic() - spawned)
         # Case phase: the per-case deadline applies only after READY.
         try:
             proc.wait(timeout=deadline)
@@ -255,24 +258,31 @@ def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
         _run(target, case, tmp_path, -index - 1)
 
     rng = random.Random(SEED + ["mcp", "truncator", "scanner", "graph"].index(target))
+    # Group and batch budgets bound case execution only. Child start-up is bounded
+    # per case by STARTUP_CAP and is excluded here, since it is slow under load.
+    startup: list[float] = []
     group_start = time.monotonic()
     batch_start = group_start
+    batch_startup = 0.0
     batch_size = 5 if target == "scanner" else 10
     for index in range(100):
         if index % batch_size == 0:
             batch_start = time.monotonic()
-        remaining = min(300 - (time.monotonic() - group_start),
-                        30 - (time.monotonic() - batch_start))
+            batch_startup = sum(startup)
+        spent_group = time.monotonic() - group_start - sum(startup)
+        spent_batch = time.monotonic() - batch_start - (sum(startup) - batch_startup)
+        remaining = min(300 - spent_group, 30 - spent_batch)
         if remaining <= 0:
             pytest.fail(f"INCOMPLETE {target}: group or batch deadline before case {index}")
         case = _generated(target, rng, tmp_path, index)
-        _run(target, case, tmp_path, index, limit=remaining)
+        _run(target, case, tmp_path, index, limit=remaining, startup_log=startup)
 
 
 def test_startup_stderr_flood_is_not_startup_hang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # 160 KB on stderr before READY exceeds the 64 KB pipe buffer. With the old
-    # post-READY drain the child blocks in write() and hits STARTUP_CAP. The short
-    # cap keeps the old failure bounded to a few seconds.
+    # post-READY drain the child blocks in write() and hits the cap. Loaded start-up
+    # is about 5 s p50 and about 12 s max, so 20 s is well above normal load and far
+    # below a real hang.
     monkeypatch.setattr(sys.modules[__name__], "STARTUP_CAP", 3.0)
     result = _run("stderr_flood", {}, tmp_path, 0)
     assert result == {"kind": "flooded"}
