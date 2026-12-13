@@ -8,6 +8,8 @@ import pytest
 from agent_system.cli.main import main
 from agent_system.mcp.tools import CognitiveToolsDispatcher
 from agent_system.memory import embedder
+from agent_system.memory.semantic import SemanticMemory, checkout_key, git_toplevel
+from agent_system.storage.sqlite_store import SQLiteStore
 
 
 @pytest.fixture(autouse=True)
@@ -105,3 +107,155 @@ def test_mcp_search_scoped_by_default_and_all_disables(tmp_path, monkeypatch):
     assert contents(da, {}) == {"zebra insight A"}
     assert contents(db, {}) == {"zebra insight B"}
     assert contents(da, {"all": True}) == {"zebra insight A", "zebra insight B"}
+
+
+# ── Review round 2: dedup, owner guard, MCP/prompt scoping, git errors ─────
+
+
+def _same_vector_embed(texts, query=False):  # deterministic: every text is a dedup candidate of every other
+    return [[1.0, 0.0, 0.0] for _ in texts]
+
+
+def _rows(store, sql):
+    with store.transaction() as cur:
+        return [tuple(r) for r in cur.execute(sql).fetchall()]
+
+
+def test_dedup_never_merges_across_checkouts(tmp_path, monkeypatch):
+    monkeypatch.setattr(embedder, "embed", _same_vector_embed)
+    store = SQLiteStore(tmp_path / "d.db")
+    mem = SemanticMemory(store=store)
+    mem.index_document("a-doc", "zebra alpha notes", metadata={"checkout": "/repo/a"})
+    mem.index_document("b-doc", "zebra beta notes", metadata={"checkout": "/repo/b"})
+    assert dict(_rows(store, "SELECT item_id, content FROM semantic_memories")) == {
+        "a-doc": "zebra alpha notes",
+        "b-doc": "zebra beta notes",
+    }
+    assert {r.item_id for r in mem.search("zebra", checkout="/repo/a")} == {"a-doc"}
+    assert {r.item_id for r in mem.search("zebra", checkout="/repo/b")} == {"b-doc"}
+
+
+def test_dedup_still_merges_within_one_checkout(tmp_path, monkeypatch):
+    monkeypatch.setattr(embedder, "embed", _same_vector_embed)
+    store = SQLiteStore(tmp_path / "d.db")
+    mem = SemanticMemory(store=store)
+    mem.index_document("a-1", "zebra alpha notes", metadata={"checkout": "/repo/a"})
+    mem.index_document("a-2", "zebra alpha notes updated", metadata={"checkout": "/repo/a"})
+    assert _rows(store, "SELECT item_id, reinforcement_count FROM semantic_memories") == [("a-1", 2)]
+
+
+def test_untagged_and_tagged_rows_do_not_merge(tmp_path, monkeypatch):
+    monkeypatch.setattr(embedder, "embed", _same_vector_embed)
+    store = SQLiteStore(tmp_path / "d.db")
+    mem = SemanticMemory(store=store)
+    mem.index_document("legacy", "zebra legacy notes")
+    mem.index_document("a-1", "zebra alpha notes", metadata={"checkout": "/repo/a"})
+    assert sorted(r[0] for r in _rows(store, "SELECT item_id FROM semantic_memories")) == ["a-1", "legacy"]
+    mem.index_document("legacy-2", "zebra legacy again")  # untagged still dedups with untagged
+    assert sorted(_rows(store, "SELECT item_id, reinforcement_count FROM semantic_memories")) == [("a-1", 1), ("legacy", 2)]
+
+
+def test_same_id_from_another_checkout_is_refused(tmp_path, capsys, monkeypatch):
+    repo_a = _repo(tmp_path / "repo_a")
+    repo_b = _repo(tmp_path / "repo_b")
+    _index(repo_a, "readme", "zebra alpha readme", capsys)
+    assert main(["memory", "index", "--id", "readme", "--content", "zebra beta readme", "--root", str(repo_b)]) == 1
+    assert "another checkout" in capsys.readouterr().err
+    ids, _ = _search(capsys, monkeypatch, repo_a)
+    assert ids == {"readme"}
+    ids, _ = _search(capsys, monkeypatch, repo_b)
+    assert ids == set()
+
+
+def test_index_from_subdirectory_is_visible_from_repo_root(tmp_path, capsys, monkeypatch):
+    repo = _repo(tmp_path / "repo")
+    sub = repo / "pkg"
+    sub.mkdir()
+    _index(sub, "sub-doc", "zebra subdir note", capsys)
+    ids, _ = _search(capsys, monkeypatch, repo)
+    assert ids == {"sub-doc"}
+
+
+def test_git_error_warns_but_not_a_repo_is_silent(tmp_path, capsys, monkeypatch):
+    import agent_system.memory.semantic as semantic
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert git_toplevel(plain) is None
+    assert capsys.readouterr().err == ""  # not a git repo: documented, no filter, no noise
+
+    def timeout(*_a, **_k):
+        raise subprocess.TimeoutExpired("git", 5)
+
+    monkeypatch.setattr(semantic.subprocess, "run", timeout)
+    assert git_toplevel(plain) is None
+    assert "warning" in capsys.readouterr().err
+
+    def missing(*_a, **_k):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(semantic.subprocess, "run", missing)
+    assert git_toplevel(plain) is None
+    assert "warning" in capsys.readouterr().err
+
+
+def test_untagged_note_counts_only_the_searched_category(tmp_path, capsys, monkeypatch):
+    from agent_system.memory.semantic import SemanticMemory as SM
+
+    repo_a = _repo(tmp_path / "repo_a")
+    _index(repo_a, "tagged", "zebra tagged note", capsys)
+    SM(store=SQLiteStore()).index_document("legacy-other", "zebra legacy note", category="other")
+    _, err = _search(capsys, monkeypatch, repo_a, "--category", "general")
+    assert "no checkout tag" not in err
+    _, err = _search(capsys, monkeypatch, repo_a, "--category", "other")
+    assert "1 memory item(s) have no checkout tag" in err
+
+
+def test_format_for_prompt_and_priors_accept_a_checkout(tmp_path):
+    from agent_system.reasoning.priors import MemoryPriorEstimator
+
+    mem = SemanticMemory(store=SQLiteStore(tmp_path / "f.db"))
+    mem.index_document("a", "zebra alpha act_x", metadata={"checkout": "/repo/a"})
+    mem.index_document("b", "zebra beta act_x", metadata={"checkout": "/repo/b"})
+    block = mem.format_for_prompt(query="zebra", checkout="/repo/a")
+    assert "zebra alpha" in block and "zebra beta" not in block
+    hit = MemoryPriorEstimator(semantic_memory=mem, checkout="/repo/b")._best_semantic_match("act_x", "")
+    assert hit is not None and hit.item_id == "b"
+
+
+def test_mcp_context_prepare_scoped_by_checkout(tmp_path):
+    repo_a = _repo(tmp_path / "repo_a")
+    repo_b = _repo(tmp_path / "repo_b")
+    da = CognitiveToolsDispatcher(root_path=repo_a)
+    db = CognitiveToolsDispatcher(root_path=repo_b)
+    da.dispatch("agent_memory_index", {"text": "zebra insight A"})
+    db.dispatch("agent_memory_index", {"text": "zebra insight B"})
+
+    def contents(d, args):
+        out = json.loads(d.dispatch("agent_context_prepare", {"goal": "zebra", "detail_level": "summary", **args}))
+        return {m["content"] for m in out["memories"]}
+
+    assert contents(da, {}) == {"zebra insight A"}
+    assert contents(da, {"all": True}) == {"zebra insight A", "zebra insight B"}
+
+
+def test_mcp_plan_priors_scoped_by_checkout(tmp_path, monkeypatch):
+    repo_a = _repo(tmp_path / "repo_a")
+    d = CognitiveToolsDispatcher(root_path=repo_a)
+    seen = {}
+    import agent_system.mcp.tools as tools
+
+    class Spy:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+        def estimate(self, *_a, **_k):
+            from agent_system.reasoning.priors import PriorEstimationResult
+
+            return PriorEstimationResult()
+
+    monkeypatch.setattr(tools, "MemoryPriorEstimator", Spy)
+    d._tool_agent_plan(
+        {"initial": {"x": 0}, "goal_key": "x", "goal_value": 1, "actions": [{"name": "set", "effects": {"x": 1}}]}
+    )
+    assert seen.get("checkout") == checkout_key(repo_a)

@@ -306,7 +306,11 @@ def cmd_memory(args: argparse.Namespace) -> int:
     if args.memory_action == "index":
         # Lưu tài liệu vào bộ nhớ ngữ nghĩa theo category để tìm kiếm về sau; gắn checkout (git root của --root)
         mem = SemanticMemory()
-        mem.index_document(args.id, args.content, category=args.category, metadata={"checkout": checkout_of(args.root)})
+        try:
+            mem.index_document(args.id, args.content, category=args.category, metadata={"checkout": checkout_of(args.root)})
+        except ValueError as exc:
+            sys.stderr.write(f"error: {exc}\n")
+            return 1
         sys.stdout.write(f"Indexed document '{args.id}' into category '{args.category}'.\n")
         return 0
 
@@ -328,7 +332,11 @@ def cmd_memory(args: argparse.Namespace) -> int:
             # Mục cũ chưa có thẻ checkout được giữ lại (không mất) nhưng không thuộc checkout nào: báo trên stderr
             with mem.store.transaction() as cur:
                 sql = "SELECT COUNT(*) FROM memories WHERE json_extract(metadata_json, '$.checkout') IS NULL"
-                untagged = cur.execute(sql).fetchone()[0]
+                params: list[str] = []
+                if args.category:
+                    sql += " AND category = ?"
+                    params.append(args.category)
+                untagged = cur.execute(sql, params).fetchone()[0]
             if untagged:
                 sys.stderr.write(
                     f"note: {untagged} memory item(s) have no checkout tag, so they are included from every checkout; "

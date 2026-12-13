@@ -51,6 +51,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "State attribute key that marks goal completion.",
                 },
+                "all": {
+                    "type": "boolean",
+                    "description": "Fold memory from every checkout into priors, not only the current git checkout (default false).",
+                },
                 "goal_value": {
                     "description": "Expected value for goal_key (default: true).",
                 },
@@ -260,6 +264,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "enum": ["summary", "expanded"],
                     "description": "'expanded' (default) returns full parent context; 'summary' returns clamped insights.",
                 },
+                "all": {
+                    "type": "boolean",
+                    "description": "Use memories from every checkout, not only the current git checkout (default false).",
+                },
             },
             "required": ["goal"],
         },
@@ -405,6 +413,14 @@ class CognitiveToolsDispatcher:
             return StructuralTruncator.truncate_text(text, max_bytes=max_bytes)
 
     @staticmethod
+    def _memory_scope(root: Path, args: dict[str, Any]) -> dict[str, Any]:
+        """search() kwargs for the git checkout of ``root``; ``all: true`` or a non-git root = unscoped."""
+        top = None if args.get("all") is True else git_toplevel(root)
+        if top is None:
+            return {}
+        return {"checkout": checkout_key(top), "include_untagged": True}  # pre-checkout rows have no owner
+
+    @staticmethod
     def _memory_item_payload(r: MemoryItem) -> dict[str, Any]:
         """Serialize one MemoryItem for MCP egress (full content when expanded)."""
         return {
@@ -513,6 +529,7 @@ class CognitiveToolsDispatcher:
                 priors = MemoryPriorEstimator(
                     semantic_memory=SemanticMemory(store=self.store),
                     episodic_memory=EpisodicMemory(store=self.store),
+                    checkout=self._memory_scope(self.root_path, args).get("checkout"),
                 ).estimate(action_defs, goal_context=goal_key)
             except Exception:
                 priors = PriorEstimationResult()  # storage unavailable -> plain planner
@@ -638,8 +655,6 @@ class CognitiveToolsDispatcher:
         if args.get("detail_level") == "expanded":
             expand_parents = True
 
-        # Scoped to this server's git checkout unless "all" is true; outside git nothing is filtered.
-        top = None if args.get("all") is True else git_toplevel(self.root_path)
         memory = SemanticMemory(store=self.store)
         results = memory.search(
             query,
@@ -647,8 +662,7 @@ class CognitiveToolsDispatcher:
             top_k=top_k,
             expand_parents=expand_parents,
             max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
-            checkout=checkout_key(top) if top else None,
-            include_untagged=True,  # pre-checkout insights have no owner; hiding them would lose them
+            **self._memory_scope(self.root_path, args),
         )
         return [self._memory_item_payload(r) for r in results]
 
@@ -751,6 +765,7 @@ class CognitiveToolsDispatcher:
             top_k=5,
             expand_parents=expand_parents,
             max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
+            **self._memory_scope(root, args),
         )
         items = [self._memory_item_payload(r) for r in results]
 

@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
 import time
 import unicodedata
 from collections import Counter, defaultdict
@@ -33,16 +34,28 @@ from agent_system.storage.sqlite_store import SQLiteStore
 
 
 def git_toplevel(root: str | Path) -> Path | None:
-    """Git checkout root containing ``root``, or None when it is not inside a git repo."""
+    """Git checkout root containing ``root``; None when not inside a git repo (no scope, silent).
+
+    A git failure (git missing, timeout, unreadable repo) also returns None, but warns on
+    stderr: the search then covers every checkout, and the user should know why.
+    """
     try:
         out = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=5, check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"warning: memory checkout scope not applied (git failed: {exc})", file=sys.stderr)
+        return None
+    if out.returncode != 0:
+        if "not a git repository" not in out.stderr.lower():
+            print(f"warning: memory checkout scope not applied (git: {out.stderr.strip()[:200]})", file=sys.stderr)
         return None
     top = out.stdout.strip()
-    return Path(top) if out.returncode == 0 and top else None
+    return Path(top) if top else None
 
 
 def checkout_key(path: str | Path) -> str:
@@ -413,6 +426,15 @@ class SemanticMemory:
         if vecs:
             embedding_blob = embedder.pack(vecs[0])
 
+        new_checkout = meta.get("checkout")
+        owner = self.store.execute_with_retry(
+            lambda cur: cur.execute("SELECT metadata_json FROM memories WHERE item_id = ?;", (item_id,)).fetchone()
+        )
+        if owner is not None:
+            old_checkout = json.loads(owner[0] or "{}").get("checkout")
+            if old_checkout is not None and new_checkout is not None and old_checkout != new_checkout:
+                raise ValueError(f"item id {item_id!r} already belongs to another checkout; use a different id")
+
         merged_id = self._dedupe_or_none(content, embedding_blob, category, meta, now)
 
         def _persist(cur: sqlite3.Cursor) -> None:
@@ -509,10 +531,14 @@ class SemanticMemory:
             if new_issue_key is not None:
                 new_issue_key = str(new_issue_key)
 
+        new_checkout = meta.get("checkout") if meta is not None else None
+
         def _scan(cur: sqlite3.Cursor) -> str | None:
+            # IS is NULL-safe: untagged rows match an untagged new item, tagged rows only their own checkout.
             rows = cur.execute(
-                "SELECT item_id, embedding, content, source_issue_key "
-                "FROM semantic_memories WHERE embedding IS NOT NULL;"
+                "SELECT item_id, embedding, content, source_issue_key FROM semantic_memories "
+                "WHERE embedding IS NOT NULL AND json_extract(metadata_json, '$.checkout') IS ?;",
+                (new_checkout,),
             ).fetchall()
             new_vec = embedder.unpack(embedding_blob)
             best_id: str | None = None
@@ -835,14 +861,21 @@ class SemanticMemory:
 
         return truncated_results
 
-    def format_for_prompt(self, results: list[MemoryItem] | None = None, query: str = "") -> str:
+    def format_for_prompt(
+        self,
+        results: list[MemoryItem] | None = None,
+        query: str = "",
+        *,
+        checkout: str | Path | None = None,
+    ) -> str:
         """Format search results for System Prompt injection with anti 'Lost in the Middle' ordering.
 
         Top 1 (with parent context) goes FIRST, Top 2 goes LAST, the rest in
         the middle. The whole block is truncated to ContextBudget.TOTAL_MEMORY_PROMPT_BYTES.
         """
         if results is None and query:
-            results = self.search(query, top_k=10, expand_parents=True)
+            scope: dict[str, Any] = {"checkout": checkout, "include_untagged": True} if checkout is not None else {}
+            results = self.search(query, top_k=10, expand_parents=True, **scope)
         if not results:
             return ""
 
