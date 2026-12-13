@@ -1173,3 +1173,35 @@ def test_wizard_critic_criteria_never_empty_so_critics_list_is_always_filled(tmp
     wiz = OnboardingWizard(target_dir=project, stdin=_io("pj", "r", "", "   "), stdout=io.StringIO())
     assert wiz.run() is True
     assert json.loads((project / "agent_plugin.json").read_text(encoding="utf-8"))["critics"] == ["strict_types"]
+
+
+BROKEN_JSON = b'{"mcpServers": {},}'
+
+
+@pytest.mark.parametrize(
+    ("client", "rel"),
+    [
+        ("Antigravity (AGY CLI)", ".gemini/config/mcp_config.json"),
+        ("Claude Desktop", ".config/Claude/claude_desktop_config.json"),
+        ("Cursor", ".cursor/mcp.json"),
+        ("Windsurf", ".codeium/windsurf/mcp_config.json"),
+        ("OpenCode", ".config/opencode/opencode.json"),
+    ],
+)
+def test_install_refuses_each_broken_json_target_exact_status_and_others_install(
+    home: Path, fixed_cmd: str, client: str, rel: str
+) -> None:
+    broken = home / rel
+    broken.parent.mkdir(parents=True)
+    broken.write_bytes(BROKEN_JSON)
+    with pytest.raises(json.JSONDecodeError) as excinfo:
+        json.loads(BROKEN_JSON.decode("utf-8"))
+
+    res = install_agent_environment(target="mcp")
+
+    status = {item["client"]: item["status"] for item in res["mcp_installed"]}
+    assert status[client] == f"FAILED: refusing to overwrite {broken}: cannot parse JSON ({excinfo.value})"
+    assert broken.read_bytes() == BROKEN_JSON
+    others = {c: s for c, s in status.items() if c != client}
+    assert others and all(s == "SUCCESS" for s in others.values())
+    assert (home / ".hermes" / "config.yaml").is_file()

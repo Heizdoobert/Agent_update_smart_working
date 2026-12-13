@@ -624,6 +624,20 @@ def test_init_auto_refuses_symlink_escaping_server_root(server: MCPServer, tmp_p
     assert not (victim / ".agent").exists()
 
 
+def test_init_auto_containment_error_text_is_exact_and_nothing_written(server: MCPServer, tmp_path: Path) -> None:
+    victim = tmp_path / "elsewhere"
+    victim.mkdir()
+    result = _rpc(server, "agent_init_auto", {"root": str(victim)})
+    assert result["isError"] is True
+    assert _text(result) == (
+        "Error executing tool 'agent_init_auto': "
+        f"Security violation: path '{victim.resolve()}' is outside whitelisted directories: [{server.root_path}]"
+    )
+    assert list(victim.iterdir()) == []
+    assert not (server.root_path / ".agent").exists()
+    assert not (server.root_path / "agent_plugin.json").exists()
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # reasoning: agent_plan
 # ══════════════════════════════════════════════════════════════════════════
