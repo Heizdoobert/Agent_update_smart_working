@@ -411,6 +411,39 @@ def test_skill_inject_small_budget_truncates_exact_text(capsys: pytest.CaptureFi
     assert out == "## Injected Dynamic Skil\n... [TRUNCATED]\n"
 
 
+def test_skill_get_emits_non_ascii_unescaped(capsys: pytest.CaptureFixture[str], isolated_env: Path) -> None:
+    root = isolated_env / "skills"
+    path = make_skill(root, "viet", "---\nname: viet\ndescription: Tiếng Việt\n---\nNội dung\n")
+
+    rc, out, err = run(capsys, ["skill", "get", "--name", "viet", "--root-dir", str(root)])
+    assert rc == 0
+    assert err == ""
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert out == (
+        "{\n"
+        '  "name": "viet",\n'
+        '  "description": "Tiếng Việt",\n'
+        '  "instructions": "Nội dung",\n'
+        f'  "path": "{path.resolve()}",\n'
+        f'  "sha256": "{digest}"\n'
+        "}\n"
+    )
+
+
+def test_skill_inject_splits_on_commas_without_spaces(capsys: pytest.CaptureFixture[str], isolated_env: Path) -> None:
+    root = isolated_env / "skills"
+    make_skill(root, "beta", "Beta body only\n")
+    make_skill(root, "alpha", ALPHA_TEXT)
+
+    rc, out, _ = run(capsys, ["skill", "inject", "--names", "beta,alpha", "--root-dir", str(root)])
+    assert rc == 0
+    assert out == (
+        "## Injected Dynamic Skills\n\n"
+        "### Skill: beta\n**Description:** \n\nBeta body only\n\n\n---\n\n"
+        "### Skill: alpha\n**Description:** Alpha skill\n\n# Alpha\nDo alpha things.\n"
+    )
+
+
 def test_unknown_skill_action_writes_stderr_and_returns_1(capsys: pytest.CaptureFixture[str], isolated_env: Path) -> None:
     rc = cmd_skill(
         argparse.Namespace(
