@@ -190,3 +190,19 @@ Key findings:
 8. **Evidence hygiene (low).** Base logs `base1.log`..`base3.log` were overwritten, so base medians cannot be re-checked from logs. Re-run on `38381a7` is recorded in `baseline.md` (Re-check section).
 
 Attribution: commit c50dfe2 carries an incorrect Co-Authored-By trailer (Claude Haiku 5.5); correct attribution is Claude Opus 5.5. Not rewritten to avoid force-push.
+
+## Slice 1 — Generator evidence
+
+Generator: Slice 1 only. Verdict left to the Evaluator. Slice 1 box in `todo.md` is not ticked by the Generator.
+
+- Branch `feat/runtime-truth-s1` from `origin/feat/runtime-truth-s0` at `bf467f0`. Commits: `2c8b54f` (docs: tick slice 0, approved by user 2026-12-13), then the Slice 1 commit (see the report).
+- Files (allowlist only): `agent_system/core/events.py` (new), `tests/test_events.py` (new, 15 test items), `docs/reference/flags.md` (new; rows `AGENT_SYSTEM_EVENTS` and `AGENT_SYSTEM_LLM_PATCH`, owner "repo maintainer", expiry 2027-06-30), `tests/test_flag_ledger.py` (new, 8 test items; `check_ledger(ledger_path, source_root, today=None)`). Evidence appended to `progress.md` (mutation proof) and this section. No existing production module changed.
+- Test counts: new tests 23 (`tests/test_events.py` + `tests/test_flag_ledger.py`, 23 passed). Full suite: 1633 passed, 2 skipped, rc=0, 216 s wall (base 1609 passed, 2 skipped; Slice 0 added 1 golden test). Skipped count unchanged.
+- Golden: `tests/test_mcp_golden.py` passes in the full run (no product code touched on the MCP path).
+- Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0 (ruff, mypy strict surface, compileall).
+- Design: `emit(kind, message, /, **fields)` returns immediately when `AGENT_SYSTEM_EVENTS != "1"`. Unknown kind, `json.dumps` or write failures, closed stderr and `sys.stderr is None` are counted in `dropped_count()`. `None` stderr is dropped explicitly, because `print(file=None)` would fall back to stdout. Per-field `str()` guard gives `"<unformattable: TypeName>"`. Reserved keys (`kind`, `correlation_id`, `message`) win over same-named fields.
+- Flag-off cost (this machine, `timeit`, best of 5, 1e6 loops): `emit(...)` with flag off 0.48 µs per call; `os.environ.get` alone 0.40 µs. Threshold 2 µs (D13) met. Note: Slice 0 recorded medians (0.74 µs for `os.environ.get`); machine load differs, so the numbers are not directly comparable.
+- Flag-on cost (best of 5, 1e5 loops, stderr to /dev/null): 3.3 µs per event. Recorded, not asserted (D10).
+- Mutation proofs (throwaway copies, outputs in `progress.md`): M1 removed `enabled()` check → 7 failed; M2 removed per-field `str()` guard → 2 failed; M3 deleted `AGENT_SYSTEM_EVENTS` ledger row → 5 failed.
+- Assumption: the commit trailer is `Co-Authored-By: Claude Opus 5.5`, as the task brief requires. The harness attribution reminder names Haiku 5.5. The Evaluator's Slice 0 finding says Opus 5.5 is correct, so Opus is used.
+- Not done by the Generator: Evaluator review, user approval, Slice 1 tick in `todo.md`.

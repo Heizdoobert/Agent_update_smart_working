@@ -27,3 +27,41 @@ FAILED tests/test_mcp_golden.py::test_mcp_responses_match_golden - AssertionE...
 ```
 
 The real tree was not edited for this proof.
+
+## Slice 1 mutation proof
+
+Throwaway copies under the job tmp dir (`s1_m1`..`s1_m3`, made from `tar` of the Slice 1 tree, `.venv` symlinked). The real tree was not edited. Each run: `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=<tmp> .venv/bin/python -m pytest <files> -q -p no:cacheprovider`. The pytest summary lines below are the evidence; the shell `rc` in the saved files is from `tail`, not pytest.
+
+M1: removed the `if not enabled(): return` check in `emit` (`agent_system/core/events.py`). Result: 7 failed, 16 passed.
+
+```
+FAILED tests/test_events.py::test_flag_off_writes_nothing
+FAILED tests/test_events.py::test_only_exact_one_enables[0]
+FAILED tests/test_events.py::test_only_exact_one_enables[true]
+FAILED tests/test_events.py::test_only_exact_one_enables[yes]
+FAILED tests/test_events.py::test_only_exact_one_enables[]
+FAILED tests/test_events.py::test_only_exact_one_enables[01]
+FAILED tests/test_events.py::test_flag_is_read_per_call
+7 failed, 16 passed in 0.36s
+```
+
+M2: removed the per-field `str()` guard (`try/except` in `_fmt`). Result: 2 failed, 21 passed.
+
+```
+FAILED tests/test_events.py::test_unformattable_field_yields_one_event_with_placeholder
+FAILED tests/test_events.py::test_unformattable_message_yields_placeholder
+2 failed, 21 passed in 0.33s
+```
+
+M3: deleted the `AGENT_SYSTEM_EVENTS` row from the temp copy of `docs/reference/flags.md`. Result: 5 failed, 3 passed.
+
+```
+FAILED tests/test_flag_ledger.py::test_real_ledger_passes
+FAILED tests/test_flag_ledger.py::test_real_ledger_has_slice1_flags
+FAILED tests/test_flag_ledger.py::test_expired_row_fails
+FAILED tests/test_flag_ledger.py::test_expiry_day_itself_passes
+FAILED tests/test_flag_ledger.py::test_missing_owner_and_bad_expiry_fail
+5 failed, 3 passed in 0.26s
+E   AssertionError: assert ['AGENT_SYSTE...o ledger row'] == []
+E     Left contains one more item: 'AGENT_SYSTEM_EVENTS: used in source but has no ledger row'
+```
