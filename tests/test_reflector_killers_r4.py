@@ -403,7 +403,7 @@ def test_finalize_without_history_has_no_insight_current_behaviour() -> None:
         artifact="A",
         iterations=0,
         history=[],
-        patched_any=False,
+        initial_artifact="A",
         message="m",
     )
 
@@ -424,7 +424,7 @@ def test_finalize_failure_distills_last_report() -> None:
         artifact="B",
         iterations=2,
         history=[r1, r2],
-        patched_any=True,
+        initial_artifact="A",
         message="m",
     )
 
@@ -443,7 +443,7 @@ def test_finalize_success_after_patch_distills_first_failing_report() -> None:
         artifact="B",
         iterations=2,
         history=[r1, r2],
-        patched_any=True,
+        initial_artifact="A",
         message="m",
     )
 
@@ -460,7 +460,7 @@ def test_finalize_success_without_failing_start_distills_last_report() -> None:
         artifact="A",
         iterations=1,
         history=[report(95)],
-        patched_any=False,
+        initial_artifact="A",
         message="m",
     )
 
@@ -936,3 +936,23 @@ def test_bare_except_out_of_range_line_is_ignored() -> None:
 def test_unknown_code_on_a_line_with_except_text_is_not_rewritten() -> None:
     out = _fixer()._apply_fixes("    except:", [diag("SOME_OTHER_RULE", line=1)])
     assert out == "    except:"
+
+
+def test_oscillation_without_net_change_reports_not_patched() -> None:
+    # A -> B -> A: equal scores, so no candidate is better and best stays A. The
+    # oscillation guard returns A, which is byte-identical to the input, so the
+    # result must not claim a patch.
+    critic = ScriptedCritic(
+        {
+            "A": [report(60, diag("E1", line=1))],
+            "B": [report(60, diag("E1", line=1))],
+        }
+    )
+    refl = _reflector(critic, custom_patcher=patch_map({"A": "B", "B": "A"}), max_iterations=3)
+
+    res = refl.reflect_and_patch("A")
+
+    assert res.success is False
+    assert res.final_artifact == "A"
+    assert res.message == "Oscillation detected: conflicting rule corrections produced recurring state."
+    assert res.patched is False
