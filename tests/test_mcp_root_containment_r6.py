@@ -15,9 +15,12 @@ from typing import Any
 import pytest
 
 from agent_system.mcp.handlers import context as context_mod
+from agent_system.mcp.handlers.base import HandlerBase
 from agent_system.mcp.server import MCPServer
 from agent_system.mcp.tools import clear_skill_cache
 from agent_system.memory import embedder
+from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
+from agent_system.storage.sqlite_store import SQLiteStore
 
 HANDLERS = ["agent_scan", "agent_init_auto", "agent_context_prepare"]
 
@@ -134,3 +137,17 @@ def test_allowed_roots_resolve_under_server_root(
     else:
         assert str(expected) in context_mod._SKILL_REGISTRY_CACHE
         assert str(decoy_cwd / "sub") not in context_mod._SKILL_REGISTRY_CACHE
+
+
+def test_handler_base_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """HandlerBase defaults: cwd as root, lazy unset store, process-wide telemetry; explicit telemetry wins."""
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path / "db"))
+    monkeypatch.chdir(tmp_path)
+    handler = HandlerBase()
+    assert handler.root_path == tmp_path.resolve()
+    assert handler._store is None
+    assert handler._telemetry is get_default_telemetry()
+    assert isinstance(handler.store, SQLiteStore)
+    assert handler.store is handler.store
+    collector = RuntimeTelemetryCollector()
+    assert HandlerBase(telemetry=collector)._telemetry is collector
