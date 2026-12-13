@@ -113,6 +113,24 @@ def test_plugin_system_exit_at_import_is_contained(
     assert registry.get_plugin("import_exit") is None
 
 
+def test_plugin_system_exit_in_on_unload_is_contained_and_plugin_removed(
+    tmp_path: Path, registry: PluginRegistry, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SystemExit from on_unload must not escape unload_plugin; the plugin is still removed."""
+    source = (
+        "from agent_system.sdk.contracts import BasePlugin\n"
+        "import sys\n"
+        "class OnUnloadExit(BasePlugin):\n"
+        "    def on_unload(self):\n"
+        "        sys.exit(3)\n"
+    )
+    plugin_dir = _write_raw_plugin(tmp_path, "onunload_exit", "OnUnloadExit", source)
+    assert registry.load_plugin(plugin_dir) is not None
+    registry.unload_plugin("onunload_exit")
+    assert registry.get_plugin("onunload_exit") is None
+    assert "on_unload(): 3" in capsys.readouterr().err
+
+
 def test_plugin_system_exit_in_on_load_is_contained(
     tmp_path: Path, registry: PluginRegistry, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -126,5 +144,5 @@ def test_plugin_system_exit_in_on_load_is_contained(
     )
     bad = _write_raw_plugin(tmp_path, "onload_exit", "OnLoadExit", source)
     assert registry.load_plugin(bad) is None
-    assert "Failed to load plugin entrypoint 'plugin:OnLoadExit'" in capsys.readouterr().err
+    assert "Plugin 'onload_exit' on_load() failed: 3" in capsys.readouterr().err
     assert registry.get_plugin("onload_exit") is None

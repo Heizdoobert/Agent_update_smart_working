@@ -160,7 +160,7 @@ class PluginRegistry:
             plugin_instance.on_load()
         except (Exception, SystemExit) as e:
             sys.stderr.write(
-                f"Warning: Failed to load plugin entrypoint '{manifest.entrypoint}': {e}\n"
+                f"Warning: Plugin '{manifest.name}' on_load() failed: {e}\n"
             )
             return None
         self._active_plugins[manifest.name] = plugin_instance
@@ -172,7 +172,7 @@ class PluginRegistry:
         if plugin:
             try:
                 plugin.on_unload()
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 sys.stderr.write(
                     f"Warning: Error during plugin '{name}' on_unload(): {e}\n"
                 )
