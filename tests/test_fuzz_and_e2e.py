@@ -14,6 +14,7 @@ ingest -> search) end to end, deterministically, on isolated tmp data.
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import string
@@ -128,7 +129,10 @@ def test_fuzz_mcp_handle_message_no_crash(tmp_path: Path) -> None:
             # A request that produced an error echoes its id when it is a string,
             # number or null; any other id is an Invalid Request with id null.
             rid = req.get("id")
-            valid = rid is None or (isinstance(rid, (str, int, float)) and not isinstance(rid, bool))
+            valid = rid is None or (
+                isinstance(rid, (str, int, float)) and not isinstance(rid, bool)
+                and (not isinstance(rid, float) or math.isfinite(rid))
+            )
             assert parsed.get("id") == (rid if valid else None)
         outcomes["OK"] += 1
 

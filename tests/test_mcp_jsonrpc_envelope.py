@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,9 @@ def _same_json(a: Any, b: Any) -> bool:
 
 def _valid_id(value: Any) -> bool:
     """JSON-RPC 2.0 ids: string, number or null (bool is not a number here)."""
-    return value is None or (isinstance(value, (str, int, float)) and not isinstance(value, bool))
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or (isinstance(value, (str, int)) and not isinstance(value, bool))
 
 
 def _assert_envelope(reply: str, expected_id: Any) -> dict[str, Any]:
@@ -46,6 +49,7 @@ def _assert_envelope(reply: str, expected_id: Any) -> dict[str, Any]:
 
 ID = st.one_of(
     st.none(),
+    st.floats(allow_nan=True, allow_infinity=True),
     st.integers(min_value=-3, max_value=3),
     st.text(max_size=4),
     st.booleans(),
