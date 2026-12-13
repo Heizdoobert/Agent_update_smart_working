@@ -240,7 +240,7 @@ def test_bare_invocation_skips_wizard_when_not_needed(wizard: type[_FakeWizard],
     rc = main([])
     assert rc == 0
     assert wizard.runs == 0
-    assert capsys.readouterr().out.startswith("usage: agent-system ")
+    assert capsys.readouterr().out == build_parser().format_help()
 
 
 def test_bare_invocation_non_interactive_prints_help(wizard: type[_FakeWizard], capsys: pytest.CaptureFixture[str]) -> None:
@@ -248,5 +248,5 @@ def test_bare_invocation_non_interactive_prints_help(wizard: type[_FakeWizard], 
     rc = main([])
     assert rc == 0
     assert wizard.runs == 0
-    assert capsys.readouterr().out.startswith("usage: agent-system ")
+    assert capsys.readouterr().out == build_parser().format_help()
 

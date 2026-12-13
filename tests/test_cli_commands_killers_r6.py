@@ -9,7 +9,6 @@ exit-code branches (the install test pins only the CLI output contract).
 
 from __future__ import annotations
 
-import argparse
 import io
 import json
 import math
@@ -180,7 +179,7 @@ def test_metrics_text_layout_has_exact_section_order(capsys: pytest.CaptureFixtu
     assert rc == 0
     lines = out.splitlines()
     assert lines[0] == "=== Agent System — KPI Dashboard ==="
-    assert lines.index("=== Runtime Telemetry (MCP in-process) ===") > 0
+    assert lines.index("=== Runtime Telemetry (MCP in-process) ===") == 17
     assert lines.index("=== flow retry ceiling ===") == len(lines) - 4
     assert lines[-3] == "  parallel  FLOW loop: max 2 failed rounds -> Human Gate"
     assert lines[-2] == "  single-agent loop  : max 3 failed rounds (reflect ceiling)"
@@ -284,7 +283,7 @@ def test_metrics_by_tool_empty_text_block(capsys: pytest.CaptureFixture[str]) ->
     )
 
 
-def test_metrics_by_tool_json_empty_object(capsys: pytest.CaptureFixture[str]) -> None:
+def test_metrics_by_tool_json_empty_object(capsys: pytest.CaptureFixture[str], fresh_telemetry: None) -> None:
     rc, out, _ = run(capsys, ["metrics", "--by-tool", "--json"])
     assert rc == 0
     assert out == "{}\n"
@@ -324,6 +323,9 @@ def test_doctor_text_uses_renderer_output(
 
 
 def test_doctor_real_report_is_consistent_with_exit_code(capsys: pytest.CaptureFixture[str]) -> None:
+    # Justified contract-only check: the real report depends on the host (DB, embeddings,
+    # MCP client configs), so its values are not fixed. The exit-code/ok coupling is what
+    # the CLI promises; the value-level checks are in the monkeypatched doctor tests above.
     rc, out, _ = run(capsys, ["doctor", "--json"])
     report = as_json(out)
     assert isinstance(report["ok"], bool)
@@ -436,13 +438,19 @@ def test_install_json_keeps_non_ascii_paths(
     assert "Thư mục" in out
 
 
-def test_install_real_rules_dry_run_reports_pending(capsys: pytest.CaptureFixture[str]) -> None:
+def test_install_real_rules_dry_run_reports_pending(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     rc, out, _ = run(capsys, ["install", "--target", "rules", "--dry-run", "--json"])
     assert rc == 0
     payload = as_json(out)
+    home = tmp_path / "home"
     assert payload["mcp_installed"] == []
-    assert payload["rules_installed"]
-    assert all(item["status"] == "PENDING" for item in payload["rules_installed"])
+    assert payload["rules_installed"] == [
+        {"path": str(home / ".gemini" / "config" / "rules" / "AGENTS.md"), "bytes": 2292, "status": "PENDING"},
+        {"path": str(home / ".claude" / "CLAUDE.md"), "bytes": 2292, "status": "PENDING"},
+        {"path": str(home / ".cursorrules"), "bytes": 2292, "status": "PENDING"},
+        {"path": str(home / ".agent" / "rules.md"), "bytes": 2292, "status": "PENDING"},
+        {"path": str(home / ".config" / "opencode" / "AGENTS.md"), "bytes": 2292, "status": "PENDING"},
+    ]
 
 
 # ── project.mcp ──────────────────────────────────────────────────────────
@@ -526,8 +534,8 @@ def test_init_json_payload_fields(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert payload["files_skipped"] == 0
     assert payload["chunks_skipped"] == 0
     assert payload["documents_failed"] == 0
-    assert payload["chunks_indexed"] > 0
-    assert payload["rules_bytes"] > 0
+    assert payload["chunks_indexed"] == 2
+    assert payload["rules_bytes"] == 403
     assert payload["manifest"]["primary_language"] == "Python"
 
 
@@ -649,12 +657,12 @@ def test_metrics_by_tool_json_exact_with_recorded_dispatches(
     assert out == '{\n  "alpha": {\n    "calls": 2,\n    "total_bytes": 400,\n    "avg_bytes": 200,\n    "max_bytes": 300,\n    "utilization_avg": 0.2,\n    "utilization_max": 0.3\n  },\n  "beta": {\n    "calls": 1,\n    "total_bytes": 50,\n    "avg_bytes": 50,\n    "max_bytes": 50,\n    "utilization_avg": 0.1,\n    "utilization_max": 0.1\n  }\n}\n'
 
 
-def test_metrics_direct_call_tolerates_namespace_without_optional_flags(
+def test_metrics_direct_call_with_parsed_args_is_exact(
     capsys: pytest.CaptureFixture[str], fresh_telemetry: None
 ) -> None:
     from agent_system.cli.commands.system import cmd_metrics
 
-    rc = cmd_metrics(argparse.Namespace(tool_surface=12, json=False))
+    rc = cmd_metrics(build_parser().parse_args(["metrics"]))
     out = capsys.readouterr().out
     assert rc == 0
     assert out.startswith("=== Agent System — KPI Dashboard ===\n")
@@ -705,11 +713,14 @@ def test_scan_json_is_exact_indent_two_manifest(tmp_path: Path, capsys: pytest.C
     assert out == json.dumps(expected, indent=2) + "\n"
 
 
-def test_scan_direct_call_defaults_root_to_cwd(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_scan_parsed_args_without_root_defaults_to_cwd(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from agent_system.cli.commands.project import cmd_scan
 
     _make_plain_project(tmp_path)
-    rc = cmd_scan(argparse.Namespace(root=None, json=False))
+    monkeypatch.chdir(tmp_path)
+    rc = cmd_scan(build_parser().parse_args(["scan"]))
     assert rc == 0
     assert capsys.readouterr().out.startswith(f"=== Project Scan Summary ===\nRoot Path:        {tmp_path.resolve()}\n")
 
@@ -748,7 +759,7 @@ def test_mcp_direct_call_without_root_uses_dot(monkeypatch: pytest.MonkeyPatch) 
             return None
 
     monkeypatch.setattr(project, "MCPServer", FakeServer)
-    assert project.cmd_mcp(argparse.Namespace(root=None)) == 0
+    assert project.cmd_mcp(build_parser().parse_args(["mcp"])) == 0
     assert seen == ["."]
 
 
@@ -792,26 +803,26 @@ def test_metrics_by_tool_json_keeps_non_ascii_tool_names(
 # ── init: direct calls with partial namespaces (getattr fallbacks) ────────
 
 
-def test_init_direct_call_without_optional_flags_writes_rules(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_init_parsed_args_without_optional_flags_writes_rules(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from agent_system.cli.commands.project import cmd_init
 
     _make_project(tmp_path)
-    rc = cmd_init(argparse.Namespace(auto=True, root=str(tmp_path), target_dir=None, json=False))
+    rc = cmd_init(build_parser().parse_args(["init", "--auto", "--root", str(tmp_path)]))
     out = capsys.readouterr().out
     assert rc == 0
     assert (tmp_path / ".agent" / "rules.md").is_file()
-    assert out.splitlines()[1].startswith("- Tier 1 Rules: ")
+    assert out.splitlines()[1] == f"- Tier 1 Rules: {tmp_path / '.agent' / 'rules.md'} (403 bytes)"
 
 
-def test_init_direct_call_without_force_still_skips_unchanged_docs(
+def test_init_parsed_args_without_force_still_skips_unchanged_docs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from agent_system.cli.commands.project import cmd_init
 
     _make_project(tmp_path)
-    cmd_init(argparse.Namespace(auto=True, root=str(tmp_path), target_dir=None, json=False))
+    cmd_init(build_parser().parse_args(["init", "--auto", "--root", str(tmp_path)]))
     capsys.readouterr()
-    rc = cmd_init(argparse.Namespace(auto=True, root=str(tmp_path), target_dir=None, json=True))
+    rc = cmd_init(build_parser().parse_args(["init", "--auto", "--root", str(tmp_path), "--json"]))
     payload = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert payload["files_skipped"] > 0
