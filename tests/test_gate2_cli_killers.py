@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import shutil
 import sys
 
 import pytest
@@ -642,9 +644,10 @@ def test_read_input_directory_is_not_a_file(tmp_path, capsys):
 
 
 def test_main_no_args_non_interactive_prints_root_help(monkeypatch, capsys):
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda fallback=(80, 24): os.terminal_size((80, 24)))
     rc, out, _ = _run([], capsys)
     assert rc == 0
-    assert out == _HELP["<root>"]
+    assert out.replace("optional arguments:", "options:").replace("\r\n", "\n") == _HELP["<root>"]
 
 
 def test_plan_inline_inputs_emit_exact_shape(capsys):
@@ -1360,6 +1363,18 @@ def test_metrics_by_tool_rows_render_sorted(monkeypatch, capsys):
     ]
 
 
+def _help_text(parser: argparse.ArgumentParser, monkeypatch) -> str:
+    """Render help with a fixed 80-column width and OS/Python-independent labels.
+
+    argparse wraps to shutil.get_terminal_size(), which varies by terminal and OS,
+    so the width is pinned explicitly. Python <3.10 prints "optional arguments:"
+    where 3.10+ prints "options:"; CRLF can appear on Windows consoles.
+    """
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda fallback=(80, 24): os.terminal_size((80, 24)))
+    text = parser.format_help()
+    return text.replace("optional arguments:", "options:").replace("\r\n", "\n")
+
+
 def _parser_for(key: str) -> argparse.ArgumentParser:
     parser = build_parser()
     if key == "<root>":
@@ -1371,6 +1386,6 @@ def _parser_for(key: str) -> argparse.ArgumentParser:
 
 
 @pytest.mark.parametrize("key", sorted(_HELP))
-def test_help_text_matches_snapshot(key):
+def test_help_text_matches_snapshot(key, monkeypatch):
     # Every subcommand's rendered help (flags, help strings, metavars, prog) is pinned.
-    assert _parser_for(key).format_help() == _HELP[key]
+    assert _help_text(_parser_for(key), monkeypatch) == _HELP[key]

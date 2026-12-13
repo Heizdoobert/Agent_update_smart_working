@@ -482,7 +482,7 @@ Scope: `agent_system/sdk/{installer,ingestion,registry,wizard,contracts}.py`. Ki
 | File | Before (raw) | After (killed/(killed+survived)) |
 |---|---|---|
 | installer.py | 42.4% (253/343 survived) | 94.5% (563 killed / 33 survived of 596) |
-| ingestion.py | 62.7% (202 survived) | 90.2% (489 killed / 53 survived; 4 timeouts counted as detected) |
+| ingestion.py | 62.7% (202 survived) | 90.2% (489 killed / 53 survived; 4 timeouts excluded from kills and denominator) |
 | registry.py | 70.9% (72 survived) | 93.5% (231 killed / 16 survived) |
 | wizard.py | 51.0% (120 survived) | 93.3% (265 killed / 19 survived) |
 | contracts.py | 76.9% (6 survived) | 100% (26 killed / 0 survived) |
@@ -492,3 +492,80 @@ Killer techniques: exact dict and text equality for installer outputs; monkeypat
 Claimed equivalents (not counted): `encoding=None`, omitted encoding, and `"UTF-8"` vs `"utf-8"` (same codec, UTF-8 locale assumed); `ensure_ascii` variants where output is ASCII; SQL keyword and identifier case flips (SQLite is case-insensitive); `cast()` identity; `zip(strict=...)` on equal-length lists; default-argument mutants equal to the default; `mkdir(exist_ok=...)` and `unlink(missing_ok=...)` where a guard makes the call safe; `stored_paths.get(None, rel)` (normcase identity on POSIX); `success=True` and `chunks_skipped=0` removals (dataclass defaults); `or True` guards that are always true given invariants.
 
 Leftovers (not audited per mutant): installer `write_hermes` and `write_managed_block` rstrip variants with trailing spaces, and `inject_mcp_config` `ensure_ascii=True`, indent and invalid-JSON mutants; ingestion memory-only `or True` and literal path mutants; registry `load_plugin` `truncate_text(max_bytes=3073)`, which needs a payload whose truncation point differs between 3072 and 3073 (the first probe did not reach the limit).
+
+## Gate 2 remediation f (2026-12-13)
+
+Scope: the three test files only (`tests/test_gate2_reflection_killers.py`, `tests/test_gate2_cli_killers.py`, `tests/test_integration_boundaries.py`). No production code changed; nothing committed.
+
+1. Reflection trailing-newline defect: the defect-pinning assertions are no longer treated as spec. `test_apply_fixes_preserves_trailing_newline` asserts the correct behaviour (trailing newline preserved) and is marked `xfail(strict=True)`, with a reason naming `_apply_fixes` splitlines()/join as the cause. Two tests that depended on the defect were loosened: `test_fix_then_pass_records_insight_and_recipe` compares `final_artifact.rstrip("\n")`, and `test_unresolvable_diagnostics_stop_immediately` no longer pins `iterations == 2 and patched is True` (the trailing-newline strip counted as a patch). The xfail fails on the assertion, not on an error.
+2. CLI `--help` snapshot: `_help_text()` pins `shutil.get_terminal_size` to 80 columns, normalises `optional arguments:` to `options:` (Python <3.10), and normalises CRLF to LF. The prog name is already explicit (`prog="agent-system"` in `agent_system/cli/main.py`), so it does not depend on `sys.argv[0]`. `test_main_no_args_non_interactive_prints_root_help` gets the same width pin and heading normalisation. All 24 snapshot keys are still compared exactly, so the flag, help-string, and metavar mutant kills are kept.
+3. Pipe reader portability: `_read_line_bounded` no longer uses `selectors`. A daemon thread does the blocking `os.read` and pushes chunks to a `queue.Queue`, and the caller waits with `get(timeout=remaining)`. `PIPE_RESPONSE_LIMIT = 10` is unchanged. The `sys.platform == "win32"` skip is removed, and the unused `selectors` and `sys` imports are dropped.
+
+Results (run from the worktree, `AGENT_SYSTEM_NO_EMBED=1`, `AGENT_SYSTEM_DB_DIR` and `HYPOTHESIS_STORAGE_DIRECTORY` under a `mktemp -d` in `/home/alexheiz/.claude/jobs/ae784125/tmp`):
+- Three edited files: 290 passed, 1 xfailed.
+- Full suite (`timeout 900 .venv/bin/python -m pytest -q -p no:cacheprovider -rfEX`): 1609 passed, 2 skipped, 1 xfailed, exit 0, 262.6s.
+- `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py`: exit 0 (ruff, mypy, compileall, AST gate; only pre-existing "boundary unverified" warnings).
+
+Caveat: the pipe test's reader thread is a daemon. If a read times out, that thread stays blocked on the fd until the process exits. The test reads one line per pipe, so this does not affect it.
+
+## Gate 2 remediation a/c/d (2026-12-13)
+
+Scope: `core/contracts.py` (a), Evaluator-rejected killable survivors in `sqlite_store`, `session`, `semantic` (c), and report figures that counted timeouts (d). New files: `tests/test_gate2_contracts_killers.py` (11 pass), `tests/test_gate2_remediation_killers.py` (11 pass). No `agent_system/` source changed; no existing test changed by this work; nothing committed. Measurements ran in disposable copies under `tmp/` with mutmut 3.10.0, `g2_pyproject_scope90.toml` base, `--max-children 2`. Score = killed / (killed + survived); timeouts and no-tests are not kills and are not in the score.
+
+### (a) contracts.py
+
+- Real module, before and after: **0 mutants**. mutmut 3.10 skips every `@property` (`file_mutation.py`, decorator rule). `CriticReport.is_passed` is the only logic and is a property, so this is a tool limit, not a scope error. The real score stays N/A.
+- Proxy copy (disposable only: body of `is_passed` moved to undecorated `_is_passed_impl`, same logic): 4 mutants (`or`, `!=`, `>` for `>=`, `81.0`). Before (HEAD tests): 4 killed, 0 survived, 100%. After (plus `test_gate2_contracts_killers.py`): 4 killed, 100%. The existing `test_contracts.py` already kills all four, so the new file adds robustness, not kills.
+- Killers: threshold table (80.0 inclusive, 79.999 out, 81/100 in), REJECT/WARNING with score 100 out, attribute-not-method, diagnostics do not change the gate.
+
+### (c) Evaluator-rejected survivors
+
+Numbering: the Evaluator's `#31/#35` came from the older `store_d` copy. In the current source the `XXTEXTXX` mutants are `_init_db` **#23** (`source_task_id`) and **#27** (`source_issue_key`). Current #31 (`XXINTEGER DEFAULT 1XX`) and #35 (`XXPRAGMA`) were already killed at HEAD. The mutants are targeted by content below.
+
+| Mutant (current numbering) | HEAD (before) | After | Killer |
+|---|---|---|---|
+| sqlite `_init_db` #23 `source_task_id` `"XXTEXTXX"` | survived | **killed** | `test_migrated_source_columns_declare_text_and_integer_types` (`PRAGMA table_info` type == `TEXT`) |
+| sqlite `_init_db` #27 `source_issue_key` `"XXTEXTXX"` | survived | **killed** | same test |
+| sqlite `_init_db` #31 `reinforcement_count` `"XXINTEGER DEFAULT 1XX"` | killed | killed | existing `test_storage.py` legacy tests |
+| sqlite `_init_db` #35 `PRAGMA` text | killed | killed | existing |
+| session `create_session` #13 (`created_at=now` removed) | survived | **killed** | `test_create_session_stamps_created_and_updated_from_clock` (patched `time.time` = 1000.0) |
+| session `record_token_usage` #194 `or True` | survived | **killed** | `test_record_token_usage_does_not_crash_when_reread_returns_none` (get_session -> None), plus store double `test_record_token_usage_when_row_deleted_before_reread` |
+| session #199 `ta = None` | survived | **killed** | `test_record_token_usage_when_token_accounting_not_a_dict` (store double writes `"x"`) |
+| session #206, 208, 211, 216, 218, 221, 226, 228, 231 (default-value changes) | survived | **all 9 killed** | `test_record_token_usage_defaults_are_zero_when_reread_lacks_keys` (store double writes `{}`, parametrized over `total_bytes`, `total_tokens_est`, `tool_calls`) |
+| semantic `index_document` #37, #39, #47, #100, #106 (fallback write fields, `reinforcement_count` 2 to 3, branch inversion) | survived | **killed** | `test_index_document_mirrors_item_into_fallback_bm25`, `test_dedup_merge_keys_fallback_bm25_by_canonical_id` |
+| semantic `index_document` #40-44, #48-52 (score/timestamp/metadata/source-key fields of the fallback item) | survived | **killed** (rerun, #40-44, 47-52, 100, 106 all `1`) | mirror test extended to assert `score`, `timestamp`, `metadata`, `source_task_id`, `source_issue_key`, `reinforcement_count` |
+
+Still surviving on purpose (Evaluator-approved equivalents, not killed): `create_session` #10 and #14 (`updated_at` overwritten by `save_session`).
+
+Killers: 11 in `tests/test_gate2_remediation_killers.py`. The session store doubles wrap `execute_with_retry` and fire once, right after the first transaction commits, which simulates a concurrent write between commit and re-read. `record_token_usage` leaves the timing-dependent `or True` case deterministic.
+
+### Scores (raw, killed / (killed + survived), HEAD unless noted)
+
+| Module | HEAD before (K/S) | Raw before | After, with remediation (K/S) | Raw after | Note |
+|---|---|---|---|---|---|
+| `core/session.py` | 305 / 54 (359) | 85.0% | 317 / 42 (359) | 88.3% | target 90 not reached; 42 remaining include `delete_session`/`list_sessions` case-only mutants and `create_session` #10/#14 |
+| `core/truncator.py` | 210 / 65 (+5 timeout) | 76.4% | not re-measured after | - | HEAD numbering (includes the `truncate_json` recount fix); the audit's 77.0% was on the pre-38381a7 copy. Timeouts excluded |
+| `storage/sqlite_store.py` | 103 / 24 (127, earlier run; store_d numbering) | 81.1% (earlier) | 105 / 22 (127) | 82.7% | full HEAD sqlite re-run not done; the 81.1% is the earlier figure |
+| `memory/semantic.py` | 981 / 100 (1081) | 90.7% | 986 / 95 (1081) | 91.2% | PASS |
+| `core/contracts.py` (real) | N/A (0 mutants) | N/A | N/A (0 mutants) | N/A | mutmut skips `@property` |
+| `core/contracts.py` (proxy) | 4 / 0 | 100% | 4 / 0 | 100% | see (a) |
+
+Note: the session after figures are from the complete after-run, not the partial killed-only check.
+
+### (d) Timeout-counted figures corrected
+
+- `ingestion.py` (sdk): the "489 killed" figure already excluded timeouts. Checked against `sdk_r2` meta: exit 1 = 489 killed, exit 0 = 53 survived, exit -24 = 4 timeouts. The row said "4 timeouts counted as detected", which was wrong. Corrected to "4 timeouts excluded from kills and denominator"; score 90.2% (489 / 542) stands.
+- Other sdk rows rechecked from `sdk_r2` meta, no timeout counted: installer 563/33 (94.5%), registry 231/16 (93.5%), wizard 265/19 (93.3%), contracts 26/0 (100%).
+- Not changed: `cli/main.py` "87.5%" row (1837 / 2098 = 87.56%, rounds to 87.6%). Noted, not a timeout issue.
+
+### Verification
+
+- New tests: 22 pass (`contracts` 11, `remediation` 11).
+- Full suite (`timeout 900 .venv/bin/python -m pytest tests -q -p no:cacheprovider`, with `AGENT_SYSTEM_NO_EMBED=1` and temp DB/hypothesis dirs): **1631 passed, 2 skipped, 1 xfailed, exit 0**, 177 s. Includes other workers' uncommitted files.
+- `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py`: **exit 0**.
+
+### Product bugs found
+
+None new. Observed, not fixed (source off-limits):
+- `record_token_usage` returns zeros (not the stored values) when the re-read finds no row or a non-dict `token_accounting`. The write already succeeded, so the return can disagree with storage after a concurrent write. Behavior is pinned as "does not crash, returns defaults" rather than as a correctness claim.
+- `SessionManager.record_token_usage` and `create_session` survivors are the documented equivalents above.

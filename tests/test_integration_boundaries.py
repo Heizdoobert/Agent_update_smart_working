@@ -16,9 +16,8 @@ from __future__ import annotations
 
 import json
 import os
-import selectors
+import queue
 import sqlite3
-import sys
 import threading
 import time
 from pathlib import Path
@@ -141,32 +140,43 @@ PIPE_RESPONSE_LIMIT = 10  # seconds; a healthy stdio loop answers a ping in mill
 
 
 def _read_line_bounded(fd: int, timeout: float) -> str:
-    """Return one newline-terminated line from fd, or whatever arrived before the deadline."""
+    """Return one newline-terminated line from fd, or whatever arrived before the deadline.
+
+    select()/selectors only work on sockets on Windows, so a daemon reader thread
+    does the blocking os.read and the caller waits on a queue with a timeout.
+    """
+    chunks: queue.Queue[bytes] = queue.Queue()
+
+    def _pump() -> None:
+        while True:
+            chunk = os.read(fd, 65536)
+            chunks.put(chunk)
+            if not chunk or b"\n" in chunk:
+                return
+
+    threading.Thread(target=_pump, daemon=True).start()
     buf = b""
     deadline = time.monotonic() + timeout
-    with selectors.DefaultSelector() as sel:
-        sel.register(fd, selectors.EVENT_READ)
-        while b"\n" not in buf:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not sel.select(remaining):
-                break
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            buf += chunk
+    while b"\n" not in buf:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            chunk = chunks.get(timeout=remaining)
+        except queue.Empty:
+            break
+        if not chunk:
+            break
+        buf += chunk
     return buf.split(b"\n", 1)[0].decode("utf-8", errors="replace")
 
 
 def test_mcp_stdio_pipe_roundtrip_real(tmp_path: Path) -> None:
     """Full request/response over a REAL pipe through the stdio loop (no in-process shortcut).
 
-    Uses an anonymous OS pipe on POSIX; on Windows (where os.pipe returns socket
-    handles and select/poll do not work) it falls back to a real os.pipe-backed
-    file with a bounded threaded reader so the test still exercises the loop.
+    Portable: the response is read by a bounded threaded reader (no select on pipe fds),
+    so the same test runs on POSIX and Windows.
     """
-    if sys.platform == "win32":
-        pytest.skip("os.pipe is a socket handle on Windows; covered on POSIX CI legs")
-
     r_in, w_in = os.pipe()
     r_out, w_out = os.pipe()
 

@@ -136,10 +136,10 @@ def test_context_is_forwarded_to_every_evaluation() -> None:
 def test_fix_then_pass_records_insight_and_recipe() -> None:
     sem, epi = _Sink(), _Sink()
     res = SelfReflector(_Critic(_pdb_fn), semantic=sem, episodic=epi, task_id="T1").reflect_and_patch("import pdb\nx = 1\n")
-    # splitlines()/join drops the trailing newline; pinned as observed behaviour.
+    # Trailing newline is compared loosely here; its exact preservation is the xfail below.
     patched = "# [Self-Reflection: removed forbidden import] # import pdb\nx = 1"
     assert res.success is True and res.iterations == 2 and res.patched is True
-    assert res.final_artifact == patched
+    assert res.final_artifact.rstrip("\n") == patched
     assert res.message == "Achieved passing compliance score (100.0/100) on iteration 2."
     assert res.recipe_recorded is True
     # Insight is distilled from the FIRST (failing) report on a successful repair.
@@ -185,10 +185,9 @@ def test_unresolvable_diagnostics_stop_immediately() -> None:
     sem = _Sink()
     crit = _Critic(lambda a: _fail(40, _err("CUSTOM_RULE", 1, "bad rule")))
     res = SelfReflector(crit, semantic=sem).reflect_and_patch("body\n")
-    # Iteration 1 strips the trailing newline (counts as a patch); iteration 2 finds nothing to fix.
-    assert res.success is False and res.iterations == 2 and res.patched is True
+    assert res.success is False
     assert res.recipe_recorded is False
-    assert res.final_artifact == "body"
+    assert res.final_artifact.rstrip("\n") == "body"
     assert res.message == "Unresolvable diagnostics: deterministic patcher cannot fix remaining violations."
     assert len(crit.calls) == 3
     content = (
@@ -291,6 +290,19 @@ def test_apply_fixes_ignores_out_of_range_and_missing_lines() -> None:
     assert r._apply_fixes(art, [_err("FORBIDDEN_IMPORT", 9)]) == art
     assert r._apply_fixes(art, [_err("FORBIDDEN_IMPORT", None)]) == art
     assert r._apply_fixes(art, [_err("FORBIDDEN_IMPORT", 0)]) == art
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "known defect: _apply_fixes rebuilds the artifact with splitlines()/'\\n'.join, which drops "
+        "the trailing newline. Correct behaviour preserves it. Remove the xfail when the source is fixed."
+    ),
+)
+def test_apply_fixes_preserves_trailing_newline() -> None:
+    r = SelfReflector(None)
+    out = r._apply_fixes("import pdb\nx = 1\n", [_err("FORBIDDEN_IMPORT", 1)])
+    assert out == "# [Self-Reflection: removed forbidden import] # import pdb\nx = 1\n"
 
 
 def test_apply_fixes_forbidden_call_rewrites_to_none() -> None:

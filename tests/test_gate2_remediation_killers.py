@@ -1,0 +1,201 @@
+"""Gate 2 remediation killers (2026-12-13).
+
+Targets mutants that the Evaluator rejected as equivalent but that are killable:
+- ``SQLiteStore._init_db``: ``"XXTEXTXX"`` declared type on the migrated
+  ``source_task_id`` / ``source_issue_key`` columns (ALTER TABLE path).
+- ``SessionManager.record_token_usage``: ``if (session) or True`` re-read guard.
+- ``SemanticMemory.index_document``: writes to the public ``fallback_bm25``
+  in-memory index (add call and canonical-id merge).
+
+Pure in-process: tmp SQLite files, no network, no embedder (``embedder.embed`` is
+monkeypatched).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from agent_system.core.session import SessionManager
+from agent_system.memory import embedder
+from agent_system.memory.semantic import SemanticMemory
+from agent_system.storage.sqlite_store import SQLiteStore
+
+
+# ── sqlite _init_db: migrated column declared types ──────────────────────────
+def _legacy_semantic_without_source_columns(path: Path) -> None:
+    raw = sqlite3.connect(str(path))
+    raw.execute(
+        "CREATE TABLE semantic_memories (item_id TEXT PRIMARY KEY, content TEXT NOT NULL, "
+        "embedding BLOB, metadata_json TEXT, updated_at REAL)"
+    )
+    raw.execute("INSERT INTO semantic_memories (item_id, content) VALUES ('legacy-1', 'old text')")
+    raw.commit()
+    raw.close()
+
+
+def test_migrated_source_columns_declare_text_and_integer_types(tmp_path: Path) -> None:
+    db = tmp_path / "legacy_types.db"
+    _legacy_semantic_without_source_columns(db)
+    SQLiteStore(db)
+
+    conn = sqlite3.connect(str(db))
+    try:
+        info = {row[1]: row for row in conn.execute("PRAGMA table_info(semantic_memories)")}
+        kept = conn.execute("SELECT content, source_task_id FROM semantic_memories").fetchall()
+    finally:
+        conn.close()
+
+    assert info["source_task_id"][2] == "TEXT"
+    assert info["source_issue_key"][2] == "TEXT"
+    assert info["reinforcement_count"][2] == "INTEGER"
+    assert kept == [("old text", None)]
+
+
+# ── session record_token_usage: re-read guard ────────────────────────────────
+def test_record_token_usage_does_not_crash_when_reread_returns_none(tmp_path: Path, monkeypatch) -> None:
+    sm = SessionManager(store=SQLiteStore(tmp_path / "sess.db"))
+    monkeypatch.setattr(sm, "get_session", lambda session_id: None)
+
+    out = sm.record_token_usage("sess-1", 40, tool_name="probe")
+
+    assert out["session_id"] == "sess-1"
+    assert out["level"] == "safe"
+    assert out["action"] == "continue"
+    assert out["window_tokens"] == 256_000
+
+
+def test_record_token_usage_persists_before_reread(tmp_path: Path) -> None:
+    sm = SessionManager(store=SQLiteStore(tmp_path / "sess.db"))
+    sm.record_token_usage("sess-2", 40, tool_name="probe")
+    session = sm.get_session("sess-2")
+    assert session is not None
+    assert session.data["token_accounting"]["total_bytes"] == 40
+    assert session.data["token_accounting"]["tool_calls"] == 1
+
+
+# ── semantic index_document: public fallback_bm25 mirror ─────────────────────
+@pytest.fixture
+def no_embedding(monkeypatch):
+    monkeypatch.setattr(embedder, "embed", lambda texts, query=False: None)
+
+
+@pytest.fixture
+def identical_embedding(monkeypatch):
+    # cosine 1.0 for every text, so a second identical document merges (dedup).
+    monkeypatch.setattr(embedder, "embed", lambda texts, query=False: [[1.0, 0.0, 0.0] for _ in texts])
+
+
+def test_index_document_mirrors_item_into_fallback_bm25(tmp_path: Path, no_embedding) -> None:
+    mem = SemanticMemory(store=SQLiteStore(tmp_path / "sem.db"))
+    assert mem.fallback_bm25.doc_count == 0
+
+    mem.index_document(
+        "doc-a", "alpha beta gamma", category="ops", score=0.5, metadata={"task_id": "T1", "issue_key": "K1"}
+    )
+
+    assert set(mem.fallback_bm25.docs) == {"doc-a"}
+    item = mem.fallback_bm25.docs["doc-a"]
+    assert item.item_id == "doc-a"
+    assert item.content == "alpha beta gamma"
+    assert item.category == "ops"
+    assert item.score == 0.5
+    assert item.timestamp > 0
+    assert item.metadata["task_id"] == "T1"
+    assert item.source_task_id == "T1"
+    assert item.source_issue_key == "K1"
+    assert item.reinforcement_count == 1
+    assert mem.fallback_bm25.doc_count == 1
+    assert "doc-a" in mem.fallback_bm25.inverted_index["alpha"]
+
+
+def test_dedup_merge_keys_fallback_bm25_by_canonical_id(tmp_path: Path, identical_embedding) -> None:
+    mem = SemanticMemory(store=SQLiteStore(tmp_path / "sem.db"))
+    mem.index_document("doc-a", "alpha beta gamma")
+    mem.index_document("doc-b", "alpha beta gamma")  # near-duplicate: merges into doc-a
+
+    assert set(mem.fallback_bm25.docs) == {"doc-a"}
+    assert mem.fallback_bm25.docs["doc-a"].reinforcement_count == 2
+    assert mem.fallback_bm25.doc_count == 1
+
+
+# ── session create_session: created_at clock (#13) ───────────────────────────
+def test_create_session_stamps_created_and_updated_from_clock(tmp_path: Path, monkeypatch) -> None:
+    import time as _time
+
+    monkeypatch.setattr(_time, "time", lambda: 1000.0)
+    sm = SessionManager(store=SQLiteStore(tmp_path / "clock.db"))
+
+    session = sm.create_session("clock-1")
+
+    assert session.created_at == 1000.0
+    assert session.updated_at == 1000.0
+
+
+# ── session record_token_usage: re-read after a concurrent overwrite ─────────
+def _hook_after_first_write(sm: SessionManager, monkeypatch, write) -> None:
+    """Run ``write(cur)`` once, right after the first transaction commits.
+
+    Simulates another writer changing the row between the commit and the
+    re-read in ``record_token_usage``. ``write`` runs through the real store.
+    """
+    store = sm.store
+    real = store.execute_with_retry
+    fired = {"done": False}
+
+    def wrapped(func, **kwargs):
+        result = real(func, **kwargs)
+        if not fired["done"]:
+            fired["done"] = True
+            real(write)
+        return result
+
+    monkeypatch.setattr(store, "execute_with_retry", wrapped)
+
+
+def _overwrite_data(session_id: str, data: dict):
+    import json as _json
+
+    payload = _json.dumps(data)
+
+    def write(cur) -> None:
+        cur.execute("UPDATE sessions SET data_json = ? WHERE session_id = ?", (payload, session_id))
+
+    return write
+
+
+def test_record_token_usage_when_row_deleted_before_reread(tmp_path: Path, monkeypatch) -> None:
+    sm = SessionManager(store=SQLiteStore(tmp_path / "race.db"))
+
+    def delete(cur) -> None:
+        cur.execute("DELETE FROM sessions WHERE session_id = ?", ("sess-del",))
+
+    _hook_after_first_write(sm, monkeypatch, delete)
+    out = sm.record_token_usage("sess-del", 40, tool_name="probe")
+
+    assert out["session_id"] == "sess-del"
+    assert out["tool_calls"] == 0
+    assert out["level"] == "safe"
+
+
+def test_record_token_usage_when_token_accounting_not_a_dict(tmp_path: Path, monkeypatch) -> None:
+    sm = SessionManager(store=SQLiteStore(tmp_path / "race.db"))
+    _hook_after_first_write(sm, monkeypatch, _overwrite_data("sess-str", {"token_accounting": "x"}))
+
+    out = sm.record_token_usage("sess-str", 40, tool_name="probe")
+
+    assert out["total_bytes"] == 0
+    assert out["tool_calls"] == 0
+    assert out["by_tool"] == {}
+
+
+@pytest.mark.parametrize("field_name", ["total_bytes", "total_tokens_est", "tool_calls"])
+def test_record_token_usage_defaults_are_zero_when_reread_lacks_keys(tmp_path: Path, monkeypatch, field_name: str) -> None:
+    sm = SessionManager(store=SQLiteStore(tmp_path / "race.db"))
+    _hook_after_first_write(sm, monkeypatch, _overwrite_data("sess-empty", {"token_accounting": {}}))
+
+    out = sm.record_token_usage("sess-empty", 40, tool_name="probe")
+
+    assert out[field_name] == 0
