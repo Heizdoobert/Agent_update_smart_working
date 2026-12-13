@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import errno
 import json
 import os
@@ -12,6 +13,7 @@ from typing import IO
 
 import pytest
 
+from agent_system.cli.commands.project import cmd_install
 from agent_system.sdk import installer
 
 FAKE_CMD = "/abs/agent-system"
@@ -170,3 +172,60 @@ def test_existing_non_ascii_user_data_is_written_unescaped(tmp_path: Path, write
     write(cfg)
     assert "Đậm".encode() in cfg.read_bytes()
     assert b"\\u0110" not in cfg.read_bytes()
+
+
+# ---------------------------------------------------------------- non-UTF-8 user files (r6 follow-up)
+
+
+@pytest.fixture
+def fake_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+    return home
+
+
+def test_non_utf8_user_files_fail_only_their_target(fake_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bad = b"\xff\xfe\x80 not utf-8\n"
+    try:
+        bad.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        detail = str(exc)
+    else:  # pragma: no cover - fixture sanity
+        raise AssertionError("fixture must be invalid UTF-8")
+    hermes = fake_home / ".hermes" / "config.yaml"
+    claude_md = fake_home / ".claude" / "CLAUDE.md"
+    agents_md = fake_home / ".gemini" / "config" / "rules" / "AGENTS.md"
+    for bad_file in (hermes, claude_md, agents_md):
+        bad_file.parent.mkdir(parents=True, exist_ok=True)
+        bad_file.write_bytes(bad)
+
+    res = installer.install_agent_environment(target="all", dry_run=False)
+
+    def refused(p: Path) -> str:
+        return f"FAILED: refusing to overwrite {p}: not valid UTF-8 ({detail})"
+
+    mcp = {item["client"]: item["status"] for item in res["mcp_installed"]}
+    rules = {item["path"]: item["status"] for item in res["rules_installed"]}
+    assert mcp["Hermes Agent"] == refused(hermes)
+    assert {c: s for c, s in mcp.items() if c != "Hermes Agent"} == {
+        "Antigravity (AGY CLI)": "SUCCESS",
+        "Claude Desktop": "SUCCESS",
+        "Cursor": "SUCCESS",
+        "Windsurf": "SUCCESS",
+        "OpenCode": "SUCCESS",
+    }
+    assert rules[str(claude_md)] == refused(claude_md)
+    assert rules[str(agents_md)] == refused(agents_md)
+    assert [s for p, s in rules.items() if p not in (str(claude_md), str(agents_md))] == ["SUCCESS"] * 3
+    for bad_file in (hermes, claude_md, agents_md):
+        assert bad_file.read_bytes() == bad
+
+    args = argparse.Namespace(print_instruction=False, target="all", dry_run=False, json=False)
+    assert cmd_install(args) == 1
+    out = capsys.readouterr().out
+    assert out.endswith("\nInstallation finished with errors: 3 target(s) failed.\n")
+    assert "Installation complete" not in out
+    for bad_file in (hermes, claude_md, agents_md):
+        assert bad_file.read_bytes() == bad
