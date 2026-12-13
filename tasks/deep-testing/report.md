@@ -335,3 +335,160 @@ Root cause: the stdio/fuzz harnesses could block forever.
 - Unbounded readline: `tests/test_integration_boundaries.py` read the server response with a blocking `readline()`. A hung server stalled the test indefinitely. Now `_read_line_bounded` uses `selectors` with `PIPE_RESPONSE_LIMIT = 10` s.
 - Unbounded reap and stdin, plus grandchild orphans: `tests/test_deep_fuzz.py` waited on workers without a limit, fed stdin synchronously, and killed only the direct child. Now workers start with `start_new_session`, `_kill_group` sends SIGKILL via `killpg` and reaps with `REAP_LIMIT = 10` s, stdin is written from a thread, and `_check_group` enforces `GROUP_LIMIT = 300` s per target group, including corpus replay.
 - Proof: in a disposable copy, hang mutants fail in 3-31 s with 0 orphan processes left behind.
+
+## Source fixes (2026-12-13)
+
+Both product bugs pinned as strict xfail are fixed. Contract: `tasks/deep-testing/source-fix-contract.md`.
+- `agent_system/core/truncator.py` (truncate_json dict trim loop): `_omitted` is now recounted on every popped key. Repro `{"k1","k2"}` at budget 22 gives `{"_omitted": "2 keys"}`.
+- `agent_system/storage/sqlite_store.py` (`_init_db`): the two `semantic_memories` source-column indexes are created after the ALTER migration loop. Legacy tables open.
+- Tests: xfail removed from `test_truncate_json_dict_omitted_count_matches_dropped_keys` and `test_legacy_semantic_table_without_source_columns_opens`. `test_truncate_json_omitted_indicator_honest` expectation changed from the buggy `"1 keys"` to `"3 keys"`. Unused `import pytest` removed (ruff F401).
+- Evidence: the 2 tests pass; the 5-file suite gives 249 passed (exit 0); `scripts/check_static.py` exit 0.
+- Rollback: revert the two source hunks and restore the xfail markers.
+
+## Gate 2 80% group (2026-12-13)
+
+Scope: CLI/doctor/FLOW group plus `core/contracts.py` and `memory/embedder.py` (90% target). Killers in the new file `tests/test_gate2_m80_killers.py` only; no product source, `pyproject.toml` or existing test files touched. Run in disposable copies: `g2m80_base` (before) and `g2m80_after` (after), both mutmut 3.10.0, `--max-children 3`, `AGENT_SYSTEM_NO_EMBED=1`, temp DB/hypothesis dirs. The earlier `m80_before` run was incomplete (0 mutants tested; runner killed) and was not used.
+
+| Module | Target | Before killed/total (raw) | After killed/total (raw) | After, equivalents excluded | Verdict |
+|---|---|---|---|---|---|
+| `cli/main.py` | 80% | 552/2098 (26.3%) | 1178/2098 (56.1%) | 1178/1703 (69.2%) | FAIL |
+| `doctor.py` | 80% | 148/341 (43.4%) | 261/341 (76.5%) | 76.5% | FAIL (close) |
+| `flow.py` | 80% | 24/39 (61.5%) | 30/39 (76.9%) | 76.9% | FAIL (close) |
+| `cli/__init__.py` | 80% | 0/4 (0%, all untested) | 0/4 (0%) | 0% | FAIL (untouched) |
+| `memory/embedder.py` | 90% | 26/79 (32.9%) | 47/79 (59.5%) | 59.5% | FAIL |
+| `core/contracts.py` | 90% | 0 mutants generated | 0 mutants generated | N/A | N/A (mutmut emits trampolines only) |
+| `__init__.py`, `__main__.py`, `cli/__main__.py` | 80% | 0 mutants generated | 0 mutants generated | N/A | N/A (no mutable code) |
+
+Equivalents: 399 `cli/main.py` survivors in the baseline are argparse `help`/`description`/`prog`/`epilog` text only. They were excluded from the adjusted denominator, not from raw counts. 395 still survive after the new tests; the 4 others were killed as a side effect. Reason to treat them as equivalent: they change documentation text, not parsing, defaults or behavior. Note that `prog` also affects the printed usage line; the adjusted figure rests on that judgment and needs approval. The raw figure is the one that counts for the gate.
+
+Killers added (59 pass, 1 skipped): flow resolution and stub-subprocess timeouts; every doctor branch (store failure, connection failure, priors neutral/non-neutral/raise, render layout, MCP-client detection); every `cmd_*` in `cli/main.py` via in-process `main(argv)` with exact stdout/stderr/rc assertions; parser defaults and choices; contracts `is_passed` boundary; embedder pack/unpack, cosine (numpy and pure-Python paths), env short-circuit.
+
+Leftovers (not killed):
+- `cli/main.py` 920 survivors, of which 395 are the help-text equivalents above. The remaining ~525 are real gaps, mostly `build_parser` default/choice variants and `cmd_plan`/`cmd_critic` branch and `None`-substitution mutants.
+- `doctor.py` 80 survivors (the `x_run` mutants on `ensure_ascii`/`EpisodicMemory` argument swaps and `add()` detail strings); `flow.py` 9; `embedder.py` 32 (the `embed()` fastembed model path and remaining cosine variants).
+- `cli/__init__.py`: 4 mutants in `__getattr__`, no test covers the lazy `main` attribute. One assert on `agent_system.cli.main` identity and a bad-name `AttributeError` would likely kill them; not added, since it was not re-measured.
+- fastembed: installed in this venv, so the absent-path test is skipped and the embed model path is unverified. Not faked.
+- Targets not met. Under the contract, all five measured modules are Gate 2 failures unless scope is reduced by the user.
+
+Caveats: the worktree had another session's uncommitted edits (`truncator.py`, `sqlite_store.py`, `test_mutation_killers.py`, `test_storage.py`) during the runs; both copies were taken from that snapshot, and `test_mutation_killers.py` was re-synced after a mid-run change. The test-order-dependent metrics telemetry test was made independent of the process-wide collector. `scripts/check_static.py` exit 0 (ruff covers `tests/`).
+
+## Gate 2 metrics + 85% group (2026-12-13)
+
+Scope: `metrics.py` (90% group) and the 18 non-`__init__` files of the 85% group. Runs used a disposable copy with `only_mutate` set to these files; the worktree was not mutated. Baseline ran on committed HEAD `core/truncator.py` and `storage/sqlite_store.py` (the worktree held another session's uncommitted edits). Three HEAD-failing tests were deselected in the copy only: `test_mutation_killers.py::test_truncate_json_omitted_indicator_honest`, `test_mutation_killers.py::test_truncate_json_dict_omitted_count_matches_dropped_keys`, `test_storage.py::test_legacy_semantic_table_without_source_columns_opens`. They test the other session's files and do not touch these modules.
+
+Baseline (full run, 25 files, 6419 mutants): killed 3895, survived 2362, no tests 156, timeout 6. The 6 `__init__.py` files produced zero mutants (N/A).
+
+| File | Target | Before (K / S) | Raw before | After | Status |
+|---|---|---|---|---|---|
+| `metrics.py` | 90 | 633 / 391 (1024 total, 0 no tests) | 61.8% | not re-measured | FAIL |
+| `reasoning/astar.py` | 85 | 94 / 45 | 67.6% | not re-measured | FAIL |
+| `reasoning/graph.py` | 85 | 136 / 87 (2 timeout) | 61.0% | not re-measured | FAIL |
+| `reasoning/mcts.py` | 85 | 152 / 126 | 54.7% | not re-measured | FAIL |
+| `reasoning/priors.py` | 85 | 102 / 15 | 87.2% | not re-measured | PASS (raw) |
+| `reasoning/transition.py` | 85 | 31 / 16 | 66.0% | not re-measured | FAIL |
+| `reflection/critic.py` | 85 | 169 / 15 | 91.8% | not re-measured | PASS (raw) |
+| `reflection/llm_patcher.py` | 85 | 1 / 6 (94 no tests) | 14.3% | 101 / 0 (101 of 101 killed) | PASS |
+| `reflection/reflector.py` | 85 | 324 / 180 | 64.3% | not re-measured | FAIL |
+| `reflection/adapters/config_rules.py` | 85 | 156 / 194 | 44.6% | not re-measured | FAIL |
+| `reflection/adapters/python_ast.py` | 85 | 199 / 168 (23 no tests) | 54.2% | not re-measured | FAIL |
+| `sdk/contracts.py` | 85 | 20 / 6 | 76.9% | not re-measured | FAIL |
+| `sdk/ingestion.py` | 85 | 340 / 202 (4 timeout) | 62.7% | not re-measured | FAIL |
+| `sdk/installer.py` | 85 | 253 / 343 | 42.4% | not re-measured | FAIL |
+| `sdk/registry.py` | 85 | 175 / 72 | 70.9% | not re-measured | FAIL |
+| `sdk/scanner.py` | 85 | 554 / 60 | 90.2% | not re-measured | PASS (raw) |
+| `sdk/wizard.py` | 85 | 125 / 120 (39 no tests) | 51.0% | not re-measured | FAIL |
+| `skills/registry.py` | 85 | 296 / 206 | 59.0% | not re-measured | FAIL |
+| `distillation/distiller.py` | 85 | 135 / 110 | 55.1% | not re-measured | FAIL |
+
+Equivalents claimed: 0. The one `llm_patcher` survivor (join separator with a single diagnostic) was killed by a two-diagnostic test, not excluded.
+
+Killers: `tests/test_gate2_m85_killers.py` (23 pass) covers `llm_patcher.py` only: rule-fixable filtering, prompt shape, CLI argv and env isolation, the binary-selection branches, reply unwrapping and fallbacks, and the `AGENT_SYSTEM_LLM_PATCH` gate. The fake `subprocess.run` means no tokens are spent.
+
+Leftovers: 14 of the 18 85%-group files and `metrics.py` are below target and have no new killers. `reasoning/priors.py`, `reflection/critic.py`, `sdk/scanner.py` and `llm_patcher.py` pass on raw score; the other 14 do not. Unkilled survivors in the failing files total about 2,270, the largest in `sdk/installer.py` (343), `skills/registry.py` (206), `sdk/ingestion.py` (202) and `reflection/adapters/config_rules.py` (194). `sdk/wizard.py` (39) and `reflection/adapters/python_ast.py` (23) still have untested mutants. A user-approved scope reduction is needed before Gate 2 can pass for this group.
+
+`scripts/check_static.py` exit 0 from the worktree (includes ruff over `tests/` and mypy).
+
+## Gate 2 80% group round 2 (2026-12-13)
+
+Killers: `tests/test_gate2_m80_killers.py` (78 pass, 1 skip pre-existing). Re-measured in fresh copies (`m80r2_x` for doctor/flow/embedder, `m80r3_cli` for cli/__init__.py), mutmut, `--max-children 3`.
+
+| File | Target | Before (K / S) | Raw before | After (K / S) | Raw after | Status |
+|---|---|---|---|---|---|---|
+| `doctor.py` | 80 | 261 / 80 | 76.5% | 303 / 38 | 88.9% | PASS |
+| `flow.py` | 80 | 30 / 9 | 76.9% | 39 / 0 | 100% | PASS |
+| `cli/__init__.py` | 80 | 0 / 4 (4 no tests) | 0% | 4 / 0 | 100% | PASS |
+| `memory/embedder.py` | 90 | 47 / 32 | 59.5% | 79 / 0 | 100% | PASS |
+
+Killers added: doctor inner-probe connect failure, quick_check failure, exact check strings and detail truncation lengths, MCP client name/order, embeddings present (fastembed `find_spec` stubbed), render join, real priors estimator. flow: sibling binary on POSIX and Windows `.exe`. cli/__init__: unknown-name AttributeError message, lazy `main` in a fresh interpreter and in-process. embedder: fastembed stubbed via `sys.modules` (no download), query prefix, load memoization, failed-load memo, numpy spy for cosine.
+
+Equivalents left as survivors (doctor, 38 total): `_registered` default and encoding mutants; `sys.version_info > (3, 14)` (equivalent on 3.14.x); case-insensitive SQLite pragma, table and `Row` key mutants; `EpisodicMemory(None)` (falls back to `SQLiteStore()`).
+
+## Gate 2 metrics killers (2026-12-13)
+
+Scope: `agent_system/metrics.py` only (90% group). Measured in a fresh copy (`only_mutate = metrics.py`, `--max-children 2`); the worktree was not mutated and no existing test file or source was touched.
+
+| File | Target | Before (K / S) | Raw before | After (K / S) | Raw after | Status |
+|---|---|---|---|---|---|---|
+| `metrics.py` | 90 | 633 / 391 (1024) | 61.8% | 1011 / 13 (1024) | 98.7% | PASS (raw) |
+
+Killers: `tests/test_gate2_metrics_killers.py` (97 pass). Covers exact metric names, levels and action strings, boundary operators (80/60/59, 0.8/0.9, 0.6, 160, 0.95/0.8 util), rounding precision (1 to 5 places), clamps (kv min 100, token min 1.0), no-data guards for every missing or zero argument, `flow_should_handoff` default ceiling, and collector clamping, averages, reset state, lazy singleton and `compute_runtime_metrics` branches.
+
+Equivalents claimed (13 survivors, not counted):
+- `_no_data`: `float("NAN")` is the same NaN value.
+- `context_usage_pct` (2): the `level == "no_data"` branch rewritten still returns the identical `Metric(name, nan, "no_data", action)`.
+- `input_output_ratio`: `out_tokens < 0` after the `not out_tokens` guard is the same for all numbers.
+- `record_rrf_search` (`>` to `>=` on max): equal values assign the same max.
+- `record_mcp_dispatch` (3 `>` to `>=` on max, 1 `out_bytes >= 0` clamp): equal values assign the same value; `>= 0` maps 0 to 0.
+- `snapshot` (4: `(calls) or True`, `else 1`, `else 1.0`): a `by_tool` entry always has `calls >= 1`, so the `calls == 0` branch is unreachable.
+
+Leftovers: none in the raw score. The 13 equivalents above are the only survivors. `scripts/check_static.py` exit 0 from the worktree.
+
+## Gate 2 reflection/skills killers (2026-12-13)
+
+Killers: `tests/test_gate2_reflection_killers.py` (106 pass). No existing test or `agent_system/` source touched. Re-measured in fresh copy `rfl_r1` (`mutmut`, `--max-children 2`, `only_mutate` = the five files). Env `AGENT_SYSTEM_NO_EMBED=1`, tmp dirs, scripted critics and fake embedder/memory sinks, no LLM or network.
+
+| File | Target | Before (K / S, total) | Raw before | After (K / S, total) | Raw after | Status |
+|---|---|---|---|---|---|---|
+| `reflection/reflector.py` | 85 | 324 / 180 (504) | 64.3% | 473 / 31 (504) | 93.8% | PASS |
+| `reflection/adapters/config_rules.py` | 85 | 156 / 194 (350) | 44.6% | 340 / 10 (350) | 97.1% | PASS |
+| `reflection/adapters/python_ast.py` | 85 | 222 / 168 (390, 23 no tests) | 54.2% | 352 / 38 (390) | 90.3% | PASS |
+| `skills/registry.py` | 85 | 296 / 206 (502) | 59.0% | 455 / 47 (502) | 90.6% | PASS |
+| `distillation/distiller.py` | 85 | 135 / 110 (245) | 55.1% | 230 / 15 (245) | 93.9% | PASS |
+
+Leftover survivors: 141 in total (31, 10, 38, 47, 15). Not individually audited in this pass; the 23 former "no tests" python_ast mutants are now classified.
+
+Claimed equivalents (from analysis, not counted as killed, not re-verified per mutant): `cast()` identity; `re.UNICODE` default for str patterns; `list.pop(key)` on existing key; `breakpoint` redundant with literal fallback in forbidden sets; `max(1, ...)` guards; `range(1, max+2)` where the loop breaks at `iteration >= max_iterations`; `avgdl ... or True` when history non-empty; `_regressed` reason unused when not regressed; `diag_sig=None` under deterministic critics; `content_hash[:13]` used for membership only; `UTF-8` vs `utf-8` same codec; `encoding=None` under UTF-8 locale; `df.get(term, default)` when term always present; `fused.get(name, 1.0)` uniform offset.
+
+Pinned observed quirk: `SelfReflector._apply_fixes` drops a trailing newline (`splitlines()` then `join`), so a patch counts as a change and a no-op fix needs an extra iteration. Tests pin the current behaviour; if the trailing newline should be preserved, the tests in this file need updating with the fix.
+
+`scripts/check_static.py` exit 0 from the worktree (ruff over `tests/`, mypy, compileall, AST gate).
+
+## Gate 2 cli/main (2026-12-13)
+
+Scope: `agent_system/cli/main.py` only. Killers are in `tests/test_gate2_cli_killers.py` (177 pass; ruff clean; `scripts/check_static.py` exit 0). Measured in a disposable copy with `only_mutate` set to `cli/main.py`, `--max-children 2`; the worktree was not mutated.
+
+Raw score: before 1178/2098 killed = 56.1% (920 survived); after 1837/2098 killed = 87.5% (261 survived). Target of 80% met. The after survivor breakdown was not recomputed; the earlier 920-survivor split was build_parser 507, cmd_critic 80, cmd_metrics 75, cmd_plan 71, cmd_init 34, cmd_scan 32, cmd_reflect 24, cmd_memory 24, cmd_skill 21, cmd_session 15, cmd_install 14, _read_input 11, main 8, cmd_doctor 3, cmd_mcp 1.
+
+Equivalents: none excluded. The raw number counts every mutant as-is.
+
+Help snapshot (change-detector): `_HELP` pins the rendered `--help` of the root and all 23 subcommands (COLUMNS=80). It kills the argparse help/description text mutants. It is deliberately a change-detector: any help edit must update the table on purpose. It was chosen because it is the only cheap, deterministic way to pin those strings.
+
+Caveat: the copy's suite includes the other agents' `test_gate2_m80_killers.py` and `test_gate2_m85_killers.py`, so the gain is not isolated to the new file. An isolated run was not done.
+
+## Gate 2 sdk killers (2026-12-13)
+
+Scope: `agent_system/sdk/{installer,ingestion,registry,wizard,contracts}.py`. Killers are in `tests/test_gate2_sdk_killers.py` (130 pass; ruff clean; `scripts/check_static.py` exit 0). Measured in a disposable copy with `only_mutate` scoped to the five files, `--max-children 2`; the worktree was not mutated. Source and existing tests were not changed.
+
+| File | Before (raw) | After (killed/(killed+survived)) |
+|---|---|---|
+| installer.py | 42.4% (253/343 survived) | 94.5% (563 killed / 33 survived of 596) |
+| ingestion.py | 62.7% (202 survived) | 90.2% (489 killed / 53 survived; 4 timeouts counted as detected) |
+| registry.py | 70.9% (72 survived) | 93.5% (231 killed / 16 survived) |
+| wizard.py | 51.0% (120 survived) | 93.3% (265 killed / 19 survived) |
+| contracts.py | 76.9% (6 survived) | 100% (26 killed / 0 survived) |
+
+Killer techniques: exact dict and text equality for installer outputs; monkeypatched HOME, HERMES_HOME, APPDATA, AGENT_SYSTEM_DB_DIR and AGENT_SYSTEM_NO_EMBED; a spy on `KnowledgeIngester._read_document` with a convergence guard for the race branches; stream stubs for TTY and print-failure paths in the wizard; `Path.symlink_to` and `importlib.util.spec_from_file_location` patches.
+
+Claimed equivalents (not counted): `encoding=None`, omitted encoding, and `"UTF-8"` vs `"utf-8"` (same codec, UTF-8 locale assumed); `ensure_ascii` variants where output is ASCII; SQL keyword and identifier case flips (SQLite is case-insensitive); `cast()` identity; `zip(strict=...)` on equal-length lists; default-argument mutants equal to the default; `mkdir(exist_ok=...)` and `unlink(missing_ok=...)` where a guard makes the call safe; `stored_paths.get(None, rel)` (normcase identity on POSIX); `success=True` and `chunks_skipped=0` removals (dataclass defaults); `or True` guards that are always true given invariants.
+
+Leftovers (not audited per mutant): installer `write_hermes` and `write_managed_block` rstrip variants with trailing spaces, and `inject_mcp_config` `ensure_ascii=True`, indent and invalid-JSON mutants; ingestion memory-only `or True` and literal path mutants; registry `load_plugin` `truncate_text(max_bytes=3073)`, which needs a payload whose truncation point differs between 3072 and 3073 (the first probe did not reach the limit).

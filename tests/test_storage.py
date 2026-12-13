@@ -348,12 +348,6 @@ def test_legacy_semantic_table_gains_reinforcement_count_with_default(tmp_path):
         conn.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="PRODUCT BUG (not fixed, source is off-limits): _init_db creates idx_semantic_task_id/"
-    "idx_semantic_issue_key before ALTER TABLE adds source_task_id/source_issue_key, so a legacy "
-    "semantic_memories table without those columns cannot be opened (sqlite3 'no such column').",
-)
 def test_legacy_semantic_table_without_source_columns_opens(tmp_path):
     db = tmp_path / "legacy_no_source.db"
     _legacy_semantic_db(

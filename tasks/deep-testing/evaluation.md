@@ -32,3 +32,123 @@ Real SQLite lock contention, FTS5, filesystem and subprocess/stdio boundaries mu
 Final scope inspection via `git status --short` found Generator edits only in `tests/test_fuzz_and_e2e.py`, `tests/test_integration_boundaries.py`, `tests/test_mcp_open_pipe.py`, `tests/test_property_invariants.py`, new `tests/test_deep_fuzz.py` and `tests/fuzz_corpus/deep_cases.json`, all named in the approved tasks. `tasks/deep-testing/` contains role-owned evidence. Separately dirty `MUTATION_REPORT.md`, `pyproject.toml`, `tests/test_scanner_mutation_killers.py`, and new `tests/test_mcts_mutation_killers.py` belong to concurrent work and were not accepted into this task's score. No product source file is shown as modified by the status inspection; this is a path check, not a completed diff audit.
 
 To resume Gate 2, first confirm standalone pytest import and collection responsiveness under a bounded command. Then capture the first failing node with `-x -vv` and trace all three prior failure marks; repeat the exact saved graph case under controlled load and perform three full nonmutation runs in fresh stores. Complete the fresh per-file mutation ledger with tested-source proof, valid kill/survivor/timeout/crash/untested counts and independent equivalence review. Record actual skip reasons, runtime and cross-OS outcomes or explicit unverified gaps, then request a new independent Gate 2 review. RAG Last may record this **blocked** finding as durable knowledge; it must not record a success baseline.
+
+---
+
+## Gate 2 re-evaluation (2026-12-13)
+
+Evaluator: independent re-evaluation of non-reasoning modules. Reasoning modules skipped by instruction. No product, test, or report file was edited. Checks used: `mutmut show` on disposable copies (`core_mine2`, `store_d`, `met_b`, `mcp_final`, `rfl_r1`), source reads, sqlite3/json facts run in Python 3.14, `pytest` on the two source-fix tests (3 passed), and a 3000-case random property check of the truncator fix.
+
+### 1. Equivalent-mutant claims (sample audit)
+
+Claims were checked by reading the `mutmut show` diff against the source. Equivalence arguments were **not** machine-checked for any claim; the judgments below rest on that reading plus the few direct Python checks noted.
+
+| Claim class (module) | Sampled | Verdict | Reason |
+|---|---|---|---|
+| truncator `truncate_text` #24-26, #101-119 (degraded trim loops) | algebra | ACCEPT | Both paths return <= max_bytes by construction (`target_bytes`, `adjusted_target`, suffix-only fallback). Loops are unreachable, so this is stronger than the "200k random inputs" evidence in the report. |
+| truncator `truncate_text` #12 (`>=` to `>`), #44/#86 (`-1` to `+1` sentinel) | 3 | ACCEPT | Suffix-only result is identical; a sentinel of +1 can only mismatch at index 1, which needs len >= 2 and fails the 70% test. |
+| truncator `truncate_chars` #4 (`<= 0` to `< 0`) | 1 | ACCEPT | Both return "" for max_chars == 0. |
+| truncator `truncate_payload` #4 (`ensure_ascii=None`), #17 (`is_json=None`) | 2 | ACCEPT | `json.dumps(None-flag)` equals False (checked); `if is_json:` is falsy either way. |
+| truncator `truncate_json` #7 (`_truncated` to `_TRUNCATED`) | 1 | ACCEPT | Size probe only, same byte length. The emitted indicator uses the original key. |
+| truncator `truncate_json` #13 (`<` to `<=`) | 1 | ACCEPT | Candidate always adds an extra element, so the full list can never fit; the branch cannot fire. |
+| truncator `truncate_json` #66 (`> 1` to `>= 1`) | 1 | ACCEPT | Empty `keys_to_remove` already breaks. |
+| truncator `truncate_json` #36 (`>` to `>=`) | 1 | REJECT as equivalent | Report already calls it killable. Stays a survivor. |
+| session `record_token_usage` #16-22, #184-189 | 2 | ACCEPT | `execute_with_retry` always runs `_apply` or raises. `context_usage` never returns None, so the fallback is dead. |
+| session `record_token_usage` #194 (`... or True`) | 1 | **REJECT** | Report says the difference needs a race. It does not. Monkeypatching `get_session` to return None is deterministic and kills it (AttributeError vs `{}`). |
+| session `record_token_usage` #199, #206 | 2 | ACCEPT | Stored `token_accounting` is always a dict and always has keys after `ta.update`. |
+| session `create_session` #10, #14 (`updated_at`) | 2 | ACCEPT | `save_session` overwrites `updated_at` before writing and returning. |
+| session SQL keyword/identifier case flips | sampled 1 | ACCEPT | SQLite keywords and `sqlite3.Row` keys are case-insensitive. |
+| sqlite `get_connection` #4 (`check_same_thread=None`), #6, #9 (`timeout`) | 3 | ACCEPT | None is falsy (checked). `PRAGMA busy_timeout=5000` overrides `timeout` (checked). |
+| sqlite `_init_db` #5 (keyword case), #32, #36, #40 (`text`/`integer` lowercase) | 3 | ACCEPT | Keyword case is irrelevant. `table_info` canonicalises `text` to `TEXT` and `integer` to `INTEGER` (checked). |
+| sqlite `_init_db` #31, #35 (`"XXTEXTXX"` type) | 1 | **REJECT** as equivalent | Not equivalent, but killable now. The fix makes the ALTER path reachable. The affinity is still TEXT, so only a `table_info` type assertion kills it. The report's "blocked by product bug" is stale. |
+| sqlite `execute_with_retry` #4 (`last_error=""`), retry timing `3**attempt` | 0 | open | Survivors, not claimed equivalent. Timing-only; needs a test with measured backoff or an accepted scope note. |
+| episodic `record_trace` #5, `record_recipe` #3 (`ensure_ascii=None`) | 2 | ACCEPT | Falsy flag, same output. |
+| episodic `get_traces` #23-40, `lookup_recipe` #10-29 (uppercase `Row` keys) | 3 | ACCEPT | `sqlite3.Row` name lookup is case-insensitive (checked). |
+| scratchpad `__init__` #2 (`self._lock` write-only) | 1 | ACCEPT | Grep: `_lock` has no reads. |
+| scratchpad `_get_bucket` #4, #5 (dead creation branch) | 2 | ACCEPT, with caveat | Every caller runs `_get_session_lock` first, which keeps `_sessions` and `_session_locks` in step. No delete path exists. The argument depends on the current callers. |
+| scratchpad `_fit_value` #2, #11, #14, #21 | 4 | ACCEPT | Equal at exact fit; same codec; falsy flag. |
+| semantic `index_document` #37-52, `_finalize_item` #106 (`fallback_bm25` add) | 2 | **REJECT** as equivalence, keep as killable gap | `_keyword_search` rebuilds the index from SQL on every call, so the search output is unaffected. But `fallback_bm25` is a public attribute and `index_document` writes it. A test that asserts the attribute kills these. Not dead code. |
+| semantic `_finalize_item` #12, #17, #42; `_dedupe_or_none` #2, #51; `has_polarity` #12, #16 | 5 | ACCEPT | Default-equivalence (200 == max(200, 64)), dead default, NOT NULL content, parity-only. Checked by reading. |
+| metrics (all 13 survivors, `met_b`) | 13/13 | ACCEPT | NaN object vs literal; `>` to `>=` on max where equal values assign the same value; `out_tokens < 0` after `not out_tokens`; `calls == 0` unreachable because create and increment share the lock. Note: `Metric` equality with NaN is object-based, so compare fields, not dataclass `==`. |
+| mcp tools `_tool_agent_critic` #8, #20; `_tool_agent_plan` #34, #44; `_tool_agent_context_prepare` #55; `_tool_agent_memory_search` #36 | 6 | ACCEPT | Placeholder code parses as valid Python in both cases. `action_defs=None` hits the same `not action_defs` error. `StateNode` root id is not in the payload. `len == 2` reorder is the identity. `bool(None) == bool(False)`. |
+| mcp tools `_tool_agent_plan` #100/102, #116-121, #128/129, `_tool_agent_reflect` #34/#41 | listed | NOT accepted | The report already lists these as not proven. Treat as survivors (MCTS tuning mutants need a seeded, observable test). |
+| cli/main "help text" 395 survivors | categorical | REJECT as adjustment | `prog` changes the usage line, so not all are equivalent. Raw score is used. Passes raw anyway. |
+| doctor, flow, cli/__init__, embedder | none | n/a | No equivalence claims adopted. |
+| core/contracts.py "N/A: zero mutatable sites" | source read | **REJECT** | `CriticReport.is_passed` (`==`, `and`, `>= 80.0`) has mutatable sites. Zero mutants means the file was not measured. |
+| reflection/skills/sdk/distiller claims | categorical | not adopted | Report gives no per-mutant IDs and does not adjust scores. Raw scores used. |
+
+Claims argued but not machine-checked (need a run before adjusted scores count): all session claims beyond the 8 sampled, the truncator loop claims (argued by algebra here), all sqlite/episodic/semantic class claims beyond those listed, and the scratchpad caller invariant.
+
+### 2. Test quality spot-check
+
+- Most killers assert observable outputs (exact envelope, exact JSON, exact CLI stdout/rc, Metric fields). Metrics killers are value/level/action tables, good.
+- Private-helper calls appear in sdk (23), reflection (37), and m80 (8) killers. Acceptable only where they assert an observable effect of the helper. Reviewing each is out of scope, so this is a flag, not a verdict.
+- **cli `_HELP` snapshot (`tests/test_gate2_cli_killers.py:28`, asserts at 647 and 1373-1376)**: change-detector. Acceptable as a golden test for user-facing help text if the update procedure is documented. Not acceptable as evidence of behavior, and it is not counted as such here. Condition: `format_help` depends on `COLUMNS`, prog name, and argparse version; pin those (the file already sets COLUMNS=80) and run it on all three OS legs before it counts.
+- **reflection `_apply_fixes` trailing-newline tests** pin a defect (`splitlines()`+`join` drops the final newline) as the specification. Reject as-is. Either a strict-xfail with a source-fix contract, or a fix.
+- Reasoning killers: not reviewed (skipped by instruction).
+
+### 3. Source fixes
+
+- `agent_system/core/truncator.py` (+2 lines, `omitted += 1` and rewrite `_omitted` on each pop): **ACCEPT**. Matches the contract's single-site fix. `tests/test_mutation_killers.py` expectation change `"1 keys"` to `"3 keys"` is correct for `{"a","b","c","d"}` at 30 bytes. Random check: 3000 dict cases, 0 count mismatches. Residual, not caused by this fix: `truncate_json` returns `{}` (2 bytes) for `max_bytes` 0-1, so 31 of 3000 random cases exceed the cap. The contract says every egress respects the cap. Raise as a separate source contract.
+- `agent_system/storage/sqlite_store.py` (two `CREATE INDEX` moved after the ALTER loop, `IF NOT EXISTS`): **ACCEPT**. Fresh and legacy opens are both covered by the un-xfailed test. Index creation is idempotent on every open. The test file diffs match the contract.
+- Pytest on the three un-xfailed tests: 3 passed in 2.15 s.
+
+### 4. Per-module scores (non-reasoning)
+
+Raw = killed/(killed+survived), timeouts never counted as kills. Adjusted = only sampled/argued-accepted equivalents, per Section 1.
+
+| Module | Killed/total | Raw | Target | Adjusted | Verdict |
+|---|---|---|---|---|---|
+| core/budget.py | 42/43 | 97.7 | 90 | 100 (1 claim ACCEPT) | PASS |
+| core/session.py | 305/359 | 85.0 | 90 | 99.7 if remaining 45 claims audited; 1 survivor (#194) is killable | **FAIL** (raw) |
+| core/truncator.py | 211/274 | 77.0 | 90 | 99.5 if remaining 53 claims audited; #36 open | **FAIL** (raw) |
+| core/contracts.py | not measured | - | 90 | - | **FAIL** (unmeasured; N/A rejected) |
+| storage/sqlite_store.py | 103/127 | 81.1 | 90 | 97.2 (103/106) with #31/#35 killable and #4 open | **FAIL** (raw) |
+| memory/semantic.py | 981/1081 | 90.7 | 90 | 90.7 (attribute-level claims not adopted) | PASS |
+| memory/episodic.py | 91/106 | 85.8 | 90 | 100 if remaining 10 claims audited | **FAIL** (raw) |
+| memory/scratchpad.py | 81/88 | 92.0 | 90 | 92.0 | PASS (denominator changed 81 to 88 between runs; re-check) |
+| memory/embedder.py | 79/79 | 100 | 90 | 100 | PASS (fastembed stubbed; real path unverified) |
+| mcp/server.py | 218/220 | 99.1 | 90 | 99.1 | PASS |
+| mcp/tools.py | 909/946 | 96.1 | 90 | 96.1 | PASS |
+| metrics.py | 1011/1024 | 98.7 | 90 | 100 (13/13 accepted) | PASS |
+| cli/main.py | 1837/2098 | 87.6 | 80 | 87.6 (help-text adjustment rejected) | PASS |
+| doctor.py | 303/341 | 88.9 | 80 | 88.9 | PASS |
+| flow.py | 39/39 | 100 | 80 | 100 | PASS |
+| cli/__init__.py | 4/4 | 100 | 80 | 100 | PASS |
+| reflection/critic.py | 169/184 | 91.8 | 85 | pre-killer baseline | PASS (stale) |
+| reflection/llm_patcher.py | 101/101 | 100 | 85 | 100 | PASS (no LLM; fake subprocess) |
+| reflection/reflector.py | 473/504 | 93.8 | 85 | 93.8 | PASS |
+| reflection/adapters/config_rules.py | 340/350 | 97.1 | 85 | 97.1 | PASS |
+| reflection/adapters/python_ast.py | 352/390 | 90.3 | 85 | 90.3 | PASS |
+| skills/registry.py | 455/502 | 90.6 | 85 | 90.6 | PASS |
+| distillation/distiller.py | 230/245 | 93.9 | 85 | 93.9 | PASS |
+| sdk/contracts.py | 26/26 | 100 | 85 | 100 | PASS |
+| sdk/ingestion.py | 485/538 (report 489 included 4 timeouts; corrected) | 90.1 | 85 | 90.1 | PASS (report figure 90.2 was wrong) |
+| sdk/installer.py | 563/596 | 94.5 | 85 | 94.5 | PASS |
+| sdk/registry.py | 231/247 | 93.5 | 85 | 93.5 | PASS |
+| sdk/scanner.py | 554/614 | 90.2 | 85 | pre-killer baseline | PASS (stale) |
+| sdk/wizard.py | 265/284 | 93.3 | 85 | 93.3 | PASS |
+
+Note: `core/contracts.py`, `__init__.py`, and `__main__.py` files are in the ledger. The `__init__.py`/`__main__.py` zero-mutant N/A is accepted on the mutmut result, not re-derived.
+
+### 5. Residual open items
+
+- **Cross-OS**: Windows and macOS legs were not run. `tests/test_integration_boundaries.py:143` `_read_line_bounded` uses `selectors.DefaultSelector` on a pipe fd. On Windows, `select` accepts only sockets, so this leg will likely fail. Unverified.
+- **Three original failure marks** (first full-suite attempt, ~20%, node IDs not captured): still unexplained. The follow-up did not identify them. Re-run with `-x -vv`, or capture junit XML.
+- `_apply_fixes` trailing-newline quirk: see Section 2. Pinned as spec.
+- **MCTS unseeded random** in the tools path (`_tool_agent_plan` simulations=50): mutants 116-129 cannot be killed deterministically without a seed hook. Reasoning module excluded here, but the MCP tool path is affected.
+- `truncate_json` cap violation at budgets 0-1 (see Section 3).
+- Graph-worker timeout flake: fix addresses harness startup, but the 2 s case deadline can still trip under severe load. Recorded as HANG, not pass, so safe.
+- Equivalence arguments for session, truncator, sqlite, and episodic are not machine-checked for every claim.
+
+### Gate 2 verdict (non-reasoning modules): **FAIL**
+
+Four modules are below their 90% raw target (core/session 85.0, core/truncator 77.0, storage/sqlite_store 81.1, memory/episodic 85.8). core/contracts.py is unmeasured, and its N/A claim is wrong. Each would reach target only after the remaining equivalence claims are audited and approved, or after a user-approved scope reduction. Mutation survivors that are now killable (sqlite `_init_db` #31/#35; session #194; semantic `fallback_bm25` attribute) need killers.
+
+Conditions to re-evaluate as PASS WITH CONDITIONS:
+1. Measure `core/contracts.py` with `only_mutate`. Add killers for `is_passed` boundary and status equality.
+2. Audit the remaining session (45), truncator (53), sqlite (18), and episodic (10) equivalence claims with mutant diffs, or ask the user for scope reduction on those four modules.
+3. Kill sqlite `_init_db` #31/#35 (`table_info` type assertion) and session #194 (monkeypatch `get_session` to None). Add the `fallback_bm25` attribute assertions.
+4. Fix the ingestion report figure to 485/538 (90.1) and keep timeouts out of kills.
+5. Identify the three original failure marks. Run three fresh full-suite passes and the Windows/macOS legs, or record them as unverified gaps in the report.
+6. Pin or remove the `_apply_fixes` trailing-newline test; make `_HELP` snapshot OS/argparse-stable or drop it as behavior evidence.

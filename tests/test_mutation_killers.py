@@ -13,8 +13,6 @@ from __future__ import annotations
 import json
 import math
 
-import pytest
-
 from agent_system.core.budget import context_usage
 from agent_system.core.truncator import StructuralTruncator
 
@@ -199,7 +197,8 @@ def test_truncate_json_value_dropped_when_too_big() -> None:
 def test_truncate_json_omitted_indicator_honest() -> None:
     # Indicator survives the trim loop and keeps len > 1 (kills ``> 2``/``>= 1``).
     out = StructuralTruncator.truncate_json({"a": 1, "b": 2, "c": 3, "d": 4}, 30)
-    assert out == {"a": 1, "_omitted": "1 keys"}
+    # b, c, d are dropped, so the count must be 3 (the pre-fix value "1 keys" undercounted).
+    assert out == {"a": 1, "_omitted": "3 keys"}
 
 
 def test_truncate_json_scalar_falls_back_to_text() -> None:
@@ -477,12 +476,6 @@ def test_truncate_json_dict_exact_indicator_budget():
     assert StructuralTruncator.truncate_json(data, max_bytes=42) == {"k1": "x" * 10, "_omitted": "1 keys"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="product bug (not fixed here): truncate_json dict branch pops kept keys to fit '_omitted' but never "
-    "recounts, so the indicator undercounts. Reproduction: budget 22 for {'k1','k2'} gives {'_omitted': '1 keys'} "
-    "with both keys dropped. Fix needs a separate reviewed source contract.",
-)
 def test_truncate_json_dict_omitted_count_matches_dropped_keys():
     data = {"k1": "x" * 10, "k2": "y" * 100}
     out = StructuralTruncator.truncate_json(data, max_bytes=22)

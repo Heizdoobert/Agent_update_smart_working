@@ -1,0 +1,159 @@
+# Runtime Truth: Independent Evaluation of HARD GATE 1
+
+Evaluator: independent reviewer (did not write plan, contract, todo, or baseline).
+Worktree: `/mnt/second_drive/Agent_system/.claude/worktrees/gate2` (branch `test/gate2-work`, HEAD `6ff34eb`).
+Scope: read-only review of `tasks/runtime-truth/{plan,contract,todo,baseline}.md` against the code. No plan files edited. No source edited. No test suite run (collect-only only).
+
+## Verdict
+
+**HARD GATE 1: FAIL (resubmit with amendments).**
+
+The design is sound and small enough to fix without a redesign. It is rejected as written because:
+1. The golden-file proof that slices 2 and 6 depend on does not exist.
+2. Slice 5 replays a file that is not an MCP corpus.
+3. One listed "existing behavior" (seeded planner determinism) is false.
+4. The worktree base is dirty and the dirty edits touch both frozen functions.
+5. The baseline count cannot be reproduced.
+6. The flag ledger is scheduled after the first flag is introduced, which breaks contract rule 4.
+
+After amendments, re-run this review (not a full redesign). The user must still approve the plan before any Generator work starts (CLAUDE.md, rule 2 of the harness: "duyet" gate, never self-approved).
+
+## Verified claims (true, with citations)
+
+| Claim (plan/baseline) | Result | Evidence |
+|---|---|---|
+| Stdio loop logs unexpected exception and continues | TRUE | `agent_system/mcp/server.py:141-142` |
+| Handler exception becomes an error result with `isError` | TRUE, but wording is imprecise | `server.py:110-119` returns a `tools/call` result with `isError: true`. It is not a JSON-RPC `error` object. Plan says "converted to JSON-RPC `isError`". Fix the wording. |
+| Telemetry failure is swallowed | TRUE | `agent_system/mcp/tools.py:355-358` (`except Exception: pass`) |
+| Session accounting failure prints a WARN | TRUE | `tools.py:372-376` |
+| Budget shaping exists | TRUE | `tools.py:351-352`, `_shape_output` at `tools.py:392-401` |
+| Non-lock SQLite errors are not retried | TRUE | `agent_system/storage/sqlite_store.py:87-92` |
+| Bounded lock retry has a real-lock test | TRUE | `tests/test_integration_boundaries.py:199` (retry under real lock), `:252` (non-lock error surfaces immediately) |
+| Session RMW is atomic under concurrency ("existing test [VERIFY name]") | TRUE, name resolved | `tests/test_tier3_adversarial.py:253-270` exercises `SessionManager.record_token_usage`. `tests/test_integration_boundaries.py:126-137` only tests the store primitive, not the session code. |
+| No `logging` import under `agent_system/` | TRUE | grep returns nothing |
+| `1977543` removed the feature-flag module | TRUE | commit message "remove unreferenced feature_flags module (C7)" |
+| `tests/fuzz_corpus/mcp_seed.txt` exists | TRUE, but unusable (see false claims) | 8 bytes: `20261211`, no newline |
+| Worktree `events.py` and `docs/reference/` do not exist yet | TRUE | `agent_system/core/` listing; `ls docs/reference` fails |
+| Flag env keys in source | Five found: `AGENT_SYSTEM_NO_EMBED`, `AGENT_SYSTEM_DB_DIR`, `AGENT_SYSTEM_LLM_PATCH`, `AGENT_SYSTEM_CLAUDE`, `AGENT_SYSTEM_NO_WIZARD` | `embedder.py:28`, `doctor.py:112,123`, `reflection/llm_patcher.py:21,50`, `sdk/wizard.py:41`. Four are config, not feature flags. |
+| `dry_run` exists in installer | TRUE | `agent_system/sdk/installer.py:187,202-223`; `tests/test_installer.py` uses `dry_run` |
+| Python `.venv` | Reports 3.14.10 | `pyproject.toml:5` requires `>=3.14`; `.github/workflows/ci.yml` uses 3.14 |
+
+## False claims (must be corrected before approval)
+
+1. **Golden files exist.** FALSE. Contract rule 6 and slice 2 ("golden file captured before the change") assume golden files. `tests/` contains no golden files. Only `tests/fuzz_corpus/deep_cases.json` and `mcp_seed.txt` exist. Slice 2's byte-identity proof has no artifact.
+2. **Slice 5 replays `tests/fuzz_corpus/mcp_seed.txt`.** FALSE as a corpus. The file is 8 bytes (`20261211`). It contains no JSON-RPC messages and no test references it. The MCP corpus is the `"mcp"` array of `deep_cases.json` (4 entries), used by `tests/test_deep_fuzz.py:20` and `:226`. Slice 5 as written would replay zero MCP messages.
+3. **Replay output is deterministic.** FALSE. `agent_system/mcp/tools.py:657` uses `uuid.uuid4()` in `agent_memory_index`. Two replays will differ.
+4. **"Seeded determinism, same seed same plan (existing)" for A*/MCTS.** FALSE. `agent_system/reasoning/mcts.py:140,142` use the unseeded global `random`. Nothing under `agent_system/` takes a seed (grep for `seed` returns nothing). The surface map row also says "Planned (slice 5)", but slice 5 does not touch planners.
+5. **"Existing telemetry-raise test."** FALSE. No test raises from `record_mcp_dispatch`. The only `record_mcp_dispatch` uses are `tests/test_telemetry_session.py:93,94,105,113` and a fake in `tests/test_mcp_tools.py:912`. The `except` at `tools.py:357-358` is untested.
+6. **"Existing gate test" for `AGENT_SYSTEM_LLM_PATCH`.** UNSUPPORTED. The gate is at `reflection/llm_patcher.py:49-50`, but no test references the variable. There is also no ledger (`docs/reference/flags.md`) with an owner or expiry.
+7. **Baseline "943 passed, 1 skipped, 2 xfailed".** NOT REPRODUCIBLE. `pytest --collect-only` in this worktree gives 913 items (run with `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=$(mktemp -d) .venv/bin/python -m pytest --collect-only -q`). 946 (943+1+2) does not match 913. The baseline must be re-measured on a clean base before it is used as a rollback check.
+8. **Worktree base is clean.** FALSE. `git status` in the worktree shows `M` on `agent_system/core/truncator.py`, `agent_system/storage/sqlite_store.py`, `tests/test_mutation_killers.py`, and `tests/test_storage.py`. Both frozen functions are modified:
+   - `core/truncator.py:153-154` adds `omitted`/`_omitted` lines inside `truncate_json` (defined at line 100). Contract rule 7 forbids changing `truncate_json`.
+   - `storage/sqlite_store.py:161-175` moves index creation inside `_init_db`. Contract rule 7 forbids changing `_init_db`.
+   Baseline says "[VERIFY that these edits do not touch the frozen functions]". They do.
+9. **Worktree branch "[VERIFY]".** Resolved: the worktree is `test/gate2-work`. The main checkout is `test/gate2-checkpoint`.
+10. **"Canary shadow-compare" in the surface map** is a local analog only and is not an invariant. It should be removed from the table rather than listed as a flag/canary row.
+
+## Findings with file:line
+
+### Conflicts with concurrent work
+
+- **C1 (blocking).** `truncate_json` output feeds MCP responses through `truncate_payload` (`core/truncator.py:189,212`). The other agent's uncommitted change alters those bytes whenever truncation happens. A golden captured now bakes in one version. It will fail after that agent's change lands, or it will mask a regression. Fix: capture the golden only on a clean, committed base that includes or excludes the other agent's change. Record the base SHA in `baseline.md`.
+- **C2 (blocking).** The worktree already contains edits to frozen functions. Slice 1 cannot start on a base that violates contract rule 7. The other agent must commit or park its edits on its own branch first. This review did not touch them (`git stash` is shared and was not used).
+- Slices 1 to 6 do not list `truncator.py` or `sqlite_store.py` in their allowlists. Slice 4's `execute_with_retry` boundary test is compatible with the current diff. No direct conflict there.
+
+### Contract and gate-order defects
+
+- **G1 (blocking).** Flag ledger is scheduled after the first flag. Slice 1 introduces `AGENT_SYSTEM_EVENTS`. The ledger row arrives in slice 6 (todo.md, slice 6, depends on 1 and 3). Contract rule 4 and HARD GATE 2 ("flag recorded in `docs/reference/flags.md`") require the row in the same slice. Fix: move `docs/reference/flags.md` and `tests/test_flag_ledger.py` into slice 1. Slice 1 then has 4 files (`events.py`, `test_events.py`, `flags.md`, `test_flag_ledger.py`), which is within the 5-file limit.
+- **G2.** Slice 2 wraps the existing `tools/call` try block (`mcp/server.py:104-119`) to set and reset the contextvar. That re-indents existing lines, so it is not additive (contract rule 1). Fix: add a helper method (for example `_run_with_correlation`) and call it from the existing line 105. Existing lines stay unchanged apart from one call-site edit.
+- **G3.** Slice 3 budget event needs the raw output size. Computing it (`json.dumps` or `len(raw.encode())`) must happen only when the flag is on. Otherwise flag-off cost and bytes change. State this in the contract.
+- **G4.** Rule 9 requires a proof that "would FAIL if the guard were removed". No slice has a mutation step. Fix: each slice's verification includes a recorded mutation run (remove the flag check, or the `except`, and show the named test fails). Save the failing output to `progress.md`.
+- **G5.** Slice 4 duplicates existing coverage:
+  - handler raise: `tests/test_mcp_server.py:402`, `:464`;
+  - SQLite locked: `tests/test_integration_boundaries.py:199`;
+  - oversize output: `tests/test_mcp_tools.py:63`, `:979`.
+  Only the telemetry raise and broken stdout are new. Reduce slice 4 to those two (plus links to the existing three).
+
+### Invariants, events, and policy
+
+- **E1 (blocking).** No violation policy. `plan.md` Containment says the events module "drops the event silently or to stderr fallback [VERIFY]". Contract rule 5 forbids silent violations. Fix: decide and write down. Proposed: the event goes to stderr with `kind`, `correlation_id`, `message`. If stderr is closed, the drop is an accepted, documented ceiling with a test. Do not leave it as a VERIFY.
+- **E2.** No closed set of event kinds. Define the set in the contract: at minimum `tool_error` (slice 2), `budget_violation` and `session_accounting_failed` (slice 3). Add a test that rejects unknown kinds.
+- **E3.** Events outside a request have no correlation id. Session accounting in the CLI or stdio loop can run without an active request. Fix: specify `correlation_id: null` explicitly, and test it.
+- **E4.** Flag owner "repo maintainer" is a role, not a named owner. Fix: name the person the user confirms. Expiry 2027-06-30 has no enforcement. Fix: the ledger test fails when today is past expiry, and the removal action is written down.
+- **E5.** Flags must be read per call, not cached at import, or the flag-on and flag-off tests cannot toggle. State this in slice 1.
+- **E6.** Four of five `AGENT_SYSTEM_*` keys are config (`NO_EMBED`, `DB_DIR`, `CLAUDE`, `NO_WIZARD`), not feature flags. Scope the ledger to flags. Config keys can carry an explicit "config, no expiry" row, or be excluded by a named list. The contract's "every key found in source" rule is currently unworkable.
+
+### Cost budget
+
+- **K1.** "Flag off at most 2 microseconds per dispatch" is an unmeasured assumption. Fix: measure with `timeit` against the clean base before slice 1, record the number in `baseline.md`, and set the threshold from that measurement with a margin. Do not wait for slice 2.
+- **K2.** "Test suite runtime increase [VERIFY] ... small margin" has no number. Fix: record the baseline `pytest -q` wall time on the clean base. Threshold: +10%, or another stated number.
+- **K3.** "Flag on at most 50 microseconds" has no measurement method. Fix: a `timeit` in `test_events.py`, with the number recorded.
+- **K4.** Slices 2 and 3 say "as in global cost budget". That is acceptable only after K1 to K3 have numbers.
+
+### Over-engineering for a local CLI/MCP tool (YAGNI)
+
+- **Y1.** `logging` handler (contract slice 1). Contract rule 3 permits `logging` and does not require it. A plain `print(json.dumps(...), file=sys.stderr)` inside `try/except` is smaller and avoids global logger state and propagation into any host logging config. Recommend the simpler form unless the author gives a reason.
+- **Y2.** Slice 4 (see G5). Five faults, three already covered.
+- **Y3.** Slice 5 replay (see false claims 2 and 3). Replay the `"mcp"` array of `deep_cases.json` in-process, excluding or normalizing the uuid in `agent_memory_index`. A cross-process replay adds little.
+- **Y4.** Slice 6 AST scanner. Scope to the feature-flag list (E6). A literal-string check against the ledger is enough.
+- **Y5.** Surface-map rows for planners and the canary/shadow analog have no slice behind them (see false claim 4 and item 10). Remove them.
+
+### Missing
+
+- **M1.** Mutation proof per slice (G4).
+- **M2.** Static gate. CI runs `scripts/check_static.py` (ruff, mypy, compileall, AST) in a `static` job before tests (`.github/workflows/ci.yml`), and `pyproject.toml:59-64` sets `mypy strict = true`. The plan's verification commands omit both. Every new file must pass `.venv/bin/python scripts/check_static.py`. Add it to each slice. Note `pytest -q` also runs across three OSes in CI, so the gate should include at least one full run.
+- **M3.** Interpreter decision. The global CLAUDE.md asks for CPython 3.11, but `pyproject.toml:5` requires `>=3.14`. Decision: use the project's `.venv` (3.14.10), which matches CI. Record it in `baseline.md`. Do not use 3.11 for verification.
+- **M4.** Rollback check uses the unverified 943 count (see false claim 7). Replace with the re-measured clean-base count.
+- **M5.** Canary and rollback N/A reasons are justified (no traffic, no deploy target, single-process stdio). Keep them.
+
+## Required amendments
+
+1. Remove or fix the false claims listed above (golden files, seed corpus, planner determinism, telemetry test, LLM patch gate test, baseline count, branch name). Each must cite `file:line` or be marked as unverified work to do in a named slice.
+2. Establish a clean base (C2). Record the base SHA in `baseline.md`. Capture all goldens and the 2 µs / 50 µs / runtime numbers on that base (K1 to K3, C1).
+3. Slice 1 allowlist: add `docs/reference/flags.md` and `tests/test_flag_ledger.py` (G1). Slice 6 is then folded into slice 1, or reduced to the ledger test for slice 3's flag.
+4. Slice 2: use a helper method so the existing `tools/call` block is not re-indented (G2). Golden captured on the clean base (C1).
+5. Slice 3: compute the raw output size only when the flag is on (G3). State the event kinds (E2) and the `correlation_id: null` rule (E3).
+6. Slice 4: reduce to telemetry raise and broken stdout. Link the three existing tests (G5).
+7. Slice 5: replay `deep_cases.json` `"mcp"` in-process. Normalize or exclude `agent_memory_index` uuids (`tools.py:657`). Remove `mcp_seed.txt` as the corpus.
+8. Remove the planner row and the canary/shadow row from the surface map (Y5), or add a slice with a real seed parameter and a real test.
+9. Name the flag owner, enforce expiry in the ledger test, and write the removal action (E4). Scope the ledger to feature flags, with an explicit config list (E6).
+10. Violation policy for the events module written in place of "[VERIFY]" (E1). Flags read per call (E5).
+11. Every slice verification adds `.venv/bin/python scripts/check_static.py` and a recorded mutation run (M2, G4). Gate runs one full `pytest -q` with the baseline count recorded (M4).
+12. Interpreter: `.venv` (3.14.10). Record the decision (M3).
+13. Decide on `logging` vs `print` (Y1). Either is acceptable if the reason is written down.
+
+Re-review is required after the amendments. The user must still approve the plan before any Generator work starts (CLAUDE.md, harness rule 2). This evaluator did not approve it and did not edit the plan files.
+
+## Re-review (Revision 2)
+
+Scope: revised `plan.md`, `contract.md`, `todo.md`, `baseline.md`, checked against the code and the 12 amendments and the declared deviations. Citations spot-checked: `server.py:105,110-119,141-142`; `tools.py:315,357-359,374-376,657`; `sqlite_store.py:22,69,95`; `truncator.py:100,189`; `llm_patcher.py:50`; `test_tier3_adversarial.py:235`; `test_integration_boundaries.py:199,251`; `test_mcp_tools.py:63,979`; `test_mcp_server.py:402,464`; `ci.yml:15,19`. All resolve. Revised corrections in `baseline.md` (claims 1-10) match the code.
+
+### Verdict
+
+**HARD GATE 1 (re-review): PASS WITH AMENDMENTS.** The earlier blockers are resolved: golden and base are defined, the ledger row moved to Slice 1, the violation policy is concrete, the replay corpus is correct, and the false claims are corrected. Remaining items are small and must be fixed in the plan text before Slice 0 starts. No re-review is needed if they are applied as written. Those items are listed below, and the user still approves before Generator starts.
+
+### Resolved from the FAIL
+
+- Golden base and clean tree: defined (`baseline.md` Base commit). The SHA is a placeholder, which is acceptable only until Slice 0.
+- Slice 1 ledger, slice file count: 4 files (`events.py`, `test_events.py`, `flags.md`, `test_flag_ledger.py`), within limit.
+- Helper for `tools/call`: `server.py:105` is the only call-site edit. No re-indent.
+- Slice 4 scope: 2 new faults; 3 existing tests linked, and the link targets exist (`test_mcp_server.py:402,464`; `test_integration_boundaries.py:199`; `test_mcp_tools.py:63,979`).
+- Replay corpus: `mcp_seed.txt` dropped. `tools.py:657` uuid is normalized by `ins-[0-9a-f]{12}` (matches `uuid4().hex[:12]`).
+- Planner and canary rows removed. Residual risk recorded.
+- Violation policy: drop-and-count, no stdout fallback. `dropped_count()` is in-process; the doctor-process argument is correct.
+
+### Required amendments (concrete)
+
+1. **Replay is order-dependent (Slice 5).** `tools.py:312` `_SKILL_REGISTRY_CACHE` is module-global, so run 2 hits the cache run 1 filled. Fix: call `clear_skill_cache()` (`tools.py:315`) before each replay run, and state that in the Slice 5 contract. Without it the "byte-equal" proof can fail for reasons unrelated to uuid.
+2. **Slice 2 helper can raise before `emit`.** The contract's `emit` "never raises" does not cover the caller's `f"{tool_name}: {exc!s}"`, which runs in the helper's `except` before `emit` is called. Fix: either pass `exc` and format inside `emit` under its try, or wrap the formatting in a try. Add to the Slice 2 acceptance: a handler whose exception's `__str__` raises still yields `isError: true` and one event.
+3. **Contract rule 7 vs the base commit.** Rule 7 says "source must not change", but the base commit (operator-committed `truncate_json` and `_init_db` edits, `truncator.py:100`, `sqlite_store.py:95`) changes those functions before Slice 0. Fix: scope rule 7 to "changes made by runtime-truth slices; the base SHA is the baseline and may include the operator's Gate 2 fixes".
+4. **Two flag-off thresholds.** Plan Cost says "stop and re-plan if >1 µs"; Cost and contract Slice 1 say "≤2 µs"; contract Slice 1 says "must be ≤ 2 µs" while D10 says not asserted in CI. Fix: one number (2 µs), enforced as a gate-review check against Slice 0's recorded value, and drop the 1 µs stop or make it the trigger for re-plan explicitly.
+5. **Clean-tree precondition is incomplete.** `todo.md` Preconditions and `baseline.md` list tracked modifications. Current `git status` also shows untracked `tests/test_gate2_m80_killers.py` and `tasks/deep-testing/source-fix-contract.md`, and a modified `tasks/deep-testing/report.md`. Fix: require "`git status` empty, including untracked files, `.venv` excluded (ignored), before Slice 0".
+6. **Citation drift (Slice 5).** `plan.md`/`baseline.md` cite "same root setup as `tests/test_deep_fuzz.py:25-30`". Those lines contain the MCP call only. Root and DB setup is at `test_deep_fuzz.py:30` (`case["root"]`) and `:127` (`AGENT_SYSTEM_DB_DIR`, in the subprocess env). Fix the citation or state the setup explicitly in the Slice 5 contract.
+7. **Slice 0 golden includes the version string.** `initialize` returns `__version__` (`server.py:84`). Any version bump breaks the golden. Fix: note in Slice 0 that the golden is regenerated only by an explicit `--update` step, or normalize the version field.
+
+### Non-blocking notes
+
+- Slice 0 "fault proof" (flip a golden byte) tests the comparison, not a product guard. Acceptable as a harness proof, but say so.
+- Slice 5 normalization covers only the known uuid. Other sources of nondeterminism (timestamps in memory items, if any) are not checked. The test will reveal them; if it fails, widen the normalization in writing, not silently.
+- Ledger test expiry (2027-06-30) will fail CI after that date by design. Note in the ledger row that renewal is a one-line edit.
