@@ -128,7 +128,7 @@ def write_hermes_mcp_yaml(path: Path, command: str, args: list[str]) -> None:
     """
     entry = f"  agent-system:\n    command: {command}\n    args: {json.dumps(args)}\n"
     path.parent.mkdir(parents=True, exist_ok=True)
-    old = path.read_text(encoding="utf-8") if path.is_file() else ""
+    old = _read_config_text(path) if path.is_file() else ""
     if _HERMES_BLOCK.search(old):
         new = _HERMES_BLOCK.sub(lambda _m: entry, old, count=1)
     elif re.search(r"(?m)^mcp_servers:", old):
@@ -139,7 +139,15 @@ def write_hermes_mcp_yaml(path: Path, command: str, args: list[str]) -> None:
 
 
 class ConfigParseError(ValueError):
-    """An existing client config is not a JSON object; it is refused and left byte-identical."""
+    """An existing client config cannot be merged (not JSON object, not UTF-8); it is refused and left byte-identical."""
+
+
+def _read_config_text(path: Path) -> str:
+    """Read an existing text config as UTF-8; a non-UTF-8 file is refused, never overwritten."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigParseError(f"refusing to overwrite {path}: not valid UTF-8 ({exc})") from exc
 
 
 def _load_json_object(path: Path) -> dict[str, Any]:
@@ -205,7 +213,7 @@ RULES_END = "<!-- agent-system:end -->"
 def write_managed_block(path: Path, text: str) -> None:
     """Insert or replace our marked block; never touch the rest of the user's file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    old = path.read_text(encoding="utf-8") if path.is_file() else ""
+    old = _read_config_text(path) if path.is_file() else ""
     block = f"{RULES_BEGIN}\n{text.strip()}\n{RULES_END}\n"
     i, j = old.find(RULES_BEGIN), old.find(RULES_END)
     if i != -1 and j > i:
