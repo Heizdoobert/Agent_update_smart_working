@@ -405,7 +405,7 @@ def test_install_failed_target_exits_one_with_error_summary(
     assert "Installation complete" not in out
 
 
-def test_install_rules_failure_alone_does_not_fail_exit_code(
+def test_install_rules_failure_alone_fails_exit_code(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agent_system.sdk import installer
@@ -415,9 +415,10 @@ def test_install_rules_failure_alone_does_not_fail_exit_code(
 
     monkeypatch.setattr(installer, "install_agent_environment", fake)
     rc, out, _ = run(capsys, ["install"])
-    assert rc == 0
+    assert rc == 1
     assert "  - /x/RULES.md [12 bytes] (FAILED: disk full)\n" in out
-    assert "Installation complete." in out
+    assert out.splitlines()[-1] == "Installation finished with errors: 1 target(s) failed."
+    assert "Installation complete." not in out
 
 
 def test_install_json_keeps_non_ascii_paths(
