@@ -1,0 +1,173 @@
+"""Per-request correlation and tool_error events in the MCP server (runtime-truth Slice 2)."""
+
+from __future__ import annotations
+
+import io
+import json
+
+import pytest
+
+from agent_system.core import events
+from agent_system.mcp.server import MCPServer
+
+
+def _server() -> MCPServer:
+    return MCPServer(stdin=io.StringIO(), stdout=io.StringIO(), stderr=io.StringIO())
+
+
+def _call(server: MCPServer, req_id: int, name: str = "agent_critic") -> dict:
+    req = {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": name, "arguments": {}}}
+    return json.loads(server.handle_message(json.dumps(req)))
+
+
+def _events(capsys) -> list[dict]:
+    return [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.strip()]
+
+
+@pytest.fixture
+def flag_on(monkeypatch):
+    monkeypatch.setenv(events.ENV_FLAG, "1")
+
+
+@pytest.fixture
+def flag_off(monkeypatch):
+    monkeypatch.delenv(events.ENV_FLAG, raising=False)
+
+
+def test_flag_on_handler_error_emits_one_event_with_request_correlation_id(flag_on, monkeypatch, capsys):
+    server = _server()
+    seen: list[str | None] = []
+
+    def boom(name, arguments):
+        seen.append(events._correlation.get())
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(server.tools, "dispatch", boom)
+    resp = _call(server, 7)
+    assert resp["result"]["isError"] is True
+    assert resp["result"]["content"][0]["text"] == "Error executing tool 'agent_critic': kaboom"
+    evs = _events(capsys)
+    assert len(evs) == 1
+    assert evs[0]["kind"] == "tool_error"
+    assert evs[0]["message"] == "agent_critic"
+    assert evs[0]["error"] == "kaboom"
+    assert evs[0]["error_type"] == "RuntimeError"
+    assert seen[0] is not None and evs[0]["correlation_id"] == seen[0]
+
+
+def test_correlation_ids_differ_per_request_and_reset_after(flag_on, monkeypatch, capsys):
+    server = _server()
+    seen: list[str | None] = []
+
+    def record_then_fail(name, arguments):
+        seen.append(events._correlation.get())
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(server.tools, "dispatch", record_then_fail)
+    _call(server, 1)
+    _call(server, 2)
+    capsys.readouterr()
+    assert seen[0] is not None and seen[1] is not None
+    assert seen[0] != seen[1]
+    assert events._correlation.get() is None
+
+
+def test_correlation_is_none_after_successful_request(flag_on, monkeypatch, capsys):
+    server = _server()
+    monkeypatch.setattr(server.tools, "dispatch", lambda name, arguments: "ok")
+    resp = _call(server, 3)
+    assert resp["result"]["isError"] is False
+    assert events._correlation.get() is None
+    assert _events(capsys) == []
+
+
+def test_flag_off_writes_nothing_and_keeps_error_response(flag_off, monkeypatch, capsys):
+    server = _server()
+
+    def boom(name, arguments):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(server.tools, "dispatch", boom)
+    resp = _call(server, 4)
+    assert resp["result"] == {
+        "content": [{"type": "text", "text": "Error executing tool 'agent_critic': kaboom"}],
+        "isError": True,
+    }
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out == ""
+    assert events._correlation.get() is None
+
+
+def test_raising_str_still_gets_error_response_and_one_event(flag_on, monkeypatch, capsys):
+    class Unprintable(Exception):
+        def __str__(self) -> str:
+            raise ValueError("no str")
+
+    server = _server()
+
+    def boom(name, arguments):
+        raise Unprintable("x")
+
+    monkeypatch.setattr(server.tools, "dispatch", boom)
+    resp = _call(server, 5)
+    assert resp == {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {
+            "content": [{"type": "text", "text": "Error executing tool 'agent_critic': <unformattable: Unprintable>"}],
+            "isError": True,
+        },
+    }
+    evs = _events(capsys)
+    assert len(evs) == 1
+    assert evs[0]["error"] == "<unformattable: Unprintable>"
+    assert evs[0]["error_type"] == "Unprintable"
+
+
+def test_raising_str_with_flag_off_still_gets_error_response(flag_off, monkeypatch, capsys):
+    class Unprintable(Exception):
+        def __str__(self) -> str:
+            raise ValueError("no str")
+
+    server = _server()
+
+    def boom(name, arguments):
+        raise Unprintable("x")
+
+    monkeypatch.setattr(server.tools, "dispatch", boom)
+    resp = _call(server, 6)
+    assert resp["result"]["isError"] is True
+    assert resp["result"]["content"][0]["text"] == "Error executing tool 'agent_critic': <unformattable: Unprintable>"
+    assert capsys.readouterr().err == ""
+
+
+def test_long_fields_are_capped_in_event_only(flag_on, monkeypatch, capsys):
+    server = _server()
+    long_text = "e" * 1000
+
+    def boom(name, arguments):
+        raise RuntimeError(long_text)
+
+    monkeypatch.setattr(server.tools, "dispatch", boom)
+    resp = _call(server, 8, name="t" * 1000)
+    # Response keeps the full error text; only the event line is capped.
+    assert resp["result"]["content"][0]["text"] == f"Error executing tool '{'t' * 1000}': {long_text}"
+    evs = _events(capsys)
+    assert len(evs) == 1
+    assert evs[0]["error"] == "e" * 256
+    assert evs[0]["message"] == "t" * 256
+
+
+def test_flag_off_binds_no_correlation_id(flag_off, monkeypatch, capsys):
+    server = _server()
+    seen: list[str | None] = []
+
+    def record(name, arguments):
+        seen.append(events._correlation.get())
+        return "ok"
+
+    monkeypatch.setattr(server.tools, "dispatch", record)
+    _call(server, 9)
+    assert seen == [None]
+    assert capsys.readouterr().err == ""

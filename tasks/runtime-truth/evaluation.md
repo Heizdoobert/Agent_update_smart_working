@@ -232,3 +232,17 @@ Conditions:
 - **C2 recorded** in `plan.md` "Known limits and Slice 2 notes".
 
 Slice 1 is not ticked in `todo.md`. User approval is still required (contract rule 8).
+
+## Slice 2 — Generator evidence
+
+Generator: Slice 2 only. Verdict left to the Evaluator. Slice 2 box in `todo.md` is not ticked by the Generator.
+
+- Branch `feat/runtime-truth-s2` from `origin/feat/runtime-truth-s1` at `45a05ef`. Commits: `76f0edd` (docs: tick slice 1, approved by user 2026-12-13), then the Slice 2 commit (see the report).
+- Files (allowlist): `agent_system/mcp/server.py` (one call-site at line 109, one import pair, one constant, one helper method; existing `try`/`except` block not re-indented), `tests/test_mcp_correlation.py` (new, 8 tests). Plan decisions D14, D15 and the event field cap recorded in `plan.md` "Slice 2 decisions". Mutation proof and timing in `progress.md`.
+- Design: `tools/call` calls `_dispatch_with_correlation`. Flag on: bind a fresh `uuid4().hex` correlation id; on exception emit one `tool_error` (`message` = tool name, `error` = text, `error_type`) and re-raise `RuntimeError(text) from exc`; `finally` resets the contextvar. Flag off: no binding, no emit, no stderr output.
+- Deviation D15 (flag-off, one case): a handler exception whose `__str__` raises used to escape `handle_message` (no response line; verified at 45a05ef). It now gets an `isError: true` response with `<unformattable: TypeName>`, with flag on and off. Normal responses are byte-identical. Evaluator to confirm this is acceptable under contract rule 6.
+- Event field cap: 256 chars per string field (`_EVENT_FIELD_CAP`), at the call site, not in `events.py`.
+- Tests: 8 new, all pass; golden and `test_mcp_server.py` pass unchanged.
+- Full suite: 1644 passed, 2 skipped, rc=0 (base 1636 passed, 2 skipped). Static exit 0.
+- Mutation: M1 to M4 killed (see `progress.md`).
+- Not done by the Generator: Evaluator review, user approval, Slice 2 tick in `todo.md`.

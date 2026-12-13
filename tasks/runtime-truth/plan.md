@@ -154,3 +154,9 @@ None open. Defaults used are in D1 to D11 and are recorded in `baseline.md`.
 - Flag off: an unknown kind is not counted (`emit` returns before the kind check). Flag on: counted.
 - Ledger scan covers `agent_system/**/*.py` string literals only. Flags read from `scripts/`, `tests/`, non-`.py` files, or dynamically built names are not covered. Widen the scan to `scripts/` in Slice 2, or keep this as a known limit.
 - `_dropped += 1` is not atomic on free-threaded CPython builds. Fine on the pinned 3.14.10 GIL build. Revisit if the free-threaded build is adopted.
+
+## Slice 2 decisions (Generator, 2026-12-13)
+
+- Event field cap: 256 characters per string field of `tool_error` (the `message` tool name and the `error` text), applied at the Slice 2 call site in `agent_system/mcp/server.py` (`_EVENT_FIELD_CAP`). Rationale: an event line is diagnostic; 256 chars covers typical exception text. Worst case per line is about 3.2 KB (`ensure_ascii` expands each char up to 6 bytes, two fields), in line with the project's 3 KB budget. The response text is not capped. The cap is not in `events.py` (a Slice 1 file, outside the Slice 2 allowlist), so no stop was needed.
+- Deviation (D14): the helper formats `str(exc)` itself inside its own try, not `emit`. The capped text must exist before `emit` is called, and the caller's `{exc!s}` needs the same safe text. `emit` still formats its own fields inside its own try (D12).
+- Deviation (D15, flag-off response change for one case): a handler exception whose `__str__` raises used to escape `handle_message`, so no response line was written (verified at 45a05ef). The helper now re-raises `RuntimeError(text) from exc`, so the normal `isError: true` response is written with flag on and off. Normal exceptions produce the same response text as before. This is the only flag-off response change, and it applies only to a case that previously had no response. Evaluator to confirm this is acceptable under contract rule 6.

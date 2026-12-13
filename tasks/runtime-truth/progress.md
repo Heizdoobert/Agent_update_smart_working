@@ -79,3 +79,49 @@ FAILED tests/test_events.py::test_failing_stderr_write_is_dropped_and_counted[ex
 ```
 
 Unmutated `tests/test_events.py`: 18 passed. X3 killed.
+
+## Slice 2 mutation proof
+
+Throwaway copies `s2_m1`..`s2_m4` under the job tmp dir (tar of the Slice 2 tree, `.venv` symlinked). Command: `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=<tmp> .venv/bin/python -m pytest tests/test_mcp_correlation.py -q -p no:cacheprovider --tb=line`. Unmutated: 8 passed.
+
+M1: removed the `finally` reset (`token` never reset). Result: 4 failed, 4 passed. Failed: `test_correlation_ids_differ_per_request_and_reset_after`, `test_correlation_is_none_after_successful_request`, `test_flag_off_writes_nothing_and_keeps_error_response`, `test_flag_off_binds_no_correlation_id` (the leaked id also reaches the later flag-off tests).
+
+```
+AssertionError: assert ['11173db290d...c4b2eef899c4'] == [None]
+4 failed, 4 passed in 0.29s
+```
+
+M2: removed the `events.emit("tool_error", ...)` call. Result: 3 failed, 5 passed. Failed: `test_flag_on_handler_error_emits_one_event_with_request_correlation_id`, `test_raising_str_still_gets_error_response_and_one_event`, `test_long_fields_are_capped_in_event_only`.
+
+```
+assert 0 == 1
+ +  where 0 = len([])
+3 failed, 5 passed in 0.38s
+```
+
+M3: replaced the `if events.enabled():` guard around `bind_correlation` with `if True:`. Result: 1 failed, 7 passed. Failed: `test_flag_off_binds_no_correlation_id`.
+
+```
+AssertionError: assert ['6cd708b4e1a...73095612abe0'] == [None]
+1 failed, 7 passed in 0.36s
+```
+
+M4: removed the `try/except` around `str(exc)` in the helper. Result: 2 failed, 6 passed. Failed: `test_raising_str_still_gets_error_response_and_one_event`, `test_raising_str_with_flag_off_still_gets_error_response`.
+
+```
+assert "Error execut...itic': no str" == 'Error execut... Unprintable>'
+2 failed, 6 passed in 0.28s
+```
+
+All four mutants killed. Real tree not edited for mutation.
+
+## Slice 2 timing (this machine, same session)
+
+- Dispatch `handle_message` (`agent_memory_search`, empty DB), median of 5 x 200 calls: base 45a05ef 589 µs; Slice 2 597 µs. The Slice 0 figure (1048 µs) was taken under different machine load, so it is not directly comparable.
+- Helper overhead on a stub dispatch (median of 5 x 1e6): direct 0.034 µs, via `_dispatch_with_correlation` 0.503 µs, so +0.47 µs per dispatch. Flag-off check `events.enabled()` 0.49 µs. Threshold 2 µs (D13) met.
+
+## Slice 2 suite and static
+
+- Full suite (`AGENT_SYSTEM_NO_EMBED=1`, `AGENT_SYSTEM_DB_DIR` and `HYPOTHESIS_STORAGE_DIRECTORY` from `mktemp -d` prefix `s2_`, `timeout 900`, `-p no:cacheprovider`): 1644 passed, 2 skipped, rc=0, 242.8 s. Base 45a05ef collects 1638 items (1636 passed, 2 skipped). Delta +8 = `tests/test_mcp_correlation.py`.
+- Golden `tests/test_mcp_golden.py` passes unchanged; `tests/golden/` not touched.
+- Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.

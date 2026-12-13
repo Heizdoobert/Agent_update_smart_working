@@ -5,14 +5,18 @@ from __future__ import annotations
 import io
 import json
 import sys
+from contextvars import Token
 from pathlib import Path
 from typing import Any, TextIO
 
 from agent_system import __version__
+from agent_system.core import events
 from agent_system.core.session import SessionManager
 from agent_system.mcp.tools import CognitiveToolsDispatcher
 
 PROTOCOL_VERSION = "2024-11-05"
+# ponytail: tool_error fields capped at 256 chars (worst-case escaped line ~3.2 KB). Raise if real errors get cut.
+_EVENT_FIELD_CAP = 256
 
 
 def _json_result(req_id: Any, result: Any) -> str:
@@ -102,7 +106,7 @@ class MCPServer:
             tool_name = params.get("name", "")
             arguments = params.get("arguments", {})
             try:
-                content_text = self.tools.dispatch(tool_name, arguments)
+                content_text = self._dispatch_with_correlation(tool_name, arguments)
                 return _json_result(
                     req_id,
                     {"content": [{"type": "text", "text": content_text}], "isError": False},
@@ -140,6 +144,30 @@ class MCPServer:
                 break
             except Exception as e:
                 self._log(f"Unexpected error in MCP stdio loop: {e}")
+
+    def _dispatch_with_correlation(self, tool_name: str, arguments: dict[str, Any]) -> str:
+        """Run tools.dispatch under a per-request correlation id (flag-gated, runtime-truth Slice 2)."""
+        token: Token[str | None] | None = None
+        if events.enabled():
+            token = events.bind_correlation(events.new_correlation_id())
+        try:
+            return self.tools.dispatch(tool_name, arguments)
+        except Exception as exc:
+            try:
+                text = str(exc)
+            except Exception:
+                text = f"<unformattable: {type(exc).__name__}>"
+            events.emit(
+                "tool_error",
+                str(tool_name)[:_EVENT_FIELD_CAP],
+                error=text[:_EVENT_FIELD_CAP],
+                error_type=type(exc).__name__,
+            )
+            # Re-raise with the safe text: the caller's str(exc) must not raise. Same response text as before.
+            raise RuntimeError(text) from exc
+        finally:
+            if token is not None:
+                events.reset_correlation(token)
 
     def _log(self, message: str) -> None:
         """Log diagnostic messages exclusively to stderr to protect stdout JSON-RPC stream."""
