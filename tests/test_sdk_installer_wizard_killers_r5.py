@@ -1205,3 +1205,57 @@ def test_install_refuses_each_broken_json_target_exact_status_and_others_install
     others = {c: s for c, s in status.items() if c != client}
     assert others and all(s == "SUCCESS" for s in others.values())
     assert (home / ".hermes" / "config.yaml").is_file()
+
+
+# ------------------------------------------------ BOM + unreadable config (follow-up to 63865f2)
+
+_ROOT = getattr(os, "geteuid", lambda: 1)() == 0
+
+
+def test_bom_prefixed_valid_json_merges_and_keeps_user_keys(home: Path, fixed_cmd: str) -> None:
+    cfg = home / ".cursor" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_bytes(b"\xef\xbb\xbf" + b'{"mcpServers": {"other": {"command": "x", "args": []}}, "theme": "dark"}')
+
+    assert inject_mcp_config(cfg) is True
+
+    expected = {
+        "mcpServers": {
+            "other": {"command": "x", "args": []},
+            "agent-system": {"command": FAKE_CMD, "args": ["mcp"]},
+        },
+        "theme": "dark",
+    }
+    # current behaviour: the rewrite is plain UTF-8 (BOM dropped)
+    assert cfg.read_bytes() == (json.dumps(expected, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+@pytest.mark.skipif(_ROOT or sys.platform == "win32", reason="chmod 000 is not enforced for root or on Windows")
+def test_unreadable_config_fails_only_its_target_and_is_byte_identical(
+    home: Path, fixed_cmd: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = home / ".cursor" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    original = b'{"mcpServers": {}}'
+    cfg.write_bytes(original)
+    os.chmod(cfg, 0o000)
+    try:
+        res = install_agent_environment(target="mcp")
+        status = {item["client"]: item["status"] for item in res["mcp_installed"]}
+        assert status["Cursor"] == f"FAILED: cannot access {cfg}: [Errno 13] Permission denied: '{cfg}'"
+        others = {c: s for c, s in status.items() if c != "Cursor"}
+        assert others and all(s == "SUCCESS" for s in others.values())
+        assert (home / ".config" / "opencode" / "opencode.json").is_file()
+
+        os.chmod(cfg, 0o600)
+        assert cfg.read_bytes() == original
+
+        os.chmod(cfg, 0o000)
+        args = argparse.Namespace(print_instruction=False, target="cursor", dry_run=False, json=False)
+        assert cmd_install(args) == 1
+        out = capsys.readouterr().out
+        assert f"Cursor: {cfg} (FAILED: cannot access {cfg}" in out
+        assert out.endswith("\nInstallation finished with errors: 1 target(s) failed.\n")
+    finally:
+        os.chmod(cfg, 0o600)
+    assert cfg.read_bytes() == original

@@ -115,7 +115,7 @@ def _load_json_object(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        raw = path.read_text(encoding="utf-8").strip()
+        raw = path.read_text(encoding="utf-8-sig").strip()  # BOM-tolerant; rewritten as plain UTF-8
         data = json.loads(raw) if raw else {}
     except ValueError as exc:
         raise ConfigParseError(f"refusing to overwrite {path}: cannot parse JSON ({exc})") from exc
@@ -125,11 +125,13 @@ def _load_json_object(path: Path) -> dict[str, Any]:
 
 
 def _run_config_write(item: dict[str, Any], write: Callable[[], object]) -> None:
-    """Run one client-config write; a refused config marks only this target FAILED, the others still run."""
+    """Run one client-config write; a refused or unreadable config marks only this target FAILED, the others still run."""
     try:
         write()
     except ConfigParseError as exc:
         item["status"] = f"FAILED: {exc}"
+    except OSError as exc:
+        item["status"] = f"FAILED: cannot access {item['path']}: {exc}"
 
 
 def inject_opencode_mcp_json(path: Path, command: str, args: list[str]) -> None:

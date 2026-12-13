@@ -93,7 +93,7 @@ class PythonAstAuditor(ast.NodeVisitor):
                     or node.func.args[1].value in {"eval", "exec", "breakpoint"}
                 )
             ):
-                call_name = f"getattr(..., '{node.func.args[1].value}')"
+                call_name = f"getattr(..., '{str(node.func.args[1].value)}')"
 
         if call_name:
             self.diagnostics.append(
