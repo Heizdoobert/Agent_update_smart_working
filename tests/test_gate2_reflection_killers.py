@@ -187,6 +187,7 @@ def test_unresolvable_diagnostics_stop_immediately() -> None:
     res = SelfReflector(crit, semantic=sem).reflect_and_patch("body\n")
     assert res.success is False
     assert res.recipe_recorded is False
+    assert isinstance(res.patched, bool)
     assert res.final_artifact.rstrip("\n") == "body"
     assert res.message == "Unresolvable diagnostics: deterministic patcher cannot fix remaining violations."
     assert len(crit.calls) == 3

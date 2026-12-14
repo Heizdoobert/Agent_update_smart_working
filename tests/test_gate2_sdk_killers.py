@@ -1471,3 +1471,40 @@ def test_rollback_removes_plugin_file_even_when_later_print_fails(tmp_path: Path
     assert not (target / ".agent").exists()
     assert not (target / "agent_plugin.json").exists()
     assert not (target / "plugin.py").exists()
+
+
+# ───────────────────── ingestion: OS-independent CRLF witness ─────────────────────
+
+
+def _windows_text_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Windows text mode: newline=None translates "\n" to "\r\n" on write. Simulated on any OS.
+    real_open = Path.open
+
+    def fake_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if "w" in mode and kwargs.get("newline") is None:
+            kwargs["newline"] = "\r\n"
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fake_open)
+
+
+def test_ingest_rules_on_disk_are_lf_and_rules_bytes_match_size_under_crlf_translation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _windows_text_mode(monkeypatch)
+    res = KnowledgeIngester(root_path=tmp_path, db_path=tmp_path / "m.db").ingest(_manifest(tmp_path))
+    raw = (tmp_path / ".agent" / "rules.md").read_bytes()
+    assert b"\r" not in raw
+    assert res.rules_bytes == len(raw) == (tmp_path / ".agent" / "rules.md").stat().st_size
+
+
+def test_agents_md_fallback_is_lf_under_crlf_translation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _windows_text_mode(monkeypatch)
+
+    def no_symlink(self: Path, target: Any, target_is_directory: bool = False) -> None:
+        raise OSError("symlinks unavailable")
+
+    monkeypatch.setattr(Path, "symlink_to", no_symlink)
+    KnowledgeIngester(root_path=tmp_path, db_path=tmp_path / "m.db").ingest(_manifest(tmp_path))
+    agents = tmp_path / "AGENTS.md"
+    assert not agents.is_symlink()
+    assert b"\r" not in agents.read_bytes()
+    assert agents.read_bytes() == (tmp_path / ".agent" / "rules.md").read_bytes()

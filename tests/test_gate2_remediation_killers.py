@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from agent_system.core.session import SessionManager
+from agent_system.core.truncator import StructuralTruncator
 from agent_system.memory import embedder
 from agent_system.memory.semantic import SemanticMemory
 from agent_system.storage.sqlite_store import SQLiteStore
@@ -199,3 +200,49 @@ def test_record_token_usage_defaults_are_zero_when_reread_lacks_keys(tmp_path: P
     out = sm.record_token_usage("sess-empty", 40, tool_name="probe")
 
     assert out[field_name] == 0
+
+
+# ── Final Gate 2 conditions: connection timeout, retry diagnostics, truncator ──
+
+
+def test_get_connection_uses_ten_second_busy_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = SQLiteStore(tmp_path / "timeout.db")
+    seen: dict[str, object] = {}
+    real_connect = sqlite3.connect
+
+    def spy(*args: object, **kwargs: object) -> sqlite3.Connection:
+        seen.update(kwargs)
+        return real_connect(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(sqlite3, "connect", spy)
+    store.get_connection().close()
+    assert seen["timeout"] == 10.0
+
+
+def test_execute_with_retry_zero_attempts_reports_none_as_last_error(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "retry0.db")
+    with pytest.raises(sqlite3.OperationalError) as exc:
+        store.execute_with_retry(lambda cur: 1, max_retries=0)
+    assert str(exc.value) == "Database locked after 0 retries: None"
+
+
+def test_execute_with_retry_exhaustion_reports_last_lock_error(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "retry2.db")
+    calls: list[int] = []
+
+    def locked(cur: sqlite3.Cursor) -> int:
+        calls.append(1)
+        raise sqlite3.OperationalError("database is locked")
+
+    with pytest.raises(sqlite3.OperationalError) as exc:
+        store.execute_with_retry(locked, max_retries=2, base_delay=0.0)
+    assert len(calls) == 2
+    assert str(exc.value) == "Database locked after 2 retries: database is locked"
+
+
+def test_truncate_json_counts_keys_dropped_after_oversized_nested_value() -> None:
+    assert StructuralTruncator.truncate_json({"k" * 80: {"a": "x" * 40, "b": "y" * 40}}, 150) == {"_omitted": "1 keys"}
+
+
+def test_truncate_payload_list_at_one_byte_budget_is_empty_string() -> None:
+    assert StructuralTruncator.truncate_payload("[1,2]", max_bytes=1) == ""
