@@ -222,3 +222,45 @@ Delta about +0.9 to +1.0 µs per dispatch with the flag off. Within the 2 µs ce
   Delta about +0.7 to +0.8 µs (ceiling 2 µs). Re-measure on a quiet machine at the Slice 6 gate.
 - C3 suite: `AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s3fix_`, `timeout 900`, `-p no:cacheprovider`: 1662 passed, 2 skipped, rc=0, 189.81 s pytest wall (191 s command wall). Load average 3.5 to 7.9 during the run. Base median 246 s (`baseline.md`). Slice 2 was 196 to 243 s, Slice 3 Generator run 423.65 s under load. Re-measure at gate.
 - Static: `scripts/check_static.py` exit 0.
+
+## Slice 4 mutation proof (Generator)
+
+Throwaway copies `s4_m1` and `s4_m2` under the job tmp dir (tar of the Slice 4 tree without `.git`/`.venv`, `.venv` symlinked). The real tree was not edited for any mutation. Command: `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=<tmp> HYPOTHESIS_STORAGE_DIRECTORY=<tmp> .venv/bin/python -m pytest tests/test_fault_injection.py -q -p no:cacheprovider --tb=line`. Unmutated: 12 passed, 1 xfailed.
+
+M1: telemetry guard removed in `agent_system/mcp/tools.py` (the `try/except Exception: pass` around `self._telemetry.record_mcp_dispatch`, `:372-375` at this tree, called directly). Result: 4 failed, 8 passed, 1 xfailed. Killed by the telemetry tests, flag off and on.
+
+```
+FAILED tests/test_fault_injection.py::test_raising_telemetry_keeps_tools_call_response_valid[flag-off]
+FAILED tests/test_fault_injection.py::test_raising_telemetry_keeps_tools_call_response_valid[flag-on]
+FAILED tests/test_fault_injection.py::test_raising_telemetry_response_bytes_equal_working_telemetry[flag-off]
+FAILED tests/test_fault_injection.py::test_raising_telemetry_response_bytes_equal_working_telemetry[flag-on]
+4 failed, 8 passed, 1 xfailed in 0.72s
+-  "text": "critic-ok"}], "isError": false}}
++  "text": "Error executing tool 'agent_critic': telemetry sink is down"}], "isError": true}}
+```
+
+M2: stdio containment removed in `agent_system/mcp/server.py` (`run_stdio` `except Exception as e:` replaced by `except SystemExit: raise`, so a write error escapes the loop). Result: 8 failed, 4 passed, 1 xfailed. Killed by all broken-stdout tests (in-process, flag off and on) and by the real-pipe child tests.
+
+```
+FAILED tests/test_fault_injection.py::test_broken_stdout_does_not_escape_run_stdio[flag-off-broken-pipe]
+FAILED tests/test_fault_injection.py::test_broken_stdout_does_not_escape_run_stdio[flag-on-closed-stream]
+FAILED tests/test_fault_injection.py::test_broken_pipe_on_real_stdout_is_contained_in_child[flag-off]
+FAILED tests/test_fault_injection.py::test_broken_pipe_on_real_stdout_is_contained_in_child[flag-on]
+8 failed, 4 passed, 1 xfailed in 0.97s
+BrokenPipeError: [Errno 32] Broken pipe
+assert 120 == 0
+```
+
+## Slice 4 real-pipe observation (base behavior, not a loop fault)
+
+Child `MCPServer.run_stdio()` with stdout a pipe whose read end is closed, two `ping` requests on stdin, no `os._exit`: both responses fail with `[Errno 32] Broken pipe`, each logged as `Unexpected error in MCP stdio loop`, the loop reads to EOF. The process then exits with rc 120 from the interpreter shutdown flush (`Exception ignored while flushing sys.stdout`). The test calls `os._exit(0)` after `run_stdio` returns so the assertion covers the loop only. Shutdown rc 120 is recorded here, not asserted.
+
+## Slice 4 flakiness
+
+`tests/test_fault_injection.py` run 5 times in a row: 12 passed, 1 xfailed each run (0.92 to 1.20 s).
+
+## Slice 4 suite and static (Generator)
+
+- Full suite (`AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s4_`, `timeout 900`, `-p no:cacheprovider`): 1674 passed, 2 skipped, 1 xfailed, rc=0, 159.35 s pytest wall. Delta vs the Slice 3 fixed tree (1662 passed, 2 skipped, C3 run): +12 passed, +1 xfailed = the new file.
+- Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
+- Production code, goldens: unchanged (`git diff b3851f0 -- agent_system tests/golden` empty).

@@ -290,3 +290,21 @@ Verdict: **PASS WITH CONDITIONS**. Target `0226c2d`. Evidence: `/home/alexheiz/.
   - **C3** (record): flag-off timing and suite wall time recorded in `progress.md`, re-measure at the gate (Slice 6).
 - C1/C2/C3 closed in the commit `fix(runtime-truth): slice 3 evaluator conditions` on `feat/runtime-truth-s3`.
 - Slice 3 is NOT ticked in `todo.md`. User approval is still required (contract rule 8).
+
+## Slice 4 — Generator evidence
+
+Generator: branch `feat/runtime-truth-s4` from `origin/feat/runtime-truth-s3` at b3851f0. Docs commit 76da0a4 ticks Slice 3 in `todo.md` (user approval note). Slice 4 is NOT ticked (Evaluator review and user approval pending, contract rule 8).
+
+- Changed: `tests/test_fault_injection.py` (new, 13 items: 12 passed, 1 xfailed). `tasks/runtime-truth/progress.md` and this file. No production file, no golden, no other test touched.
+- Telemetry raise (`agent_system/mcp/tools.py`, the `record_mcp_dispatch` swallow): `tools/call` returns a valid `isError: false` response with flag off and on; the stdio loop reaches request 2; response bytes equal a working-telemetry run; no stdout pollution.
+- Broken stdout (`agent_system/mcp/server.py`, `run_stdio` `except Exception`): BrokenPipeError, OSError, and closed-stream ValueError are logged to stderr as `Unexpected error in MCP stdio loop`, the loop keeps reading and attempts the second response, nothing escapes `run_stdio`. Real OS pipe (POSIX only, skipif): child exits 0 after two logged failures, no traceback.
+- Degrade policy: plan `Containment` table, stdio row: "Logged to stderr; loop continues." Telemetry row: "Swallowed" (best-effort). Both pinned as the base behavior.
+- Findings for the Evaluator (decisions, not fixed here):
+  1. xfail(strict=True) `test_broken_stdout_flag_on_emits_classified_correlated_event`: with the flag on, a stdout write failure gets only the plain stderr log line. No classified, correlated event, because `EVENT_KINDS` is closed and has no stdio kind. The lead's expectation of an event here is not in the plan. Needs a user decision (new kind, or accept log-only as the documented policy).
+  2. Telemetry raise with flag on: no event and no `dropped_count()` change. The swallow never calls `emit`, and the plan marks telemetry as N/A for events. The `dropped_count increments` expectation does not apply on this path. Pinned as silent by design.
+  3. Shutdown rc 120 after broken stdout (`Exception ignored while flushing sys.stdout`) is base interpreter behavior, outside the loop. Recorded, not asserted; the real-pipe test uses `os._exit(0)` to isolate the loop.
+- Line numbers: the plan's `server.py:141-142` and `tools.py:357-359` are now `server.py:145-146` and `tools.py:372-375` (Slice 2 and 3 shifted them).
+- Mutation: M1 (telemetry guard removed) 4 failed; M2 (stdio `except` removed) 8 failed. Output in `progress.md`.
+- Flakiness: 5 consecutive runs, 12 passed and 1 xfailed each.
+- Suite: 1674 passed, 2 skipped, 1 xfailed, rc=0 (base 1662 passed, 2 skipped; delta +12 passed, +1 xfailed). Static exit 0.
+- Not done by the Generator: Evaluator review, user approval, Slice 4 tick in `todo.md`.
