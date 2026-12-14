@@ -13,6 +13,7 @@ monkeypatched).
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -246,3 +247,34 @@ def test_truncate_json_counts_keys_dropped_after_oversized_nested_value() -> Non
 
 def test_truncate_payload_list_at_one_byte_budget_is_empty_string() -> None:
     assert StructuralTruncator.truncate_payload("[1,2]", max_bytes=1) == ""
+
+
+# ── truncate_json byte cap for max_bytes < 2 (user-approved 2026-12-14) ──────
+def _rendered_bytes(out: object) -> int:
+    text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+    return len(text.encode("utf-8"))
+
+
+_TINY_CAP_INPUTS: list[object] = [
+    {"a": 1},
+    {},
+    {"a": {"b": [1, 2, 3]}},
+    {"k": "x" * 50, "j": "y" * 50},
+    [1, 2, 3],
+    [],
+    [[1], [2]],
+    ["x" * 50],
+]
+
+
+@pytest.mark.parametrize("max_bytes", [0, 1])
+@pytest.mark.parametrize("data", _TINY_CAP_INPUTS)
+def test_truncate_json_honors_byte_cap_below_two(data: object, max_bytes: int) -> None:
+    assert _rendered_bytes(StructuralTruncator.truncate_json(data, max_bytes=max_bytes)) <= max_bytes
+
+
+@pytest.mark.parametrize("max_bytes", [0, 1])
+@pytest.mark.parametrize("data", _TINY_CAP_INPUTS)
+def test_truncate_payload_honors_byte_cap_below_two(data: object, max_bytes: int) -> None:
+    out = StructuralTruncator.truncate_payload(data, max_bytes=max_bytes)
+    assert len(out.encode("utf-8")) <= max_bytes

@@ -755,3 +755,9 @@ Open items:
 - sqlite `get_connection` #6/#9 are killed (claim withdrawn); see condition 5.
 - `truncate_json` byte cap for max_bytes 0-1: open product defect, not fixed (condition 9).
 - Timeouts and suspicious mutants are excluded from denominators, as before.
+
+## truncate_json byte cap fix (2026-12-14)
+
+- Residual risk closed: `truncate_json` returned `{}` / `[]` (2 bytes) for `max_bytes` 0-1, violating the cap. Fixed in `agent_system/core/truncator.py` (the two fallbacks return `""` when `max_bytes < 2`). Contract: `tasks/deep-testing/source-fix-contract.md`, section "truncate_json byte cap for max_bytes < 2".
+- Proof: 16 new `truncate_json` cap tests failed at HEAD and pass now. `truncate_payload` output is byte-identical to HEAD at budgets 0 and 1 (40,000 comparisons) and at budgets >= 2 (`truncate_json` / `truncate_payload` / `truncate_text`, 180,000 comparisons against a HEAD copy, 0 differences).
+- Callers: `truncate_payload` only (`mcp/tools.py`, `memory/scratchpad.py`); none uses budgets below 2 in production. Residual: the raw `truncate_json` return at budgets 0-1 is `""`, which is not valid JSON (no JSON value fits in 0-1 bytes).
