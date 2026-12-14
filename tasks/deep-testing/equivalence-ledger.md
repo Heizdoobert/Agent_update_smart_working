@@ -1,6 +1,6 @@
 # Equivalence ledger (content-keyed), Gate 2 storage/core/memory modules
 
-**HEAD:** `4109e38` (branch `test/gate2-work`). **Status:** pending Evaluator final verdict. No approval is claimed here.
+**HEAD:** `34d489b`, measured at `4109e38` (branch `test/gate2-work`). `git diff 4109e38 34d489b -- agent_system/` is empty, so the measured source is unchanged at HEAD. **Status:** Evaluator EVG5 PASS WITH CONDITIONS (2026-12-14); EVG5 re-derived all 141 matched rows.
 
 ## Method
 
@@ -26,7 +26,7 @@ Changes from the earlier numbers (superseded): truncator was 213/62 (+5) = 77.5%
 
 Audit claims no longer surviving (now killed): all 33 NOT-EQUIVALENT session claims (create_session #13, record_token_usage #194, #199, #206-231 variants) are killed. Truncator `truncate_json` #36 and `truncate_payload` #36 are killed. Sqlite `get_connection` #6 and #9 (withdrawn timeout claim) are killed. The 25 MOOT episodic claims are killed.
 
-Adjusted is conditional. The per-claim verdicts come from `equiv_audit.md`. Only session #16 and truncator line 124 are confirmed in the Evaluator's final verdict. Each of the other matched rows still needs the Evaluator's approval.
+Adjusted is conditional. The per-claim verdicts come from `equiv_audit.md`. EVG4 confirmed session #16 and truncator line 124; EVG5 re-derived all 141 matched rows against HEAD source and confirmed them.
 
 ## Id drift: where it was seen
 
@@ -154,12 +154,12 @@ So line 124 is reached only with `max_bytes < 2`. Mutant 30 (`> 2`) and mutant 3
 | 103 | truncate_text | `truncated_raw = truncated_raw[:-1]` => `truncated_raw = None` | truncate_text#103 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
 | 104 | truncate_text | `truncated_raw = truncated_raw[:-1]` => `truncated_raw = truncated_raw[:+1]` | truncate_text#104 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
 | 105 | truncate_text | `truncated_raw = truncated_raw[:-1]` => `truncated_raw = truncated_raw[:-2]` | truncate_text#105 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
-| 106 | truncate_text | `if truncated_raw.count("") % 2 == 1:` => `if truncated_raw.count("") / 2 == 1:` | truncate_text#106 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
-| 107 | truncate_text | `if truncated_raw.count("") % 2 == 1:` => `if truncated_raw.count(None) % 2 == 1:` | truncate_text#107 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
-| 108 | truncate_text | `if truncated_raw.count("") % 2 == 1:` => `if truncated_raw.count("XXXX") % 2 == 1:` | truncate_text#108 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
-| 109 | truncate_text | `if truncated_raw.count("") % 2 == 1:` => `if truncated_raw.count("") % 3 == 1:` | truncate_text#109 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
-| 110 | truncate_text | `if truncated_raw.count("") % 2 == 1:` => `if truncated_raw.count("") % 2 != 1:` | truncate_text#110 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
-| 111 | truncate_text | `if truncated_raw.count("") % 2 == 1:` => `if truncated_raw.count("") % 2 == 2:` | truncate_text#111 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
+| 106 | truncate_text | `if truncated_raw.count("```") % 2 == 1:` => `if truncated_raw.count("```") / 2 == 1:` | truncate_text#106 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
+| 107 | truncate_text | `if truncated_raw.count("```") % 2 == 1:` => `if truncated_raw.count(None) % 2 == 1:` | truncate_text#107 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
+| 108 | truncate_text | `if truncated_raw.count("```") % 2 == 1:` => `if truncated_raw.count("XX```XX") % 2 == 1:` | truncate_text#108 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
+| 109 | truncate_text | `if truncated_raw.count("```") % 2 == 1:` => `if truncated_raw.count("```") % 3 == 1:` | truncate_text#109 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
+| 110 | truncate_text | `if truncated_raw.count("```") % 2 == 1:` => `if truncated_raw.count("```") % 2 != 1:` | truncate_text#110 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
+| 111 | truncate_text | `if truncated_raw.count("```") % 2 == 1:` => `if truncated_raw.count("```") % 2 == 2:` | truncate_text#111 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
 | 112 | truncate_text | `candidate = truncated_raw + close_fence + suffix` => `candidate = None` | truncate_text#112 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
 | 113 | truncate_text | `candidate = truncated_raw + close_fence + suffix` => `candidate = truncated_raw + close_fence - suffix` | truncate_text#113 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |
 | 114 | truncate_text | `candidate = truncated_raw + close_fence + suffix` => `candidate = truncated_raw - close_fence + suffix` | truncate_text#114 | EQUIVALENT | exact | final strict-compliance loop unreachable: result <= max_bytes by construction (target_bytes / adjusted_target include marker and suffix bytes) |

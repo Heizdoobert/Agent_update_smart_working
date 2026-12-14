@@ -1,6 +1,19 @@
-# Deep testing validation report — checkpoint (Gate 2 pending Evaluator final verdict)
+# Deep testing validation report — checkpoint (Gate 2: Evaluator PASS WITH CONDITIONS, EVG5)
 
-**Status:** **HARD GATE 1 passed** for the contract. **HARD GATE 2: pending Evaluator final verdict.** The latest Evaluator verdict on HEAD `4109e38` is `evg4_gate2_final_verdict.md` (FAIL, narrow: session, truncator, sqlite and episodic are below target on raw numbers until their equivalence claims are approved). The content-keyed ledger is `tasks/deep-testing/equivalence-ledger.md`. Earlier BLOCKED / NOT ACCEPTED text in `evaluation.md` and the dated sections below is history; see the superseded list at the end. This is an incomplete validation checkpoint, not a six-layer certification. The Planner records evidence here and does not change the Evaluator verdict.
+
+**HARD GATE 2: Evaluator PASS WITH CONDITIONS (EVG5, 2026-12-14); doc conditions closed in this commit.** Verdict on HEAD `34d489b` (measured at `4109e38`; `git diff 4109e38 34d489b -- agent_system/` is empty). The EVG5 verdict file is job-local (`/home/alexheiz/.claude/jobs/ae784125/tmp/evg5_gate2_verdict.md`), not in the repo. The four modules that failed raw in EVG4 (session, truncator, sqlite, episodic) pass on equivalence-adjusted numbers; all 141 survivors were re-derived against HEAD source. Condition closure: C1 this status and the table below (unsupported adjusted values withdrawn); C2 ledger header and truncator rows fixed; C3 commit attribution note at the end of this file; C4 18 stale rows marked. Adjusted for reasoning/astar, graph, mcts, transition and scratchpad is withdrawn: no approved ledger rows, so raw values are used.
+
+### Residual risks (EVG5)
+
+- MCTS unseeded RNG (`agent_system/reasoning/mcts.py:140,142`): kill counts can vary between runs (raw 89.6% vs target 85%).
+- `reasoning/transition.py`: 40/47 = 85.1%. One more survivor fails the 85% target.
+- LLM patcher live call body untested (`reflection/llm_patcher.py`): 100% covers only the non-network path.
+- `record_token_usage` defaults to zero on a re-read miss (`test_record_token_usage_defaults_are_zero_when_reread_lacks_keys`); the live race is simulated with store doubles only.
+- Timeouts excluded from the raw score: truncator 74, 75, 76, 85, 86 (`truncate_json`, `_omitted` pop loop; real behavioural changes a deadline test could kill); graph 2; ingestion 2; mcp server 1.
+- Windows timing sensitivity in `test_round18_stress` (Windows CI leg passed on 34d489b).
+- `test_deep_fuzz` deadline sensitivity under host load (passed in EVG5 with another pytest running on the host).
+- `core/contracts.py`: mutmut emits no mutants for `@property`; the real `CriticReport.is_passed` has no mutation score (undecorated proxy scored 4/4). Accepted on the operator's statement of 2026-12-14.
+- Judgment-class survivors (`ensure_ascii` in session/episodic JSON; sqlite DDL and declared-type case) are accepted as program-observable equivalents; a raw-column assertion test would kill them.
 
 ## 1. Summary
 
@@ -709,45 +722,45 @@ Scope: close the conditions in the Evaluator re-review (`evg2_final_verdict.md`)
 8. **contracts.py N/A (`core/contracts.py`).** Recorded as N/A: mutmut 3.10 emits zero mutants for `@property` bodies, and the only logic (`CriticReport.is_passed`) is a property. The proxy copy (undecorated body) scored 4/4. The coordinator relayed this as a user decision on 2026-12-14. That relay is not user consent I can verify in this session, so the deviation is recorded as "N/A, user-approved deviation (relayed; confirm)".
 9. **truncate_json byte cap for max_bytes 0-1 (verdict residual, coordinator request B).** NOT executed in this commit. The coordinator asked for a source fix in `agent_system/core/truncator.py`. The original brief forbids `agent_system/` changes, and the approval came through an agent message, not from the user directly. Needs the user's own confirmation before a source change. The defect is reproduced: `truncate_json({"a": "x"*40}, 0 or 1)` returns `{}`/`[]` (2 bytes), which violates the byte cap. `truncate_payload("[1,2]", 1) == ""` at HEAD. Residual note: open product defect.
 
-### Final per-module table (raw at HEAD unless noted; adjusted = equivalence claims, pending Evaluator approval)
+### Final per-module table (raw at HEAD unless noted; adjusted = equivalence claims approved in EVG5)
 
 Target per contract line 35/39. Rows for the four modules (session, truncator, sqlite, episodic) and the 13 package files were measured fresh at HEAD `4109e38`; see `equivalence-ledger.md`. "Measured" column: `a811050 (this run)` = fresh mutmut run in this review; `current tree` = re-run after this commit's test edits; `stale (measured at a811050)` = verdict run, not re-run.
 
 | Module | Target | Killed / survived (total) | Raw | Adjusted | Status | Measured |
 |---|---|---|---|---|---|---|
 | core/budget.py | 90 | 42 / 1 (43) | 97.7% | 97.7% | PASS | a811050 (this run) |
-| core/session.py | 90 | 317 / 42 (359) | 88.3% | 100% (42 matched-EQ by content, pending approval; incl. record_token_usage #16) | FAIL raw; PASS adjusted only, pending approval | 4109e38 (fresh, `equivalence-ledger.md`) |
-| core/truncator.py | 90 | 216 / 65 (+5 timeout) | 76.9% | 100% (65 matched-EQ by content, pending approval: 62 audit + 3 line-124) | FAIL raw; PASS adjusted only, pending approval | 4109e38 (fresh, `equivalence-ledger.md`); supersedes 213/62 = 77.5% |
-| core/contracts.py | 90 | 0 real; proxy 4 / 0 | N/A | N/A | N/A — approved directly by the user on 2026-12-14 | stale (measured at a811050) |
-| storage/sqlite_store.py | 90 | 108 / 19 (127) | 85.0% | 100% (19 matched-EQ by content, pending approval; incl. 3 declared-type) | FAIL raw; PASS adjusted only, pending approval | 4109e38 (fresh, `equivalence-ledger.md`) |
+| core/session.py | 90 | 317 / 42 (359) | 88.3% | 100% (42 matched-EQ by content, approved EVG5; incl. record_token_usage #16) | FAIL raw; PASS adjusted (approved EVG5) | 4109e38 (fresh, `equivalence-ledger.md`) |
+| core/truncator.py | 90 | 216 / 65 (+5 timeout) | 76.9% | 100% (65 matched-EQ by content, approved EVG5: 62 audit + 3 line-124) | FAIL raw; PASS adjusted (approved EVG5) | 4109e38 (fresh, `equivalence-ledger.md`); supersedes 213/62 = 77.5% |
+| core/contracts.py | 90 | 0 real; proxy 4 / 0 | N/A | N/A | N/A — approved directly by the user on 2026-12-14 | stale (measured at a811050; source unchanged, re-run before release) |
+| storage/sqlite_store.py | 90 | 108 / 19 (127) | 85.0% | 100% (19 matched-EQ by content, approved EVG5; incl. 3 declared-type) | FAIL raw; PASS adjusted (approved EVG5) | 4109e38 (fresh, `equivalence-ledger.md`) |
 | memory/semantic.py | 90 | 996 / 85 (1081) | 92.1% | 92.1% | PASS | a811050 (this run) |
-| memory/episodic.py | 90 | 91 / 15 (106) | 85.8% | 100% (15 matched-EQ by content, pending approval) | FAIL raw; PASS adjusted only, pending approval | 4109e38 (fresh, `equivalence-ledger.md`) |
-| memory/scratchpad.py | 90 | 81 / 7 (88; 0 no-tests) | 92.0% | 100% (7 EQ) | PASS | a811050 (this run) |
-| memory/embedder.py | 90 | 79 / 0 (79) | 100% | 100% | PASS | stale (measured at a811050) |
+| memory/episodic.py | 90 | 91 / 15 (106) | 85.8% | 100% (15 matched-EQ by content, approved EVG5) | FAIL raw; PASS adjusted (approved EVG5) | 4109e38 (fresh, `equivalence-ledger.md`) |
+| memory/scratchpad.py | 90 | 81 / 7 (88; 0 no-tests) | 92.0% | 92.0% (raw; adjusted withdrawn: no approved ledger rows) | PASS | a811050 (this run) |
+| memory/embedder.py | 90 | 79 / 0 (79) | 100% | 100% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
 | mcp/server.py | 90 | 218 / 3 (223; 1 timeout, 1 suspicious) | 98.6% | 98.6% | PASS | a811050 (this run) |
 | mcp/tools.py | 90 | 909 / 37 (946) | 96.1% | 96.1% | PASS | a811050 (this run) |
-| metrics.py | 90 | 1011 / 13 (1024) | 98.7% | 98.7% | PASS | stale (measured at a811050) |
-| reasoning/astar.py | 85 | 130 / 9 (139) | 93.5% | 98.5% (7 EQ) | PASS | stale (measured at a811050) |
-| reasoning/graph.py | 85 | 204 / 19 (223; 2 timeout) | 91.5% | 98.5% (16 EQ) | PASS | stale (measured at a811050) |
-| reasoning/mcts.py | 85 | 249 / 29 (278) | 89.6% | 92.2% (8 EQ; unseeded RNG residual) | PASS | stale (measured at a811050) |
-| reasoning/transition.py | 85 | 40 / 7 (47) | 85.1% | 87.0% (1 EQ) | PASS (narrow) | stale (measured at a811050) |
+| metrics.py | 90 | 1011 / 13 (1024) | 98.7% | 98.7% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reasoning/astar.py | 85 | 130 / 9 (139) | 93.5% | 93.5% (raw; adjusted withdrawn: no approved ledger rows) | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reasoning/graph.py | 85 | 204 / 19 (223; 2 timeout) | 91.5% | 91.5% (raw; adjusted withdrawn: no approved ledger rows) | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reasoning/mcts.py | 85 | 249 / 29 (278) | 89.6% | 89.6% (raw; adjusted withdrawn: no approved ledger rows; unseeded RNG residual) | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reasoning/transition.py | 85 | 40 / 7 (47) | 85.1% | 85.1% (raw; adjusted withdrawn: no approved ledger rows) | PASS (narrow) | stale (measured at a811050; source unchanged, re-run before release) |
 | reasoning/priors.py | 85 | 102 / 15 (117) | 87.2% | 87.2% | PASS | a811050 (this run) |
 | reflection/reflector.py | 85 | 473 / 31 (504) | 93.8% | 93.8% | PASS | current tree |
 | reflection/critic.py | 85 | 169 / 15 (184) | 91.8% | 91.8% | PASS | a811050 (this run) |
-| reflection/llm_patcher.py | 85 | 101 / 0 (101) | 100% | 100% | PASS (live call untested) | stale (measured at a811050) |
-| reflection/adapters/config_rules.py | 85 | 340 / 10 (350) | 97.1% | 97.1% | PASS | stale (measured at a811050) |
-| reflection/adapters/python_ast.py | 85 | 352 / 38 (390) | 90.3% | 90.3% | PASS | stale (measured at a811050) |
+| reflection/llm_patcher.py | 85 | 101 / 0 (101) | 100% | 100% | PASS (live call untested) | stale (measured at a811050; source unchanged, re-run before release) |
+| reflection/adapters/config_rules.py | 85 | 340 / 10 (350) | 97.1% | 97.1% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reflection/adapters/python_ast.py | 85 | 352 / 38 (390) | 90.3% | 90.3% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
 | sdk/ingestion.py | 85 | 497 / 53 (552; 2 timeout) | 90.4% | 90.4% | PASS | current tree |
-| sdk/installer.py | 85 | 563 / 33 (596) | 94.5% | 94.5% | PASS | stale (measured at a811050) |
-| sdk/registry.py | 85 | 231 / 16 (247) | 93.5% | 93.5% | PASS | stale (measured at a811050) |
-| sdk/scanner.py | 85 | 554 / 60 (614) | 90.2% | 90.2% | PASS | stale (measured at a811050) |
-| sdk/wizard.py | 85 | 265 / 19 (284) | 93.3% | 93.3% | PASS | stale (measured at a811050) |
-| sdk/contracts.py | 85 | 26 / 0 (26) | 100% | 100% | PASS | stale (measured at a811050) |
+| sdk/installer.py | 85 | 563 / 33 (596) | 94.5% | 94.5% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| sdk/registry.py | 85 | 231 / 16 (247) | 93.5% | 93.5% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| sdk/scanner.py | 85 | 554 / 60 (614) | 90.2% | 90.2% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| sdk/wizard.py | 85 | 265 / 19 (284) | 93.3% | 93.3% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| sdk/contracts.py | 85 | 26 / 0 (26) | 100% | 100% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
 | skills/registry.py | 85 | 455 / 47 (502) | 90.6% | 90.6% | PASS | a811050 (this run) |
-| distillation/distiller.py | 85 | 230 / 15 (245) | 93.9% | 93.9% | PASS | stale (measured at a811050) |
+| distillation/distiller.py | 85 | 230 / 15 (245) | 93.9% | 93.9% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
 | cli/main.py | 80 | 1837 / 261 (2098) | 87.6% | 87.6% | PASS | a811050 (this run) |
-| doctor.py | 80 | 303 / 38 (341) | 88.9% | 88.9% | PASS | stale (measured at a811050) |
-| flow.py | 80 | 39 / 0 (39) | 100% | 100% | PASS | stale (measured at a811050) |
+| doctor.py | 80 | 303 / 38 (341) | 88.9% | 88.9% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| flow.py | 80 | 39 / 0 (39) | 100% | 100% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
 | cli/__init__.py | 80 | 4 / 0 (4) | 100% | 100% | PASS | 4109e38 (fresh, run `rec_pkg_init`; same numbers) |
 | agent_system/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
 | agent_system/__main__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
@@ -787,9 +800,15 @@ Open items:
 Older numbers above stay as dated history. Use the final per-module table and `tasks/deep-testing/equivalence-ledger.md`. Superseded:
 - session: 84.9% (305/54, copy run at a811050) and the "Adjusted 100% (54 claimed)" note. Current: 88.3% (317/359) at 4109e38.
 - truncator: 77.0% (211/63), 77.5% (213/62, +5), and "raw recomputed from 212/63 = 77.1%". Current: 76.9% (216/65, +5 timeouts) at 4109e38.
-- sqlite: 81.1% (103/127, store_d copy), "Adjusted 97.1% (103/106)", and "sqlite 81.1%" in the storage/memory section. Current: 85.0% (108/127) raw at 4109e38; adjusted 100% pending approval.
+- sqlite: 81.1% (103/127, store_d copy), "Adjusted 97.1% (103/106)", and "sqlite 81.1%" in the storage/memory section. Current: 85.0% (108/127) raw at 4109e38; adjusted 100% approved EVG5.
 - semantic: 90.7% (981/1081). Current verdict run: 92.1% (996/85).
 - Equivalence ID lists in the storage/memory and session sections (e.g. sqlite `_init_db` #23/#27, `get_connection` #6/#9, episodic `get_traces` #23-40 and `lookup_recipe` #10-29) are keyed by old ids. Superseded by the content-keyed matches in `equivalence-ledger.md`. `get_connection` #6 and #9 are killed.
 - core/contracts.py: "relayed; confirm" is replaced by "N/A — approved directly by the user on 2026-12-14".
 - Header status "HARD GATE 2 BLOCKED / NOT ACCEPTED": superseded by "pending Evaluator final verdict".
 - Gate 2 close-out item "line-124 mutants not yet independently approved": the Evaluator's verdict (finding 3) confirmed the `> 2` / `>= 3` pair; the ledger proof covers all three line-124 mutants.
+
+## Commit attribution note (EVG5 closure)
+
+- `2d304c1` and `34d489b` carry `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>`.
+- The project convention is `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (used by `4109e38` and `763b87b`).
+- Not rewritten: no force-push. New commits on this branch use the project convention.
