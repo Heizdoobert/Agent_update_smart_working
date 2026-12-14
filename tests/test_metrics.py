@@ -229,3 +229,13 @@ def test_cmd_metrics_tool_count_reflects_parser_subcommands(tmp_path, monkeypatc
     tool = next(d for d in data if d["name"] == "tool_count")
     assert tool["value"] == 12.0
     assert tool["level"] == "safe"
+
+
+def test_tool_count_pins_cli_and_mcp_surfaces_separately():
+    # tool_count is the CLI subcommand count (12); the MCP surface is a different number (15).
+    # Pinning both makes any drift visible: update the metric docstring and this test together.
+    from agent_system.cli.main import build_parser
+    from agent_system.mcp.tools import TOOLS_SCHEMA
+
+    assert build_parser().parse_args(["metrics"]).tool_surface == 12
+    assert len(TOOLS_SCHEMA) == 15

@@ -6,45 +6,60 @@ SelfReflector marks such a run ``llm_patched`` and ``requires_review`` (CLI stde
 additive JSON keys; MCP payload keys), and the output must be reviewed before use.
 
 What is enforced on every model candidate (see docs/reports/REFACTOR_AUDIT_2026-12-11.md):
-- Exact-call allowlist: every Call node in the candidate must also occur, with identical
-  AST, in the original. Any new or changed call, or any call whose callee is not a dotted
-  name (e.g. ``x[0]()``, ``f()()``), rejects the candidate.
+- Exact-call allowlist: every Call node in the candidate must also occur in the original, with
+  identical AST and no higher multiplicity. Any new or changed call, any duplicated call (a
+  module-level reach), or any call whose callee is not a dotted name (e.g. ``x[0]()``) rejects it.
 - Dangerous builtins (``__builtins__``, ``__import__``, ``getattr``, ``eval``, ``exec``, ...)
   and dunder attributes may appear only if the original already contains them.
-- No new import, and no attribute or subscript assignment/deletion rooted in an imported name
-  (which would rebind a module function such as ``os.system``).
+- No new import; no attribute or subscript assignment/deletion rooted in an imported name.
+- No rebinding of an imported name, and no new assignment whose value is a dotted reference
+  rooted in an import (``run = os.system`` is rejected).
+- No new or changed binding (assignment, loop, with, walrus, except) whose name is read by any
+  call's arguments (argument flow: ``cmd = [...]`` feeding an unchanged ``subprocess.run(cmd)``).
+- No new decorator (``@atexit.register``, ``@functools.cache``, ...).
 - Top-level def/class names are a superset of the original's, and the candidate is at least
   50% of the original's length.
-- Consequence: fixes that add or change a call are rejected. The LLM cannot repair syntax
-  errors, because an unparseable original cannot be compared and is never patched.
+- Consequence: fixes that add or change a call, a binding read by a call, or a decorator are
+  rejected. The LLM cannot repair syntax errors, because an unparseable original cannot be
+  compared and is never patched.
 
-Known gaps (accepted by the heuristic; pinned by ``test_known_gap_*`` in tests/test_llm_patcher.py):
-- Name rebinding of an imported callable (``run = os.system``) is not detected.
-- Argument flow: a new assignment can change the values passed into an unchanged call.
-- Import-time reach: a new module-level call that duplicates an existing call is accepted.
-- Decorators (e.g. ``@atexit.register``) are not inspected.
+Still not detected (the heuristic is not a sandbox): mutation of an existing object through a
+call that already exists (e.g. an unchanged ``lst.append`` on an object whose content changed
+elsewhere), and reflection through values that were already present in the original.
+
+Cross-run spend cap: every model call reserves ``max_usd`` in a ledger shared by all runs
+(``$AGENT_SYSTEM_DB_DIR/llm_patch_spend.json``, default ``~/.agent_system``) before it starts and
+settles to the reported ``total_cost_usd`` afterwards. A call is refused when
+``spent + max_usd`` would exceed ``SPEND_CAP_USD``. A missing ledger counts as zero spend. A
+corrupt or unreadable ledger, or one that cannot be written, refuses the call (fail closed).
 
 Other safeguards (containment of the child process, not validation of its output):
 - The claude child runs in an empty scratch directory. ``--setting-sources project`` still
   loads project settings from the working directory; the empty cwd is what keeps the
   caller's project settings out of reach.
-- The child environment is an allowlist (names and prefixes below); API keys and other
-  secrets in the parent environment are not forwarded.
+- The child environment is an allowlist (names and prefixes below). Anthropic credentials
+  (``ANTHROPIC_*``, ``CLAUDE_*``) are forwarded on purpose so the child can authenticate;
+  every other parent variable (other tokens, ``NO_SANDBOX``, ``AGENT_SYSTEM_*``) is withheld.
 - The binary must be an absolute path: AGENT_SYSTEM_CLAUDE if set, else ``claude`` on PATH.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
+import fcntl
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from agent_system.core.contracts import DiagnosticItem
 
@@ -52,7 +67,8 @@ Patcher = Callable[[str, list[DiagnosticItem]], str]
 RULE_FIXABLE = {"FORBIDDEN_IMPORT", "FORBIDDEN_CALL", "MISSING_RETURN_TYPE", "BARE_EXCEPT"}  # fixed by SelfReflector rules
 
 # Environment allowlist for the child: exact names plus prefixes. Everything else
-# (API keys, tokens, AGENT_SYSTEM_* switches) is withheld from the model process.
+# (other tokens, AGENT_SYSTEM_* switches) is withheld. ANTHROPIC_* / CLAUDE_* credentials
+# are forwarded on purpose: the child needs them to authenticate (pinned by test_child_env_is_allowlisted).
 _ENV_NAMES = frozenset({
     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR",
     "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY",
@@ -65,11 +81,18 @@ _FORBIDDEN_NAMES = frozenset({
     "__builtins__", "__import__", "globals", "locals", "vars", "getattr", "setattr",
     "delattr", "compile", "eval", "exec", "open",
 })
+# Cross-run cap on model spend (USD), decided 2026-12-13. Not overridable: no config mechanism exists.
+SPEND_CAP_USD = 0.40
+_LEDGER_FILE = "llm_patch_spend.json"
+_BINDING_NODES = (
+    ast.Assign, ast.AugAssign, ast.AnnAssign, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith,
+    ast.NamedExpr, ast.comprehension, ast.ExceptHandler,
+)
 
 
 @dataclass
 class _Facts:
-    calls: set[str] = field(default_factory=set)  # ast.dump of every Call node
+    calls: Counter[str] = field(default_factory=Counter)  # ast.dump of every Call node, with multiplicity
     non_dotted_calls: int = 0
     names: set[str] = field(default_factory=set)
     dunder_attrs: set[str] = field(default_factory=set)
@@ -77,6 +100,10 @@ class _Facts:
     import_bound: set[str] = field(default_factory=set)
     mutated_targets: set[str] = field(default_factory=set)  # ast.dump of Attribute/Subscript targets
     top_level: set[str] = field(default_factory=set)
+    decorators: set[str] = field(default_factory=set)  # ast.dump of every decorator expression
+    binding_stmts: dict[str, frozenset[str]] = field(default_factory=dict)  # ast.dump of a binding -> names it binds
+    alias_stmts: set[str] = field(default_factory=set)  # ast.dump of assignments whose value is rooted in an import
+    call_arg_names: set[str] = field(default_factory=set)  # every Name read inside any call's arguments
 
 
 def _dotted(node: ast.expr) -> str | None:
@@ -114,6 +141,13 @@ def _assign_targets(node: ast.AST) -> list[ast.expr]:
     return targets
 
 
+def _stored_names(node: ast.AST) -> frozenset[str]:
+    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    if isinstance(node, ast.ExceptHandler) and node.name:
+        names.add(node.name)
+    return frozenset(names)
+
+
 def _facts(source: str) -> _Facts | None:
     """Collect the capability inventory of a source; None if it cannot be parsed or analysed."""
     try:
@@ -148,6 +182,45 @@ def _facts(source: str) -> _Facts | None:
         return facts
     except (SyntaxError, ValueError, MemoryError, RecursionError):
         return None
+    facts = _Facts()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                facts.imports.add(alias.name)
+                facts.import_bound.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
+            facts.imports.add(module)
+            for alias in node.names:
+                facts.imports.add(f"{module}.{alias.name}")
+                facts.import_bound.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Call):
+            facts.calls[ast.dump(node)] += 1
+            if _dotted(node.func) is None:
+                facts.non_dotted_calls += 1
+            for arg in [*node.args, *(kw.value for kw in node.keywords)]:
+                facts.call_arg_names.update(n.id for n in ast.walk(arg) if isinstance(n, ast.Name))
+        elif isinstance(node, ast.Name):
+            facts.names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("__") and node.attr.endswith("__"):
+                facts.dunder_attrs.add(node.attr)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            facts.decorators.update(ast.dump(d) for d in node.decorator_list)
+        if isinstance(node, _BINDING_NODES):
+            facts.binding_stmts[ast.dump(node)] = _stored_names(node)
+        for target in _assign_targets(node):
+            if isinstance(target, (ast.Attribute, ast.Subscript)):
+                facts.mutated_targets.add(ast.dump(target))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and node.value is not None:
+            value = _dotted(node.value)
+            if value is not None and value.split(".")[0] in facts.import_bound:
+                facts.alias_stmts.add(ast.dump(node))
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            facts.top_level.add(node.name)
+    return facts
 
 
 def _note(message: str) -> None:
@@ -167,9 +240,9 @@ def _accept(original: str, candidate: str) -> bool:
     if after.non_dotted_calls:
         _note("candidate calls a non-dotted callee; keeping original")
         return False
-    new_calls = after.calls - before.calls
+    new_calls = [d for d, n in after.calls.items() if n > before.calls.get(d, 0)]
     if new_calls:
-        _note(f"candidate adds or changes {len(new_calls)} call(s); keeping original")
+        _note(f"candidate adds, changes, or duplicates {len(new_calls)} call(s); keeping original")
         return False
     new_imports = after.imports - before.imports
     if new_imports:
@@ -190,6 +263,24 @@ def _accept(original: str, candidate: str) -> bool:
         if rooted:
             _note("candidate rebinds attributes of an imported name; keeping original")
             return False
+    new_bound: set[str] = set()
+    for dump, names in after.binding_stmts.items():
+        if dump not in before.binding_stmts:
+            new_bound |= names
+    rebound = sorted(new_bound & after.import_bound)
+    if rebound:
+        _note(f"candidate rebinds imported name(s) {rebound}; keeping original")
+        return False
+    if after.alias_stmts - before.alias_stmts:
+        _note("candidate aliases an attribute of an import; keeping original")
+        return False
+    flowing = sorted(new_bound & after.call_arg_names)
+    if flowing:
+        _note(f"candidate changes binding(s) {flowing} that feed call arguments; keeping original")
+        return False
+    if after.decorators - before.decorators:
+        _note("candidate adds a decorator; keeping original")
+        return False
     dropped = before.top_level - after.top_level
     if dropped:
         _note(f"candidate drops top-level definitions {sorted(dropped)}; keeping original")
@@ -232,8 +323,92 @@ def _child_env() -> dict[str, str]:
     }
 
 
+class SpendLedgerError(RuntimeError):
+    """The cross-run spend ledger cannot be read or written; model calls are refused."""
+
+
+def _ledger_path() -> Path:
+    return Path(os.environ.get("AGENT_SYSTEM_DB_DIR") or Path.home() / ".agent_system") / _LEDGER_FILE
+
+
+@contextlib.contextmanager
+def _ledger_lock(path: Path) -> Iterator[None]:
+    """Exclusive advisory lock across processes; the lock file sits next to the ledger."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fh = open(path.with_name(path.name + ".lock"), "a+", encoding="utf-8")  # noqa: SIM115
+    except OSError as exc:
+        raise SpendLedgerError(f"cannot open spend ledger lock for {path} ({type(exc).__name__})") from exc
+    with lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
+def _read_spent(path: Path) -> float:
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return 0.0
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SpendLedgerError(f"spend ledger {path} is unreadable ({type(exc).__name__})") from exc
+    try:
+        spent = json.loads(raw)["spent_usd"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SpendLedgerError(f"spend ledger {path} is corrupt; check actual spend, then fix or remove it") from exc
+    if isinstance(spent, bool) or not isinstance(spent, (int, float)) or not math.isfinite(spent) or spent < 0:
+        raise SpendLedgerError(f"spend ledger {path} is corrupt (invalid spent_usd)")
+    return float(spent)
+
+
+def _write_spent(path: Path, spent: float) -> None:
+    """Atomic replace: readers see either the old or the new ledger, never a partial file."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".llm_patch_spend.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "spent_usd": round(spent, 6)}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise SpendLedgerError(f"cannot write spend ledger {path} ({type(exc).__name__})") from exc
+
+
+def _reserve_spend(amount: float) -> bool:
+    """Reserve ``amount`` before a model call. False when it would exceed the cross-run cap."""
+    path = _ledger_path()
+    with _ledger_lock(path):
+        spent = _read_spent(path)
+        if spent + amount > SPEND_CAP_USD + 1e-9:
+            return False
+        _write_spent(path, spent + amount)
+        return True
+
+
+def _settle_spend(reserved: float, actual: float) -> None:
+    """Replace the reservation with the actual cost of the call that ran."""
+    path = _ledger_path()
+    try:
+        with _ledger_lock(path):
+            spent = _read_spent(path)
+            _write_spent(path, max(0.0, spent - reserved) + actual)
+    except SpendLedgerError as exc:
+        _note(f"spend not settled in ledger: {exc}")
+
+
+def _reported_cost(payload: dict[str, object]) -> float | None:
+    cost = payload.get("total_cost_usd")
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
+        return None
+    return float(cost)
+
+
 class ClaudePatcher:
-    """One-run LLM patcher: at most one `claude -p` call per instance.
+    """One-run LLM patcher: at most one `claude -p` call per instance, and the cross-run cap applies.
 
     ``produced_candidate`` becomes True once a candidate passed the validator and was
     returned. Callers must treat that output as untrusted code (see the reflector's
@@ -261,11 +436,37 @@ class ClaudePatcher:
         if exe is None:
             _note("no usable claude binary (set AGENT_SYSTEM_CLAUDE or install claude); keeping original")
             return artifact
+        try:
+            if not _reserve_spend(self.max_usd):
+                _note(f"cross-run spend cap ${SPEND_CAP_USD:.2f} would be exceeded; keeping original")
+                return artifact
+        except SpendLedgerError as exc:
+            _note(f"{exc}; refusing model call, keeping original")
+            return artifact
         issues = "\n".join(f"- line {d.line}: {d.code} {d.message}" for d in diagnostics)
         prompt = (
             "Fix the violations in this code. Reply with ONLY the complete corrected code, "
             f"no explanation, no markdown fences.\n\nViolations:\n{issues}\n\nCode:\n{artifact}"
         )
+        cost = self.max_usd  # a call may spend up to its budget; replaced by the reported cost when present
+        try:
+            text, reported = self._ask(exe, prompt)
+            if reported is not None:
+                cost = reported
+        finally:
+            _settle_spend(self.max_usd, cost)
+        if text is None:
+            return artifact
+        text = text.strip()
+        fenced = re.match(r"^```[\w-]*\n(.*?)\n```$", text, re.DOTALL)
+        candidate = fenced.group(1) if fenced else text or artifact
+        if candidate == artifact or not _accept(artifact, candidate):
+            return artifact
+        self.produced_candidate = True
+        return candidate
+
+    def _ask(self, exe: str, prompt: str) -> tuple[str | None, float | None]:
+        """Run the child once. Returns (result text or None, reported cost or None)."""
         with tempfile.TemporaryDirectory(prefix="llm-patch-") as scratch:
             try:
                 proc = subprocess.run(
@@ -277,25 +478,23 @@ class ClaudePatcher:
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 _note(f"claude invocation failed: {type(exc).__name__}; keeping original")
-                return artifact
+                return None, None
         if proc.returncode != 0:
             _note(f"claude exited with status {proc.returncode}; keeping original")
-            return artifact
+            return None, None
         try:
             payload = json.loads(proc.stdout)
         except (json.JSONDecodeError, RecursionError, UnicodeDecodeError):
             _note("claude output is not JSON; keeping original")
-            return artifact
-        if not isinstance(payload, dict) or payload.get("is_error") or not isinstance(payload.get("result"), str):
+            return None, None
+        if not isinstance(payload, dict):
+            _note("claude reported an unexpected payload; keeping original")
+            return None, None
+        cost = _reported_cost(payload)
+        if payload.get("is_error") or not isinstance(payload.get("result"), str):
             _note("claude reported an error or unexpected payload; keeping original")
-            return artifact
-        text = payload["result"].strip()
-        fenced = re.match(r"^```[\w-]*\n(.*?)\n```$", text, re.DOTALL)
-        candidate = fenced.group(1) if fenced else text or artifact
-        if candidate == artifact or not _accept(artifact, candidate):
-            return artifact
-        self.produced_candidate = True
-        return candidate
+            return None, cost
+        return payload["result"], cost
 
 
 def claude_patcher(model: str = "haiku", max_usd: float = 0.20, timeout: int = 120) -> ClaudePatcher:
