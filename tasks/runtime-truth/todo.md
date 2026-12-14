@@ -39,7 +39,9 @@ Every slice also records a mutation proof (contract rule 11) in `tasks/runtime-t
   - Files: `agent_system/core/events.py` (new), `tests/test_events.py` (new), `docs/reference/flags.md` (new), `tests/test_flag_ledger.py` (new)
   - Dependencies: slice 0.
 
-- [ ] 2. MCP per-request correlation
+- [x] 2. MCP per-request correlation
+
+  - Note: approved by user 2026-12-14 (Evaluator PASS WITH CONDITIONS; D15 fixed to baseline per user ruling; C1/C2/F3 closed in 77cc1de).
 
   - Description: One call-site change at `agent_system/mcp/server.py:105` to `self._dispatch_with_correlation(...)`, plus the helper method. The `try/except` at lines 104-119 is not re-indented.
   - Acceptance: golden tests pass unchanged with flag off; flag on, handler raise gives `isError: true` (unchanged) and one `tool_error` event with non-null correlation id; handler exception whose `__str__` raises still gives `isError: true` and exactly one event (R2); contextvar is `None` after each request.
