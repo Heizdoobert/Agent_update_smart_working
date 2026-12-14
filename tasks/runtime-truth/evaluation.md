@@ -276,3 +276,17 @@ Generator: branch `feat/runtime-truth-s3` from `origin/feat/runtime-truth-s2` at
 - Flag off: stdout and stderr are byte-identical to 77cc1de (scenario with locked session manager and oversize outputs). Golden tests pass unchanged. Per-dispatch overhead +0.9 to +1.0 µs (base 2.47 / 2.75 µs; Slice 3 3.41 / 3.75 µs), under the 2 µs ceiling.
 - Tests: 9 new in `tests/test_runtime_invariants.py`. Mutants M1 to M4 killed (see `progress.md`).
 - Suite: 1656 passed, 2 skipped, rc=0, 423.65 s. Static exit 0.
+
+## Slice 3 — Evaluator verdict (2026-12-14)
+
+Verdict: **PASS WITH CONDITIONS**. Target `0226c2d`. Evidence: `/home/alexheiz/.claude/jobs/ae784125/tmp/ev3_slice3_verdict.md`.
+
+- Flag-off identity holds: stdout and stderr byte-identical to 77cc1de over a matrix of session managers, outputs, and direct dispatch. Full suite 1656 passed, 2 skipped, static exit 0. Golden unchanged.
+- Budget measure (`_report_budget`, mirror of the shaping guard) accepted. The contract's `default=str` wording was wrong for non-serializable dicts (spurious event one step early).
+- Finding 3 (not acceptable as a known limit): a session exception with a raising `__str__` produced no `session_accounting_failed` event, and on direct dispatch it escaped silently with flag on.
+- Conditions:
+  - **C1** (required): emit `session_accounting_failed` before the WARN print, gated by `events.enabled()`. Order-pinning test made order-agnostic. Test added for the raising-`__str__` path on direct dispatch (event emitted, exception still escapes as base). Stderr order change (flag on only) recorded in `plan.md`.
+  - **C2** (required): multibyte and non-serializable boundary tests added. Contract amended from `default=str` to the implemented measure. Mutants O2 (chars) and O5 (`default=str`) killed in disposable copies.
+  - **C3** (record): flag-off timing and suite wall time recorded in `progress.md`, re-measure at the gate (Slice 6).
+- C1/C2/C3 closed in the commit `fix(runtime-truth): slice 3 evaluator conditions` on `feat/runtime-truth-s3`.
+- Slice 3 is NOT ticked in `todo.md`. User approval is still required (contract rule 8).

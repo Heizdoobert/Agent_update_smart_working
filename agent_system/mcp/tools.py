@@ -389,13 +389,16 @@ class CognitiveToolsDispatcher:
                     # Surface it on stderr: silently swallowing an accounting
                     # failure (e.g. SQLite locked) would under-count spend with
                     # no trace.
+                    # Emit before the WARN print: the print formats `exc`, and a raising
+                    # __str__ makes it raise, which would skip any later emit.
+                    if events.enabled():
+                        events.emit(
+                            "session_accounting_failed",
+                            _event_text(tool_name),
+                            error=_event_text(exc),
+                            error_type=_event_text(type(exc).__name__),
+                        )
                     print(f"[agent_system] WARN: session token accounting failed: {exc}", file=sys.stderr)
-                    events.emit(
-                        "session_accounting_failed",
-                        _event_text(tool_name),
-                        error=_event_text(exc),
-                        error_type=_event_text(type(exc).__name__),
-                    )
 
         return shaped
 

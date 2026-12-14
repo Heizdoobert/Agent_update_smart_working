@@ -109,13 +109,13 @@ File: `agent_system/core/events.py`.
 
 - Allowlist: `agent_system/mcp/tools.py` (edit: one `emit` in the existing session `except` at line 374-376, one guarded block in `dispatch`, one helper); `tests/test_runtime_invariants.py` (new).
 - Change:
-  - Session `except` keeps the `print(...)` line exactly as is. Add one line after it: `events.emit("session_accounting_failed", tool_name, error=exc)`. The exception is not formatted outside `emit`, so a raising `__str__` cannot escape the `except`.
+  - Session `except` keeps the `print(...)` line exactly as is. Add one guarded block before it (amended 2026-12-14, Evaluator C1): `if events.enabled(): events.emit("session_accounting_failed", _event_text(tool_name), error=_event_text(exc), error_type=_event_text(type(exc).__name__))`. It must run before the print, because the print formats `exc` and a raising `__str__` would skip a later emit. Flag off: no emit, the print is unchanged.
   - Budget: raw size computed only when the flag is on (amendment 4 / G3). In `dispatch`, after `raw_output = handler(arguments)`:
     ```python
     if events.enabled():
         self._report_budget(tool_name, raw_output, budget)
     ```
-    `_report_budget` (new helper) does the whole computation inside its own try/except: `text = raw if isinstance(raw, str) else json.dumps(raw, default=str)`; `raw_bytes = len(text.encode("utf-8"))`; if `raw_bytes > budget`, `events.emit("budget_violation", "output over budget", tool=tool_name, raw_bytes=raw_bytes, budget=budget)`. It returns `None`; it never raises. Response returned is unchanged.
+    `_report_budget` (new helper) does the whole computation inside its own try/except: `text` is what the shaping guard measures (amended 2026-12-14, Evaluator C2, replacing `json.dumps(raw, default=str)`, which fired one step early on non-serializable dicts): `raw` if `str`; for `dict`/`list`, `json.dumps(raw, ensure_ascii=False)` with fallback `str(raw)` on `TypeError`/`ValueError`; otherwise `str(raw)`. `raw_bytes = len(text.encode("utf-8"))` (UTF-8 bytes, not characters); if `raw_bytes > budget`, `events.emit("budget_violation", "output over budget", tool=tool_name, raw_bytes=raw_bytes, budget=budget)`. It returns `None`; it never raises. Response returned is unchanged.
 - Acceptance:
   - Flag off: `json.dumps` is never called from `_report_budget` (test monkeypatches `json.dumps` to raise and expects normal output).
   - Flag on, session manager raises: dispatch returns the response; `session_accounting_failed` event is emitted with the correlation id (or `null` outside a request); the stderr WARN line is still printed.

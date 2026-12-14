@@ -203,3 +203,22 @@ Delta about +0.9 to +1.0 µs per dispatch with the flag off. Within the 2 µs ce
 - Full suite (`AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s3_`, `timeout 900`, `-p no:cacheprovider`): 1656 passed, 2 skipped, rc=0, 423.65 s. Delta vs Slice 2 (1647 passed): +9 = `tests/test_runtime_invariants.py`. Wall time is about 2x the Slice 2 run (196 to 243 s); not investigated here, machine load was not controlled. The suite-time gate (base x 1.10) is for Slice 6.
 - Targeted: `tests/test_runtime_invariants.py`, `tests/test_mcp_golden.py`, `tests/test_mcp_correlation.py`: 21 passed.
 - Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
+
+## Slice 3 evaluator conditions (C1 to C3)
+
+- C1 (flag-off identity, after the fix): scenario `scen.py` (outside the repo) run on base `77cc1de` (`git archive`) and on the fix, `AGENT_SYSTEM_EVENTS` unset. Session managers: none, locked `RuntimeError`, and a `__str__`-raising exception. Outputs: small dict, oversize dict, oversize str, multibyte str, non-serializable dict, plus a direct `dispatch` call. stdout `cmp` identical (excluding the package banner line), stderr `cmp` identical (438 bytes, 6 WARN lines). Direct raising-`__str__` path: `ValueError` escapes on both trees.
+- C1 (flag on): same scenario, `AGENT_SYSTEM_EVENTS=1`: 12 `session_accounting_failed` events (locked and unprintable sessions, 6 each), stdout identical to flag-off stdout. Event line precedes the WARN line for the same call (flag on only).
+- C2 mutants, disposable copies (`tests/test_runtime_invariants.py`, targeted):
+  - O2 (`raw_bytes = len(text)`): 1 failed (`test_budget_event_multibyte_text_measures_bytes[8193-True]`), 14 passed. Killed.
+  - O5 (`json.dumps(..., default=str)` in `_report_budget`): 2 failed (`test_budget_event_non_serializable_dict_measures_str[0-False]`, `[1-True]`), 13 passed. Killed.
+  - Unmutated: 15 passed.
+- C3 timing, flag off, stub `agent_critic`, `dispatch` 200,000 calls x 7 runs, median per process, load average 3.5 to 7 on 12 cores:
+
+| Tree | Process 1 (µs/dispatch) | Process 2 (µs/dispatch) |
+|---|---|---|
+| base `77cc1de` | 2.620 | 2.490 |
+| Slice 3 fix | 3.328 | 3.273 |
+
+  Delta about +0.7 to +0.8 µs (ceiling 2 µs). Re-measure on a quiet machine at the Slice 6 gate.
+- C3 suite: `AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s3fix_`, `timeout 900`, `-p no:cacheprovider`: 1662 passed, 2 skipped, rc=0, 189.81 s pytest wall (191 s command wall). Load average 3.5 to 7.9 during the run. Base median 246 s (`baseline.md`). Slice 2 was 196 to 243 s, Slice 3 Generator run 423.65 s under load. Re-measure at gate.
+- Static: `scripts/check_static.py` exit 0.
