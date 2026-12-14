@@ -95,7 +95,12 @@ def input_output_ratio(in_tokens: int | None, out_tokens: int | None) -> Metric:
 
 
 def tool_count(n: int | None) -> Metric:
-    """Registered tools; <15 safe, >30 prune."""
+    """CLI subcommand count for the dashboard (not the MCP tool count).
+
+    The value is fed by cmd_metrics from ``len(subparsers.choices)`` (12). The MCP surface
+    (``agent_system.mcp.tools.TOOLS_SCHEMA``) has 15 tools; both counts are pinned in
+    tests/test_metrics.py. The <15 safe / >30 prune thresholds are written for exposed tools.
+    """
     if n is None or n < 0:
         return _no_data("tool_count", "no data — pass registered tool count")
     if n < TOOL_COUNT_SAFE:
