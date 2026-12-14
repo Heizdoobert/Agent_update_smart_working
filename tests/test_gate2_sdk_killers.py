@@ -579,7 +579,7 @@ def test_full_ingest_tier1_and_tier2_exact(env: Path) -> None:
     root = env / "repo"
     (root / "docs").mkdir(parents=True)
     raw = "# Intro\nHello world\n## Setup\nRun it.\n"
-    (root / "docs" / "guide.md").write_text(raw, encoding="utf-8")
+    (root / "docs" / "guide.md").write_bytes(raw.encode("utf-8"))
     manifest = _manifest(root, documentation_files=["docs/guide.md"], extra_metadata={"project_name": "My-App Name"})
     res = KnowledgeIngester(root_path=root).ingest(manifest)
 

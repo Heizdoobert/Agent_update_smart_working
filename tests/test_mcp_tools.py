@@ -1310,6 +1310,15 @@ def test_run_stdio_applies_utf8_and_line_buffering_to_text_stdout():
     assert raw.getvalue() == b'{"jsonrpc": "2.0", "id": 1, "result": {}}\n'
 
 
+def test_run_stdio_emits_lf_when_stream_translates_newlines():
+    # Windows text streams translate "\n" to "\r\n"; simulate that on any OS.
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="utf-8", newline="\r\n")
+    inp = io.StringIO('{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+    MCPServer(stdin=inp, stdout=out, stderr=io.StringIO()).run_stdio()
+    assert raw.getvalue() == b'{"jsonrpc": "2.0", "id": 1, "result": {}}\n'
+
+
 def test_init_auto_payload_uses_two_space_indent(env):
     raw = env["dispatcher"].dispatch("agent_init_auto", {"root": str(env["tmp"])})
     assert raw == json.dumps(json.loads(raw), indent=2)
