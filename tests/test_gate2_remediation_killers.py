@@ -249,6 +249,16 @@ def test_truncate_payload_list_at_one_byte_budget_is_empty_string() -> None:
     assert StructuralTruncator.truncate_payload("[1,2]", max_bytes=1) == ""
 
 
+def test_truncate_json_list_at_two_byte_budget_is_empty_list() -> None:
+    # "[]" is exactly 2 bytes: pins `max_bytes >= 2` at truncator.py (fallback branch).
+    assert StructuralTruncator.truncate_json([1, 2, 3], max_bytes=2) == []
+
+
+def test_truncate_json_dict_omitted_count_at_exact_budget_116() -> None:
+    # Witness for truncator #36 (`>` vs `>=` on the dict candidate): the count must include "a".
+    assert StructuralTruncator.truncate_json({"a": {"x": "y" * 100}, "b": 1}, 116) == {"_omitted": "2 keys"}
+
+
 # ── truncate_json byte cap for max_bytes < 2 (user-approved 2026-12-14) ──────
 def _rendered_bytes(out: object) -> int:
     text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)

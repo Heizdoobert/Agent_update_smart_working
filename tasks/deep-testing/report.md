@@ -250,7 +250,7 @@ Method: fresh copy under `/home/alexheiz/.claude/jobs/ae784125/tmp/core_mine` (b
 |---|---|---|---|---|---|---|
 | core/budget.py | 43 | 29/14 | 67.4% | 42/1 | 97.7% | 100% (1 claimed) |
 | core/session.py | 359 | 262/94 (+3 no-test) | 73.6% | 305/54 | 84.9% | 100% (54 claimed) |
-| core/truncator.py | 274 | 183/91 | 66.8% | 211/63 | 77.0% | 99.5% (62 claimed, 1 open) |
+| core/truncator.py | 274 | 183/91 | 66.8% | 211/63 | 77.0% | 99.5% (62 claimed, 1 open) — superseded: see "Final per-module table" (#36 now killed) |
 
 Raw scores are below the 90% target for session and truncator. The adjusted column depends on equivalence claims that have NOT been independently approved; treat it as unverified.
 
@@ -286,7 +286,7 @@ Result: 136 passed, 1 xfailed for the three edited files; `scripts/check_static.
 - session JSON options #166-173 and save_session #4-11: `allow_nan` is moot after `_sanitize_floats`; `ensure_ascii` only changes stored text encoding, not the round-tripped value.
 
 ### Left open
-- truncator `truncate_json` #36 (`>` vs `>=` on the dict candidate): only killable by asserting the undercount above. Not killed on purpose.
+- truncator `truncate_json` #36 (`>` vs `>=` on the dict candidate): KILLED (see 2026-12-14 close-out below). The earlier equivalence claim was rejected by the Evaluator and is withdrawn.
 - Session equivalence claims were argued from the source, not machine-checked. The truncator claims were checked with a seeded random harness (20k inputs per mutant, outputs hashed, 62 of 63 SAME; the one that differed, `truncate_json` #58, is now killed by a test).
 - Mutation-copy DB state was disturbed by per-mutant reruns. The per-file counts above come from the full run plus individual reruns of the affected IDs; they are not a single clean run.
 - Raw session (84.9%) and truncator (77.0%) scores are below the 90% target. Reaching it needs the equivalence claims approved, or a scope reduction approved by the user.
@@ -683,7 +683,7 @@ Scope: close the conditions in the Evaluator re-review (`evg2_final_verdict.md`)
 1. **Reflection (mutant 154).** Added `assert isinstance(res.patched, bool)` to `test_unresolvable_diagnostics_stop_immediately`. Replacing the return's `patched_any` with `None` in a disposable copy now fails the test (killed). Current reflector: 473 killed / 31 survived (504), raw 93.8%.
 2. **Ingestion CRLF witness (`sdk/ingestion.py:142`, `:153`).** Added two OS-independent tests in `tests/test_gate2_sdk_killers.py`. `_windows_text_mode` patches `Path.open` so `newline=None` writes translate to CRLF, as on Windows. The tests assert on-disk bytes have no `\r`, and that `rules_bytes == len(raw) == st_size`. The AGENTS.md test forces the symlink fallback (`symlink_to` raises). Proof in a disposable copy with the fix reverted: removing `newline="\n"` on line 142 fails both CRLF tests; on line 153 it fails the AGENTS.md test. Restored copy verified byte-identical.
 3. **Truncator.** Added `test_truncate_json_counts_keys_dropped_after_oversized_nested_value` (`truncate_json({'k'*80: {...}}, 150) == {'_omitted': '1 keys'}`, HEAD output verified) and `test_truncate_payload_list_at_one_byte_budget_is_empty_string` (HEAD returns `""`, verified). Mutant #49 (`candidate_dict[k] = None`) is now killed; #50 is also killed.
-   - **#36 is not killable; it is equivalent.** The verdict's diff is `>` to `>=` at the dict candidate check, not a `fallbacks=None` mutant. In the `>=` mutant, an exact-fit candidate takes the nested-recursion branch or breaks. Either way the next key always makes a candidate of size > max, so the loop breaks; the `_omitted` indicator then pops the just-added key (the last non-indicator key) in both versions, and the pop-count string matches. Random search (200k dict inputs, 1-200 byte budgets) found 0 differences. The brief's "`truncate_payload` fallbacks=None" is not a mutant in this numbering; no such mutant exists in the run.
+   - **#36 WITHDRAWN: it is killable, not equivalent.** The earlier argument (random search found 0 differences) missed the exact-budget case. Killed by `test_truncate_json_dict_omitted_count_at_exact_budget_116`: `truncate_json({"a": {"x": "y"*100}, "b": 1}, 116) == {"_omitted": "2 keys"}` (HEAD output verified). The `>`→`>=` mutant at `truncator.py:134` fails this test. The brief's "`truncate_payload` fallbacks=None" is not a mutant in this numbering; no such mutant exists in the run.
 4. **Scratchpad no-test mutants.** The "12 no-tests" figure comes from the report's "before" column (line 169 above, pre-remediation tests). At a811050 a fresh run gives 88 mutants: 81 killed, 7 survived, 0 no-tests, 0 timeouts. The 7 survivors are all in the EQ claims listed in the storage/memory section above (`__init__` #2, `_get_bucket` #4 and #5, `_fit_value` #2, #11, #14, #21). Raw 92.0%; no-tests counted as survivors: 81/88 = 92.0%, unchanged.
 5. **Session `record_token_usage` #16 (`usage_pct = None` to `""`): equivalent.** `execute_with_retry(_apply, immediate=True)` uses the default `max_retries=5`, so the loop runs at least once. It returns only after `_apply` completes; `_apply` assigns `usage_pct` from `context_usage(...)`, which always returns a float (NaN for invalid windows, never None). The initial value is never observable, and the `if usage_pct is None` fallback is dead in both versions.
    - **sqlite `get_connection` #6 and #9 (`timeout=10.0` removed, or changed to 11.0): NOT equivalent. The earlier report claim is withdrawn.** `PRAGMA journal_mode=WAL` runs before `PRAGMA busy_timeout=5000`, so the connect timeout governs the journal-mode switch under contention. Killed by `test_get_connection_uses_ten_second_busy_timeout` (spy on `sqlite3.connect` kwargs; the kwarg is what the code promises, so this is a config pin, not a timing test).
@@ -717,7 +717,7 @@ Target per contract line 35/39. "Measured" column: `a811050 (this run)` = fresh 
 |---|---|---|---|---|---|---|
 | core/budget.py | 90 | 42 / 1 (43) | 97.7% | 97.7% | PASS | a811050 (this run) |
 | core/session.py | 90 | 317 / 42 (359) | 88.3% | 100% (42 EQ, incl. record_token_usage #16 proof) | PASS adjusted only | stale (measured at a811050) |
-| core/truncator.py | 90 | 212 / 63 (+5 timeout) | 77.1% | 100% (62 EQ claims + #36 proof) | PASS adjusted only | current tree |
+| core/truncator.py | 90 | 213 / 62 (+5 timeout) | 77.5% | 100% (62 EQ claims; #36 now killed) | PASS adjusted only | current tree + 2026-12-14 close-out (#36 killed; raw recomputed from 212/63 = 77.1%) |
 | core/contracts.py | 90 | 0 real; proxy 4 / 0 | N/A | N/A | N/A: user-approved deviation (relayed; confirm) | stale (measured at a811050) |
 | storage/sqlite_store.py | 90 | 108 / 19 (127) | 85.0% | 100% (19 EQ; 3 newly itemized) | PASS adjusted only | current tree |
 | memory/semantic.py | 90 | 996 / 85 (1081) | 92.1% | 92.1% | PASS | a811050 (this run) |
@@ -753,7 +753,8 @@ Target per contract line 35/39. "Measured" column: `a811050 (this run)` = fresh 
 Open items:
 - Equivalence claims (`equiv_audit.md` and the sections above) are not accepted until the Evaluator approves them. Adjusted columns depend on that.
 - sqlite `get_connection` #6/#9 are killed (claim withdrawn); see condition 5.
-- `truncate_json` byte cap for max_bytes 0-1: open product defect, not fixed (condition 9).
+- `truncate_json` byte cap for max_bytes 0-1: FIXED in 763b87b (condition 9 closed; see "truncate_json byte cap fix" below).
+- Commit trailer: 2d304c1 carries `Co-Authored-By: Claude Haiku 5.5`; the author was Opus 5.5. Not rewritten (no force-push). Later commits use the correct trailer.
 - Timeouts and suspicious mutants are excluded from denominators, as before.
 
 ## truncate_json byte cap fix (2026-12-14)
@@ -761,3 +762,9 @@ Open items:
 - Residual risk closed: `truncate_json` returned `{}` / `[]` (2 bytes) for `max_bytes` 0-1, violating the cap. Fixed in `agent_system/core/truncator.py` (the two fallbacks return `""` when `max_bytes < 2`). Contract: `tasks/deep-testing/source-fix-contract.md`, section "truncate_json byte cap for max_bytes < 2".
 - Proof: 16 new `truncate_json` cap tests failed at HEAD and pass now. `truncate_payload` output is byte-identical to HEAD at budgets 0 and 1 (40,000 comparisons) and at budgets >= 2 (`truncate_json` / `truncate_payload` / `truncate_text`, 180,000 comparisons against a HEAD copy, 0 differences).
 - Callers: `truncate_payload` only (`mcp/tools.py`, `memory/scratchpad.py`); none uses budgets below 2 in production. Residual: the raw `truncate_json` return at budgets 0-1 is `""`, which is not valid JSON (no JSON value fits in 0-1 bytes).
+
+## 2026-12-14 close-out: budget-2 pin and #36 witness
+
+- Added `test_truncate_json_list_at_two_byte_budget_is_empty_list` (`truncate_json([1,2,3], 2) == []`) and `test_truncate_json_dict_omitted_count_at_exact_budget_116` (#36 witness) in `tests/test_gate2_remediation_killers.py`.
+- Disposable copies, new tests run: `>`→`>=` at `truncator.py:134` is KILLED (witness fails, 1 failed / 18 passed). HEAD and the copies pass the other 18.
+- `max_bytes >= 2` at `truncator.py:124` → `> 2` and `>= 3`: both SURVIVE. The mutants are equivalent at budget 2. The `[]` fallback is only reached when `max_bytes < 2`, because for budget 2 the empty list already fits and the loop returns it directly. Evidence: 60,000 seeded random nested inputs at budget 2 give an identical output hash for HEAD and both mutants. The brief's expectation that these mutants are killed does not hold. The budget-2 test pins behavior, but it does not kill them. Not yet independently approved as equivalent.
