@@ -1,6 +1,6 @@
-# Deep testing validation report — blocked checkpoint
+# Deep testing validation report — checkpoint (Gate 2 pending Evaluator final verdict)
 
-**Status:** **HARD GATE 1 passed** for the contract; the independent Evaluator recorded **HARD GATE 2 BLOCKED / NOT ACCEPTED** in `evaluation.md`. This is an incomplete validation checkpoint, not a six-layer certification. The Planner records evidence here and does not change the Evaluator verdict.
+**Status:** **HARD GATE 1 passed** for the contract. **HARD GATE 2: pending Evaluator final verdict.** The latest Evaluator verdict on HEAD `4109e38` is `evg4_gate2_final_verdict.md` (FAIL, narrow: session, truncator, sqlite and episodic are below target on raw numbers until their equivalence claims are approved). The content-keyed ledger is `tasks/deep-testing/equivalence-ledger.md`. Earlier BLOCKED / NOT ACCEPTED text in `evaluation.md` and the dated sections below is history; see the superseded list at the end. This is an incomplete validation checkpoint, not a six-layer certification. The Planner records evidence here and does not change the Evaluator verdict.
 
 ## 1. Summary
 
@@ -711,17 +711,17 @@ Scope: close the conditions in the Evaluator re-review (`evg2_final_verdict.md`)
 
 ### Final per-module table (raw at HEAD unless noted; adjusted = equivalence claims, pending Evaluator approval)
 
-Target per contract line 35/39. "Measured" column: `a811050 (this run)` = fresh mutmut run in this review; `current tree` = re-run after this commit's test edits; `stale (measured at a811050)` = verdict run, not re-run.
+Target per contract line 35/39. Rows for the four modules (session, truncator, sqlite, episodic) and the 13 package files were measured fresh at HEAD `4109e38`; see `equivalence-ledger.md`. "Measured" column: `a811050 (this run)` = fresh mutmut run in this review; `current tree` = re-run after this commit's test edits; `stale (measured at a811050)` = verdict run, not re-run.
 
 | Module | Target | Killed / survived (total) | Raw | Adjusted | Status | Measured |
 |---|---|---|---|---|---|---|
 | core/budget.py | 90 | 42 / 1 (43) | 97.7% | 97.7% | PASS | a811050 (this run) |
-| core/session.py | 90 | 317 / 42 (359) | 88.3% | 100% (42 EQ, incl. record_token_usage #16 proof) | PASS adjusted only | stale (measured at a811050) |
-| core/truncator.py | 90 | 213 / 62 (+5 timeout) | 77.5% | 100% (62 EQ claims; #36 now killed) | PASS adjusted only | current tree + 2026-12-14 close-out (#36 killed; raw recomputed from 212/63 = 77.1%) |
-| core/contracts.py | 90 | 0 real; proxy 4 / 0 | N/A | N/A | N/A: user-approved deviation (relayed; confirm) | stale (measured at a811050) |
-| storage/sqlite_store.py | 90 | 108 / 19 (127) | 85.0% | 100% (19 EQ; 3 newly itemized) | PASS adjusted only | current tree |
+| core/session.py | 90 | 317 / 42 (359) | 88.3% | 100% (42 matched-EQ by content, pending approval; incl. record_token_usage #16) | FAIL raw; PASS adjusted only, pending approval | 4109e38 (fresh, `equivalence-ledger.md`) |
+| core/truncator.py | 90 | 216 / 65 (+5 timeout) | 76.9% | 100% (65 matched-EQ by content, pending approval: 62 audit + 3 line-124) | FAIL raw; PASS adjusted only, pending approval | 4109e38 (fresh, `equivalence-ledger.md`); supersedes 213/62 = 77.5% |
+| core/contracts.py | 90 | 0 real; proxy 4 / 0 | N/A | N/A | N/A — approved directly by the user on 2026-12-14 | stale (measured at a811050) |
+| storage/sqlite_store.py | 90 | 108 / 19 (127) | 85.0% | 100% (19 matched-EQ by content, pending approval; incl. 3 declared-type) | FAIL raw; PASS adjusted only, pending approval | 4109e38 (fresh, `equivalence-ledger.md`) |
 | memory/semantic.py | 90 | 996 / 85 (1081) | 92.1% | 92.1% | PASS | a811050 (this run) |
-| memory/episodic.py | 90 | 91 / 15 (106) | 85.8% | 100% (15 EQ) | PASS adjusted only | a811050 (this run) |
+| memory/episodic.py | 90 | 91 / 15 (106) | 85.8% | 100% (15 matched-EQ by content, pending approval) | FAIL raw; PASS adjusted only, pending approval | 4109e38 (fresh, `equivalence-ledger.md`) |
 | memory/scratchpad.py | 90 | 81 / 7 (88; 0 no-tests) | 92.0% | 100% (7 EQ) | PASS | a811050 (this run) |
 | memory/embedder.py | 90 | 79 / 0 (79) | 100% | 100% | PASS | stale (measured at a811050) |
 | mcp/server.py | 90 | 218 / 3 (223; 1 timeout, 1 suspicious) | 98.6% | 98.6% | PASS | a811050 (this run) |
@@ -748,7 +748,20 @@ Target per contract line 35/39. "Measured" column: `a811050 (this run)` = fresh 
 | cli/main.py | 80 | 1837 / 261 (2098) | 87.6% | 87.6% | PASS | a811050 (this run) |
 | doctor.py | 80 | 303 / 38 (341) | 88.9% | 88.9% | PASS | stale (measured at a811050) |
 | flow.py | 80 | 39 / 0 (39) | 100% | 100% | PASS | stale (measured at a811050) |
-| cli/__init__.py | 80 | 4 / 0 (4) | 100% | 100% | PASS | stale (measured at a811050) |
+| cli/__init__.py | 80 | 4 / 0 (4) | 100% | 100% | PASS | 4109e38 (fresh, run `rec_pkg_init`; same numbers) |
+| agent_system/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/__main__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/cli/__main__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/core/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/distillation/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/mcp/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/memory/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/reasoning/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/reflection/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/reflection/adapters/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/sdk/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/skills/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/storage/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
 
 Open items:
 - Equivalence claims (`equiv_audit.md` and the sections above) are not accepted until the Evaluator approves them. Adjusted columns depend on that.
@@ -768,3 +781,15 @@ Open items:
 - Added `test_truncate_json_list_at_two_byte_budget_is_empty_list` (`truncate_json([1,2,3], 2) == []`) and `test_truncate_json_dict_omitted_count_at_exact_budget_116` (#36 witness) in `tests/test_gate2_remediation_killers.py`.
 - Disposable copies, new tests run: `>`→`>=` at `truncator.py:134` is KILLED (witness fails, 1 failed / 18 passed). HEAD and the copies pass the other 18.
 - `max_bytes >= 2` at `truncator.py:124` → `> 2` and `>= 3`: both SURVIVE. The mutants are equivalent at budget 2. The `[]` fallback is only reached when `max_bytes < 2`, because for budget 2 the empty list already fits and the loop returns it directly. Evidence: 60,000 seeded random nested inputs at budget 2 give an identical output hash for HEAD and both mutants. The brief's expectation that these mutants are killed does not hold. The budget-2 test pins behavior, but it does not kill them. Not yet independently approved as equivalent.
+
+## Superseded figures (2026-12-14 cleanup at HEAD 4109e38)
+
+Older numbers above stay as dated history. Use the final per-module table and `tasks/deep-testing/equivalence-ledger.md`. Superseded:
+- session: 84.9% (305/54, copy run at a811050) and the "Adjusted 100% (54 claimed)" note. Current: 88.3% (317/359) at 4109e38.
+- truncator: 77.0% (211/63), 77.5% (213/62, +5), and "raw recomputed from 212/63 = 77.1%". Current: 76.9% (216/65, +5 timeouts) at 4109e38.
+- sqlite: 81.1% (103/127, store_d copy), "Adjusted 97.1% (103/106)", and "sqlite 81.1%" in the storage/memory section. Current: 85.0% (108/127) raw at 4109e38; adjusted 100% pending approval.
+- semantic: 90.7% (981/1081). Current verdict run: 92.1% (996/85).
+- Equivalence ID lists in the storage/memory and session sections (e.g. sqlite `_init_db` #23/#27, `get_connection` #6/#9, episodic `get_traces` #23-40 and `lookup_recipe` #10-29) are keyed by old ids. Superseded by the content-keyed matches in `equivalence-ledger.md`. `get_connection` #6 and #9 are killed.
+- core/contracts.py: "relayed; confirm" is replaced by "N/A — approved directly by the user on 2026-12-14".
+- Header status "HARD GATE 2 BLOCKED / NOT ACCEPTED": superseded by "pending Evaluator final verdict".
+- Gate 2 close-out item "line-124 mutants not yet independently approved": the Evaluator's verdict (finding 3) confirmed the `> 2` / `>= 3` pair; the ledger proof covers all three line-124 mutants.
