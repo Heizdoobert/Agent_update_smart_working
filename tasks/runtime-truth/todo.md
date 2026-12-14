@@ -49,7 +49,9 @@ Every slice also records a mutation proof (contract rule 11) in `tasks/runtime-t
   - Files: `agent_system/mcp/server.py` (edit), `tests/test_mcp_correlation.py` (new)
   - Dependencies: slice 1.
 
-- [ ] 3. Session WARN and budget events
+- [x] 3. Session WARN and budget events
+
+  - Note: approved by user 2026-12-14 (Evaluator PASS WITH CONDITIONS; C1/C2/C3 closed in b3851f0).
 
   - Description: In `agent_system/mcp/tools.py`: one `emit` after the existing session WARN print (`:374-376`), and `_report_budget` called only when `events.enabled()`. Raw size computed inside `_report_budget` only.
   - Acceptance: flag off, `json.dumps` not called by the budget path (monkeypatch test); flag on with raising session manager, dispatch still returns, event emitted, WARN still printed; flag on oversize output emits one `budget_violation` with unchanged response; `null` correlation id outside a request.
