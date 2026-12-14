@@ -264,3 +264,15 @@ Conditions:
 - **F3 closed** in the same commit. `test_flag_on_reraise_chains_original_exception` asserts `__cause__ is original`; mutant X1 now fails it.
 
 Slice 2 is not ticked in `todo.md`. User approval is still required (contract rule 8).
+
+## Slice 3 — Generator evidence
+
+Generator: branch `feat/runtime-truth-s3` from `origin/feat/runtime-truth-s2` at 77cc1de. Docs commit ceebcf7 ticks Slice 2 in `todo.md`. Slice 3 is NOT ticked (Evaluator review and user approval pending, contract rule 8).
+
+- Changed: `agent_system/mcp/tools.py` (+49 lines, additive). New: `tests/test_runtime_invariants.py` (9 tests). `tasks/runtime-truth/progress.md` and this file. `events.py`, `server.py`, goldens untouched. Kind set unchanged (the three kinds already exist). No new flag.
+- Design: `_EVENT_FIELD_CAP = 256` and `_event_text()` (safe, capped `str`) in tools.py. Session `except` keeps the WARN `print` unchanged and adds one `events.emit("session_accounting_failed", ...)` with capped `error` and `error_type`. In `dispatch`, after `budget = ...`, `if events.enabled(): self._report_budget(...)`. `_report_budget` measures the same text as the shaping guard (`json.dumps(ensure_ascii=False)` for dict/list, as `truncate_payload` does) and emits `budget_violation` when bytes > budget. The whole helper is in a try, so it never raises and the response is unchanged.
+- Deviations: (1) the raw measure follows the shaping guard, not the contract's `default=str`, so the event fires exactly when the guard truncates. [ASSUMPTION] this is the intended meaning of "fires exactly when the budget guard triggers". (2) `error_type` is also emitted and capped on the session event (the plan's Slice 3 note requires it). (3) The session event uses capped formatted text, not raw `exc`, per the Slice 2 note.
+- Known limit: the existing WARN `print` formats `exc` before `emit`. A session exception whose `__str__` raises still escapes `dispatch` with flag on and off, the same as base, and no event is emitted. Kept as-is so flag-off stays byte-identical.
+- Flag off: stdout and stderr are byte-identical to 77cc1de (scenario with locked session manager and oversize outputs). Golden tests pass unchanged. Per-dispatch overhead +0.9 to +1.0 µs (base 2.47 / 2.75 µs; Slice 3 3.41 / 3.75 µs), under the 2 µs ceiling.
+- Tests: 9 new in `tests/test_runtime_invariants.py`. Mutants M1 to M4 killed (see `progress.md`).
+- Suite: 1656 passed, 2 skipped, rc=0, 423.65 s. Static exit 0.

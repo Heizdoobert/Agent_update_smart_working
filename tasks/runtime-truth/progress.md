@@ -143,3 +143,63 @@ Flag on: fix vs pre-fix HEAD, 24 cases, no diffs.
 **Tests.** Targeted (`test_mcp_correlation.py`, `test_mcp_golden.py`, `test_mcp_server.py`): 51 passed. Golden files unchanged (`tests/golden/` not touched).
 Full suite (`AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s2fix_`, `timeout 900`, `-p no:cacheprovider`): 1647 passed, 2 skipped, rc=0, 196 s. Delta vs 858cae8 (1644): +3 (the D15 test is inverted, not added).
 Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
+
+## Slice 3 mutation proof (Generator)
+
+Throwaway copies `s3_m1`..`s3_m4` under the job tmp dir (tar of the Slice 3 tree without `.git`/`.venv`, `.venv` symlinked). The real tree was not edited for any mutation. Command: `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=<tmp> HYPOTHESIS_STORAGE_DIRECTORY=<tmp> .venv/bin/python -m pytest tests/test_runtime_invariants.py -q -p no:cacheprovider --tb=line`. Unmutated: 9 passed.
+
+M1: guard removed in `dispatch` (`if events.enabled():` replaced by `if True:`), so raw size is computed with the flag off. Result: 1 failed, 8 passed. Killed by `test_flag_off_never_calls_report_budget`.
+
+```
+FAILED tests/test_runtime_invariants.py::test_flag_off_never_calls_report_budget
+assert [1] == []
+1 failed, 8 passed in 0.42s
+```
+
+M2: containment removed from `_report_budget` (outer `except Exception:` narrowed to `except ZeroDivisionError:`, so a serializer RuntimeError escapes). Result: 1 failed, 8 passed. Killed by `test_report_budget_survives_serializer_fault`.
+
+```
+FAILED tests/test_runtime_invariants.py::test_report_budget_survives_serializer_fault
+RuntimeError: serializer broke once
+1 failed, 8 passed in 0.46s
+```
+
+M3: session `events.emit("session_accounting_failed", ...)` removed. Result: 3 failed, 6 passed. Killed by the flag-on session tests.
+
+```
+FAILED tests/test_runtime_invariants.py::test_flag_on_session_failure_emits_event_and_keeps_warn
+FAILED tests/test_runtime_invariants.py::test_flag_on_session_event_inside_request_has_correlation_id
+FAILED tests/test_runtime_invariants.py::test_session_event_fields_are_capped_at_256
+3 failed, 6 passed in 0.55s
+```
+
+M4: 256-char cap dropped from `_event_text`. Result: 1 failed, 8 passed. Killed by `test_session_event_fields_are_capped_at_256`.
+
+```
+AssertionError: assert 1000 == 256
+1 failed, 8 passed in 0.32s
+```
+
+## Slice 3 flag-off byte identity (Generator)
+
+Base tree `77cc1de` extracted with `git archive` to a job tmp dir. Scenario script (`s3_scenario.py`, outside the repo): `MCPServer` with a locked session manager (`RuntimeError("database is locked")`), four `tools/call` requests (small output, oversize dict, oversize str, small output) with `session_id`, flag unset. Same script run against base and the Slice 3 tree, `AGENT_SYSTEM_EVENTS` unset.
+
+- stdout: byte-identical (`cmp`, 16,953 bytes).
+- stderr: byte-identical (`cmp`, 292 bytes, four WARN lines).
+
+## Slice 3 timing (Generator, same machine, same session)
+
+Flag-off `dispatch` of a stub `agent_critic` (session manager None, small dict output), `timeit` 200,000 calls x 7 runs, median per process. Two processes per tree, interleaved in time.
+
+| Tree | Median µs/dispatch (process 1) | Median µs/dispatch (process 2) |
+|---|---|---|
+| base `77cc1de` | 2.466 | 2.750 |
+| Slice 3 | 3.408 | 3.752 |
+
+Delta about +0.9 to +1.0 µs per dispatch with the flag off. Within the 2 µs ceiling (D13). The cost is the single `events.enabled()` lookup (Slice 2 measured 0.49 µs for the same lookup). Machine noise is visible in the spread; this is a recorded measurement, not a CI assertion (D10).
+
+## Slice 3 suite and static (Generator)
+
+- Full suite (`AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s3_`, `timeout 900`, `-p no:cacheprovider`): 1656 passed, 2 skipped, rc=0, 423.65 s. Delta vs Slice 2 (1647 passed): +9 = `tests/test_runtime_invariants.py`. Wall time is about 2x the Slice 2 run (196 to 243 s); not investigated here, machine load was not controlled. The suite-time gate (base x 1.10) is for Slice 6.
+- Targeted: `tests/test_runtime_invariants.py`, `tests/test_mcp_golden.py`, `tests/test_mcp_correlation.py`: 21 passed.
+- Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
