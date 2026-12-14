@@ -246,3 +246,21 @@ Generator: Slice 2 only. Verdict left to the Evaluator. Slice 2 box in `todo.md`
 - Full suite: 1644 passed, 2 skipped, rc=0 (base 1636 passed, 2 skipped). Static exit 0.
 - Mutation: M1 to M4 killed (see `progress.md`).
 - Not done by the Generator: Evaluator review, user approval, Slice 2 tick in `todo.md`.
+
+## Slice 2 — Evaluator verdict (2026-12-13)
+
+Verdict: **PASS WITH CONDITIONS**. Evaluated `858cae8`. Ancestors `76f0edd` and `45a05ef` verified. Golden unchanged; no exception-type branching; stdout is JSON-RPC only; correlation per request and reset on exit; flag-off overhead within the 2 µs budget.
+
+Key findings:
+1. **C1 / D15 (Medium).** With the flag off, a handler exception whose `__str__` raises (or returns a non-str) got an `isError: true` response at HEAD. Baseline 45a05ef writes no response (the exception escapes `handle_message`). This breaks contract rules 5 and 6 as written. The Evaluator cannot waive a contract rule.
+2. **C2 (Low-Medium).** The plan's "about 3.2 KB" worst case was wrong: measured 9,338 bytes with two astral fields. `error_type` was uncapped (5,000-char class name gave a 5,124-byte line).
+3. **F3 (Low, test gap).** Dropping `from exc` survived (mutant X1); no test pinned `__cause__`.
+
+User ruling D15: fix to baseline (2026-12-14). Flag off is now a bare `raise` in the `except` block; flag-off output matches 45a05ef byte-for-byte on the exception matrix.
+
+Conditions:
+- **C1 closed** in `fix(runtime-truth): slice 2 evaluator conditions`. `test_raising_str_with_flag_off_still_gets_error_response` inverted to the baseline escape; a non-str `__str__` flag-off test added.
+- **C2 closed** in the same commit. `error_type` capped at `_EVENT_FIELD_CAP` (256); worst-case line measured at 9,338 bytes and recorded in `plan.md`. Slice 3 `session_accounting_failed` must use the same cap (note in `plan.md`).
+- **F3 closed** in the same commit. `test_flag_on_reraise_chains_original_exception` asserts `__cause__ is original`; mutant X1 now fails it.
+
+Slice 2 is not ticked in `todo.md`. User approval is still required (contract rule 8).

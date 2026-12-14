@@ -125,7 +125,8 @@ def test_raising_str_still_gets_error_response_and_one_event(flag_on, monkeypatc
     assert evs[0]["error_type"] == "Unprintable"
 
 
-def test_raising_str_with_flag_off_still_gets_error_response(flag_off, monkeypatch, capsys):
+def test_raising_str_with_flag_off_escapes_like_baseline(flag_off, monkeypatch, capsys):
+    # Baseline (45a05ef): the handler's raising __str__ escapes handle_message; no response, no event.
     class Unprintable(Exception):
         def __str__(self) -> str:
             raise ValueError("no str")
@@ -136,10 +137,59 @@ def test_raising_str_with_flag_off_still_gets_error_response(flag_off, monkeypat
         raise Unprintable("x")
 
     monkeypatch.setattr(server.tools, "dispatch", boom)
-    resp = _call(server, 6)
+    req = {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "agent_critic", "arguments": {}}}
+    with pytest.raises(ValueError, match="no str"):
+        server.handle_message(json.dumps(req))
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out == ""
+    assert events._correlation.get() is None
+
+
+def test_non_str_dunder_str_with_flag_off_escapes_like_baseline(flag_off, monkeypatch):
+    class IntStr(Exception):
+        def __str__(self):
+            return 5
+
+    server = _server()
+
+    def boom(name, arguments):
+        raise IntStr("x")
+
+    monkeypatch.setattr(server.tools, "dispatch", boom)
+    req = {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "agent_critic", "arguments": {}}}
+    with pytest.raises(TypeError, match="non-string"):
+        server.handle_message(json.dumps(req))
+
+
+def test_flag_on_reraise_chains_original_exception(flag_on, monkeypatch, capsys):
+    original = RuntimeError("chained")
+
+    server = _server()
+
+    def boom(name, arguments):
+        raise original
+
+    monkeypatch.setattr(server.tools, "dispatch", boom)
+    with pytest.raises(RuntimeError, match="chained") as info:
+        server._dispatch_with_correlation("agent_critic", {})
+    assert info.value.__cause__ is original
+    assert _events(capsys)[0]["error_type"] == "RuntimeError"
+
+
+def test_error_type_is_capped_in_event_only(flag_on, monkeypatch, capsys):
+    long_cls = type("E" * 5000, (RuntimeError,), {})
+    server = _server()
+
+    def boom(name, arguments):
+        raise long_cls("m")
+
+    monkeypatch.setattr(server.tools, "dispatch", boom)
+    resp = _call(server, 11)
     assert resp["result"]["isError"] is True
-    assert resp["result"]["content"][0]["text"] == "Error executing tool 'agent_critic': <unformattable: Unprintable>"
-    assert capsys.readouterr().err == ""
+    evs = _events(capsys)
+    assert len(evs) == 1
+    assert evs[0]["error_type"] == "E" * 256
 
 
 def test_long_fields_are_capped_in_event_only(flag_on, monkeypatch, capsys):

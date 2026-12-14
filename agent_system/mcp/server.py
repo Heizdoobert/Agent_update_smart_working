@@ -153,6 +153,9 @@ class MCPServer:
         try:
             return self.tools.dispatch(tool_name, arguments)
         except Exception as exc:
+            # Flag off: bare re-raise, identical to baseline (45a05ef), incl. a raising __str__ (D15).
+            if not events.enabled():
+                raise
             try:
                 text = str(exc)
             except Exception:
@@ -161,7 +164,7 @@ class MCPServer:
                 "tool_error",
                 str(tool_name)[:_EVENT_FIELD_CAP],
                 error=text[:_EVENT_FIELD_CAP],
-                error_type=type(exc).__name__,
+                error_type=type(exc).__name__[:_EVENT_FIELD_CAP],
             )
             # Re-raise with the safe text: the caller's str(exc) must not raise. Same response text as before.
             raise RuntimeError(text) from exc

@@ -125,3 +125,21 @@ All four mutants killed. Real tree not edited for mutation.
 - Full suite (`AGENT_SYSTEM_NO_EMBED=1`, `AGENT_SYSTEM_DB_DIR` and `HYPOTHESIS_STORAGE_DIRECTORY` from `mktemp -d` prefix `s2_`, `timeout 900`, `-p no:cacheprovider`): 1644 passed, 2 skipped, rc=0, 242.8 s. Base 45a05ef collects 1638 items (1636 passed, 2 skipped). Delta +8 = `tests/test_mcp_correlation.py`.
 - Golden `tests/test_mcp_golden.py` passes unchanged; `tests/golden/` not touched.
 - Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
+
+## Slice 2 evaluator conditions (C1, C2, F3; D15 ruling 2026-12-14)
+
+Evidence source: disposable copies under `tmp/s2fix_*` (job tmp dir), `.venv` symlinked. Real tree edited only for the fix and tests.
+
+**Flag-off comparison (C1/D15).** Matrix: 8 exception kinds x 3 tool names = 24 cases (`value_error`, `raising_str`, `int_str` (`__str__` returns int), `plain`, `empty`, `long_msg` 1000 chars, `long_cls` 300-char class name, `astral` 600 chars), run through `handle_message` with flag off. Base 45a05ef vs fix: byte-identical (`cmp` of the JSON dumps). Pre-fix HEAD differed on exactly the 6 raising-`__str__` and non-str-`__str__` cases. Base confirmed first: `raising_str` raises `ValueError("no str")` and `int_str` raises `TypeError` out of `handle_message`; no output written.
+Flag on: fix vs pre-fix HEAD, 24 cases, no diffs.
+
+**Mutants (disposable copies of the fixed tree, `tests/test_mcp_correlation.py`).**
+- drop `from exc` (F3): 1 failed, 10 passed (`test_flag_on_reraise_chains_original_exception`). Killed.
+- remove flag-off bare `raise` (D15): 2 failed, 9 passed. Killed.
+- remove `error_type` cap (C2): 1 failed, 10 passed (`test_error_type_is_capped_in_event_only`). Killed.
+
+**Event line size (C2), flag on, measured from `emit` output.** Worst case: three 256-char fields of astral characters (`message`, `error`, `error_type`): 9,338 bytes. Control characters (6 bytes each) with 256 chars in two fields: 3,206 bytes. Pre-fix HEAD with a 300-char astral class name: 9,866 bytes (uncapped `error_type`). Plan corrected accordingly.
+
+**Tests.** Targeted (`test_mcp_correlation.py`, `test_mcp_golden.py`, `test_mcp_server.py`): 51 passed. Golden files unchanged (`tests/golden/` not touched).
+Full suite (`AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s2fix_`, `timeout 900`, `-p no:cacheprovider`): 1647 passed, 2 skipped, rc=0, 196 s. Delta vs 858cae8 (1644): +3 (the D15 test is inverted, not added).
+Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
