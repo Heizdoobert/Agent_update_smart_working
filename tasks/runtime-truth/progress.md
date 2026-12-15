@@ -315,3 +315,72 @@ Runs of the Slice 5 tree, recorded for Gate 2. Command for each: `AGENT_SYSTEM_N
 - File run 5 times: 6 passed each run (0.98 to 1.05 s), see the replay table above for the suite.
 - Mutant proof (throwaway copy under `.../tmp/s5cond_mut`, real tree not edited): the any-depth `_scrub` restored in `_normalize`. Result: `test_normalizer_erases_only_declared_volatile_values` fails (first counter-example `{"at": ...}` erased). Run directly against the mutant normalizer, all four nested counter-examples are erased (EQUAL), and against the new normalizer all four compare UNEQUAL.
 - Production code and goldens unchanged: `git diff 00f2ae5 -- agent_system tests/golden` empty.
+
+## Slice 6 full gate run (Generator, 2026-12-15)
+
+Tree: `d79e1d2` (Slice 5 tick on top of `8e79f05`). Product code and goldens unchanged. Raw timing log (`s6_timing.txt`, interleaved base/HEAD, load per run):
+
+```
+== bench base1
+uptime: up 23:19,  1 user,  load average: 5.44, 3.83, 4.99 | loadavg: 5.44 3.83 4.99 | nproc: 12
+{"tree": "/home/alexheiz/.claude/jobs/ae784125/tmp/s6_base", "get_us": 0.46703603699279483, "dispatch_med_us": 672.6368149975315, "dispatch_runs_us": [573.8, 858.3, 845.6, 672.6, 544.9]}
+== bench head1
+uptime: up 23:19,  1 user,  load average: 5.17, 3.80, 4.97 | loadavg: 5.17 3.80 4.97 | nproc: 12
+{"tree": "/mnt/second_drive/Agent_system/.claude/worktrees/agent-a5a497580afb77fbd", "get_us": 0.45775605698872823, "enabled_us": 0.4513102880009683, "emit_off_us": 0.5866872119950131, "dispatch_med_us": 577.2687850549119, "dispatch_runs_us": [622.5, 577.3, 620.6, 547.1, 540.9]}
+== suite base1 /home/alexheiz/.claude/jobs/ae784125/tmp/s6_base
+uptime: up 23:20,  1 user,  load average: 4.68, 3.74, 4.94 | loadavg: 4.68 3.74 4.94 | nproc: 12
+WALL_base1=312.174886741
+uptime: up 23:25,  1 user,  load average: 3.93, 6.31, 6.00 | loadavg: 3.93 6.31 6.00 | nproc: 12
+2 failed, 1607 passed, 2 skipped in 311.68s (0:05:11)
+EXIT=1
+== suite head1 /mnt/second_drive/Agent_system/.claude/worktrees/agent-a5a497580afb77fbd
+uptime: up 23:25,  1 user,  load average: 3.93, 6.31, 6.00 | loadavg: 3.93 6.31 6.00 | nproc: 12
+WALL_head1=280.462062429
+uptime: up 23:30,  1 user,  load average: 5.52, 6.86, 6.37 | loadavg: 5.52 6.86 6.37 | nproc: 12
+1686 passed, 2 skipped in 279.91s (0:04:39)
+EXIT=0
+== bench base2
+uptime: up 23:30,  1 user,  load average: 5.52, 6.86, 6.37 | loadavg: 5.52 6.86 6.37 | nproc: 12
+{"tree": "/home/alexheiz/.claude/jobs/ae784125/tmp/s6_base", "get_us": 0.3959231560002081, "dispatch_med_us": 575.4086749948328, "dispatch_runs_us": [575.4, 590.7, 565.8, 571.3, 584.7]}
+== bench head2
+uptime: up 23:30,  1 user,  load average: 6.09, 6.95, 6.40 | loadavg: 6.09 6.95 6.40 | nproc: 12
+{"tree": "/mnt/second_drive/Agent_system/.claude/worktrees/agent-a5a497580afb77fbd", "get_us": 0.41670655700727366, "enabled_us": 0.47923449199879536, "emit_off_us": 0.5536598000035156, "dispatch_med_us": 604.6503600373399, "dispatch_runs_us": [604.7, 606.7, 626.6, 584.8, 574.8]}
+== suite base2 /home/alexheiz/.claude/jobs/ae784125/tmp/s6_base
+uptime: up 23:30,  1 user,  load average: 5.48, 6.77, 6.35 | loadavg: 5.48 6.77 6.35 | nproc: 12
+WALL_base2=282.537604564
+uptime: up 23:35,  1 user,  load average: 10.48, 9.21, 7.50 | loadavg: 10.48 9.21 7.50 | nproc: 12
+1609 passed, 2 skipped in 270.53s (0:04:30)
+EXIT=0
+== suite head2 /mnt/second_drive/Agent_system/.claude/worktrees/agent-a5a497580afb77fbd
+uptime: up 23:35,  1 user,  load average: 10.48, 9.21, 7.50 | loadavg: 10.48 9.21 7.50 | nproc: 12
+WALL_head2=271.852710659
+uptime: up 23:39,  1 user,  load average: 6.10, 10.55, 8.84 | loadavg: 6.10 10.55 8.84 | nproc: 12
+1686 passed, 2 skipped in 270.84s (0:04:30)
+EXIT=0
+== bench base3
+uptime: up 23:39,  1 user,  load average: 6.10, 10.55, 8.84 | loadavg: 6.10 10.55 8.84 | nproc: 12
+{"tree": "/home/alexheiz/.claude/jobs/ae784125/tmp/s6_base", "get_us": 0.41305145899241325, "dispatch_med_us": 556.0579249868169, "dispatch_runs_us": [569.3, 539.9, 565.0, 556.1, 550.7]}
+== bench head3
+uptime: up 23:39,  1 user,  load average: 6.10, 10.55, 8.84 | loadavg: 6.10 10.55 8.84 | nproc: 12
+{"tree": "/mnt/second_drive/Agent_system/.claude/worktrees/agent-a5a497580afb77fbd", "get_us": 0.4084726589935599, "enabled_us": 0.42065704001288395, "emit_off_us": 0.5089766669989331, "dispatch_med_us": 568.725849952898, "dispatch_runs_us": [568.7, 579.9, 577.9, 539.2, 561.0]}
+== suite base3 /home/alexheiz/.claude/jobs/ae784125/tmp/s6_base
+uptime: up 23:39,  1 user,  load average: 5.77, 10.33, 8.79 | loadavg: 5.77 10.33 8.79 | nproc: 12
+WALL_base3=192.284095769
+uptime: up 23:43,  1 user,  load average: 4.14, 7.79, 8.10 | loadavg: 4.14 7.79 8.10 | nproc: 12
+1609 passed, 2 skipped in 191.78s (0:03:11)
+EXIT=0
+== suite head3 /mnt/second_drive/Agent_system/.claude/worktrees/agent-a5a497580afb77fbd
+uptime: up 23:43,  1 user,  load average: 4.14, 7.79, 8.10 | loadavg: 4.14 7.79 8.10 | nproc: 12
+WALL_head3=178.491175155
+uptime: up 23:45,  1 user,  load average: 5.93, 7.69, 8.04 | loadavg: 5.93 7.69 8.04 | nproc: 12
+1686 passed, 2 skipped in 177.95s (0:02:57)
+EXIT=0
+DONE
+```
+
+- HEAD suite, 3 of 3 runs: `1686 passed, 2 skipped`, EXIT=0.
+- Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0 (mypy and compileall run inside it).
+- Golden and product diff: `git diff origin/feat/runtime-truth-s5 -- agent_system tests/golden` empty.
+- Plan deliverables for Slice 6 (todo.md): full run and static, counts and time compared with base, flag-off golden unchanged, flag-on and flag-off timings recorded. Done. Rollback drill: not in the Slice 6 todo entry; not run here (plan Rollback section lists it as a verification, to confirm at the gate).
+- Gate result: wall time PASS (HEAD median 271.9 s vs limit 310.8 s), but the machine was not quiet (load 3.9 to 10.5), so it is marked [VERIFY].
+- Known limit: the flag-on figure (2.89 us) was taken with stderr to /dev/null, not a terminal or pipe.

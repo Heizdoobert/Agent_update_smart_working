@@ -86,3 +86,32 @@ Thresholds, set from the measurements above:
 ## Normalization note
 
 - The `<ROOT>` normalization in `tests/test_mcp_golden.py` is currently inert: the golden contains no `<ROOT>` tokens. Minor and untested.
+
+## Slice 6 gate measurements (Generator, 2026-12-15)
+
+Machine: 12 CPUs. Load (1-minute average) was NOT quiet for any run: 3.9 to 10.5 at suite start (threshold for quiet: 2). No run claims a quiet-machine pass. [VERIFY]
+
+Interleaved suite runs (base `38381a7` from `git archive`, HEAD `d79e1d2`, the Slice 5 tick; no product code change after it), one full run each, alternating, 3 rounds, `AGENT_SYSTEM_NO_EMBED=1`, fresh `AGENT_SYSTEM_DB_DIR` and `HYPOTHESIS_STORAGE_DIRECTORY`, `timeout 1800`, `-p no:cacheprovider`:
+
+| Round | Base wall (s) | Base result | HEAD wall (s) | HEAD result |
+|---|---|---|---|---|
+| 1 | 312.2 | 2 failed, 1607 passed, 2 skipped (rc 1, load-induced flakes, see below) | 280.5 | 1686 passed, 2 skipped (rc 0) |
+| 2 | 282.5 | 1609 passed, 2 skipped (rc 0) | 271.9 | 1686 passed, 2 skipped (rc 0) |
+| 3 | 192.3 | 1609 passed, 2 skipped (rc 0) | 178.5 | 1686 passed, 2 skipped (rc 0) |
+
+- Gate (wall time <= base x 1.10, median of 3): base median 282.5 s, limit 310.8 s. HEAD median 271.9 s. Result: PASS, margin 38.9 s (HEAD is 3.8% below base median). Spread is large (base 192 to 312 s), so the margin is inside the noise. [VERIFY] (not a quiet-machine run).
+- Per-test normalized (raw wall / collected passing tests): base 282.5 / 1609 = 0.176 s per test; HEAD 271.9 / 1686 = 0.161 s per test (ratio 0.92). Reported for information; the gate is the raw median above.
+- Counts: base 1609 passed, 2 skipped, 0 xfailed (rc 0 in 2 of 3 runs). HEAD 1686 passed, 2 skipped, 0 xfailed (rc 0 in 3 of 3 runs). Delta +77 = the new test files. Skipped and xfailed unchanged.
+- Base round 1 flakes (base code, not changed here): `tests/test_deep_fuzz.py::test_seeded_fuzz[graph]` (INCOMPLETE, deadline) and `tests/test_mcp_open_pipe.py::test_mcp_stdio_open_pipe` (TimeoutError), during load avg about 6. The same deadline flake was seen on HEAD in Slice 5 under load up to 9.4. Not seen on HEAD in these three runs.
+
+Micro-measurements (`timeit`, same script on both trees, interleaved, 3 rounds, load 3.5 to 10.5):
+
+| Measure | Base 38381a7 | HEAD d79e1d2 | Note |
+|---|---|---|---|
+| `os.environ.get("AGENT_SYSTEM_EVENTS")`, median of 5 x 1e6 | 0.47, 0.40, 0.41 us (median 0.41) | 0.46, 0.42, 0.41 us (median 0.41) | same lookup on both trees |
+| `events.enabled()`, median of 5 x 1e6 | n/a | 0.45, 0.48, 0.42 us (median 0.45) | one call per gated site |
+| `events.emit(...)` with flag off, median of 5 x 1e6 | n/a | 0.59, 0.55, 0.51 us (median 0.55) | no-op path |
+| `events.emit(...)` with flag on, stderr to /dev/null, median of 5 x 2e4 | n/a | 2.89 us per event | one stderr line, 3.45 load |
+| Dispatch `handle_message` `agent_memory_search` (empty DB), median of 5 x 200 | 672.6, 575.4, 556.1 us (median 575.4) | 577.3, 604.7, 568.7 us (median 577.3) | within-tree spread about 50 us; delta of medians +1.9 us is inside noise |
+
+- Flag-off added cost per dispatch (D13 threshold 2 us): the tools/call path now runs two `events.enabled()` checks (`agent_system/mcp/server.py:150`, `agent_system/mcp/tools.py:366`) plus the `_dispatch_with_correlation` call. Estimated total 0.5 to 1.0 us from the component timings (Slice 2 measured the helper at +0.47 us including one check). [ASSUMPTION: the components are additive; the whole-dispatch medians cannot resolve a 2 us difference under this noise.] Result: PASS against the 2 us threshold.
