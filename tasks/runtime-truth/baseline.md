@@ -170,3 +170,21 @@ Measured directly, not summed from components. Script `s6b_micro.py` ran the sam
 - No product code was changed. Whether to accept, or to reduce the flag-off checks (a product change), is a decision for the user.
 - Caveats: load 3 to 7 (1-minute) during the micro runs. The stdio figure is one start per N and subtracts startup, so it is the least precise. [VERIFY].
 
+
+### Check reduction re-measure (Generator, 2026-12-15, user choice "Giảm check")
+
+Change: `_write_response` reads `events.enabled()` only in the failure branch. Flag-off `enabled()` calls on the no-op `tools/call` path go from 3 to 2: `server.py` dispatch (1), `tools.py:366` budget check (1), write path (0). Counted with a monkeypatch script on base-tree and new-tree copies (`s6c_count.py`).
+
+- Not done: the 3rd read in `tools.py:366` (`if events.enabled(): self._report_budget(...)`) is outside the file scope of this change. Removing it needs a dispatch signature or per-request state change, which the existing tests that monkeypatch `dispatch` with 2-argument fakes do not allow without edits. Left as a follow-up decision.
+- Measured interleaved, base `38381a7` (`s6b_base`) vs new tree (this HEAD), flag unset, 3 rounds, same script `s6b_micro.py`. Load (1-minute) 1.7 to 2.1, 5-minute 3.4 to 3.5, 12 CPUs.
+
+| Path | Base median | New median | Delta (median) | Per-round deltas |
+|---|---|---|---|---|
+| `handle_message`, noop tools/call | 6.66 us | 8.25 us | +1.60 us | +1.60, +1.29, +1.71 |
+| `handle_message` + response write, noop (per-request path) | 6.95 us | 8.28 us | **+1.34 us** | +1.40, +1.21, +1.34 |
+| Stdio round trip per request (N=20000 minus N=0) | 9.98 us | 10.64 us | +0.66 us | +0.42, -1.07, +2.74 |
+
+- Previous measure (same table above): per-request path +2.10 us, stdio +2.65 us. New per-request path +1.34 us against the 2.00 us ceiling. **Result: PASS, margin 0.66 us. [VERIFY]**: load is not below 2 for all rounds, and the stdio column is too noisy to gate on (per-round spread of 3.8 us).
+- The `handle_message` alone column moved from +1.22 us to +1.60 us although that path makes the same reads as before. This is machine noise, which is why the per-request path is the gate figure.
+- Tests (this HEAD): targeted files `test_fault_injection`, `test_mcp_correlation`, `test_events`, `test_replay_determinism`, `test_mcp_golden`: 55 passed, 3 runs each, rc 0 each.
+- Full suite and static gate: see `progress.md`, "Slice 6 check reduction".

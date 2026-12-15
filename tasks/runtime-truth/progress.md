@@ -398,3 +398,15 @@ Scope: docs and tests only. No product code change. Slice 6 is NOT ticked in `to
   - Flag-only rollback: sufficient for response bytes (suite and golden pass with flag unset). Not a full runtime rollback: flag-off cost stays, and F4 (`_log` swallow, not flag-gated) stays.
 - Job scripts and logs: `/home/alexheiz/.claude/jobs/ae784125/tmp/` (prefix `s6b_`): `s6b_scripts/run_all.sh`, `s6b_results.tsv`, `s6b_micro.json`, `s6b_micro.out`, `s6b_*.log`.
 - Remaining [VERIFY]: quiet machine (never met, load 3.6 to 11.5); micro-measurement noise and the stdio figure.
+
+## Slice 6 check reduction (Generator, 2026-12-15, user choice "Giảm check")
+
+- Scope: `agent_system/mcp/server.py` (`_write_response`), one new test in `tests/test_mcp_correlation.py`. Flag-off output unchanged. F4 `_log` untouched. Slice 6 NOT ticked.
+- Change: the write path reads `events.enabled()` only when the write raises. Success path: no check. Flag-off no-op request: 3 reads become 2 (the 3rd read in `tools.py:366` is outside the scope and is left as a follow-up; see `baseline.md`, "Check reduction re-measure").
+- Caching: no cross-request caching. The flag is still read per request; the new test toggles the env on one server between requests.
+- Test added: `test_flag_is_read_per_request_not_cached_on_one_server`. It records the correlation id seen by dispatch and checks the event's `correlation_id`, so it fails alone under a sticky cache.
+- Mutant (throwaway copy, `s6c_mut`): every `events.enabled()` in `server.py` routed through a process-wide first-read cache. Grouped run (4 files): 4 failed, 45 passed. Isolated new test: 1 failed. Before the test was tightened, the new test passed under the mutant and the flag-off tests caught it; that is why the correlation assertion was added.
+- Targeted files, 3 runs each: 55 passed, rc 0 each (`test_fault_injection`, `test_mcp_correlation`, `test_events`, `test_replay_determinism`, `test_mcp_golden`).
+- Static gate: `.venv/bin/python scripts/check_static.py` exit 0 (ruff, mypy, compileall).
+- Full suite: see the result line below.
+- Measurements: `baseline.md`, "Check reduction re-measure". Per-request +1.34 us vs 2.00 us ceiling. [VERIFY]: load not quiet.

@@ -221,3 +221,57 @@ def test_flag_off_binds_no_correlation_id(flag_off, monkeypatch, capsys):
     _call(server, 9)
     assert seen == [None]
     assert capsys.readouterr().err == ""
+
+
+class _SwitchableStdout:
+    """Stdout that fails every write while ``broken`` is set."""
+
+    def __init__(self) -> None:
+        self.broken = False
+
+    def write(self, s: str) -> int:
+        if self.broken:
+            raise BrokenPipeError(32, "Broken pipe")
+        return len(s)
+
+    def flush(self) -> None:
+        return None
+
+
+def test_flag_is_read_per_request_not_cached_on_one_server(monkeypatch, capsys):
+    # One server instance across requests: toggling the env between requests must take effect
+    # on the correlation binding and on the event, in both directions.
+    monkeypatch.delenv(events.ENV_FLAG, raising=False)
+    stdout = _SwitchableStdout()
+    server = MCPServer(stdin=io.StringIO(), stdout=stdout, stderr=io.StringIO())
+    seen: list[str | None] = []
+
+    def boom(name, arguments):
+        seen.append(events._correlation.get())
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(server.tools, "dispatch", boom)
+
+    _call(server, 1)  # flag unset: no correlation bound, no event
+    assert seen == [None]
+    assert _events(capsys) == []
+
+    monkeypatch.setenv(events.ENV_FLAG, "1")
+    _call(server, 2)  # flag set now: correlation bound, exactly one tool_error event
+    assert seen[1] is not None
+    evs = _events(capsys)
+    assert [e["kind"] for e in evs] == ["tool_error"]
+    assert evs[0]["correlation_id"] == seen[1]
+
+    monkeypatch.delenv(events.ENV_FLAG)
+    stdout.broken = True
+    with pytest.raises(BrokenPipeError):
+        server._write_response("{}")  # flag unset: re-raised, no event
+    assert _events(capsys) == []
+
+    monkeypatch.setenv(events.ENV_FLAG, "1")
+    with pytest.raises(BrokenPipeError):
+        server._write_response("{}")  # flag set: re-raised after one correlated stdio_write_failed event
+    evs = _events(capsys)
+    assert [e["kind"] for e in evs] == ["stdio_write_failed"]
+    assert evs[0]["correlation_id"] is not None

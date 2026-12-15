@@ -129,6 +129,7 @@ File: `agent_system/core/events.py`.
 
 Slice 4 fixup (user decisions 2026-12-15, Evaluator verdict F1, F2, F4). Approved amendments to this slice:
 - F1: `agent_system/core/events.py` adds the kind `stdio_write_failed`. `agent_system/mcp/server.py` moves the response write into `_write_response`, which, only when `events.enabled()`, binds a fresh correlation id, and on failure emits `stdio_write_failed` (`error` and `error_type` capped at `_EVENT_FIELD_CAP`) and re-raises. The xfail is removed; the test uses `capsys` because events go to `sys.stderr`.
+- Slice 6 check reduction (user choice 2026-12-15, "Giảm check"): `_write_response` reads `events.enabled()` only in the failure branch. A successful write makes no check. Output and event contract are unchanged. Pinned by `test_flag_is_read_per_request_not_cached_on_one_server`.
 - F4 (approved flag-off behavior change, double-failure only): `_log` swallows `OSError` and `ValueError` from the stderr write, so `run_stdio` keeps looping when stdout and stderr both fail. Test: `test_stdout_and_stderr_both_failing_keeps_loop_running`.
 - F2 and F3: documented in `plan.md`, "Slice 4 fixup decisions". No code change.
 

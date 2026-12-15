@@ -172,15 +172,18 @@ class MCPServer:
                 events.reset_correlation(token)
 
     def _write_response(self, response: str) -> None:
-        """Write one JSON-RPC response line. A failed write is re-raised after the flag-gated event."""
-        token: Token[str | None] | None = None
-        if events.enabled():
-            token = events.bind_correlation(events.new_correlation_id())
+        """Write one JSON-RPC response line. A failed write is re-raised after the flag-gated event.
+
+        The flag is read only on the failure path, so a successful write costs no ``events.enabled()`` call.
+        """
         try:
             self.stdout.write(response + "\n")
             self.stdout.flush()
         except Exception as exc:
-            if token is not None:
+            if not events.enabled():
+                raise
+            token = events.bind_correlation(events.new_correlation_id())
+            try:
                 try:
                     text = str(exc)
                 except Exception:
@@ -191,10 +194,9 @@ class MCPServer:
                     error=text[:_EVENT_FIELD_CAP],
                     error_type=type(exc).__name__[:_EVENT_FIELD_CAP],
                 )
-            raise
-        finally:
-            if token is not None:
+            finally:
                 events.reset_correlation(token)
+            raise
 
     def _log(self, message: str) -> None:
         """Log diagnostic messages exclusively to stderr to protect stdout JSON-RPC stream.
