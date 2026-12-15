@@ -79,7 +79,9 @@ Every slice also records a mutation proof (contract rule 11) in `tasks/runtime-t
   - Files: `tests/test_replay_determinism.py` (new)
   - Dependencies: slices 0 and 2.
 
-- [ ] 6. Full gate run (no new files)
+- [x] 6. Full gate run (no new files)
+
+  - Note: approved by user 2026-12-15 ("duyệt Slice 6, chạy HARD GATE 2"; Evaluator PASS WITH CONDITIONS on f0d8d76, check reduction in 7e24a27, see `progress.md`).
 
   - Description: Full `pytest -q` and `check_static.py` on the final tree. Compare with `baseline.md` counts and time.
   - Acceptance: `passed` = base passed + new tests; `skipped` and `xfailed` unchanged; wall time ≤ base × 1.10; flag-off golden unchanged; flag-on and flag-off event timings recorded.
