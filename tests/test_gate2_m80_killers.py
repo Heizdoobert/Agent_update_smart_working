@@ -586,7 +586,7 @@ def test_reflect_json_report_for_unfixable_code(isolated, capsys):
     src.write_text("def f(:\n", encoding="utf-8")
     rc, out, _ = _run(["reflect", "--file", str(src), "--max-iterations", "1"], capsys)
     report = json.loads(out)
-    assert set(report) == {"success", "iterations", "patched", "message", "final_artifact"}
+    assert set(report) == {"success", "iterations", "patched", "message", "final_artifact", "llm_patched", "requires_review"}
     assert report["success"] is False and report["iterations"] == 1
     assert rc == 1
 
@@ -723,7 +723,7 @@ def test_mcp_command_builds_server_and_runs_stdio(isolated, monkeypatch, capsys)
         def run_stdio(self):
             built["ran"] = True
 
-    monkeypatch.setattr(cli_main, "MCPServer", FakeServer)
+    monkeypatch.setattr("agent_system.cli.commands.project.MCPServer", FakeServer)
     assert main(["mcp"]) == 0
     assert built == {"root": ".", "ran": True}
     assert main(["mcp", "--root", "/tmp/x"]) == 0
@@ -763,7 +763,7 @@ def test_metrics_dashboard_text_json_and_context_override(isolated, monkeypatch,
         def snapshot(self):
             return {"by_tool": {"agent_plan": {"calls": 3, "avg_bytes": 120, "utilization_avg": 0.5}}}
 
-    monkeypatch.setattr(cli_main, "get_default_telemetry", lambda: _EmptyTelemetry())
+    monkeypatch.setattr("agent_system.cli.commands.system.get_default_telemetry", lambda: _EmptyTelemetry())
     rc, out, _ = _run(["metrics", "--by-tool"], capsys)
     assert out.startswith("=== Per-Tool Telemetry (v0.5) ===\n")
     assert "(no MCP dispatches recorded in this process)" in out
@@ -771,7 +771,7 @@ def test_metrics_dashboard_text_json_and_context_override(isolated, monkeypatch,
     rc, out, _ = _run(["metrics", "--by-tool", "--json"], capsys)
     assert json.loads(out) == {}
 
-    monkeypatch.setattr(cli_main, "get_default_telemetry", lambda: _OneTool())
+    monkeypatch.setattr("agent_system.cli.commands.system.get_default_telemetry", lambda: _OneTool())
     rc, out, _ = _run(["metrics", "--by-tool"], capsys)
     assert "  agent_plan                   calls=3  avg_bytes=120  utilization_avg=0.5\n" in out
     rc, out, _ = _run(["metrics", "--by-tool", "--json"], capsys)

@@ -424,7 +424,7 @@ DEFAULT_CASES = [
         cli.cmd_session,
     ),
     (["session", "delete", "--id", "i"], {"command": "session", "session_action": "delete", "id": "i"}, cli.cmd_session),
-    (["metrics"], {"command": "metrics", "json": False, "by_tool": False, "context_pct": None}, cli.cmd_metrics),
+    (["metrics"], {"command": "metrics", "json": False, "by_tool": False, "context_pct": None, "tool_surface": 12}, cli.cmd_metrics),
 ]
 
 
@@ -510,7 +510,7 @@ NONDEFAULT_CASES = [
     (["skill", "list", "--root-dir", "rd"], {"command": "skill", "skill_action": "list", "root_dir": "rd"}),
     (
         ["metrics", "--json", "--by-tool", "--context-pct", "33"],
-        {"command": "metrics", "json": True, "by_tool": True, "context_pct": 33},
+        {"command": "metrics", "json": True, "by_tool": True, "context_pct": 33, "tool_surface": 12},
     ),
 ]
 
@@ -720,7 +720,7 @@ def test_plan_plugin_load_failure_warns_then_reports_no_actions(monkeypatch, cap
         def __init__(self, **_kwargs):
             raise RuntimeError("boom")
 
-    monkeypatch.setattr(cli, "PluginRegistry", _Boom)
+    monkeypatch.setattr("agent_system.cli.commands.reasoning.PluginRegistry", _Boom)
     rc, out, err = _run(["plan", "--initial", json.dumps(PLAN_INIT), "--goal-key", "door_unlocked"], capsys)
     assert rc == 1
     assert err == ("Warning: Failed to load plugin actions: boom\nError: No action definitions found via --actions or project plugin.\n")
@@ -991,7 +991,8 @@ def test_reflect_json_report_shape(tmp_path, capsys):
     rc, out, _ = _run(["reflect", "--file", str(f)], capsys)
     res = json.loads(out)
     assert rc == 0
-    assert set(res) == {"success", "iterations", "patched", "message", "final_artifact"}
+    # llm_patched/requires_review: Line B security fix (LLM-accepted output is marked for review)
+    assert set(res) == {"success", "iterations", "patched", "message", "final_artifact", "llm_patched", "requires_review"}
     assert res["success"] is True
     assert res["patched"] is True
     assert res["iterations"] == 2
@@ -1296,7 +1297,7 @@ def test_mcp_passes_root_to_server(monkeypatch, capsys):
         def run_stdio(self):
             seen["ran"] = True
 
-    monkeypatch.setattr(cli, "MCPServer", _FakeServer)
+    monkeypatch.setattr("agent_system.cli.commands.project.MCPServer", _FakeServer)
     rc, _, _ = _run(["mcp"], capsys)
     assert rc == 0 and seen == {"root": ".", "ran": True}
     _run(["mcp", "--root", "/srv/x"], capsys)
@@ -1344,7 +1345,7 @@ class _FakeTelemetry:
 
 def test_metrics_by_tool_empty_json_and_text(monkeypatch, capsys):
     # The default collector is process-global; pin it empty so other tests' dispatches don't leak in.
-    monkeypatch.setattr(cli, "get_default_telemetry", lambda: _FakeTelemetry({}))
+    monkeypatch.setattr("agent_system.cli.commands.system.get_default_telemetry", lambda: _FakeTelemetry({}))
     rc, out, _ = _run(["metrics", "--by-tool", "--json"], capsys)
     assert rc == 0
     assert json.loads(out) == {}
@@ -1358,7 +1359,7 @@ def test_metrics_by_tool_rows_render_sorted(monkeypatch, capsys):
         "zeta": {"calls": 2, "total_bytes": 40, "avg_bytes": 20, "max_bytes": 30, "utilization_avg": 0.5},
         "alpha": {"calls": 1, "total_bytes": 7, "avg_bytes": 7, "max_bytes": 7, "utilization_avg": 0.25},
     }
-    monkeypatch.setattr(cli, "get_default_telemetry", lambda: _FakeTelemetry(by_tool))
+    monkeypatch.setattr("agent_system.cli.commands.system.get_default_telemetry", lambda: _FakeTelemetry(by_tool))
     rc, out, _ = _run(["metrics", "--by-tool", "--json"], capsys)
     assert json.loads(out) == by_tool
     rc, out, _ = _run(["metrics", "--by-tool"], capsys)

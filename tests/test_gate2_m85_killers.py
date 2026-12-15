@@ -88,7 +88,8 @@ def test_cli_argv_pins_model_budget_timeout_and_isolation(fake_run: _Recorder) -
     ]
     assert call["timeout"] == 45
     assert call["capture_output"] is True and call["text"] is True
-    assert call["env"]["NO_SANDBOX"] == "1"
+    # Line B hardening: the child env is an allow-list; NO_SANDBOX is no longer forwarded to the host binary.
+    assert "NO_SANDBOX" not in call["env"]
 
 
 def test_default_model_and_budget(fake_run: _Recorder) -> None:
@@ -135,21 +136,24 @@ def test_explicit_env_override_selects_binary(monkeypatch: pytest.MonkeyPatch, f
     assert fake_run.calls[0]["argv"][0] == "/custom/bin/claude"
 
 
-def test_default_binary_is_claude_when_no_override_or_real(monkeypatch: pytest.MonkeyPatch, fake_run: _Recorder, tmp_path: Path) -> None:
+def test_default_binary_resolves_via_path_when_no_override(monkeypatch: pytest.MonkeyPatch, fake_run: _Recorder) -> None:
+    # Line B hardening: no ~/.local/bin/claude.real preference; the binary comes from PATH (absolute only).
     monkeypatch.delenv("AGENT_SYSTEM_CLAUDE", raising=False)
-    monkeypatch.setattr(lp.Path, "home", classmethod(lambda cls: tmp_path))  # no claude.real under tmp_path
+    monkeypatch.setattr(lp.shutil, "which", lambda name: "/usr/bin/claude" if name == "claude" else None)
     lp.claude_patcher()("a", [_d("X")])
-    assert fake_run.calls[0]["argv"][0] == "claude"
+    assert fake_run.calls[0]["argv"][0] == "/usr/bin/claude"
 
 
-def test_default_binary_prefers_real_host_binary(monkeypatch: pytest.MonkeyPatch, fake_run: _Recorder, tmp_path: Path) -> None:
+def test_default_binary_ignores_claude_real_under_home(monkeypatch: pytest.MonkeyPatch, fake_run: _Recorder, tmp_path: Path) -> None:
+    # Line B hardening: a claude.real under HOME is no longer preferred over the PATH binary.
     monkeypatch.delenv("AGENT_SYSTEM_CLAUDE", raising=False)
     real = tmp_path / ".local" / "bin" / "claude.real"
     real.parent.mkdir(parents=True)
     real.write_text("#!/bin/sh\n")
-    monkeypatch.setattr(lp.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(lp.shutil, "which", lambda name: "/usr/bin/claude" if name == "claude" else None)
     lp.claude_patcher()("a", [_d("X")])
-    assert fake_run.calls[0]["argv"][0] == str(real)
+    assert fake_run.calls[0]["argv"][0] == "/usr/bin/claude"
 
 
 def test_default_patcher_off_without_env_flag(monkeypatch: pytest.MonkeyPatch) -> None:

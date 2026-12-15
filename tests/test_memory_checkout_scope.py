@@ -243,7 +243,6 @@ def test_mcp_plan_priors_scoped_by_checkout(tmp_path, monkeypatch):
     repo_a = _repo(tmp_path / "repo_a")
     d = CognitiveToolsDispatcher(root_path=repo_a)
     seen = {}
-    import agent_system.mcp.tools as tools
 
     class Spy:
         def __init__(self, **kw):
@@ -254,7 +253,7 @@ def test_mcp_plan_priors_scoped_by_checkout(tmp_path, monkeypatch):
 
             return PriorEstimationResult()
 
-    monkeypatch.setattr(tools, "MemoryPriorEstimator", Spy)
+    monkeypatch.setattr("agent_system.mcp.handlers.reasoning.MemoryPriorEstimator", Spy)
     d._tool_agent_plan(
         {"initial": {"x": 0}, "goal_key": "x", "goal_value": 1, "actions": [{"name": "set", "effects": {"x": 1}}]}
     )

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from agent_system.core.contracts import CriticProtocol, CriticReport
+from agent_system.core.paths import is_within_roots
 from agent_system.core.truncator import StructuralTruncator
 from agent_system.reasoning.transition import ActionDefinition
 from agent_system.sdk.contracts import BasePlugin, PluginManifest, ProjectContext
@@ -35,14 +36,7 @@ class PluginRegistry:
 
     def _is_path_whitelisted(self, path: Path) -> bool:
         """Verify that resolved path resides within one of the allowed roots."""
-        resolved = path.resolve()
-        for root in self.allowed_roots:
-            try:
-                resolved.relative_to(root)
-                return True
-            except ValueError:
-                continue
-        return False
+        return is_within_roots(path, self.allowed_roots)
 
     def discover_manifest(
         self, directory: str | Path | None = None
@@ -117,6 +111,7 @@ class PluginRegistry:
         )
 
         # Dynamic import of entrypoint if present
+        plugin_instance: BasePlugin
         if manifest.entrypoint and ":" in manifest.entrypoint:
             mod_rel, class_name = manifest.entrypoint.split(":", 1)
             if mod_rel.endswith(".py"):
@@ -163,7 +158,7 @@ class PluginRegistry:
 
         plugin_instance.on_load()
         self._active_plugins[manifest.name] = plugin_instance
-        return cast("BasePlugin", plugin_instance)
+        return plugin_instance
 
     def unload_plugin(self, name: str) -> None:
         """Deactivate and unload a plugin by name."""

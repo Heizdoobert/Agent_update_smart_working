@@ -121,6 +121,18 @@ class CriticProtocol(Protocol):
         ...
 
 
+class EmbedderProtocol(Protocol):
+    """Optional vector backend (e.g. ``agent_system.memory.embedder``); ``embed`` returns None when unavailable."""
+
+    def embed(self, texts: list[str], query: bool = False) -> list[list[float]] | None:
+        """Embed texts; ``query`` selects the query-side prompt where the model distinguishes them."""
+        ...
+
+    def cosine(self, a: list[float], b: list[float]) -> float:
+        """Cosine similarity of two vectors."""
+        ...
+
+
 @runtime_checkable
 class ActionSpace(Protocol):
     """Abstract protocol defining available actions for a given state."""

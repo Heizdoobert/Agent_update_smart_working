@@ -5,11 +5,20 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from typing import Any
+from typing import TypedDict
 
 from agent_system.core.contracts import TraceRecord
 from agent_system.storage.sqlite_store import SQLiteStore
 
+
+class RecoveryRecipe(TypedDict):
+    """A recovery recipe row as returned by ``EpisodicMemory.lookup_recipe``."""
+
+    issue_key: str
+    recipe: str
+    tags: list[str]
+    success_count: int
+    last_used: float
 
 class EpisodicMemory:
     """Manages sequential execution traces and successful recovery formulas."""
@@ -108,9 +117,9 @@ class EpisodicMemory:
 
         self.store.execute_with_retry(_upsert)
 
-    def lookup_recipe(self, issue_key: str) -> dict[str, Any] | None:
+    def lookup_recipe(self, issue_key: str) -> RecoveryRecipe | None:
         """Find a recovery recipe by its issue key or error signature."""
-        def _get(cur: sqlite3.Cursor) -> dict[str, Any] | None:
+        def _get(cur: sqlite3.Cursor) -> RecoveryRecipe | None:
             cur.execute(
                 """
                 SELECT issue_key, recipe, tags_json, success_count, last_used
@@ -121,12 +130,12 @@ class EpisodicMemory:
             row = cur.fetchone()
             if not row:
                 return None
-            return {
-                "issue_key": row["issue_key"],
-                "recipe": row["recipe"],
-                "tags": json.loads(row["tags_json"] or "[]"),
-                "success_count": row["success_count"],
-                "last_used": row["last_used"],
-            }
+            return RecoveryRecipe(
+                issue_key=row["issue_key"],
+                recipe=row["recipe"],
+                tags=json.loads(row["tags_json"] or "[]"),
+                success_count=row["success_count"],
+                last_used=row["last_used"],
+            )
 
         return self.store.execute_with_retry(_get)

@@ -10,7 +10,7 @@ Source: "Three Agents Around One Prompt" (Anthropic-style 3-agent harness: Plann
 | **Planner** — 1-4 sentences → product spec | `flow-task interview` → `flow-task plan --brief <file> --confirmed` (maps to 12-step steps 1–7) | `plans/<id>/plan.json` + repo `spec.md` |
 | **Contract** — per sprint: what is built + how tested | 12-step step 6 (spec) + 7 (plan) → **`contract.md` in the repo** | acceptance command per sprint |
 | **Generator** — one feature per sprint, commit | `flow_plan_approve` → sub-agents in worktrees `flowstep/<plan>/<step>` | diff, committed per step |
-| **Evaluator** — Playwright click-through + API + DB, bugs as file:line | **separate context** (delegate_task subagent or `prompt_only` FLOW step) + pytest/pgTAP + `agent-system critic --strict` | `eval.md` (FAIL/422 rows) |
+| **Evaluator** — Playwright click-through + API + DB, bugs as file:line | **separate context** (delegate_task subagent or `prompt_only` FLOW step) + pytest/pgTAP + `agent-system critic --strict` | `docs/reports/eval.md` (FAIL/422 rows) |
 | **Thresholds** — depth / function / design / code; any under bar → FAIL | 12-step steps 11–12 + `Độ phủ 16 bước` + SHIP decision | `report.md` |
 | **Loop** — feedback back to Generator, max 3 sprints, then War-Room | retry with feedback → core-subagent-team War-Room → `agent_memory_recipe_record` | `progress.md` per sprint |
 
@@ -56,6 +56,6 @@ report.md      # 05 — verdict, Độ phủ 16 bước, SHIP decision, rollback
 
 - `flow-task where <plan>` shows done/failed (not stale).
 - `contract.md` exists; Generator diff touched only its named files.
-- `eval.md` has measured evidence (HTTP codes, test counts, file:line) — not "should work".
+- `docs/reports/eval.md` has measured evidence (HTTP codes, test counts, file:line) — not "should work".
 - `report.md` SHIP = GO/NO-GO as decided; MỘT PHẦN rows not relabeled OK.
 - Every sub-agent run local (`backend=opencode`), none cloud.

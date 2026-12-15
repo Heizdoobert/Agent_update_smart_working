@@ -604,6 +604,8 @@ class _FakeReflectResult:
         self.final_artifact = "ARTIFACT"
         self.message = "MESSAGE"
         self.recipe_recorded = False
+        self.llm_patched = False  # Line B: LLM-accepted output marker
+        self.requires_review = False
 
 
 class _SpyReflector:
@@ -622,11 +624,9 @@ class _SpyReflector:
 
 @pytest.fixture
 def spy_reflector(monkeypatch):
-    import agent_system.mcp.tools as tools_mod
-
     _SpyReflector.instances = []
     _SpyReflector.history = []
-    monkeypatch.setattr(tools_mod, "SelfReflector", _SpyReflector)
+    monkeypatch.setattr("agent_system.mcp.handlers.reflection.SelfReflector", _SpyReflector)
     return _SpyReflector
 
 
@@ -666,6 +666,8 @@ def test_reflect_payload_without_history_is_unknown_with_null_score(env, spy_ref
         "artifact": "ARTIFACT",
         "message": "MESSAGE",
         "recipe_recorded": False,
+        "llm_patched": False,
+        "requires_review": False,
     }
 
 
@@ -678,6 +680,8 @@ def test_reflect_real_pass_payload_is_exact(env):
         "artifact": "def f(x):\n    return x\n",
         "message": "Achieved passing compliance score (100.0/100) on iteration 1.",
         "recipe_recorded": False,
+        "llm_patched": False,
+        "requires_review": False,
     }
 
 
@@ -1024,8 +1028,6 @@ def test_plan_action_without_effects_never_reaches_goal(env):
 
 
 def test_plan_priors_failure_degrades_to_plain_planner(env, monkeypatch):
-    import agent_system.mcp.tools as tools_mod
-
     class _Broken:
         def __init__(self, **kwargs):
             pass
@@ -1033,7 +1035,7 @@ def test_plan_priors_failure_degrades_to_plain_planner(env, monkeypatch):
         def estimate(self, *args, **kwargs):
             raise RuntimeError("storage offline")
 
-    monkeypatch.setattr(tools_mod, "MemoryPriorEstimator", _Broken)
+    monkeypatch.setattr("agent_system.mcp.handlers.reasoning.MemoryPriorEstimator", _Broken)
     rep = json.loads(_plan(env["dispatcher"], initial={"a": True}, goal_key="b", actions=PLAN_AB))
     assert rep["steps"][0]["action"] == "ab"
     assert "memory_warnings" not in rep
