@@ -7,18 +7,22 @@ DB dir, a fresh ``MCPServer``, and ``clear_skill_cache()`` first, since
 byte-identical after ``_normalize``. A third test replays in two subprocesses with
 different ``PYTHONHASHSEED`` values, which an in-process replay cannot see.
 
-Normalization is structural: the response (or event) line is parsed as JSON and
-only these known keys are rewritten. User-supplied text sits under other keys and
-is never rewritten.
+Normalization is path-based: the response (or event) line is parsed as JSON and
+only these exact JSON paths are rewritten, the paths where volatile values occur in
+the replay output. Any other key at any depth is kept as is, so user-supplied text
+is never rewritten, even when it looks like a timestamp, uuid or JSON.
 
-- ``version`` equal to the server version -> ``<VERSION>``
+- ``result.serverInfo.version`` equal to the server version -> ``<VERSION>``
 - per-run root and DB paths (textual, exact run-dir strings only) -> ``<RUN>``
-- ``item_id`` fully matching ``ins-[0-9a-f]{12}`` -> ``ins-<ID>``
-- ``correlation_id`` fully matching a dashed or 32-hex uuid -> ``<UUID>``
-- ``at``, ``ts``, ``timestamp``, ``created_at``, ``updated_at`` fully matching ISO-8601 -> ``<TIMESTAMP>``
-- ``duration_ms`` holding a number -> ``<DURATION>``
-- the ``text`` key of a tool result is parsed as JSON when it is a JSON array or
-  object, normalized the same way, and re-serialized (tool results nest JSON in text)
+- ``correlation_id`` at the top level of an event line, fully matching a dashed or
+  32-hex uuid -> ``<UUID>``
+- ``result.content[].text`` of a tool result, when it is a JSON array or object: parsed,
+  and ``item_id`` (on the object, or on each object element of the array) fully
+  matching ``ins-[0-9a-f]{12}`` -> ``ins-<ID>``; re-serialized afterwards
+
+No other rule exists. ``at``, ``duration_ms``, ``ts``, ``created_at`` and
+``updated_at`` do not occur in the replay output, so they are not rewritten. If one
+appears later, the replay comparison fails and the rule must be added on purpose.
 """
 
 from __future__ import annotations
@@ -44,36 +48,40 @@ REPO_ROOT = TESTS_DIR.parent
 
 _ITEM_RE = re.compile(r"ins-[0-9a-f]{12}")
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}")
-_ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?")
-_TIMESTAMP_KEYS = frozenset({"at", "ts", "timestamp", "created_at", "updated_at"})
 
 
-def _scrub(node: Any, key: str | None) -> Any:
-    """Rewrite volatile values under known keys only. Everything else is kept as is."""
-    if isinstance(node, dict):
-        return {k: _scrub(v, k) for k, v in node.items()}
-    if isinstance(node, list):
-        return [_scrub(v, key) for v in node]
-    if isinstance(node, bool) or node is None:
-        return node
-    if key == "version" and node == __version__:
-        return "<VERSION>"
-    if key == "duration_ms" and isinstance(node, (int, float)):
-        return "<DURATION>"
-    if isinstance(node, str):
-        if key == "text" and node[:1] in "[{":
-            try:
-                nested = json.loads(node)
-            except ValueError:
-                return node
-            return json.dumps(_scrub(nested, None))
-        if key == "item_id" and _ITEM_RE.fullmatch(node):
-            return "ins-<ID>"
-        if key == "correlation_id" and _UUID_RE.fullmatch(node):
-            return "<UUID>"
-        if key in _TIMESTAMP_KEYS and _ISO_RE.fullmatch(node):
-            return "<TIMESTAMP>"
+def _scrub_payload(node: Any) -> Any:
+    """Tool-result payload (parsed from ``content[].text``): ``item_id`` on the object or on each object element."""
+    targets = node if isinstance(node, list) else [node]
+    for target in targets:
+        if isinstance(target, dict) and isinstance(target.get("item_id"), str):
+            if _ITEM_RE.fullmatch(target["item_id"]):
+                target["item_id"] = "ins-<ID>"
     return node
+
+
+def _scrub_response(obj: Any) -> Any:
+    """Rewrite volatile values at the declared JSON paths only. Everything else is kept as is."""
+    if not isinstance(obj, dict):
+        return obj
+    result = obj.get("result")
+    if isinstance(result, dict):
+        info = result.get("serverInfo")
+        if isinstance(info, dict) and info.get("version") == __version__:
+            info["version"] = "<VERSION>"
+        content = result.get("content")
+        for item in content if isinstance(content, list) else []:
+            text = item.get("text") if isinstance(item, dict) else None
+            if isinstance(text, str) and text[:1] in "[{":
+                try:
+                    payload = json.loads(text)
+                except ValueError:
+                    continue
+                item["text"] = json.dumps(_scrub_payload(payload))
+    cid = obj.get("correlation_id")
+    if isinstance(cid, str) and _UUID_RE.fullmatch(cid):
+        obj["correlation_id"] = "<UUID>"
+    return obj
 
 
 def _normalize(text: str, run_dir: Path) -> str:
@@ -82,7 +90,7 @@ def _normalize(text: str, run_dir: Path) -> str:
         return text
     for candidate in {str(run_dir), str(run_dir.resolve())}:
         text = text.replace(candidate, "<RUN>")
-    return json.dumps(_scrub(json.loads(text), None))
+    return json.dumps(_scrub_response(json.loads(text)))
 
 
 def _rpc(req_id: int, method: str, params: dict[str, Any]) -> str:
@@ -232,22 +240,24 @@ def test_user_memory_text_survives_normalization(tmp_path: Path, monkeypatch: py
     assert outputs[0] != outputs[1]
 
 
+def _tool_text(payload: str) -> str:
+    """A ``tools/call`` result whose ``content[0].text`` holds ``payload`` as a JSON string."""
+    return json.dumps({"result": {"content": [{"type": "text", "text": payload}], "isError": False}})
+
+
 def test_normalizer_erases_only_declared_volatile_values(tmp_path: Path) -> None:
     run = tmp_path / "run"
     same = [
-        ('{"result": {"item_id": "ins-aaaaaaaaaaaa"}}', '{"result": {"item_id": "ins-bbbbbbbbbbbb"}}'),
+        (_tool_text('[{"item_id": "ins-aaaaaaaaaaaa"}]'), _tool_text('[{"item_id": "ins-bbbbbbbbbbbb"}]')),
+        (_tool_text('{"item_id": "ins-aaaaaaaaaaaa"}'), _tool_text('{"item_id": "ins-bbbbbbbbbbbb"}')),
         ('{"correlation_id": "0123456789abcdef0123456789abcdef"}', '{"correlation_id": "fedcba9876543210fedcba9876543210"}'),
         (
             '{"correlation_id": "0123abcd-0123-4abc-8abc-0123456789ab"}',
             '{"correlation_id": "fedcba98-7654-4321-8abc-fedcba987654"}',
         ),
-        (f'{{"serverInfo": {{"version": "{__version__}"}}}}', '{"serverInfo": {"version": "<VERSION>"}}'),
-        ('{"at": "2026-12-15T10:00:00Z"}', '{"at": "2027-01-01T00:00:01.5+07:00"}'),
-        ('{"updated_at": "2026-12-15T10:00:00"}', '{"updated_at": "2027-01-01T00:00:01"}'),
-        ('{"duration_ms": 12.5}', '{"duration_ms": 900}'),
         (
-            '{"result": {"content": [{"type": "text", "text": "[{\\"item_id\\": \\"ins-aaaaaaaaaaaa\\"}]"}]}}',
-            '{"result": {"content": [{"type": "text", "text": "[{\\"item_id\\": \\"ins-bbbbbbbbbbbb\\"}]"}]}}',
+            f'{{"result": {{"serverInfo": {{"version": "{__version__}"}}}}}}',
+            '{"result": {"serverInfo": {"version": "<VERSION>"}}}',
         ),
         (f'{{"p": "{run}/db"}}', f'{{"p": "{run}/db"}}'),
     ]
@@ -259,14 +269,33 @@ def test_normalizer_erases_only_declared_volatile_values(tmp_path: Path) -> None
         ('{"query": "alpha", "id": 7}', '{"query": "beta", "id": 7}'),
         ('{"id": 7}', '{"id": 8}'),
         ('{"item_id": "ins-0123456789a"}', '{"item_id": "ins-0123456789b"}'),  # 11 hex: not a volatile id
-        ('{"serverInfo": {"version": "0.9.9"}}', '{"serverInfo": {"version": "0.9.8"}}'),  # not the server version
+        ('{"result": {"serverInfo": {"version": "0.9.9"}}}', '{"result": {"serverInfo": {"version": "0.9.8"}}}'),
+        ('{"serverInfo": {"version": "0.9.9"}}', '{"serverInfo": {"version": "0.9.8"}}'),  # not the path
         ('{"text": "indexed 1"}', '{"text": "indexed 2"}'),
         ('{"content": "freeze 2026-01-01T10:00:00Z"}', '{"content": "freeze 2027-05-05T18:30:00Z"}'),  # user key
         ('{"note": "0123456789abcdef0123456789abcdef"}', '{"note": "fedcba9876543210fedcba9876543210"}'),
-        ('{"duration": 12}', '{"duration": 900}'),  # not duration_ms
+        # Not declared paths: volatile-looking keys are compared strictly.
+        ('{"at": "2026-12-15T10:00:00Z"}', '{"at": "2027-01-01T00:00:01.5+07:00"}'),
+        ('{"updated_at": "2026-12-15T10:00:00"}', '{"updated_at": "2027-01-01T00:00:01"}'),
+        ('{"duration_ms": 12.5}', '{"duration_ms": 900}'),
+        ('{"duration": 12}', '{"duration": 900}'),
+        ('{"result": {"item_id": "ins-aaaaaaaaaaaa"}}', '{"result": {"item_id": "ins-bbbbbbbbbbbb"}}'),  # not a payload
         (
             '{"text": "[{\\"content\\": \\"at 2026-01-01T10:00:00Z\\"}]"}',
             '{"text": "[{\\"content\\": \\"at 2027-05-05T18:30:00Z\\"}]"}',
+        ),
+        # Counter-examples from the Evaluator verdict (ev5b): each must now compare unequal.
+        (_tool_text('[{"duration_ms": 12}]'), _tool_text('[{"duration_ms": 900}]')),
+        (_tool_text('[{"at": "2026-12-15T10:00:00Z"}]'), _tool_text('[{"at": "2027-01-01T00:00:01Z"}]')),
+        (_tool_text('{"at": ["2026-12-15T10:00:00Z"]}'), _tool_text('{"at": ["2027-01-01T00:00:01Z"]}')),
+        ('{"at": ["2026-12-15T10:00:00Z"]}', '{"at": ["2027-01-01T00:00:01Z"]}'),
+        (
+            _tool_text('[{"correlation_id": "0123456789abcdef0123456789abcdef"}]'),
+            _tool_text('[{"correlation_id": "fedcba9876543210fedcba9876543210"}]'),
+        ),
+        (
+            _tool_text('[{"content": "at 2026-12-15T10:00:00Z"}]'),
+            _tool_text('[{"content": "at 2027-01-01T00:00:01Z"}]'),
         ),
     ]
     for left, right in different:

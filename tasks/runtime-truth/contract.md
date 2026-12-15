@@ -153,15 +153,12 @@ Slice 4 fixup (user decisions 2026-12-15, Evaluator verdict F1, F2, F4). Approve
 - Before each run: `clear_skill_cache()` (`agent_system/mcp/tools.py:315`). `_SKILL_REGISTRY_CACHE` (`tools.py:312`) is module-global, so run 2 would otherwise hit run 1's cache (R1).
 - Each run uses a fresh `AGENT_SYSTEM_DB_DIR` (`tmp_path` per run) and a fresh `MCPServer`.
 - Hash seed: a second check replays in two fresh subprocesses with `PYTHONHASHSEED=0` and `PYTHONHASHSEED=12345` (timeout 180 s each) and compares the normalized output. An in-process replay cannot see hash-seed order differences.
-- Normalization (approved by the user, 2026-12-15, "Giữ, thu hẹp"). The normalizer parses each response or event line as JSON and rewrites only these, structurally:
-  1. `version` whose value equals the server version → `<VERSION>` (`serverInfo.version`);
+- Normalization (approved by the user, 2026-12-15, "Giữ, thu hẹp"; narrowed to explicit paths in the Slice 5 condition fix). The normalizer parses each response or event line as JSON and rewrites only these exact JSON paths, the places where volatile values occur in the replay output:
+  1. `result.serverInfo.version` equal to the server version → `<VERSION>` (`initialize` response);
   2. exact per-run root and DB path strings (textual, run-dir only) → `<RUN>`;
-  3. `item_id` whose whole value matches `ins-[0-9a-f]{12}` → `ins-<ID>`;
-  4. `correlation_id` whose whole value matches a dashed uuid or 32-hex string → `<UUID>`;
-  5. `at`, `ts`, `timestamp`, `created_at`, `updated_at` whose whole value matches ISO-8601 → `<TIMESTAMP>`;
-  6. `duration_ms` whose value is a number → `<DURATION>`;
-  7. the `text` key of a tool result, when its value is a JSON array or object, is parsed, normalized by rules 1 to 6, and re-serialized (tool results nest JSON in text).
-  Any other key, and every other string, is never rewritten. No full-text regex is applied to a response, so user-supplied text (memory content, queries, notes) is preserved. Rule 2 is the only textual rewrite, and it matches only the exact run path.
+  3. `correlation_id` at the top level of an event line (`agent_system/core/events.py`), whole value a dashed uuid or 32-hex string → `<UUID>`;
+  4. `result.content[].text` of a tool result, when it is a JSON array or object: parsed, `item_id` on the object or on each object element of the array (the `agent_memory_search` payload) matching `ins-[0-9a-f]{12}` → `ins-<ID>`, re-serialized.
+  No other rule exists. `at`, `ts`, `timestamp`, `created_at`, `updated_at` and `duration_ms` do not occur in the replay output, so they are not rewritten; a new occurrence fails the comparison and needs a deliberate rule. Any other key at any depth, including nested in tool-result text (for example `at`, `duration_ms`, `correlation_id`, or a list under `at`), and every other string, is compared as is. No full-text regex is applied, so user-supplied text (memory content, queries, notes) is preserved. Rule 2 is the only textual rewrite, and it matches only the exact run path.
 - Acceptance: run 1 and run 2 are byte-equal after normalization. A user memory text containing a timestamp, a uuid and a 32-hex string survives normalization, and two runs with different user text compare unequal (`test_user_memory_text_survives_normalization`).
 - Proof: the test itself. Mutations, in throwaway copies (real tree not edited):
   - `ping` returns a set-ordered list (hash-seed dependent): killed by the cross-process test only (in-process replay cannot see it);

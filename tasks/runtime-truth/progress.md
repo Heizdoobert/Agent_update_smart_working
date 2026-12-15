@@ -292,3 +292,26 @@ User decisions: normalizer "Giữ, thu hẹp (Recommended)"; hash seed "Thêm ch
   - m2 (`ping` returns a set-ordered list, `server.py`): 1 failed, 5 passed. `FAILED test_replay_is_identical_across_hash_seeds`. The in-process tests pass, as the verdict predicted.
   - event-order swap (`events.emit` holds one event and prints the next one first): 1 failed, 5 passed. `FAILED test_replay_flag_on_events_are_identical`: `['another_missing_tool', 'no_such_tool'] != ['no_such_tool', 'another_missing_tool']`.
   - normalizer over-reach (full-text ISO regex put back in `_normalize`): 2 failed, 4 passed. `FAILED test_user_memory_text_survives_normalization` (the user text is rewritten, so the survival assertion fails first) and `FAILED test_normalizer_erases_only_declared_volatile_values` (`'{"content": "freeze 2026-01-01T10:00:00Z"}' == '{"content": "freeze 2027-05-05T18:30:00Z"}'`).
+
+## Slice 5 full-suite record (Generator, 2026-12-15)
+
+Runs of the Slice 5 tree, recorded for Gate 2. Command for each: `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=<mktemp -d> HYPOTHESIS_STORAGE_DIRECTORY=<mktemp -d> timeout 1800 .venv/bin/python -m pytest -q -p no:cacheprovider`.
+
+| Tree | Run | Result | EXIT |
+|---|---|---|---|
+| Slice 5 fixup, first Generator run | full suite | 1684 passed, 2 failed (`test_deep_fuzz` deadline) | 1 |
+| Slice 5 fixup, second Generator run | full suite | 1685 passed, 1 failed (`test_deep_fuzz` deadline) | 1 |
+| Slice 5 fixup, Evaluator run (`00f2ae5`) | full suite, load avg 3.5 to 9.4 | 1686 passed, 2 skipped | 0 |
+| Slice 5 condition fix (this run) | full suite, 175.22 s pytest wall (176 s command wall), load not sampled | 1686 passed, 2 skipped | 0 |
+
+- Known flake, not in scope: the two failing runs were `test_deep_fuzz.py` per-case deadline failures (2 s after READY, `tests/test_deep_fuzz.py:92`). The code is unchanged since c9c7f6d. It is pre-existing and tracked separately; fixing the deadline needs an edit to `test_deep_fuzz.py`, which this slice does not touch.
+- Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
+
+## Slice 5 condition fix (Generator, 2026-12-15; Evaluator verdict `ev5b_fixups_verdict.md`)
+
+- Normalizer narrowed from any-depth keyed rules to explicit JSON paths (exact list in `contract.md`, Slice 5). Derived from the real replay output: `result.serverInfo.version` (initialize), top-level `correlation_id` of event lines, `item_id` inside `result.content[].text` payloads (search results). `at`, `ts`, `timestamp`, `created_at`, `updated_at`, `duration_ms` and `item_id` elsewhere do not occur in the output, so their rules were removed, and nested `text` payloads are no longer parsed for any key but `item_id`.
+- Evaluator counter-examples are now tests that must compare UNEQUAL (`test_normalizer_erases_only_declared_volatile_values`): nested text array with `duration_ms` (12 vs 900), nested text array with `at` ISO, list under `at`, 32-hex `correlation_id` nested in a text array, and an `at` ISO inside user-shaped content.
+- Existing normalizer cases moved to the new paths. Keys removed from the rule set are now in the "different" list.
+- File run 5 times: 6 passed each run (0.98 to 1.05 s), see the replay table above for the suite.
+- Mutant proof (throwaway copy under `.../tmp/s5cond_mut`, real tree not edited): the any-depth `_scrub` restored in `_normalize`. Result: `test_normalizer_erases_only_declared_volatile_values` fails (first counter-example `{"at": ...}` erased). Run directly against the mutant normalizer, all four nested counter-examples are erased (EQUAL), and against the new normalizer all four compare UNEQUAL.
+- Production code and goldens unchanged: `git diff 00f2ae5 -- agent_system tests/golden` empty.
