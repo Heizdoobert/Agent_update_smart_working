@@ -180,17 +180,20 @@ options:
 """,
     "memory index": """\
 usage: agent-system memory index [-h] --id ID --content CONTENT
-                                 [--category CATEGORY]
+                                 [--category CATEGORY] [--root ROOT]
 
 options:
   -h, --help           show this help message and exit
   --id ID              Document ID
   --content CONTENT    Document text
   --category CATEGORY  Category tag
+  --root ROOT          Checkout the document belongs to (default: cwd; its git
+                       root is stored)
 """,
     "memory search": """\
 usage: agent-system memory search [-h] --query QUERY [--category CATEGORY]
                                   [--top-k TOP_K] [--expand-parents]
+                                  [--root ROOT] [--all]
 
 options:
   -h, --help           show this help message and exit
@@ -198,6 +201,9 @@ options:
   --category CATEGORY  Filter category
   --top-k TOP_K        Max results
   --expand-parents     Expand top-3 with parent trace/recipe context
+  --root ROOT          Search this checkout (default: cwd)
+  --all                Search every checkout. Outside a git repo nothing is
+                       filtered (all checkouts are searched).
 """,
     "memory recipe-record": """\
 usage: agent-system memory recipe-record [-h] --key KEY --recipe RECIPE
@@ -389,12 +395,12 @@ DEFAULT_CASES = [
     ),
     (
         ["memory", "index", "--id", "i", "--content", "c"],
-        {"command": "memory", "memory_action": "index", "id": "i", "content": "c", "category": "general"},
+        {"command": "memory", "memory_action": "index", "id": "i", "content": "c", "category": "general", "root": "."},
         cli.cmd_memory,
     ),
     (
         ["memory", "search", "--query", "q"],
-        {"command": "memory", "memory_action": "search", "query": "q", "category": None, "top_k": 3, "expand_parents": False},
+        {"command": "memory", "memory_action": "search", "query": "q", "category": None, "top_k": 3, "expand_parents": False, "root": ".", "all": False},
         cli.cmd_memory,
     ),
     (
@@ -490,11 +496,11 @@ NONDEFAULT_CASES = [
     ),
     (
         ["memory", "index", "--id", "i", "--content", "c", "--category", "cat"],
-        {"command": "memory", "memory_action": "index", "id": "i", "content": "c", "category": "cat"},
+        {"command": "memory", "memory_action": "index", "id": "i", "content": "c", "category": "cat", "root": "."},
     ),
     (
         ["memory", "search", "--query", "q", "--category", "c", "--top-k", "9", "--expand-parents"],
-        {"command": "memory", "memory_action": "search", "query": "q", "category": "c", "top_k": 9, "expand_parents": True},
+        {"command": "memory", "memory_action": "search", "query": "q", "category": "c", "top_k": 9, "expand_parents": True, "root": ".", "all": False},
     ),
     (
         ["skill", "inject", "--names", "a", "--max-bytes", "100", "--root-dir", "rd"],
