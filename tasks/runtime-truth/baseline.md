@@ -138,16 +138,18 @@ Governing baseline: the interleaved re-measure below ("Đo lại xen kẽ"). The
 
 - Excluded runs (rc != 0): base pair 4 only. Failures: `tests/test_deep_fuzz.py::test_seeded_fuzz[graph]` (INCOMPLETE, deadline) and `tests/test_mcp_open_pipe.py::test_mcp_stdio_open_pipe` (TimeoutError). Both are base code and load-induced.
 - Median base (4 valid runs): 205.4 s. Median HEAD (5 valid runs): 210.7 s.
+- HEAD for this gate: `dbbc4cd`. f0d8d76 changed only the success-path write, so no wall re-run was done for it. The Evaluator ran f0d8d76 once: 196.0 s, within the 225.9 s limit.
 - Ratio HEAD / base: 1.026. Gate limit (base x 1.10): 225.9 s. Margin: 15.2 s. **Result: PASS.** Marked [VERIFY]: the machine was not quiet.
 - Sensitivity: if base pair 4 were included, base median = 214.3 s and ratio = 0.98. The exclusion does not drive the result.
 - Machine load (1-minute) before and after runs ranged from 3.6 to 11.5 on 12 CPUs. Quiet threshold (load < 2) was never met. [VERIFY] remains.
 
-### Rollback drill (plan Rollback section, run in throwaway copies under the job tmp dir)
+### Rollback drill (plan Rollback section, run in throwaway copies under the job tmp dir). Scope: HEAD `dbbc4cd`.
 
 - (a) HEAD `dbbc4cd`, `AGENT_SYSTEM_EVENTS` unset: full suite `1686 passed, 2 skipped`, rc 0. Golden `tests/test_mcp_golden.py`: `1 passed`, rc 0.
 - (b) Revert: throwaway git worktree at `dbbc4cd` on branch `s6b-revert`. Command: `git revert --no-edit 38381a7..dbbc4cd`, 21 commits, rc 0, no conflicts. The repo pre-commit hook ran normally.
   - Check: `git diff --stat 38381a7 HEAD -- agent_system tests scripts docs pyproject.toml` is empty. The reverted product code, tests, and docs match base.
   - Full suite on the reverted tree: `1609 passed, 2 skipped`, rc 0. This is the base level.
+- Evaluator dry run (no tests): `git revert` of `38381a7..f0d8d76` (23 commits) is clean. The reverted tree matches base exactly for `agent_system`, `tests`, `scripts`, `docs`, `pyproject.toml`.
 - Flag-only rollback (unset `AGENT_SYSTEM_EVENTS`) is sufficient for response bytes: the suite and golden pass with the flag unset. It is NOT a full runtime rollback:
   - the flag-off per-request code cost stays (2.10 µs in-process, see below);
   - the F4 `_log` change (swallow `OSError` and `ValueError` from stderr) is not flag-gated and stays. Documented in `progress.md` (Slice 4 F4). Not re-measured on base in this slice.
@@ -185,6 +187,7 @@ Change: `_write_response` reads `events.enabled()` only in the failure branch. F
 | Stdio round trip per request (N=20000 minus N=0) | 9.98 us | 10.64 us | +0.66 us | +0.42, -1.07, +2.74 |
 
 - Previous measure (same table above): per-request path +2.10 us, stdio +2.65 us. New per-request path +1.34 us against the 2.00 us ceiling. **Result: PASS, margin 0.66 us. [VERIFY]**: load is not below 2 for all rounds, and the stdio column is too noisy to gate on (per-round spread of 3.8 us).
+- Evaluator micro re-run at f0d8d76 (independent, base 38381a7 vs f0d8d76, 2 batches of 3 interleaved rounds): per-request median +1.70 us (batch 1: base 6.88, head 8.59) and +1.66 us (batch 2). Rounds +1.37 to +1.72 us. Margin to the 2.00 us ceiling: 0.3 to 0.6 us. Load 4.9 to 7.7 on 12 CPUs. Combined range with the +1.34 us above: +1.34 to +1.70 us. **[VERIFY]** kept: no quiet-machine run.
 - The `handle_message` alone column moved from +1.22 us to +1.60 us although that path makes the same reads as before. This is machine noise, which is why the per-request path is the gate figure.
 - Tests (this HEAD): targeted files `test_fault_injection`, `test_mcp_correlation`, `test_events`, `test_replay_determinism`, `test_mcp_golden`: 55 passed, 3 runs each, rc 0 each.
 - Full suite and static gate: see `progress.md`, "Slice 6 check reduction".

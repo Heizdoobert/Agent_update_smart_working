@@ -408,5 +408,7 @@ Scope: docs and tests only. No product code change. Slice 6 is NOT ticked in `to
 - Mutant (throwaway copy, `s6c_mut`): every `events.enabled()` in `server.py` routed through a process-wide first-read cache. Grouped run (4 files): 4 failed, 45 passed. Isolated new test: 1 failed. Before the test was tightened, the new test passed under the mutant and the flag-off tests caught it; that is why the correlation assertion was added.
 - Targeted files, 3 runs each: 55 passed, rc 0 each (`test_fault_injection`, `test_mcp_correlation`, `test_events`, `test_replay_determinism`, `test_mcp_golden`).
 - Static gate: `.venv/bin/python scripts/check_static.py` exit 0 (ruff, mypy, compileall).
-- Full suite: see the result line below.
+- Full suite at f0d8d76, Evaluator run: EXIT=0, 1687 passed, 2 skipped, 196.0 s (load 6.2 at start, 4.7 at end). The new test accounts for +1 over dbbc4cd (1686).
+- Full suite at f0d8d76, Generator run: EXIT=1, 1685 passed, 2 failed (load-induced flakes: `test_deep_fuzz[graph]`, `test_mcp_open_pipe`). Both passed in isolation. Same flakes reproduce on base 38381a7 under load (`s6b_pair4_base.log`). Not product failures.
+- Commit trailers (C5): `761899a` and `c50dfe2` (pre-Slice-6) carry a Haiku 5.5 trailer, `ceebcf7` (pre-Slice-6) has none. Slice 5 and 6 commits carry Opus 5.5. No history rewrite; the PR description records the trailer state.
 - Measurements: `baseline.md`, "Check reduction re-measure". Per-request +1.34 us vs 2.00 us ceiling. [VERIFY]: load not quiet.

@@ -176,3 +176,8 @@ None open. Defaults used are in D1 to D11 and are recorded in `baseline.md`.
 - C1 known limit: a session exception whose `__str__` raises still escapes direct `dispatch` (base behavior, flag on and off). Flag on, the event is emitted first with `error` `<unformattable: TypeName>`. Inside a request, the server contains the escape as before.
 - C2: budget measure = the shaping guard's measure (`ensure_ascii=False` serialization, UTF-8 bytes). Pinned by multibyte and non-serializable boundary tests. Mutants O2 (`len(text)`) and O5 (`default=str`) are killed.
 - Known limit carried from Slice 2 notes: the ledger scan still covers `agent_system/**/*.py` only.
+
+## Slice 6 known limits (Evaluator conditions C6, follow-up)
+
+- Mid-write flag flip (C6): the flag is read only when the stdout write fails. If `AGENT_SYSTEM_EVENTS` turns on DURING a failing write, `stdio_write_failed` is emitted. Before f0d8d76 it was not. Flag off during the write: no change. Benign: env flips mid-request are not a supported operation. Not covered by a test (mutant mut2, skip the emit on mid-write flip, survived).
+- Follow-up, not a blocker: `agent_system/mcp/tools.py:366` still reads `events.enabled()` as the guard for `_report_budget` (`json.dumps` on the raw output). This is the per-request floor for the current design. Removing it needs a dispatch signature change (flag passed in), which the 2-argument test fakes do not allow. Revisit only if the flag-off cost is re-opened.
