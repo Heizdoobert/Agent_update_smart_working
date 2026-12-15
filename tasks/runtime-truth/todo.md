@@ -69,7 +69,9 @@ Every slice also records a mutation proof (contract rule 11) in `tasks/runtime-t
   - Files: `tests/test_fault_injection.py` (new)
   - Dependencies: none (asserts output, not events).
 
-- [ ] 5. Replay determinism (tests only)
+- [x] 5. Replay determinism (tests only)
+
+  - Note: approved by user 2026-12-15 ("duyệt Slice 5"; normalizer narrowed and hash-seed check added, see `plan.md`).
 
   - Description: Replay `deep_cases.json` `"mcp"` (4 entries) plus a fixed `tools/call` list that includes `agent_memory_index`, in-process, twice. Each run: `clear_skill_cache()` (`tools.py:315`, R1), fresh DB dir, fresh server. Normalize `ins-[0-9a-f]{12}` to `ins-<ID>`. `mcp_seed.txt` is not used.
   - Acceptance: run 1 and run 2 byte-equal after normalization.
