@@ -774,6 +774,27 @@ def test_oscillation_signature_width_is_twelve_hex_chars_current_behaviour() -> 
     )
 
 
+def test_diag_signature_is_injective_for_pipe_in_code() -> None:
+    # Diagnostic sets {code "x:1|y", line 2} and {"x" line 1, "y" line 2} used to
+    # join to the same "x:1|y:2" string. Same artifact content on iteration 1 and
+    # iteration 3 then looked like an oscillation. They are distinct states.
+    critic = ScriptedCritic(
+        {
+            "A": [
+                report(60, diag("x:1|y", line=2)),
+                report(60, diag("x", line=1), diag("y", line=2)),
+            ],
+            "B": [report(60, diag("Z", line=9))],
+        }
+    )
+    refl = _reflector(critic, custom_patcher=patch_map({"A": "B", "B": "A"}), max_iterations=3)
+
+    res = refl.reflect_and_patch("A")
+
+    assert res.message == "Max iteration limit (3) reached without achieving pass score."
+    assert res.iterations == 3
+
+
 # ── _apply_fixes: deterministic fix recipes ───────────────────────────────
 
 
