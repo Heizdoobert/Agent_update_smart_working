@@ -54,9 +54,11 @@ class MemoryPriorEstimator:
         semantic_memory: SemanticMemory | None = None,
         episodic_memory: EpisodicMemory | None = None,
         telemetry: RuntimeTelemetryCollector | None = None,
+        checkout: str | None = None,
     ) -> None:
         self.semantic_memory = semantic_memory
         self.episodic_memory = episodic_memory
+        self.checkout = checkout  # checkout tag of the caller; None = unscoped (no git checkout known)
         self._telemetry = telemetry if telemetry is not None else get_default_telemetry()
 
     def estimate(
@@ -151,7 +153,7 @@ class MemoryPriorEstimator:
             return None
         try:
             hits = self.semantic_memory.search(
-                query, top_k=SEMANTIC_TOP_K, expand_parents=False
+                query, top_k=SEMANTIC_TOP_K, expand_parents=False, checkout=self.checkout, include_untagged=True
             )
         except Exception:
             return None

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -95,7 +96,11 @@ class DistillationEngine:
         return len(rows)
 
     def persist_distilled_to_semantic(
-        self, memory: SemanticMemory, candidate: PromptCandidate, task_id: str = "distillation"
+        self,
+        memory: SemanticMemory,
+        candidate: PromptCandidate,
+        task_id: str = "distillation",
+        checkout: str | None = None,
     ) -> int:
         """Persist a candidate's few-shot examples into SemanticMemory.
 
@@ -116,17 +121,24 @@ class DistillationEngine:
                 max_bytes=ContextBudget.SCRATCHPAD_STEP_BYTES,
             )
             item_id = f"distilled:{task_id}:{candidate.prompt_id}:{idx}"
-            memory.index_document(
-                item_id=item_id,
-                content=content,
-                category="distilled_example",
-                score=1.0,
-                metadata={
-                    "source_task_id": task_id,
-                    "prompt_id": candidate.prompt_id,
-                    "example_index": idx,
-                },
-            )
+            metadata: dict[str, Any] = {
+                "source_task_id": task_id,
+                "prompt_id": candidate.prompt_id,
+                "example_index": idx,
+            }
+            if checkout is not None:
+                metadata["checkout"] = checkout
+            try:
+                memory.index_document(
+                    item_id=item_id,
+                    content=content,
+                    category="distilled_example",
+                    score=1.0,
+                    metadata=metadata,
+                )
+            except ValueError as exc:  # id owned by another checkout: skip this example, keep going
+                print(f"warning: distilled example skipped ({exc})", file=sys.stderr)
+                continue
             persisted += 1
         return persisted
 

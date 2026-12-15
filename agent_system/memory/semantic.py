@@ -18,6 +18,8 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
+import sys
 import time
 import unicodedata
 from collections import Counter, defaultdict
@@ -29,6 +31,49 @@ from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.storage.sqlite_store import SQLiteStore
+
+
+def git_toplevel(root: str | Path) -> Path | None:
+    """Git checkout root containing ``root``; None when not inside a git repo (no scope, silent).
+
+    A git failure (git missing, timeout, unreadable repo) also returns None, but warns on
+    stderr: the search then covers every checkout, and the user should know why.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"warning: memory checkout scope not applied (git failed: {exc})", file=sys.stderr)
+        return None
+    if out.returncode != 0:
+        if "not a git repository" not in out.stderr.lower():
+            print(f"warning: memory checkout scope not applied (git: {out.stderr.strip()[:200]})", file=sys.stderr)
+        return None
+    top = out.stdout.strip()
+    return Path(top) if top else None
+
+
+def checkout_key(path: str | Path) -> str:
+    """Checkout tag stored in memory metadata (``checkout``); same form as sdk/ingestion uses."""
+    return os.path.normcase(str(Path(path).resolve()))
+
+
+def _checkout_clause(tag: str, untagged: bool) -> str:
+    """SQL condition on a checkout tag; with ``untagged`` rows that have no tag also match."""
+    if untagged:
+        return f"({tag} IS NULL OR {tag} = ?)"
+    return f"{tag} = ?"
+
+
+def checkout_of(root: str | Path) -> str:
+    """Tag for writes: the git checkout containing ``root``, else ``root`` itself."""
+    return checkout_key(git_toplevel(root) or root)
+
 
 RRF_K = 60  # standard RRF constant
 DEDUP_THRESHOLD = 0.90  # cosine >= this merges into the existing record instead of inserting
@@ -311,7 +356,7 @@ class SemanticMemory:
 
         self.store.execute_with_retry(_migrate)
 
-    def _load_fallback_from_db(self, checkout: str | None = None) -> PurePythonBM25:
+    def _load_fallback_from_db(self, checkout: str | None = None, untagged: bool = False) -> PurePythonBM25:
         """Sync persistent semantic_memories into the in-memory pure-Python BM25 index."""
 
         index = PurePythonBM25()
@@ -321,7 +366,7 @@ class SemanticMemory:
             if checkout is None:
                 cur.execute(sql)
             else:
-                cur.execute(sql + " WHERE json_extract(metadata_json, '$.checkout') = ?", (checkout,))
+                cur.execute(sql + " WHERE " + _checkout_clause("json_extract(metadata_json, '$.checkout')", untagged), (checkout,))
             rows = cur.fetchall()
             for r in rows:
                 meta = json.loads(r["metadata_json"] or "{}")
@@ -380,6 +425,17 @@ class SemanticMemory:
         vecs = embedder.embed([content])
         if vecs:
             embedding_blob = embedder.pack(vecs[0])
+
+        new_checkout = meta.get("checkout")
+        owner = self.store.execute_with_retry(
+            lambda cur: cur.execute("SELECT metadata_json FROM memories WHERE item_id = ?;", (item_id,)).fetchone()
+        )
+        if owner is not None:
+            # A write never changes an existing row's checkout: a tagged row is refused for any other
+            # writer, tagged or not. Untagged onto untagged stays a plain overwrite.
+            old_checkout = json.loads(owner[0] or "{}").get("checkout")
+            if old_checkout is not None and old_checkout != new_checkout:
+                raise ValueError(f"item id {item_id!r} already belongs to another checkout; use a different id")
 
         merged_id = self._dedupe_or_none(content, embedding_blob, category, meta, now)
 
@@ -477,10 +533,14 @@ class SemanticMemory:
             if new_issue_key is not None:
                 new_issue_key = str(new_issue_key)
 
+        new_checkout = meta.get("checkout") if meta is not None else None
+
         def _scan(cur: sqlite3.Cursor) -> str | None:
+            # IS is NULL-safe: untagged rows match an untagged new item, tagged rows only their own checkout.
             rows = cur.execute(
-                "SELECT item_id, embedding, content, source_issue_key "
-                "FROM semantic_memories WHERE embedding IS NOT NULL;"
+                "SELECT item_id, embedding, content, source_issue_key FROM semantic_memories "
+                "WHERE embedding IS NOT NULL AND json_extract(metadata_json, '$.checkout') IS ?;",
+                (new_checkout,),
             ).fetchall()
             new_vec = embedder.unpack(embedding_blob)
             best_id: str | None = None
@@ -510,8 +570,12 @@ class SemanticMemory:
         expand_parents: bool = True,
         *,
         checkout: str | Path | None = None,
+        include_untagged: bool = False,
     ) -> list[MemoryItem]:
         """Hybrid search: keyword (FTS5/BM25) + vector, fused with Reciprocal Rank Fusion.
+
+        - ``checkout``: keep only items tagged with this checkout. Items with no checkout tag
+          are dropped unless ``include_untagged`` (pre-checkout rows cannot be attributed).
 
         - Keyword branch: Top-25 ranked list (rank_kw starting at 1).
         - Vector branch: Top-25 cosine-similarity list (rank_vec starting at 1);
@@ -521,7 +585,9 @@ class SemanticMemory:
           when expand_parents=True; rank 4+ are clamped to short insight text.
         - Results are truncated to max_bytes total (UTF-8 + code-fence safe).
         """
-        scope = {"checkout": os.path.normcase(str(Path(checkout).resolve()))} if checkout is not None else {}
+        scope: dict[str, Any] = (
+            {"checkout": checkout_key(checkout), "untagged": include_untagged} if checkout is not None else {}
+        )
         pool = 25
         t0 = time.perf_counter()
         kw_ranked = self._keyword_search(query, category, top_k=pool, **scope)
@@ -654,18 +720,23 @@ class SemanticMemory:
     # ── Keyword branch ────────────────────────────────────────────────────
 
     def _keyword_search(
-        self, query: str, category: str | None, top_k: int, checkout: str | None = None
+        self, query: str, category: str | None, top_k: int, checkout: str | None = None, untagged: bool = False
     ) -> list[MemoryItem]:
         if self.has_fts5:
             try:
-                return self._search_fts5(query, category=category, top_k=top_k, checkout=checkout)
+                return self._search_fts5(query, category=category, top_k=top_k, checkout=checkout, untagged=untagged)
             except sqlite3.OperationalError:
                 pass  # degrade to pure-Python BM25
-        index = self._load_fallback_from_db(checkout)
+        index = self._load_fallback_from_db(checkout, untagged)
         return index.search(query, category=category, top_k=top_k)
 
     def _search_fts5(
-        self, query: str, category: str | None = None, top_k: int = 3, checkout: str | None = None
+        self,
+        query: str,
+        category: str | None = None,
+        top_k: int = 3,
+        checkout: str | None = None,
+        untagged: bool = False,
     ) -> list[MemoryItem]:
         # Sanitize query for FTS5 (escape quotes, split words)
         words = re.findall(r"\w+", query, re.UNICODE)
@@ -688,7 +759,7 @@ class SemanticMemory:
                 sql += " AND f.category = ?"
                 params.append(category)
             if checkout is not None:
-                sql += " AND json_extract(m.metadata_json, '$.checkout') = ?"
+                sql += " AND " + _checkout_clause("json_extract(m.metadata_json, '$.checkout')", untagged)
                 params.append(checkout)
             cur.execute(sql + " ORDER BY rank ASC LIMIT ?", [*params, top_k])
 
@@ -699,7 +770,7 @@ class SemanticMemory:
     # ── Vector branch ─────────────────────────────────────────────────────
 
     def _vector_search(
-        self, query: str, category: str | None, top_k: int, checkout: str | None = None
+        self, query: str, category: str | None, top_k: int, checkout: str | None = None, untagged: bool = False
     ) -> list[MemoryItem]:
         """Brute-force cosine over stored vectors. ponytail: O(n) scan, add ANN past ~10k rows."""
         qv = embedder.embed([query], query=True)
@@ -719,7 +790,7 @@ class SemanticMemory:
                 filters.append("m.category = ?")
                 params.append(category)
             if checkout is not None:
-                filters.append("json_extract(m.metadata_json, '$.checkout') = ?")
+                filters.append(_checkout_clause("json_extract(m.metadata_json, '$.checkout')", untagged))
                 params.append(checkout)
             if filters:
                 sql += " WHERE " + " AND ".join(filters)
@@ -792,14 +863,21 @@ class SemanticMemory:
 
         return truncated_results
 
-    def format_for_prompt(self, results: list[MemoryItem] | None = None, query: str = "") -> str:
+    def format_for_prompt(
+        self,
+        results: list[MemoryItem] | None = None,
+        query: str = "",
+        *,
+        checkout: str | Path | None = None,
+    ) -> str:
         """Format search results for System Prompt injection with anti 'Lost in the Middle' ordering.
 
         Top 1 (with parent context) goes FIRST, Top 2 goes LAST, the rest in
         the middle. The whole block is truncated to ContextBudget.TOTAL_MEMORY_PROMPT_BYTES.
         """
         if results is None and query:
-            results = self.search(query, top_k=10, expand_parents=True)
+            scope: dict[str, Any] = {"checkout": checkout, "include_untagged": True} if checkout is not None else {}
+            results = self.search(query, top_k=10, expand_parents=True, **scope)
         if not results:
             return ""
 
