@@ -384,3 +384,17 @@ DONE
 - Plan deliverables for Slice 6 (todo.md): full run and static, counts and time compared with base, flag-off golden unchanged, flag-on and flag-off timings recorded. Done. Rollback drill: not in the Slice 6 todo entry; not run here (plan Rollback section lists it as a verification, to confirm at the gate).
 - Gate result: wall time PASS (HEAD median 271.9 s vs limit 310.8 s), but the machine was not quiet (load 3.9 to 10.5), so it is marked [VERIFY].
 - Known limit: the flag-on figure (2.89 us) was taken with stderr to /dev/null, not a terminal or pipe.
+
+## Slice 6 gate re-run and rollback drill (Generator, 2026-12-15, user decisions)
+
+Scope: docs and tests only. No product code change. Slice 6 is NOT ticked in `todo.md`.
+
+- Gate baseline: interleaved re-measure (5 pairs). Full table and gate result in `baseline.md`, "Slice 6 gate re-measure". Suite wall, medians: base 205.4 s (4 valid runs), HEAD 210.7 s (5 valid runs), ratio 1.026, limit 1.10. PASS, margin 15.2 s. [VERIFY]: load not quiet.
+- Excluded from median: base pair 4 (rc 1, `test_deep_fuzz` INCOMPLETE and `test_mcp_open_pipe` TimeoutError), listed in `baseline.md`.
+- Flag-off per-request cost, measured: +2.10 us in-process (ceiling 2 us, FAIL), stdio +2.65 us per request. Not fixed in product code; decision for the user.
+- Rollback drill:
+  - (a) HEAD `dbbc4cd`, flag unset, full suite: 1686 passed, 2 skipped, rc 0. Golden test: 1 passed, rc 0.
+  - (b) Throwaway worktree `s6b-revert` from `dbbc4cd`, then `git revert --no-edit 38381a7..dbbc4cd` (21 commits, rc 0, no conflicts). Product diff vs base is empty. Full suite: 1609 passed, 2 skipped, rc 0 (base level). The throwaway worktree and branch were removed after the run.
+  - Flag-only rollback: sufficient for response bytes (suite and golden pass with flag unset). Not a full runtime rollback: flag-off cost stays, and F4 (`_log` swallow, not flag-gated) stays.
+- Job scripts and logs: `/home/alexheiz/.claude/jobs/ae784125/tmp/` (prefix `s6b_`): `s6b_scripts/run_all.sh`, `s6b_results.tsv`, `s6b_micro.json`, `s6b_micro.out`, `s6b_*.log`.
+- Remaining [VERIFY]: quiet machine (never met, load 3.6 to 11.5); micro-measurement noise and the stdio figure.

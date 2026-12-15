@@ -89,6 +89,8 @@ Thresholds, set from the measurements above:
 
 ## Slice 6 gate measurements (Generator, 2026-12-15)
 
+Superseded by the re-measure section below (user decisions 2026-12-15). The numbers in this section are kept as history.
+
 Machine: 12 CPUs. Load (1-minute average) was NOT quiet for any run: 3.9 to 10.5 at suite start (threshold for quiet: 2). No run claims a quiet-machine pass. [VERIFY]
 
 Interleaved suite runs (base `38381a7` from `git archive`, HEAD `d79e1d2`, the Slice 5 tick; no product code change after it), one full run each, alternating, 3 rounds, `AGENT_SYSTEM_NO_EMBED=1`, fresh `AGENT_SYSTEM_DB_DIR` and `HYPOTHESIS_STORAGE_DIRECTORY`, `timeout 1800`, `-p no:cacheprovider`:
@@ -115,3 +117,56 @@ Micro-measurements (`timeit`, same script on both trees, interleaved, 3 rounds, 
 | Dispatch `handle_message` `agent_memory_search` (empty DB), median of 5 x 200 | 672.6, 575.4, 556.1 us (median 575.4) | 577.3, 604.7, 568.7 us (median 577.3) | within-tree spread about 50 us; delta of medians +1.9 us is inside noise |
 
 - Flag-off added cost per dispatch (D13 threshold 2 us): the tools/call path now runs two `events.enabled()` checks (`agent_system/mcp/server.py:150`, `agent_system/mcp/tools.py:366`) plus the `_dispatch_with_correlation` call. Estimated total 0.5 to 1.0 us from the component timings (Slice 2 measured the helper at +0.47 us including one check). [ASSUMPTION: the components are additive; the whole-dispatch medians cannot resolve a 2 us difference under this noise.] Result: PASS against the 2 us threshold.
+
+## Slice 6 gate re-measure (user decisions 2026-12-15)
+
+Governing baseline: the interleaved re-measure below ("Đo lại xen kẽ"). The recorded 246.2 s median above is historical and not reproducible (base logs were overwritten), so it does not govern the gate.
+
+### Suite wall time: 5 interleaved pairs
+
+- Base `38381a7` (`git archive`) and HEAD `dbbc4cd` (`git archive`), alternating base, head, base, head.
+- Same command for every run: `env -u AGENT_SYSTEM_EVENTS AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=<mktemp -d> HYPOTHESIS_STORAGE_DIRECTORY=<mktemp -d> timeout 1800 .venv/bin/python -m pytest -q -p no:cacheprovider`.
+- Uptime (1-minute load) before and after each run: in `s6b_results.tsv` (job tmp dir).
+
+| Pair | Base wall (s) | Base result | HEAD wall (s) | HEAD result |
+|---|---|---|---|---|
+| 1 | 196.4 | 1609 passed, 2 skipped (rc 0) | 252.6 | 1686 passed, 2 skipped (rc 0) |
+| 2 | 170.9 | 1609 passed, 2 skipped (rc 0) | 186.8 | 1686 passed, 2 skipped (rc 0) |
+| 3 | 246.7 | 1609 passed, 2 skipped (rc 0) | 254.9 | 1686 passed, 2 skipped (rc 0) |
+| 4 | 265.4 | EXCLUDED, rc 1 (see below) | 187.6 | 1686 passed, 2 skipped (rc 0) |
+| 5 | 214.3 | 1609 passed, 2 skipped (rc 0) | 210.7 | 1686 passed, 2 skipped (rc 0) |
+
+- Excluded runs (rc != 0): base pair 4 only. Failures: `tests/test_deep_fuzz.py::test_seeded_fuzz[graph]` (INCOMPLETE, deadline) and `tests/test_mcp_open_pipe.py::test_mcp_stdio_open_pipe` (TimeoutError). Both are base code and load-induced.
+- Median base (4 valid runs): 205.4 s. Median HEAD (5 valid runs): 210.7 s.
+- Ratio HEAD / base: 1.026. Gate limit (base x 1.10): 225.9 s. Margin: 15.2 s. **Result: PASS.** Marked [VERIFY]: the machine was not quiet.
+- Sensitivity: if base pair 4 were included, base median = 214.3 s and ratio = 0.98. The exclusion does not drive the result.
+- Machine load (1-minute) before and after runs ranged from 3.6 to 11.5 on 12 CPUs. Quiet threshold (load < 2) was never met. [VERIFY] remains.
+
+### Rollback drill (plan Rollback section, run in throwaway copies under the job tmp dir)
+
+- (a) HEAD `dbbc4cd`, `AGENT_SYSTEM_EVENTS` unset: full suite `1686 passed, 2 skipped`, rc 0. Golden `tests/test_mcp_golden.py`: `1 passed`, rc 0.
+- (b) Revert: throwaway git worktree at `dbbc4cd` on branch `s6b-revert`. Command: `git revert --no-edit 38381a7..dbbc4cd`, 21 commits, rc 0, no conflicts. The repo pre-commit hook ran normally.
+  - Check: `git diff --stat 38381a7 HEAD -- agent_system tests scripts docs pyproject.toml` is empty. The reverted product code, tests, and docs match base.
+  - Full suite on the reverted tree: `1609 passed, 2 skipped`, rc 0. This is the base level.
+- Flag-only rollback (unset `AGENT_SYSTEM_EVENTS`) is sufficient for response bytes: the suite and golden pass with the flag unset. It is NOT a full runtime rollback:
+  - the flag-off per-request code cost stays (2.10 µs in-process, see below);
+  - the F4 `_log` change (swallow `OSError` and `ValueError` from stderr) is not flag-gated and stays. Documented in `progress.md` (Slice 4 F4). Not re-measured on base in this slice.
+  - Full rollback is `git revert` of the slices, as the plan states.
+
+### Flag-off cost per request (replaces the [ASSUMPTION] about additivity)
+
+Measured directly, not summed from components. Script `s6b_micro.py` ran the same stub `tools/call` (`noop`, handler replaced by a constant on both trees) and the same `agent_memory_search` on both trees. Base and HEAD are separate processes, interleaved, 3 rounds. Each round's value is the median of 7 `timeit` repeats. Flag unset.
+
+| Path | Base median | HEAD median | Delta |
+|---|---|---|---|
+| `handle_message`, noop tools/call | 6.79 us | 8.01 us | +1.22 us |
+| `handle_message` + response write, noop (the per-request path) | 6.80 us | 8.90 us | **+2.10 us** |
+| `handle_message` + response write, `agent_memory_search` (empty DB) | 559.3 us | 572.3 us | +13 us, inside noise (rounds span 539 to 595 us) |
+| Stdio round trip per request (`run_stdio` on pipes, N=20000 minus N=0, 3 rounds) | 9.01 us | 11.66 us | +2.65 us |
+
+- Round-by-round, the no-op path deltas are +2.00, +2.09, +2.38 us.
+- Ceiling (D13): 2 us added per dispatch, checked at gate review. **Result: FAIL.** The no-op path is +2.10 us against a 2.00 us ceiling. The stdio path is also above the ceiling. The 0.5 to 1.0 us estimate in the earlier section was wrong.
+- Decomposition: correlation helper and two `events.enabled()` checks account for about 1.2 us. The `_write_response` wrapper and one `enabled()` check account for about 0.9 us.
+- No product code was changed. Whether to accept, or to reduce the flag-off checks (a product change), is a decision for the user.
+- Caveats: load 3 to 7 (1-minute) during the micro runs. The stdio figure is one start per N and subtracts startup, so it is the least precise. [VERIFY].
+
