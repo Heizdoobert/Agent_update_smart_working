@@ -264,3 +264,18 @@ Child `MCPServer.run_stdio()` with stdout a pipe whose read end is closed, two `
 - Full suite (`AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s4_`, `timeout 900`, `-p no:cacheprovider`): 1674 passed, 2 skipped, 1 xfailed, rc=0, 159.35 s pytest wall. Delta vs the Slice 3 fixed tree (1662 passed, 2 skipped, C3 run): +12 passed, +1 xfailed = the new file.
 - Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
 - Production code, goldens: unchanged (`git diff b3851f0 -- agent_system tests/golden` empty).
+
+## Slice 5 replay determinism (Generator)
+
+- New file: `tests/test_replay_determinism.py` (4 tests). Replays the 4 `"mcp"` entries of `tests/fuzz_corpus/deep_cases.json` plus a fixed list of 7 requests (initialize, tools/list, ping, two `agent_memory_index`, one `agent_memory_search`, one unknown tool), in-process, twice. Each run: fresh run dir (DB and root), fresh `MCPServer`, `clear_skill_cache()` first.
+- Normalizer (single function `_normalize`): server version to `<VERSION>`, per-run dir to `<RUN>`, `ins-<12 hex>` to `<ID>`, dashed and 32-hex uuids (including event correlation ids) to `<UUID>`, ISO-8601 timestamps to `<TIMESTAMP>`, `"duration_ms"` values to `<DURATION>`. Its own test proves it erases only those values and keeps differences in non-volatile fields.
+- Tests: flag off (two runs byte-identical); flag on (event lines from stderr, same kinds and order, one `tool_error` for the unknown tool, correlation id non-null); flag on responses equal flag off responses.
+- Mutation proof (throwaway copies under the job tmp dir, real tree not edited). Each copy: `tests/test_replay_determinism.py` run with `-q`. Result: 2 failed, 2 passed for each mutant.
+  - m1 (counter in `ping` response, `server.py`): `FAILED test_replay_flag_off_is_byte_identical`, `FAILED test_flag_on_responses_match_flag_off`; `'{"jsonrpc": "2.0", "id": 7, "result": {"seq": 1}}' != '{"jsonrpc": "2.0", "id": 7, "result": {"seq": 3}}'`.
+  - m2 (random shuffle of `TOOLS_SCHEMA` in `tools/list`, `tools.py`): same two failures; first diff at `"id": 102` (`tools/list`).
+  - m3 (non-uuid counter id `ins-<n>` instead of `uuid4` at `tools.py:709`): same two failures.
+- Nondeterminism in product code: none found. No xfail added.
+- Flake check: the file run 5 times in a row, 4 passed each run.
+- Full suite (`AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s5_`, `timeout 1800`, `-p no:cacheprovider`): 1684 passed, 2 skipped, rc=0 (EXIT=0), 378.95 s pytest wall.
+- Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
+- Production code, goldens: unchanged (`git diff origin/feat/runtime-truth-s4 -- agent_system tests/golden` empty).
