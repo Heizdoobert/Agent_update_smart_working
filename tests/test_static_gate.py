@@ -218,13 +218,26 @@ def _hook_repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     (repo / "pyproject.toml").write_text("[project]\ndependencies=[]\n", encoding="utf-8")
     bin_dir = repo / "bin"
     bin_dir.mkdir()
+    # check_static runs `mypy` by name and `python -m mypy`; stub both so the hook
+    # gates only its own logic. `-m` puts the repo root on sys.path, so the stub
+    # package here is found without the real mypy installed.
+    (repo / "mypy").mkdir()
+    (repo / "mypy" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "mypy" / "__main__.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
     for tool in ("ruff", "mypy"):
-        tool_path = bin_dir / tool
-        tool_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        tool_path.chmod(0o755)
+        if os.name == "nt":  # Windows only resolves PATHEXT-suffixed files
+            tool_path = bin_dir / f"{tool}.cmd"
+            tool_path.write_text("@exit /b 0\r\n", encoding="utf-8")
+        else:
+            tool_path = bin_dir / tool
+            tool_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tool_path.chmod(0o755)
     # The hook's bare `python` must use the interpreter running this suite,
     # even when pytest was invoked by path without activating its environment.
-    env = {**os.environ, "PATH": os.pathsep.join([str(bin_dir), str(Path(sys.executable).parent), os.environ["PATH"]])}
+    # Windows env names are case-insensitive: keep one PATH key, not "PATH" beside "Path".
+    env = dict(os.environ)
+    path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
+    env[path_key] = os.pathsep.join([str(bin_dir), str(Path(sys.executable).parent), env.get(path_key, "")])
     return repo, env
 
 
@@ -252,7 +265,7 @@ def _commit(repo: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]
 
 def test_hook_clean_commit_passes(tmp_path: Path) -> None:
     repo, env = _hook_repo(tmp_path)
-    subprocess.run(["git", "add", ".githooks", "scripts", "agent_system", "pyproject.toml"], cwd=repo, check=True)
+    subprocess.run(["git", "add", ".githooks", "scripts", "agent_system", "mypy", "pyproject.toml"], cwd=repo, check=True)
     result = _commit(repo, env)
     assert result.returncode == 0, result.stderr
 
@@ -260,7 +273,7 @@ def test_hook_clean_commit_passes(tmp_path: Path) -> None:
 def test_hook_static_error_commit_fails(tmp_path: Path) -> None:
     repo, env = _hook_repo(tmp_path)
     (repo / "agent_system" / "__init__.py").write_text("import undeclared_probe\n", encoding="utf-8")
-    subprocess.run(["git", "add", ".githooks", "scripts", "agent_system", "pyproject.toml"], cwd=repo, check=True)
+    subprocess.run(["git", "add", ".githooks", "scripts", "agent_system", "mypy", "pyproject.toml"], cwd=repo, check=True)
     result = _commit(repo, env)
     assert result.returncode == 1
     assert "undeclared_probe" in result.stderr
@@ -269,7 +282,7 @@ def test_hook_static_error_commit_fails(tmp_path: Path) -> None:
 
 def test_hook_refuses_untracked_python_input(tmp_path: Path) -> None:
     repo, env = _hook_repo(tmp_path)
-    subprocess.run(["git", "add", ".githooks", "scripts", "agent_system", "pyproject.toml"], cwd=repo, check=True)
+    subprocess.run(["git", "add", ".githooks", "scripts", "agent_system", "mypy", "pyproject.toml"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, env={**env, "GIT_AUTHOR_NAME": "Probe", "GIT_AUTHOR_EMAIL": "probe@example.invalid", "GIT_COMMITTER_NAME": "Probe", "GIT_COMMITTER_EMAIL": "probe@example.invalid"}, check=True)
     (repo / "agent_system" / "untracked.py").write_text("value = 1\n", encoding="utf-8")
     result = _commit(repo, env)

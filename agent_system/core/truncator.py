@@ -120,7 +120,8 @@ class StructuralTruncator:
                 if _json_bytes(trimmed_list + [indicator]) <= max_bytes:
                     trimmed_list.append(indicator)
             if _json_bytes(trimmed_list) > max_bytes:
-                return []
+                # "[]" is 2 bytes; below 2 no JSON container fits. "" matches truncate_payload's tiny-budget output.
+                return [] if max_bytes >= 2 else ""
             return trimmed_list
 
         if isinstance(data, dict):
@@ -159,7 +160,8 @@ class StructuralTruncator:
                 for cand in [{"_truncated": True}, {}]:
                     if _json_bytes(cand) <= max_bytes:
                         return cand
-                return {}
+                # Reached only when max_bytes < 2 ("{}" is 2 bytes). Same "" sentinel as the list branch.
+                return ""
 
             return trimmed_dict
 

@@ -152,3 +152,89 @@ Conditions to re-evaluate as PASS WITH CONDITIONS:
 4. Fix the ingestion report figure to 485/538 (90.1) and keep timeouts out of kills.
 5. Identify the three original failure marks. Run three fresh full-suite passes and the Windows/macOS legs, or record them as unverified gaps in the report.
 6. Pin or remove the `_apply_fixes` trailing-newline test; make `_HELP` snapshot OS/argparse-stable or drop it as behavior evidence.
+
+## HARD GATE 2 — Final Evaluator verdict (EVG5, 2026-12-14)
+
+**Verdict: PASS WITH CONDITIONS.** HEAD `34d489b`, measured at `4109e38`; `git diff 4109e38 34d489b -- agent_system/` is empty. The evaluator review was adversarial and read-only; the full verdict is job-local (`/home/alexheiz/.claude/jobs/ae784125/tmp/evg5_gate2_verdict.md`).
+
+### Condensed findings
+
+1. Source and inputs verified: `agent_system/` identical between `4109e38` and `34d489b`; result counts match the ledger (session 317/42, truncator 216/65 +5 timeout, sqlite 108/19, episodic 91/15).
+2. All 141 survivors re-derived against HEAD source, including the `763b87b` truncator change. Mapping checked by script against mutmut diffs and audit rows.
+3. Judgment-class equivalences accepted and flagged: 4 `ensure_ascii` survivors (session 7, 10, 169, 172) and 9 sqlite DDL/declared-type survivors. Strict reading: session 98.7%, sqlite 92.3%, both still at or above 90.
+4. Line-124 truncator proof (`> 2` / `>= 3`) re-derived and confirmed.
+5. Unsupported adjusted values for reasoning (astar, graph, mcts, transition) and scratchpad have no approved ledger rows; raw values are used.
+6. `core/contracts.py` N/A (mutmut emits no mutants for `@property`), accepted on the operator's statement.
+7. Full local suite (disposable copy): 1673 passed, 2 skipped, 1 xfailed. `scripts/check_static.py` exit 0. CI run 49206029201 on `34d489b`: all jobs success.
+
+### Final per-module table (copied from the EVG5 verdict)
+
+| Module | Target | Killed / survived (total) | Raw | Adjusted (evg5) | Status | Measured |
+Adjusted = killed / (killed + survivors not approved). "stale" = measured at a811050, source unchanged since (finding 9, C4). Adjusted for non-ledger modules equals raw because no approved equivalents exist for them.
+
+| core/budget.py | 90 | 42 / 1 (43) | 97.7% | 97.7% | PASS | a811050 (this run) |
+| core/session.py | 90 | 317 / 42 (359) | 88.3% | 100.0% (all 42 survivors approved; see ledger) | PASS (adjusted); raw FAIL | evg5 re-derived |
+| core/truncator.py | 90 | 216 / 65 (281) | 76.9% | 100.0% (all 65 survivors approved; see ledger) | PASS (adjusted); raw FAIL | evg5 re-derived |
+| core/contracts.py | 90 | 0 real; proxy 4 / 0 | N/A | N/A | N/A — approved directly by the user on 2026-12-14 | stale (measured at a811050) |
+| storage/sqlite_store.py | 90 | 108 / 19 (127) | 85.0% | 100.0% (all 19 survivors approved; see ledger) | PASS (adjusted); raw FAIL | evg5 re-derived |
+| memory/semantic.py | 90 | 996 / 85 (1081) | 92.1% | 92.1% | PASS | a811050 (this run) |
+| memory/episodic.py | 90 | 91 / 15 (106) | 85.8% | 100.0% (all 15 survivors approved; see ledger) | PASS (adjusted); raw FAIL | evg5 re-derived |
+| memory/scratchpad.py | 90 | 81 / 7 (88; 0 no-tests) | 92.0% | = raw (report adjusted claim not approved) | PASS | a811050 (this run) |
+| memory/embedder.py | 90 | 79 / 0 (79) | 100% | 100% | PASS | stale (measured at a811050) |
+| mcp/server.py | 90 | 218 / 3 (223; 1 timeout, 1 suspicious) | 98.6% | 98.6% | PASS | a811050 (this run) |
+| mcp/tools.py | 90 | 909 / 37 (946) | 96.1% | 96.1% | PASS | a811050 (this run) |
+| metrics.py | 90 | 1011 / 13 (1024) | 98.7% | 98.7% | PASS | stale (measured at a811050) |
+| reasoning/astar.py | 85 | 130 / 9 (139) | 93.5% | = raw (report adjusted claim not approved) | PASS | stale (measured at a811050) |
+| reasoning/graph.py | 85 | 204 / 19 (223; 2 timeout) | 91.5% | = raw (report adjusted claim not approved) | PASS | stale (measured at a811050) |
+| reasoning/mcts.py | 85 | 249 / 29 (278) | 89.6% | = raw (report adjusted claim not approved) | PASS | stale (measured at a811050) |
+| reasoning/transition.py | 85 | 40 / 7 (47) | 85.1% | = raw (report adjusted claim not approved) | PASS (narrow) | stale (measured at a811050) |
+| reasoning/priors.py | 85 | 102 / 15 (117) | 87.2% | 87.2% | PASS | a811050 (this run) |
+| reflection/reflector.py | 85 | 473 / 31 (504) | 93.8% | 93.8% | PASS | current tree |
+| reflection/critic.py | 85 | 169 / 15 (184) | 91.8% | 91.8% | PASS | a811050 (this run) |
+| reflection/llm_patcher.py | 85 | 101 / 0 (101) | 100% | 100% | PASS (live call untested) | stale (measured at a811050) |
+| reflection/adapters/config_rules.py | 85 | 340 / 10 (350) | 97.1% | 97.1% | PASS | stale (measured at a811050) |
+| reflection/adapters/python_ast.py | 85 | 352 / 38 (390) | 90.3% | 90.3% | PASS | stale (measured at a811050) |
+| sdk/ingestion.py | 85 | 497 / 53 (552; 2 timeout) | 90.4% | 90.4% | PASS | current tree |
+| sdk/installer.py | 85 | 563 / 33 (596) | 94.5% | 94.5% | PASS | stale (measured at a811050) |
+| sdk/registry.py | 85 | 231 / 16 (247) | 93.5% | 93.5% | PASS | stale (measured at a811050) |
+| sdk/scanner.py | 85 | 554 / 60 (614) | 90.2% | 90.2% | PASS | stale (measured at a811050) |
+| sdk/wizard.py | 85 | 265 / 19 (284) | 93.3% | 93.3% | PASS | stale (measured at a811050) |
+| sdk/contracts.py | 85 | 26 / 0 (26) | 100% | 100% | PASS | stale (measured at a811050) |
+| skills/registry.py | 85 | 455 / 47 (502) | 90.6% | 90.6% | PASS | a811050 (this run) |
+| distillation/distiller.py | 85 | 230 / 15 (245) | 93.9% | 93.9% | PASS | stale (measured at a811050) |
+| cli/main.py | 80 | 1837 / 261 (2098) | 87.6% | 87.6% | PASS | a811050 (this run) |
+| doctor.py | 80 | 303 / 38 (341) | 88.9% | 88.9% | PASS | stale (measured at a811050) |
+| flow.py | 80 | 39 / 0 (39) | 100% | 100% | PASS | stale (measured at a811050) |
+| cli/__init__.py | 80 | 4 / 0 (4) | 100% | 100% | PASS | 4109e38 (fresh, run `rec_pkg_init`; same numbers) |
+| agent_system/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/__main__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/cli/__main__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/core/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/distillation/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/mcp/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/memory/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/reasoning/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/reflection/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/reflection/adapters/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/sdk/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/skills/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/storage/__init__.py | 80/85/90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants) | 4109e38 (fresh, run `rec_pkg_init`) |
+
+### Conditions and closure
+
+- C1 (report status, withdraw unsupported adjusted values): closed in `tasks/deep-testing/report.md`.
+- C2 (ledger header HEAD, truncator `count("```")` rendering): closed in `tasks/deep-testing/equivalence-ledger.md`. Session #16 keeps its GFM-escaped `\|`, which GitHub renders as `|`; not separately changed.
+- C3 (trailers on `2d304c1`, `34d489b` carry Haiku 5.5): documented in `report.md`; not rewritten.
+- C4 (18 stale rows measured at a811050): marked in `report.md`; re-run before release.
+- Optional, not done here: raw-column assertion test for `sessions.data_json` non-ASCII text and sqlite DDL type text, to kill the judgment-class survivors.
+
+### Residual risks
+
+- MCTS unseeded RNG (`reasoning/mcts.py:140,142`); raw 89.6% vs 85% target.
+- `reasoning/transition.py` 40/47 = 85.1%; one more survivor fails the target.
+- LLM patcher live call untested (`reflection/llm_patcher.py`).
+- `record_token_usage` defaults on a re-read miss (simulated with store doubles).
+- Timeouts excluded from the score (truncator 74, 75, 76, 85, 86; graph 2; ingestion 2; mcp server 1).
+- Windows timing: `test_round18_stress`.
+- `test_deep_fuzz` deadline sensitivity under host load.
+- `core/contracts.py` `CriticReport.is_passed` has no real mutation score (proxy 4/4).
