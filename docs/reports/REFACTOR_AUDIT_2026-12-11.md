@@ -10,7 +10,7 @@ Branch: `refactor/audit-structure-types` (from `806268c`). Behavior-preserving r
 
 **Top risks (details in section 6):**
 1. Accepted output changes: wizard template text, uninstalled-tree version fallback, root reports moved to `docs/reports/` (external links to old root paths break).
-2. `tool_count` reports the CLI subcommand count (12), which is not the MCP tool count (15). Label mismatch; separate behavior fix.
+2. `tool_count` reports the CLI subcommand count (12), which is not the MCP tool count (15). Docs and a pinning test added on `fix/audit-open-items`; value/label change still needs a user decision (section 6).
 3. `reflection/llm_patcher.py` hardening (section 8): the AST check is a heuristic, not a security boundary. LLM-accepted output is untrusted and flagged `llm_patched` / `requires_review`. Known validator gaps remain by decision.
 4. Import-time names dropped from some modules (not public API, but any external `from module import <incidental name>` breaks).
 
@@ -125,14 +125,17 @@ The 21 changed bodies (by name): `_cached_vector`, `_get`, `_get_skill_registry`
 - F-08: `clear_skill_cache` stays in production (`mcp/handlers/context.py`, re-exported). Its public import path must survive, and tests depend on it.
 - F-16 `session.get_token_accounting`: not typed as a TypedDict, because the stored JSON key set is not guaranteed on read.
 
-**Labeling mismatch (separate behavior fix, not done here)**
-- `tool_count` in CLI metrics reports the number of CLI subcommands (12). The MCP surface exposes 15 tools. The metric label implies the MCP tool count. A label or value fix is a behavior change and was intentionally not made in this refactor.
+**Labeling mismatch (docs fixed 2026-12-13; value decision open)**
+- `tool_count` in CLI metrics reports the number of CLI subcommands (12). The MCP surface exposes 15 tools (`TOOLS_SCHEMA`).
+- Fixed: the `tool_count` docstring states it is the CLI subcommand count; `tests/test_metrics.py::test_tool_count_pins_cli_and_mcp_surfaces_separately` pins 12 (CLI) and 15 (MCP).
+- **Decision needed:** the thresholds (<15 safe, >30 prune) and the action text describe exposed MCP tools. Options: (a) feed `len(TOOLS_SCHEMA)` into the metric (value changes 12 to 15, JSON output changes); (b) rename the metric to `cli_subcommand_count` (JSON key changes); (c) keep as is. Not changed without that decision.
 
 **`reflection/llm_patcher.py` (follow-up in section 8)**
-- Accepted by decision: the AST validator is a best-effort heuristic and is not a security boundary. Four known gaps (name rebinding, argument flow via new assignments, import-time reach, decorators) are pinned by `test_known_gap_*`.
+- The AST validator is a best-effort heuristic and is not a security boundary. The four known gaps (name rebinding, argument flow, import-time reach, decorators) were closed on 2026-12-13 by user decision; see the 2026-12-13 section below.
 - Mitigated: LLM-accepted output is flagged `llm_patched` and `requires_review` on CLI and MCP; the CLI prints a stderr warning.
 - Mitigated: child runs in an empty scratch cwd, uses an env allowlist, requires an absolute binary path, and makes at most one model call per patcher instance.
-- Open: no aggregate spend cap across runs (the cap is per patcher instance, and the CLI and MCP build one patcher per run).
+- Fixed 2026-12-13 (user decision): cross-run spend cap of 0.40 USD. Ledger `$AGENT_SYSTEM_DB_DIR/llm_patch_spend.json` (default `~/.agent_system`), see the 2026-12-13 section below.
+- Fixed 2026-12-13: the module docstring claimed API keys are not forwarded; the child does receive `ANTHROPIC_*` and `CLAUDE_*` on purpose (needed to authenticate). Docs corrected to match behavior; `test_child_env_is_allowlisted` pins it.
 
 **Test-suite issue (main checkout, not this branch)**
 - The user's uncommitted deep-fuzz test `test_seeded_fuzz[mcp]` hangs on case 21 in the main checkout. This branch does not contain that test.
@@ -166,19 +169,33 @@ Scope: `agent_system/reflection/llm_patcher.py`, `reflection/reflector.py`, CLI 
 - Output was trusted. Now LLM-accepted output sets `ReflectionResult.llm_patched` and `requires_review`; CLI prints `LLM-patched output: review before use` to stderr; JSON and MCP payloads gain `llm_patched` and `requires_review` (`0da0520`).
 
 **Decision: untrusted output**
-- The AST validator in `_accept` is a best-effort heuristic and not a security boundary. It is not extended. Output that passes it is treated as untrusted: flagged, warned, and to be reviewed before use. Recorded by user decision.
+- The AST validator in `_accept` is a best-effort heuristic and not a security boundary. Output that passes it is treated as untrusted: flagged, warned, and to be reviewed before use. Still in force after 2026-12-13.
+- **Reversed 2026-12-13:** the earlier "do not extend the heuristic" decision is withdrawn by the user. The validator was extended for the four gaps below.
 
-**Known gaps (accepted by the heuristic; pinned by `test_known_gap_*` in `tests/test_llm_patcher.py`)**
-- Name rebinding of an imported callable (`run = os.system`).
-- Argument flow: a new assignment changes the values passed into an unchanged call.
-- Import-time reach: a new module-level call that duplicates an existing call.
-- Decorators (for example `@atexit.register`) are not inspected.
+**Former known gaps (closed 2026-12-13; pinned by `test_gap_*` in `tests/test_llm_patcher.py`)**
+- Name rebinding of an imported callable (`run = os.system`): rejected, a new binding of an import name or a new assignment whose value is rooted in an import.
+- Argument flow: a new binding of a name read by any call's arguments is rejected.
+- Import-time reach: call comparison is by multiplicity, so a duplicated call is rejected.
+- Decorators: a new decorator is rejected.
+- Still not detected: changes to an existing object's state through an unchanged call, and walrus/comprehension bindings outside the statement forms listed in the module docstring.
 
 **Tests**
-- Full suite: 688 passed, 1 skipped, 0 xfailed (was 676 passed, 1 skipped, 4 xfailed before `0da0520`; the four xfail cases were converted to `test_known_gap_*`). Baseline `806268c`: 649 passed, 1 skipped.
+- Full suite: 688 passed, 1 skipped, 0 xfailed (was 676 passed, 1 skipped, 4 xfailed before `0da0520`; the four xfail cases were later converted to `test_known_gap_*`, and on 2026-12-13 to `test_gap_*` detection tests). Baseline `806268c`: 649 passed, 1 skipped.
 - New provenance tests: rule-only fixes are not flagged (CLI and MCP); LLM-accepted fixes are flagged on both CLI and MCP paths. All use a fake `claude` via `AGENT_SYSTEM_CLAUDE` and `AGENT_SYSTEM_DB_DIR` isolation. The real `claude` binary is never called.
 - `check_static.py`: exit 0, 14 warnings (unchanged).
 
 **Residual risks**
 - The heuristic can be bypassed; reviewers must treat `requires_review` output as untrusted.
-- No aggregate spend cap across separate reflect runs.
+- Cross-run spend ledger is local and file-based. Deleting the ledger resets the total; a corrupt ledger fails closed.
+
+## 9. Open items closed (branch `fix/audit-open-items`, 2026-12-13)
+
+- Item 1 (`tool_count` label): docs corrected and a test pins CLI 12 and MCP 15. Metric value and JSON key unchanged, pending the decision in section 6.
+- Item 2 (llm_patcher): the false env-forwarding claim in the docs was fixed (behavior unchanged). Later the same day, on user decision: the cross-run spend cap and the four validator gaps were closed (see below).
+- Baseline on this branch: 688 passed, 1 skipped (the 651 figure above predates the section 8 commits).
+
+## 10. 2026-12-13 user decisions implemented
+
+- **Item 1 (`tool_count`):** user chose option (c), keep as is. No change beyond the docstring and pin test from `a04ee35`.
+- **Cross-run spend cap, 0.40 USD:** `SPEND_CAP_USD` in `agent_system/reflection/llm_patcher.py`, not overridable (no config mechanism exists). Ledger `$AGENT_SYSTEM_DB_DIR/llm_patch_spend.json`, default `~/.agent_system/` (same convention as `storage/sqlite_store.py`), with `.lock` sidecar. Each call reserves `max_usd` (0.20) before it runs, then settles to the reported `total_cost_usd`. Missing ledger = zero spend. Corrupt, invalid, or unwritable ledger = refuse the model call (fail closed, logged). Per-instance cap unchanged. POSIX-only (`fcntl`).
+- **Validator gaps closed:** `_accept` now checks multiplicity of calls (module-level reach), new decorators, new bindings of imported names, new aliases of imported names, and new bindings read by call arguments (argument flow). Each rule is pinned by a `test_gap_*` test that asserts the specific rejection reason.

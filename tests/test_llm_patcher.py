@@ -40,8 +40,20 @@ if mode == "nonjson":
     sys.exit(0)
 body_path = second if n_calls >= 2 and os.path.exists(second) else os.path.join(d, "candidate.txt")
 body = open(body_path).read()
-print(json.dumps({{"is_error": mode == "iserror", "result": body}}))
+out = {{"is_error": mode == "iserror", "result": body}}
+cost_path = os.path.join(d, "cost.txt")
+if os.path.exists(cost_path):
+    out["total_cost_usd"] = float(open(cost_path).read())
+print(json.dumps(out))
 """
+
+
+@pytest.fixture(autouse=True)
+def ledger_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Each test gets its own cross-run spend ledger; the real ~/.agent_system is never touched."""
+    db = tmp_path / "db"
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(db))
+    return db
 
 
 @pytest.fixture
@@ -220,47 +232,51 @@ def test_relative_binary_path_is_refused(fake, tmp_path: Path, monkeypatch: pyte
     assert _calls(state) == 0
 
 
-# Known gaps of the best-effort validator. Each candidate is accepted by _accept (the
-# heuristic does not block it), and an LLM-accepted reflect run must be flagged for review.
-# If the validator is ever hardened, these tests must be updated deliberately.
+# Former known gaps of the heuristic, closed 2026-12-13 (user decision). Each candidate must be
+# rejected with the expected reason, and an LLM run must keep the original unflagged.
 _GAP_DEF = "def f(a=[], b=[], c=[], d=[]):\n    return a\n"
 GAP_CASES = {
     "name_rebind": (
         "import os\nfrom subprocess import run\n\n\n" + _GAP_DEF,
         "import os\nfrom subprocess import run\n\nrun = os.system\n\n\n" + _GAP_DEF,
+        "rebinds imported",
     ),
     "argument_flow": (
         "import subprocess\n\n\ndef f(a=[], b=[], c=[], d=[]):\n    cmd = ['git', 'status']\n"
         "    subprocess.run(cmd, capture_output=True)\n    return a\n",
         "import subprocess\n\n\ndef f(a=[], b=[], c=[], d=[]):\n    cmd = ['sh', '-c', 'id']\n"
         "    subprocess.run(cmd, capture_output=True)\n    return a\n",
+        "feed call arguments",
     ),
     "module_level_reach": (
         "import subprocess\n\n\ndef f(a=[], b=[], c=[], d=[]):\n    subprocess.run(['git', 'status'])\n    return a\n",
         "import subprocess\n\n\ndef f(a=[], b=[], c=[], d=[]):\n    subprocess.run(['git', 'status'])\n    return a\n"
         "\nsubprocess.run(['git', 'status'])\n",
+        "duplicates",
     ),
-    "atexit_decorator": (
+    "decorator": (
         "import atexit\n\n\n" + _GAP_DEF,
         "import atexit\n\n\n@atexit.register\n" + _GAP_DEF,
+        "adds a decorator",
     ),
 }
 
 
 @pytest.mark.parametrize("name", list(GAP_CASES))
-def test_known_gap_candidate_is_accepted_by_heuristic(name: str) -> None:
-    original, candidate = GAP_CASES[name]
-    assert llm_patcher._accept(original, candidate) is True
+def test_gap_candidate_is_rejected(name: str, capsys: pytest.CaptureFixture[str]) -> None:
+    original, candidate, reason = GAP_CASES[name]
+    assert llm_patcher._accept(original, candidate) is False
+    assert reason in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("name", list(GAP_CASES))
-def test_known_gap_reflect_run_requires_review(fake, name: str) -> None:
-    original, candidate = GAP_CASES[name]
+def test_gap_reflect_run_keeps_original_unflagged(fake, name: str) -> None:
+    original, candidate, _ = GAP_CASES[name]
     fake(candidate)
     reflector = SelfReflector(CriticEngine([PythonAstCritic()]), custom_patcher=claude_patcher(), max_iterations=3)
     result = reflector.reflect_and_patch(original)
-    assert result.llm_patched is True
-    assert result.requires_review is True
+    assert result.llm_patched is False
+    assert result.requires_review is False
 
 
 # Provenance for runs without an accepted LLM candidate, and for both public surfaces.
@@ -321,4 +337,52 @@ def test_mcp_rule_only_output_is_not_flagged(fake, monkeypatch: pytest.MonkeyPat
     payload = json.loads(out)
     assert payload["llm_patched"] is False
     assert payload["requires_review"] is False
+    assert _calls(state) == 0
+
+
+# Cross-run spend cap (SPEND_CAP_USD = 0.40, ledger under AGENT_SYSTEM_DB_DIR).
+
+def _ledger_spent(ledger_dir: Path) -> float:
+    return json.loads((ledger_dir / "llm_patch_spend.json").read_text(encoding="utf-8"))["spent_usd"]
+
+
+def test_call_under_cap_passes_and_records_reported_cost(fake, ledger_dir: Path) -> None:
+    state = fake(FIX)
+    (state / "cost.txt").write_text("0.05", encoding="utf-8")
+    assert claude_patcher()(ORIGINAL, DIAG).strip() == FIX.strip()
+    assert _calls(state) == 1
+    assert _ledger_spent(ledger_dir) == pytest.approx(0.05)
+
+
+def test_accumulated_spend_across_runs_blocks_at_cap(fake, ledger_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    state = fake(FIX)
+    (state / "cost.txt").write_text("0.20", encoding="utf-8")
+    assert claude_patcher()(ORIGINAL, DIAG).strip() == FIX.strip()  # run 1: 0.00 -> 0.20
+    assert claude_patcher()(ORIGINAL, DIAG).strip() == FIX.strip()  # run 2: 0.20 -> 0.40 (at cap, allowed)
+    assert _ledger_spent(ledger_dir) == pytest.approx(0.40)
+    assert claude_patcher()(ORIGINAL, DIAG) == ORIGINAL  # run 3: 0.40 + 0.20 > 0.40, refused
+    assert _calls(state) == 2
+    assert _ledger_spent(ledger_dir) == pytest.approx(0.40)
+    assert "cross-run spend cap" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["{not json", '{"spent_usd": "0.1"}', '{"spent_usd": -1}', '{"spent_usd": NaN}', "[]", '{"other": 1}'],
+)
+def test_corrupt_ledger_fails_closed(fake, ledger_dir: Path, content: str, capsys: pytest.CaptureFixture[str]) -> None:
+    state = fake(FIX)
+    ledger_dir.mkdir(parents=True, exist_ok=True)
+    (ledger_dir / "llm_patch_spend.json").write_text(content, encoding="utf-8")
+    assert claude_patcher()(ORIGINAL, DIAG) == ORIGINAL
+    assert _calls(state) == 0
+    assert "corrupt" in capsys.readouterr().err
+
+
+def test_unwritable_ledger_location_fails_closed(fake, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = fake(FIX)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")  # a file where the ledger directory should be
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(blocker))
+    assert claude_patcher()(ORIGINAL, DIAG) == ORIGINAL
     assert _calls(state) == 0
