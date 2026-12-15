@@ -1128,8 +1128,8 @@ def test_context_prepare_defaults_root_to_dispatcher_root(env):
     assert "flow-listener-fix" in [s["name"] for s in out["matched_skills"]]
 
 
-def test_context_prepare_explicit_root_is_used_for_skills(env, tmp_path_factory):
-    # Outside the dispatcher root, so only an explicit `root` can find the skill.
+def test_context_prepare_root_outside_dispatcher_is_refused(env, tmp_path_factory):
+    # fix/r6-root-containment: an explicit `root` outside the allowed roots is refused, not used for skills.
     other = tmp_path_factory.mktemp("hermit-root")
     skill_dir = other / "hermit-crab-skill"
     skill_dir.mkdir(parents=True)
@@ -1138,8 +1138,8 @@ def test_context_prepare_explicit_root_is_used_for_skills(env, tmp_path_factory)
     goal = "hermit crab molting guidance"
     without = json.loads(d.dispatch("agent_context_prepare", {"goal": goal}))
     assert "hermit-crab" not in [s["name"] for s in without["matched_skills"]]
-    with_root = json.loads(d.dispatch("agent_context_prepare", {"goal": goal, "root": str(other)}))
-    assert "hermit-crab" in [s["name"] for s in with_root["matched_skills"]]
+    with pytest.raises(PermissionError, match="Security violation"):
+        d.dispatch("agent_context_prepare", {"goal": goal, "root": str(other)})
 
 
 def test_context_prepare_expanded_skill_carries_full_body_and_summary_clamps(env):
