@@ -27,7 +27,7 @@ Commits are from `git log 38381a7..HEAD`. Evaluator verdicts are in `/home/alexh
 | 5 | Replay determinism test; normalizer narrowed | `52dccc8`, `00f2ae5`, `8e79f05`, `d79e1d2` | `ev5_slice5_verdict.md`, `ev5b_fixups_verdict.md` (on `00f2ae5`). No verdict file for `8e79f05` [VERIFY] | 2026-12-15 |
 | 6 | Full gate run, interleaved timing, rollback drill, check reduction | `dbbc4cd`, `6fc6f07`, `f0d8d76` (perf), `7e24a27`, `8e44cee` (this tick) | `ev6c_slice6_verdict.md` PASS WITH CONDITIONS on `f0d8d76`; conditions C1 to C6 addressed in `7e24a27` | 2026-12-15 (verbatim: "duyệt Slice 6, chạy HARD GATE 2") |
 
-Total: 25 commits in `38381a7..HEAD`, 24 with a Co-Authored-By trailer. `ceebcf7` has none. See section 6 and section 8 for the trailer state.
+Total at tip `38365d2`: 26 commits in `38381a7..38365d2`, 25 with a Co-Authored-By trailer. `ceebcf7` has none. (At `8e44cee` the count was 25 commits and 24 trailers.) See section 6 and section 8 for the trailer state.
 
 Final product surface (flag off unless `AGENT_SYSTEM_EVENTS=1`):
 - `events.py`: `EVENT_KINDS` closed set of 4 kinds (`tool_error`, `budget_violation`, `session_accounting_failed`, `stdio_write_failed`); `emit` never raises; `dropped_count()`.
@@ -41,7 +41,7 @@ Status key: MET (evidence cited), PARTIAL (met with a named exception), GAP (not
 | Master constraint | Status | Evidence | Gap or note |
 |---|---|---|---|
 | Additive and reversible | PARTIAL | Contract rule 1; `git diff --stat 38381a7 HEAD` (section 1). Rollback drill in section 7. | Approved flag-off behavior changes: F4 (`_log` swallows `OSError`/`ValueError`, double failure only, `progress.md` Slice 4 F4, `plan.md` "Slice 4 fixup decisions"). F1 moved the stdout write into `_write_response` (`server.py:174`). The flag-off per-request cost is not zero (section 4.4). Flag unset is not a full runtime rollback (section 7). |
-| No crash on recoverable input without a degrade policy | PARTIAL | Handler raise becomes `isError: true` (`server.py:110-119`, `test_mcp_server.py:402,464`). Broken stdout: loop continues (`server.py:141-142`, `test_fault_injection.py`). Telemetry raise: swallowed (`tools.py:358-359`, F2). Oversize output shaped (`tools.py:392`). Violation policy in `plan.md`. | GAP: after broken stdout, interpreter shutdown exits 120 (F3, accepted, base behavior, flag-independent; `plan.md` Known limits). GAP: a `__str__` that raises escapes direct `dispatch` (C1 known limit, base behavior). GAP: flag off, a handler exception whose `__str__` raises escapes `handle_message` and writes no response (D15 reverted to baseline by user ruling 2026-12-14, `plan.md` D15). |
+| No crash on recoverable input without a degrade policy | PARTIAL | Handler raise becomes `isError: true` (`server.py:110-119`, `test_mcp_server.py:402,464`). Broken stdout: loop continues (`server.py:141-142`, `test_fault_injection.py`). Telemetry raise: swallowed (`tools.py:372-375`, F2). Oversize output shaped (`tools.py:392`). Violation policy in `plan.md`. | GAP: after broken stdout, interpreter shutdown exits 120 (F3, accepted, base behavior, flag-independent; `plan.md` Known limits). GAP: a `__str__` that raises escapes direct `dispatch` (C1 known limit, base behavior). GAP: flag off, a handler exception whose `__str__` raises escapes `handle_message` and writes no response (D15 reverted to baseline by user ruling 2026-12-14, `plan.md` D15). |
 | Every violation emits a classified, correlated event | PARTIAL | Closed kind set `events.py` `EVENT_KINDS`; tests `test_events.py`, `test_mcp_correlation.py`, `test_runtime_invariants.py`, `test_fault_injection.py`. Correlation: non-null inside a request (`_dispatch_with_correlation`, `_write_response`); `null` outside a request (contract, tested). | Events are emitted only with `AGENT_SYSTEM_EVENTS=1` (default off, by design). No event for telemetry raise (F2 "Chấp nhận"). Closed stderr or `sys.stderr is None`: event dropped and counted in-process only (`dropped_count()`, not exposed by `doctor`, `plan.md` Violation policy). Unknown kind with flag off: not counted. |
 | Every flag has an owner and expiry | MET (scope limited) | `docs/reference/flags.md`: `AGENT_SYSTEM_EVENTS` and `AGENT_SYSTEM_LLM_PATCH`, both default off, owner "repo maintainer", expiry 2027-06-30. `tests/test_flag_ledger.py` enforces the row, owner, default, ISO expiry. Only `events.py:18` defines the new flag token. | Owner is a role, not a named person (D7). Ledger scan covers `agent_system/**/*.py` only (`plan.md` Known limits). `scripts/`, `tests/` and dynamic names are not scanned. |
 | No canary without automated rollback triggers | N/A | `plan.md` N/A: no traffic, no deploy target, no canary. | Stated honestly: no canary exists, so no automated rollback trigger exists. Rollback is manual: unset the flag, or `git revert` (section 7). |
@@ -51,11 +51,14 @@ Status key: MET (evidence cited), PARTIAL (met with a named exception), GAP (not
 
 ## 4. Evidence: tests, mutants, gates
 
-### 4.1 Full suite, this run (HEAD = `8e44cee`, product tree = `f0d8d76`)
+### 4.1 Full suite runs (honest record)
 
 - Command: `AGENT_SYSTEM_NO_EMBED=1 AGENT_SYSTEM_DB_DIR=$(mktemp -d) HYPOTHESIS_STORAGE_DIRECTORY=$(mktemp -d) timeout 1800 .venv/bin/python -m pytest -q -p no:cacheprovider`
 - Log: `/home/alexheiz/.claude/jobs/ae784125/tmp/g2rt_suite.log`. Uptime before: `g2rt_uptime_before.txt`. Uptime after: `g2rt_uptime_after.txt`.
-- Result: `1687 passed, 2 skipped in 196.55s`, EXIT=0 (one run, no retry).
+- Generator run at `38365d2` (tree = `f0d8d76` for `agent_system`): `1687 passed, 2 skipped in 196.55s`, EXIT=0 (one run, no retry).
+- Evaluator run at `38365d2` (`evg2rt_suite.log`): `1 failed, 1686 passed, 2 skipped in 273.57s`, EXIT=1. Failure: `tests/test_deep_fuzz.py::test_seeded_fuzz[truncator]`, group deadline "INCOMPLETE ... before case 82". Load-sensitive harness deadline, not a product assertion. `truncator.py` is unchanged. Load 5.12 before, 8.44 after (12 CPUs).
+- Both runs are recorded. The suite is not green in a single run on a loaded machine. See section 8 item 2.
+- Fix-branch run (`g2rtfix`, tip after the C6 test, see section 9): see section 9.
 - Uptime (load average, 12 CPUs): before `12:25:29 up 1 day, load average: 2.49, 4.11, 5.54`; after `12:28:46, load average: 7.01, 5.99, 6.02` (`g2rt_uptime_before.txt`, `g2rt_uptime_after.txt`) [VERIFY]: load was not quiet (quiet threshold was load below 2, never met in earlier slices).
 
 ### 4.2 Static gate, this run
@@ -113,7 +116,7 @@ Source: `baseline.md`, "Slice 6 gate re-measure", interleaved pairs.
 | 5 | Set-ordered `ping` list (hash-seed) | Survived in-process, killed by cross-process test | `ev5_slice5_verdict.md`, `ev5b_fixups_verdict.md` (`00f2ae5`) |
 | 5 | Event swap, full-text ISO regex | Killed | `ev5b_fixups_verdict.md` |
 | 6 | Sticky first-read flag cache in `server.py` (mut1) | Caught: 4 failed, 51 passed; new test alone fails | `ev6c_slice6_verdict.md` section 7 |
-| 6 | Skip emit on mid-write flag flip (mut2) | Survived. Not covered by a test. Documented as known limit | `ev6c_slice6_verdict.md`, `plan.md` Slice 6 known limits |
+| 6 | Skip emit on mid-write flag flip (mut2) | Survived in Evaluator run. Killed by `test_mid_write_flag_flip_emits_stdio_write_failed` (section 9) | `ev6c_slice6_verdict.md`, `plan.md` Slice 6 known limits |
 
 Note: `progress.md` and `baseline.md` record the Generator mutation logs; the table above uses the Evaluator's re-runs where they exist.
 
@@ -138,13 +141,16 @@ Note: `progress.md` and `baseline.md` record the Generator mutation logs; the ta
 | 2026-12-15 | Normalizer narrowed to declared paths ("Giữ, thu hẹp") | `progress.md` Slice 5 fixup, `8e79f05` |
 | 2026-12-15 | Slice 4 and Slice 5 approved | `todo.md` |
 | 2026-12-15 | Slice 6 approved and HARD GATE 2 run requested, verbatim "duyệt Slice 6, chạy HARD GATE 2" | task brief, `8e44cee` |
-| — | HARD GATE 1 user approval | `plan.md` status says "user approval pending". No record in the repo [VERIFY] |
+| (chat) | HARD GATE 1 user approval: verbatim "duyệt plan runtime-truth, bắt đầu Slice 0" | user chat; recorded in this report and `progress.md` (fix commit) |
+| (chat) | Each slice approved in chat with "duyệt Slice N, bắt đầu Slice N+1" (Slice 0 to 5 as listed above) | user chat; `todo.md` notes |
+| (chat) | Gate 2 start: verbatim "duyệt Slice 6, chạy HARD GATE 2" | user chat; `todo.md` Slice 6 note |
+| 2026-12-15 | Decisions for the Evaluator conditions: C6 = "Thêm test (Recommended)"; load flakes = "Pass, theo dõi riêng (Recommended)"; report = "Chấp nhận + thêm SHIP (Recommended)" | user chat (2026-12-15) |
 
 ## 6. Known limits and residual risks
 
 Carried from `plan.md` (Known limits, Residual risks, Slice 6 known limits):
 - Flag-off per-request cost is 1.34 to 1.70 µs against a 2.00 µs ceiling, not quiet-machine measured [VERIFY].
-- Mid-write flag flip (C6): if `AGENT_SYSTEM_EVENTS` turns on during a failing write, `stdio_write_failed` is emitted. Not covered by a test. Env flips mid-request are not a supported operation.
+- Mid-write flag flip (C6): if `AGENT_SYSTEM_EVENTS` turns on during a failing write, `stdio_write_failed` is emitted. Pinned by `test_mid_write_flag_flip_emits_stdio_write_failed` (`tests/test_fault_injection.py`). Env flips mid-request are not a supported operation.
 - `tools.py:366` still reads `events.enabled()` per request (follow-up, see section 8).
 - Closed stderr with flag on: silent to the user. Only `dropped_count()` shows it, in-process.
 - No size cap on the event line beyond a 256-character cap per string field. Worst measured line 9,338 bytes (`progress.md` Slice 2 decisions). The 3 KB budget is not met for event lines; accepted as a flag-on diagnostic (C2 ruling 2026-12-14).
@@ -176,11 +182,35 @@ Gaps in the drill:
 
 Follow-ups (none is a gate blocker, per the Evaluator and `plan.md`):
 1. `agent_system/mcp/tools.py:366`: the flag read guarding `_report_budget` is the per-request floor. Removing it needs a dispatch signature change that the 2-argument test fakes do not allow. Revisit only if flag-off cost is re-opened.
-2. Load-induced flakes: `tests/test_deep_fuzz.py::test_seeded_fuzz[graph]` (2 s deadline after READY, `test_deep_fuzz.py:92`) and `tests/test_mcp_open_pipe.py::test_mcp_stdio_open_pipe` (TimeoutError). Both reproduce on base `38381a7` under load (`s6b_pair4_base.log`). Generator full run at `f0d8d76` gave 2 failed, 1685 passed (`progress.md`, Slice 6 check reduction). Both pass in isolation. Fixing the deadline is out of scope.
+2. Load-only flakes, all pre-existing, tracked as a separate follow-up (user choice "Pass, theo dõi riêng"; deadline tuning out of scope):
+   - `tests/test_deep_fuzz.py::test_seeded_fuzz[graph]` (2 s deadline after READY, `test_deep_fuzz.py:92`). Reproduces on base `38381a7` under load (`s6b_pair4_base.log`).
+   - `tests/test_deep_fuzz.py::test_seeded_fuzz[truncator]` (group deadline, seen in the Evaluator full run at `38365d2`).
+   - `tests/test_mcp_open_pipe.py::test_mcp_stdio_open_pipe` (TimeoutError). Reproduces on base under load.
+   - Isolated reruns at `38365d2`: deep_fuzz alone, round 1 `9 passed` (163 s, EXIT=0), round 2 `9 passed` (170 s, EXIT=0); `tests/test_mcp_open_pipe*` alone `1 passed` (EXIT=0). Logs `g2rtfix_deepfuzz_r1.log`, `g2rtfix_deepfuzz_r2.log`, `g2rtfix_mcp_open_pipe.log`.
 3. Quiet-machine re-measure: flag-off per-request cost (1.34 to 1.70 µs vs 2.00 µs) and suite wall time, both marked [VERIFY].
 4. Trailer note (PR description): `761899a` (Slice 4 fixup) and `c50dfe2` (Slice 0 golden) carry "Claude Haiku 5.5"; `ceebcf7` (Slice 2 tick) has no trailer. Pre-existing history, not rewritten (Evaluator C5). Slice 1 to 6 commits carry Opus 5.5. This tick, `8e44cee`, and the gate commit carry Opus 5.5 as the task requires.
-5. Mid-write flag flip (C6): documented in `plan.md`; no test. Mutant mut2 survived. Add a test or accept the limit.
-6. Evaluator review of this gate run (`the gate-run commit on this branch`) and of `8e79f05` (no verdict file exists for the normalizer narrowing) [VERIFY].
-7. HARD GATE 1 user approval record missing from the repo (section 5).
+5. Mid-write flag flip (C6): now pinned by `test_mid_write_flag_flip_emits_stdio_write_failed` (section 9). It is still a known limit: env flips mid-request are not supported.
+6. Condition 4 (Evaluator verdict for `8e79f05`, the replay normalizer narrowing): independent re-check scheduled (Operator-owned). No verdict file exists yet.
+7. HARD GATE 1 user approval: recorded in section 5 (chat approval, verbatim).
 
 RAG Last: PENDING. The memory store is not updated by the Generator. The Operator updates it after the gate.
+
+## 9. HARD GATE 2 fix run (branch `g2rt-fix`, from `38365d2`)
+
+Scope: test and doc only. `git diff 38365d2 -- agent_system` is empty.
+
+- C6 (user choice "Thêm test"): new test `test_mid_write_flag_flip_emits_stdio_write_failed` in `tests/test_fault_injection.py`. It passes on the real tree.
+- Mutant mut2 (throwaway copy, skip the emit when the flag flips mid-write): the new test FAILS (`1 failed`). Mutant killed.
+- Load flakes (user choice "Pass, theo dõi riêng"). Pre-existing, load-only, tracked as a separate follow-up; deadline tuning out of scope. At `38365d2`, run alone: `tests/test_deep_fuzz.py` round 1 `9 passed` (163 s, EXIT=0), round 2 `9 passed` (170 s, EXIT=0); `tests/test_mcp_open_pipe*` `1 passed` (EXIT=0). Three flakes listed: `deep_fuzz[graph]`, `deep_fuzz[truncator]`, `mcp_open_pipe`.
+- Full suite on the fix tree (uptime before `12:46:22`, load 9.27; after `12:49:46`, load 8.06; 12 CPUs): `1688 passed, 2 skipped in 202.92s`, EXIT=0. The load was not quiet.
+- Static gate `scripts/check_static.py` (ruff, mypy, compileall): EXIT=0.
+- `.gitignore` disclosure (not in the earlier diff filter): `.venv/` changed to `.venv` in the Virtual Environments block, and a duplicate `.venv/` line removed in the later block (from `bf467f0`).
+- Commit count at `38365d2`: 26 commits in `38381a7..38365d2`, 25 with a Co-Authored-By trailer (`ceebcf7` has none).
+- Telemetry swallow citation: `tools.py:372-375` (was `358-359`).
+- Approvals recorded in section 5: HARD GATE 1 "duyệt plan runtime-truth, bắt đầu Slice 0"; each slice "duyệt Slice N, bắt đầu Slice N+1"; Gate 2 start "duyệt Slice 6, chạy HARD GATE 2".
+- Condition 4 (Evaluator verdict for `8e79f05`, the replay normalizer narrowing, test-only): independent re-check scheduled (Operator-owned).
+
+8-section fallback: [ASSUMPTION] as in the header. Sections 1 to 9 above.
+
+SHIP decision: pending HARD GATE 2 Evaluator re-check and user approval
+

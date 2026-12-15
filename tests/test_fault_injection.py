@@ -280,6 +280,28 @@ def test_broken_stdout_flag_on_does_not_leak_correlation(monkeypatch):
     assert events._correlation.get() is None
 
 
+def test_mid_write_flag_flip_emits_stdio_write_failed(monkeypatch, capsys):
+    # Pins current behavior (Evaluator C6): the flag is read at write-failure time, not at write start.
+    # Flag off when the write begins; the stub turns it on just before raising, so the failure path sees it on.
+    monkeypatch.delenv(events.ENV_FLAG, raising=False)
+
+    class _FlipOnWriteStdout(_FailingStdout):
+        def write(self, text: str) -> int:
+            monkeypatch.setenv(events.ENV_FLAG, "1")
+            return super().write(text)
+
+    stdout = _FlipOnWriteStdout(BrokenPipeError(32, "Broken pipe"))
+    server = MCPServer(stdin=io.StringIO(PING_1), stdout=stdout, stderr=io.StringIO())
+
+    server.run_stdio()
+
+    assert stdout.attempts == 1
+    event_lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    assert len(event_lines) == 1, event_lines
+    assert event_lines[0]["kind"] == "stdio_write_failed"
+    assert event_lines[0]["correlation_id"] is not None
+
+
 def test_log_propagates_non_oserror_from_stderr(tmp_path):
     # _log only swallows OSError/ValueError; any other failure of the stderr write must propagate.
     class _RuntimeErrorStderr:

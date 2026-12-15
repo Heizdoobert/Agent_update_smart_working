@@ -412,3 +412,12 @@ Scope: docs and tests only. No product code change. Slice 6 is NOT ticked in `to
 - Full suite at f0d8d76, Generator run: EXIT=1, 1685 passed, 2 failed (load-induced flakes: `test_deep_fuzz[graph]`, `test_mcp_open_pipe`). Both passed in isolation. Same flakes reproduce on base 38381a7 under load (`s6b_pair4_base.log`). Not product failures.
 - Commit trailers (C5): `761899a` and `c50dfe2` (pre-Slice-6) carry a Haiku 5.5 trailer, `ceebcf7` (pre-Slice-6) has none. Slice 5 and 6 commits carry Opus 5.5. No history rewrite; the PR description records the trailer state.
 - Measurements: `baseline.md`, "Check reduction re-measure". Per-request +1.34 us vs 2.00 us ceiling. [VERIFY]: load not quiet.
+
+## HARD GATE 2 Evaluator conditions (fix branch g2rt-fix, from 38365d2)
+
+- C6 (user choice "Thêm test"): `test_mid_write_flag_flip_emits_stdio_write_failed` in `tests/test_fault_injection.py`. Flag off at write start; the stdout stub sets `AGENT_SYSTEM_EVENTS=1` just before raising. Expects one `stdio_write_failed` event with non-null `correlation_id`. Passes on the real tree.
+- Mutant mut2 (throwaway copy; `server.py` `_write_response` captures `events.enabled()` before the write): the new test FAILS (`tests/test_fault_injection.py:300`, `1 failed`). The mutant is killed.
+- Load flakes (user choice "Pass, theo dõi riêng"): at `38365d2`, `tests/test_deep_fuzz.py` alone round 1 `9 passed` (163 s, EXIT=0), round 2 `9 passed` (170 s, EXIT=0); `tests/test_mcp_open_pipe*` alone `1 passed` (EXIT=0). All three flakes are pre-existing and load-only (report section 8 item 2).
+- Machine load at the full-suite start: 9.27 (uptime before the run). See report section 9.
+- No product code changed under `agent_system/`. The only product-tree diff is `.gitignore` (`.venv/` line changed to `.venv`, duplicate `.venv/` removed in the Virtual Environments block; from `bf467f0`, previously undisclosed).
+- Approval records: HARD GATE 1 "duyệt plan runtime-truth, bắt đầu Slice 0" (verbatim, chat). Slice approvals in chat: "duyệt Slice N, bắt đầu Slice N+1". Gate 2 start: "duyệt Slice 6, chạy HARD GATE 2".
