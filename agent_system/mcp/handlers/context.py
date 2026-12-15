@@ -94,7 +94,7 @@ class ContextHandlers(HandlerBase):
         goal = str(args.get("goal", "")).strip()
         if not goal:
             return ContextPrepareError(error="empty goal")
-        root = Path(args.get("root") or str(self.root_path)).resolve()
+        root = self._resolve_root(args.get("root"))
         detail_level = args.get("detail_level") or "expanded"
         if detail_level not in ("summary", "expanded"):
             detail_level = "expanded"

@@ -518,8 +518,9 @@ def test_scan_empty_root_string_falls_back_to_server_root(server: MCPServer) -> 
     assert manifest["root_path"] == str(server.root_path)
 
 
-def test_scan_explicit_root_overrides_server_root(server: MCPServer, tmp_path: Path) -> None:
-    other = tmp_path / "other"
+def test_scan_explicit_root_overrides_server_root(server: MCPServer) -> None:
+    # r6: an explicit root must live under the server root (outside roots are refused, see test_mcp_root_containment_r6).
+    other = server.root_path / "other"
     other.mkdir()
     _write_python_project(other)
     manifest = _json_ok(server, "agent_scan", {"root": str(other)})
@@ -842,7 +843,7 @@ def test_context_summary_detail_level_byte_count_and_flag(server: MCPServer) -> 
     assert payload["budget_info"]["bytes_used"] == 88
 
 
-@pytest.mark.parametrize("level", ["zzz", None, 3])
+@pytest.mark.parametrize("level", ["zzz", "EXPANDED", "Summary", None, 3])
 def test_context_invalid_detail_level_becomes_expanded(server: MCPServer, level: Any) -> None:
     payload = _ctx(server, {"goal": "hello world", "detail_level": level})
     assert payload["detail_level"] == "expanded"
@@ -899,8 +900,9 @@ def test_context_skill_without_body_has_no_instructions_key(server: MCPServer) -
     assert payload["matched_skills"] and "instructions" not in payload["matched_skills"][0]
 
 
-def test_context_skill_root_argument_searches_that_root(server: MCPServer, tmp_path: Path) -> None:
-    other = tmp_path / "other"
+def test_context_skill_root_argument_searches_that_root(server: MCPServer) -> None:
+    # r6: the explicit root must live under the server root (outside roots are refused).
+    other = server.root_path / "other"
     skill = _write_skill(other, STEP_BODY)
     payload = _ctx(server, {"goal": "deploy the app", "root": str(other)})
     assert [m["path"] for m in payload["matched_skills"]] == [str(skill.resolve())]

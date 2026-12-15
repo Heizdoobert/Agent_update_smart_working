@@ -265,7 +265,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
             "type": "object",
             "properties": {
                 "goal": {"type": "string", "description": "Description of the task or issue to work on."},
-                "root": {"type": "string", "description": "Project root directory (used to look up skills; default current directory)."},
+                "root": {"type": "string", "description": "Project root directory (used to look up skills). Defaults to the server root; relative paths resolve under the server root; paths outside the server root are refused."},
                 "detail_level": {
                     "type": "string",
                     "enum": ["summary", "expanded"],
@@ -287,7 +287,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
             "properties": {
                 "root": {
                     "type": "string",
-                    "description": "Root path to scan (default current directory).",
+                    "description": "Root path to scan. Defaults to the server root; relative paths resolve under the server root; paths outside the server root are refused.",
                 },
             },
         },
@@ -300,7 +300,7 @@ TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
             "properties": {
                 "root": {
                     "type": "string",
-                    "description": "Root directory of the project (default current directory).",
+                    "description": "Root directory of the project. Defaults to the server root; relative paths resolve under the server root; paths outside the server root are refused.",
                 },
             },
         },

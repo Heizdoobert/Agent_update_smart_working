@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_system.core.contracts import MemoryItem
+from agent_system.core.paths import is_within_roots
 from agent_system.core.session import SessionManager
 from agent_system.memory.semantic import checkout_key, git_toplevel
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
@@ -25,6 +26,21 @@ class HandlerBase:
         self._store: SQLiteStore | None = None
         self.session_manager = session_manager
         self._telemetry = telemetry if telemetry is not None else get_default_telemetry()
+
+    def _resolve_root(self, raw: Any) -> Path:
+        """Resolve a caller-supplied root and refuse any location outside the server root.
+
+        Missing/empty -> server root; relative -> resolved against the server root (not the process cwd).
+        Returns the resolved Path, which callers must use for all subsequent reads and writes.
+        """
+        if not raw:
+            return self.root_path
+        resolved = (self.root_path / Path(raw)).resolve()
+        if not is_within_roots(resolved, [self.root_path]):
+            raise PermissionError(
+                f"Security violation: path '{resolved}' is outside whitelisted directories: [{self.root_path}]"
+            )
+        return resolved
 
     @property
     def store(self) -> SQLiteStore:
