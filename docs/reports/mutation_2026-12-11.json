@@ -681,5 +681,733 @@
       "reflection.llm_patcher"
     ],
     "note": "Campaign and round-2/3 blocks are unchanged. Score = killed / (killed + survived + timeout excluded)."
+  },
+  "final_6bdc88b": {
+    "tool": "mutmut 3.10.0",
+    "source": "6bdc88b (disposable copy, no .git)",
+    "run": {
+      "start": "2026-12-13T11:18:52+07:00",
+      "end": "2026-12-13T12:04:54+07:00",
+      "max_children": 4,
+      "timeout_s": 14400,
+      "mutants": 12491
+    },
+    "aggregate": {
+      "total": 12491,
+      "killed": 8060,
+      "survived": 4045,
+      "no_tests": 371,
+      "suspicious": 1,
+      "timeout": 14,
+      "score_excl_timeout": 64.6
+    },
+    "t17": {
+      "killed": 4666,
+      "total": 5320,
+      "timeout": 11,
+      "score_excl_timeout": 87.9
+    },
+    "modules": {
+      "cli": {
+        "total": 4,
+        "killed": 0,
+        "survived": 0,
+        "no_tests": 4,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 0.0
+      },
+      "cli.commands.common": {
+        "total": 30,
+        "killed": 9,
+        "survived": 21,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 30.0
+      },
+      "cli.commands.memory": {
+        "total": 153,
+        "killed": 0,
+        "survived": 0,
+        "no_tests": 153,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 0.0
+      },
+      "cli.commands.project": {
+        "total": 222,
+        "killed": 65,
+        "survived": 96,
+        "no_tests": 61,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 29.3
+      },
+      "cli.commands.reasoning": {
+        "total": 169,
+        "killed": 48,
+        "survived": 121,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 28.4
+      },
+      "cli.commands.reflection": {
+        "total": 222,
+        "killed": 57,
+        "survived": 165,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 25.7
+      },
+      "cli.commands.session": {
+        "total": 58,
+        "killed": 0,
+        "survived": 0,
+        "no_tests": 58,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 0.0
+      },
+      "cli.commands.system": {
+        "total": 225,
+        "killed": 98,
+        "survived": 109,
+        "no_tests": 18,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 43.6
+      },
+      "cli.main": {
+        "total": 1031,
+        "killed": 322,
+        "survived": 709,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 31.2
+      },
+      "core.budget": {
+        "total": 43,
+        "killed": 29,
+        "survived": 14,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 67.4
+      },
+      "core.paths": {
+        "total": 5,
+        "killed": 5,
+        "survived": 0,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 100.0
+      },
+      "core.retrieval": {
+        "total": 8,
+        "killed": 7,
+        "survived": 1,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 87.5
+      },
+      "core.session": {
+        "total": 359,
+        "killed": 294,
+        "survived": 62,
+        "no_tests": 3,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 81.9
+      },
+      "core.truncator": {
+        "total": 274,
+        "killed": 212,
+        "survived": 62,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 77.4
+      },
+      "distillation.distiller": {
+        "total": 245,
+        "killed": 135,
+        "survived": 110,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 55.1
+      },
+      "doctor": {
+        "total": 341,
+        "killed": 144,
+        "survived": 197,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 42.2
+      },
+      "flow": {
+        "total": 39,
+        "killed": 24,
+        "survived": 15,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 61.5
+      },
+      "mcp.handlers.base": {
+        "total": 23,
+        "killed": 17,
+        "survived": 6,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 73.9
+      },
+      "mcp.handlers.context": {
+        "total": 136,
+        "killed": 82,
+        "survived": 54,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 60.3
+      },
+      "mcp.handlers.flow": {
+        "total": 137,
+        "killed": 115,
+        "survived": 22,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 83.9
+      },
+      "mcp.handlers.memory": {
+        "total": 153,
+        "killed": 113,
+        "survived": 40,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 73.9
+      },
+      "mcp.handlers.project": {
+        "total": 47,
+        "killed": 24,
+        "survived": 23,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 51.1
+      },
+      "mcp.handlers.reasoning": {
+        "total": 187,
+        "killed": 100,
+        "survived": 87,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 53.5
+      },
+      "mcp.handlers.reflection": {
+        "total": 194,
+        "killed": 93,
+        "survived": 101,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 47.9
+      },
+      "mcp.server": {
+        "total": 242,
+        "killed": 210,
+        "survived": 24,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 8,
+        "score": 89.7
+      },
+      "mcp.tools": {
+        "total": 104,
+        "killed": 67,
+        "survived": 14,
+        "no_tests": 23,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 64.4
+      },
+      "memory.bm25": {
+        "total": 139,
+        "killed": 128,
+        "survived": 11,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 92.1
+      },
+      "memory.embedder": {
+        "total": 79,
+        "killed": 35,
+        "survived": 43,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 1,
+        "score": 44.9
+      },
+      "memory.episodic": {
+        "total": 106,
+        "killed": 68,
+        "survived": 38,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 64.2
+      },
+      "memory.polarity": {
+        "total": 73,
+        "killed": 70,
+        "survived": 3,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 95.9
+      },
+      "memory.scratchpad": {
+        "total": 88,
+        "killed": 39,
+        "survived": 37,
+        "no_tests": 12,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 44.3
+      },
+      "memory.semantic": {
+        "total": 862,
+        "killed": 649,
+        "survived": 213,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 75.3
+      },
+      "metrics": {
+        "total": 1024,
+        "killed": 634,
+        "survived": 390,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 61.9
+      },
+      "reasoning.astar": {
+        "total": 139,
+        "killed": 128,
+        "survived": 11,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 92.1
+      },
+      "reasoning.graph": {
+        "total": 225,
+        "killed": 136,
+        "survived": 87,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 2,
+        "score": 61.0
+      },
+      "reasoning.mcts": {
+        "total": 278,
+        "killed": 212,
+        "survived": 63,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 3,
+        "score": 77.1
+      },
+      "reasoning.priors": {
+        "total": 117,
+        "killed": 102,
+        "survived": 15,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 87.2
+      },
+      "reasoning.transition": {
+        "total": 50,
+        "killed": 35,
+        "survived": 15,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 70.0
+      },
+      "reflection.adapters.config_rules": {
+        "total": 350,
+        "killed": 144,
+        "survived": 206,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 41.1
+      },
+      "reflection.adapters.python_ast": {
+        "total": 390,
+        "killed": 191,
+        "survived": 199,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 49.0
+      },
+      "reflection.critic": {
+        "total": 184,
+        "killed": 169,
+        "survived": 15,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 91.8
+      },
+      "reflection.llm_patcher": {
+        "total": 295,
+        "killed": 285,
+        "survived": 9,
+        "no_tests": 0,
+        "suspicious": 1,
+        "timeout": 0,
+        "score": 96.6
+      },
+      "reflection.reflector": {
+        "total": 511,
+        "killed": 498,
+        "survived": 13,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 97.5
+      },
+      "sdk.contracts": {
+        "total": 26,
+        "killed": 20,
+        "survived": 6,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 76.9
+      },
+      "sdk.ingestion": {
+        "total": 556,
+        "killed": 508,
+        "survived": 48,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 91.4
+      },
+      "sdk.installer": {
+        "total": 596,
+        "killed": 253,
+        "survived": 343,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 42.4
+      },
+      "sdk.registry": {
+        "total": 240,
+        "killed": 215,
+        "survived": 25,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 89.6
+      },
+      "sdk.scanner": {
+        "total": 614,
+        "killed": 598,
+        "survived": 16,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 97.4
+      },
+      "sdk.wizard": {
+        "total": 284,
+        "killed": 125,
+        "survived": 120,
+        "no_tests": 39,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 44.0
+      },
+      "skills.registry": {
+        "total": 487,
+        "killed": 439,
+        "survived": 48,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 90.1
+      },
+      "storage.sqlite_store": {
+        "total": 127,
+        "killed": 109,
+        "survived": 18,
+        "no_tests": 0,
+        "suspicious": 0,
+        "timeout": 0,
+        "score": 85.8
+      }
+    },
+    "timeouts": [
+      "agent_system.reasoning.graph.xǁThoughtGraphǁ_is_reachable__mutmut_3: timeout",
+      "agent_system.reasoning.graph.xǁThoughtGraphǁprune_subgraph__mutmut_3: timeout",
+      "agent_system.reasoning.mcts.xǁMCTSPlannerǁplan__mutmut_117: timeout",
+      "agent_system.reasoning.mcts.xǁMCTSPlannerǁplan__mutmut_167: timeout",
+      "agent_system.reasoning.mcts.xǁMCTSPlannerǁplan__mutmut_168: timeout",
+      "agent_system.mcp.server.xǁMCPServerǁrun_stdio__mutmut_5: timeout",
+      "agent_system.mcp.server.xǁMCPServerǁrun_stdio__mutmut_9: timeout",
+      "agent_system.mcp.server.xǁMCPServerǁrun_stdio__mutmut_10: timeout",
+      "agent_system.mcp.server.xǁMCPServerǁrun_stdio__mutmut_11: timeout",
+      "agent_system.mcp.server.xǁMCPServerǁrun_stdio__mutmut_13: timeout",
+      "agent_system.mcp.server.xǁMCPServerǁrun_stdio__mutmut_14: timeout",
+      "agent_system.mcp.server.xǁMCPServerǁrun_stdio__mutmut_15: timeout",
+      "agent_system.mcp.server.xǁMCPServerǁrun_stdio__mutmut_16: timeout",
+      "agent_system.memory.embedder.x_embed__mutmut_8: timeout"
+    ],
+    "suspicious": [
+      "agent_system.reflection.llm_patcher.x__assign_targets__mutmut_8: suspicious"
+    ],
+    "touched_survivors": [
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_129",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_131",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_134",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_137",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_139",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_153",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_155",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_156",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_169",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_170",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_171",
+      "mcp.server.xǁMCPServerǁhandle_message__mutmut_172",
+      "mcp.server.xǁMCPServerǁ__init____mutmut_1",
+      "mcp.server.xǁMCPServerǁ__init____mutmut_15",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_1",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_12",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_18",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_19",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_2",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_3",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_4",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_6",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_7",
+      "mcp.server.xǁMCPServerǁrun_stdio__mutmut_8",
+      "reflection.llm_patcher.x__facts__mutmut_25",
+      "reflection.llm_patcher.x__facts__mutmut_26",
+      "reflection.llm_patcher.x__facts__mutmut_27",
+      "reflection.llm_patcher.x__mutation_root_is_import__mutmut_13",
+      "reflection.llm_patcher.xǁClaudePatcherǁ__call____mutmut_11",
+      "reflection.llm_patcher.xǁClaudePatcherǁ__call____mutmut_27",
+      "reflection.llm_patcher.xǁClaudePatcherǁ__call____mutmut_28",
+      "reflection.llm_patcher.xǁClaudePatcherǁ__call____mutmut_29",
+      "reflection.llm_patcher.xǁClaudePatcherǁ__call____mutmut_69",
+      "reflection.reflector.x__issue_key_from_report__mutmut_13",
+      "reflection.reflector.xǁSelfReflectorǁ_finalize__mutmut_9",
+      "reflection.reflector.xǁSelfReflectorǁ_record_insight__mutmut_20",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_117",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_13",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_135",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_185",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_46",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_6",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_67",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_74",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_84",
+      "reflection.reflector.xǁSelfReflectorǁ_reflect__mutmut_9",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_clear_document__mutmut_22",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_clear_document__mutmut_23",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_clear_document__mutmut_29",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_clear_document__mutmut_3",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_clear_document__mutmut_30",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_clear_document__mutmut_4",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_clear_document__mutmut_6",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_clear_document__mutmut_8",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_106",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_124",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_125",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_152",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_153",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_157",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_31",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_32",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_55",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_74",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_77",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_95",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_ingest_documentation_to_memory__mutmut_96",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_10",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_11",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_12",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_126",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_128",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_135",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_15",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_151",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_154",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_20",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_21",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_3",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_52",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_72",
+      "sdk.ingestion.xǁKnowledgeIngesterǁingest__mutmut_9",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_12",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_13",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_15",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_22",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_25",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_26",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_56",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_57",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_63",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_70",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_78",
+      "sdk.ingestion.xǁKnowledgeIngesterǁ_write_document__mutmut_79",
+      "sdk.registry.xǁPluginRegistryǁdiscover_and_load_all__mutmut_6",
+      "sdk.registry.xǁPluginRegistryǁdiscover_manifest__mutmut_10",
+      "sdk.registry.xǁPluginRegistryǁdiscover_manifest__mutmut_12",
+      "sdk.registry.xǁPluginRegistryǁ_dispatch_pipe__mutmut_7",
+      "sdk.registry.xǁPluginRegistryǁget_project_rules__mutmut_9",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_12",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_14",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_24",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_27",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_29",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_34",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_39",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_42",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_51",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_52",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_54",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_82",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_85",
+      "sdk.registry.xǁPluginRegistryǁload_plugin__mutmut_94",
+      "sdk.registry.xǁPluginRegistryǁtrigger_before_plan__mutmut_10",
+      "sdk.registry.xǁPluginRegistryǁtrigger_critic_report__mutmut_12",
+      "sdk.registry.xǁPluginRegistryǁtrigger_critic_report__mutmut_16",
+      "sdk.registry.xǁPluginRegistryǁtrigger_critic_report__mutmut_17",
+      "sdk.registry.xǁPluginRegistryǁtrigger_critic_report__mutmut_18",
+      "sdk.registry.xǁPluginRegistryǁunload_plugin__mutmut_4"
+    ],
+    "notes": [
+      "Score = killed/(total-timeout). no-tests and suspicious count as not killed.",
+      "Baseline comparison: latest verified per-module number; no module dropped by more than 2 points.",
+      "sdk.ingestion round-4 91.7 counted timeouts in the denominator; brief formula gives 92.4 baseline."
+    ]
+  },
+  "round5": {
+    "status": "per-module before/after; installer re-measured by mutmut on HEAD b3d7290; wizard on HEAD 7ac36a9; mcp.handlers.project on HEAD 8e5a018 (55/55)",
+    "score_formula": "killed / (total - timeout)",
+    "modules": {
+      "cli.commands.memory": {
+        "before": "0 (no tests)",
+        "killed": 150,
+        "total": 153,
+        "timeout": 0,
+        "score": 98.0
+      },
+      "cli.commands.session": {
+        "killed": 57,
+        "total": 58,
+        "timeout": 0,
+        "score": 98.3
+      },
+      "mcp.handlers.reflection": {
+        "before": 47.9,
+        "killed": 191,
+        "total": 194,
+        "score": 98.5
+      },
+      "mcp.handlers.project": {
+        "before": 51.1,
+        "killed": 47,
+        "total": 47,
+        "score": 100.0,
+        "mutmut_head_7ac36a9": {
+          "killed": 53,
+          "total": 55,
+          "survived": 2,
+          "score": 96.4
+        },
+        "mutmut_head_8e5a018": {
+          "killed": 55,
+          "total": 55,
+          "survived": 0,
+          "score": 100.0
+        }
+      },
+      "mcp.handlers.reasoning": {
+        "before": 53.5,
+        "killed": 179,
+        "total": 187,
+        "score": 95.7
+      },
+      "mcp.handlers.context": {
+        "before": 60.3,
+        "killed": 125,
+        "total": 136,
+        "score": 91.9
+      },
+      "sdk.installer": {
+        "before": 42.4,
+        "killed": 624,
+        "total": 634,
+        "timeout": 0,
+        "score": 98.4,
+        "source": "mutmut HEAD b3d7290"
+      },
+      "sdk.wizard": {
+        "before": 44.0,
+        "killed": 269,
+        "total": 284,
+        "timeout": 0,
+        "score": 94.7,
+        "source": "mutmut HEAD 7ac36a9"
+      },
+      "adapters.config_rules": {
+        "before": 41.1,
+        "killed": 341,
+        "total": 350,
+        "score": 97.4
+      },
+      "reflection.adapters.python_ast": {
+        "before": 49.0,
+        "killed": 370,
+        "total": 390,
+        "score": 94.9
+      },
+      "cli.commands.project": {
+        "killed": 108,
+        "total": 244,
+        "timeout": 0,
+        "score": 44.3,
+        "source": "mutmut HEAD 7ac36a9",
+        "note": "no before in round-5 brief; 131 survived, 5 no tests"
+      }
+    },
+    "evaluator": {
+      "cli": "PASS",
+      "mcp": "PASS-WITH-NOTES",
+      "sdk": "PASS-WITH-NOTES"
+    }
   }
 }

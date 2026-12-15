@@ -159,9 +159,71 @@ Evaluator sign-off: **PASS-WITH-NOTES**. Notes:
 
 ### Owner decisions pending
 
+Resolved since: see section 10 for the commits and evaluator verdicts on S2–S10.
+
 - **S2, S3, S4 (existing):** see the entries above.
 - **S6 (low severity, confirmed bug):** rules dedup runs before the `- ` prefix cleanup at `agent_system/sdk/ingestion.py:230-234`. `"- Use tabs"` and `"Use tabs"` both render and use two of the 8 rule slots. Pinned as current behaviour by `test_rules_dedup_runs_before_prefix_cleanup_current_behaviour`.
 - **S7:** a publish-time `OSError` breaks the loop silently at `agent_system/sdk/ingestion.py:287-288` and `305-306`. The previous index stays and nothing is counted. Pinned by `test_document_unreadable_at_publish_time_keeps_previous_index_current_behaviour`.
 - **S8:** the publish loop at `agent_system/sdk/ingestion.py:284-316` has no retry bound. It livelocks if a file keeps changing. Low severity; needs a concurrent writer. Causes the four ingestion timeouts.
 - **S9 (latent, low):** the reflector join at `agent_system/reflection/reflector.py:282` is non-injective for codes that contain `"|"`.
 - **S10 (latent):** the deep-fuzz parent drains child pipes only after READY, so a 64 KB buffer can stall the child. This is the latent `STARTUP_HANG` hazard in `tests/test_deep_fuzz.py`.
+
+## 10. Owner decisions resolved (S2–S10)
+
+Each item below was approved by the owner and cherry-picked from its fix branch onto `test/deep-validation`. No behaviour changes beyond those listed.
+
+- **S2 (JSON-RPC `id: null`):** a request with `"id": null` now gets a reply. A `notifications/initialized` message with `id` null now gets -32601, which is spec-correct. Commits: `5ddb081`→`4b5b571`. Evaluator: **PASS-WITH-NOTES**.
+- **S3 (non-scalar and non-finite ids):** bool, object and array ids return -32600 with id null. Non-finite ids (NaN, Infinity) also return -32600. Commits: `b0107eb`→`78043f2`, `739ca7b`→`abbc853`, test alignment `0367e94`→`7b6fdfb`. Evaluator: **PASS**.
+- **S4 (plugin SystemExit):** SystemExit raised by a plugin is contained at dispatch, import, on_load and on_unload. KeyboardInterrupt and GeneratorExit are still not caught. Before the fix this was reproduced as an MCP stdio server exit (code 3). Commits: `55f09ac`→`700af3a`, `ced845c`→`2272966`, `dfd1e7e`→`3889236`. Evaluator: **PASS-WITH-NOTES**.
+- **S6 (rules dedup order):** rules are normalised (the `- ` prefix is cleaned) before dedup. This is defensive, because the scanner already dedups. Commit: `3ea9a67`→`822f7c7`. Evaluator: **PASS-WITH-NOTES**.
+- **S7 (unreadable documents):** `IngestionResult.documents_failed` is surfaced through a CLI WARNING line, the CLI JSON and the MCP payload. `success` and exit code 0 are unchanged, so scripts that gate only on the exit code will not notice. An optional strict mode is not implemented. Commits: `bffc6f8`→`719c9d4`, `3026a75`→`c49f70a`. Evaluator: **PASS-WITH-NOTES**.
+- **S8 (publish retries):** `MAX_PUBLISH_ATTEMPTS = 3`. Exhaustion counts as failed. Commits: `c9845b9`→`fb1272a`, `678a7aa`→`59e872d`. Evaluator: **PASS-WITH-NOTES**.
+- **S9 (oscillation signature):** the diagnostic signature is now `json.dumps(sorted(...))`, which is injective. Commit: `096e211`→`3be433f`. Evaluator: **PASS**.
+- S10 (deep-fuzz pipes): PASS-WITH-NOTES. Two green full-suite runs on `01da129` (1265 passed, 1 skipped each). `tests/test_deep_fuzz.py` green twice on `c507d2d` (12 passed each). Per-target wall cap 1500 s covers corpus replay and generated cases; each call site is guarded by a fake-clock test that fails on removal. Per-case deadlines and STARTUP_CAP still bound a single stuck case. Caps are sized from loaded probes, not measured bounds.
+  - **Commits:** `7d3bba5`→`bee1770`, `3edd315`→`04720d4`, `a1258cc` (diagnostics), `43e079d` (start-up excluded from budgets), `b0a2ab5` (flood cap 20 s), `b71111e` (per-target wall cap), `c507d2d` (cap at call sites and corpus replay).
+  - **Red run on `1d25cc8`:** 4 failures, all in `test_deep_fuzz`. `seeded_fuzz[scanner]` and `[graph]` hit STARTUP_HANG at 60 s with empty stderr_tail. `seeded_fuzz[truncator]` hit INCOMPLETE. The stderr-flood test hit STARTUP_HANG at its 3 s cap. Root cause, measured under load: child start-up p50 about 5 s and max about 12 s (against about 0.7 s quiet). The batch budget counted start-up time, and the 3 s flood cap was below loaded p50.
+  - **Not reproduced:** the silent 60 s STARTUP_HANG with empty stderr_tail did not recur in 6 quiet and 2 loaded full runs, nor in a 400-spawn probe. Its cause is unknown. A faulthandler dump is now armed at STARTUP_CAP - 5 s (`a1258cc`), so a recurrence captures the child's stack in stderr_tail.
+
+## 11. Final whole-repo mutation score (6bdc88b)
+
+- Whole repo: 8060 killed of 12477 non-timeout mutants (12491 total, 14 timeouts, 371 no tests, 1 suspicious, 4045 survived). **Score 64.6%**.
+- The 17 campaign targets, all re-measured in this run: 4666 of 5320 non-timeout mutants killed, **87.9%**. core.truncator is still below its 90 target (77.4, raw ceiling).
+- No module dropped more than 2 points against its latest verified number. Per-module table, timeout ids, survivors in the five touched modules and the run details: [MUTATION_2026-12-11.md, Final section](file:///mnt/second_drive/Agent_system/.claude/worktrees/agent-a344d0c51cdaba2b1/docs/reports/MUTATION_2026-12-11.md). Raw data: `final_6bdc88b` in `mutation_2026-12-11.json`.
+
+## 12. Round 5 — coverage gaps
+
+Branch fix/r5-boundaries. Per-module before/after and the mutation numbers are in [MUTATION_2026-12-11.md, Round 5](file:///mnt/second_drive/Agent_system/.claude/worktrees/r5-fix/docs/reports/MUTATION_2026-12-11.md) and the `round5` block of `mutation_2026-12-11.json`.
+
+- Coverage gaps closed (killer suites `test_*_killers_r5.py`): cli.commands.memory 0% to 98.0% (150/153), cli.commands.session 98.3% (57/58), mcp.handlers reflection 98.5%, project 100% (coverage run), reasoning 95.7%, context 91.9%, adapters.config_rules 97.4%, adapters.python_ast 94.9%, sdk.installer 98.4% (624/634, mutmut, HEAD b3d7290), sdk.wizard 94.7% (mutmut, HEAD 7ac36a9), mcp.handlers project 100% (mutmut 55/55, HEAD 8e5a018).
+- Equivalent survivors: cli memory and session `ensure_ascii` None vs False (4 each); 22 in mcp handlers; installer and wizard `encoding="UTF-8"` spellings, ASCII-only manifest writes, falsy `ensure_ascii=None`.
+- Class B (locale-default encoding) is killable in-process under `LC_CTYPE=C`: `tests/test_sdk_encoding_c_locale_r5.py`, 8 tests, same fixture as the ingestion r4 killers. No subprocess.
+- Gaps closed after the first pass: the installer broken-config path is pinned for all 5 JSON targets (8e5a018; `_run_config_write` 8/8 killed); the `mcp.handlers.project` root-containment error text is pinned (8e5a018).
+- Real gaps still open: installer 10 survivors (not triaged this round); cli.commands.project 108/244 (44.3%), 131 survivors, not a round-5 target.
+
+### Fixes in this round (owner-approved)
+- `9f3f5dc` agent_init_auto refuses a root outside the server root. It had written `agent_plugin.json` and `.agent/*` outside it.
+- `63865f2` installer refuses to overwrite an unparseable MCP client config; the other targets still install.
+- `7ac36a9` cmd_install prints "Installation finished with errors: N target(s) failed." when a target fails. Success output is unchanged.
+- `b3d7290` follow-up to `63865f2`: a UTF-8 BOM before a valid JSON object now merges (the file is rewritten as plain UTF-8, BOM dropped); an unreadable config (OSError) fails only its own target. The same commit carries a behaviour-identical `str()` in `reflection/adapters/python_ast.py` that clears a pre-existing mypy str-bytes error blocking the static gate.
+- Note: `b3d7290`'s subject is misleading; it holds the installer BOM/OSError follow-up above, not only the mypy fix. Its `str()` edit in `python_ast.py` was reverted in a follow-up commit (`git checkout 8e5a018 -- agent_system/reflection/adapters/python_ast.py`); the static gate passes with venv tools.
+
+### Owner decisions pending
+- `agent_scan` and `agent_context_prepare` read any root.
+- `_HERMES_BLOCK.sub(count=1)` leaves duplicate blocks.
+- `PythonAstCritic([])` falls back to defaults.
+- `visit_FunctionDef` column is cosmetic.
+- 14 existing test files write to the real `~/.agent_system`, because `sqlite_store.py:22` falls back to `Path.home()` when `AGENT_SYSTEM_DB_DIR` is unset. Recommended: an autouse conftest isolation fixture (not done; needs owner OK).
+
+### Evaluator notes (weak tests)
+- Embedder stub at `tests/test_mcp_handlers_killers_r5.py:1189-1190`; constructor-kwarg recording at `:1131`, `:1147`; odd-behaviour pins at `:371`, `:380`, `:724`; inequality-only assertion at `tests/test_cli_session_killers_r5.py:155`.
+- Evaluator verdicts: cli PASS; mcp PASS-WITH-NOTES; sdk PASS-WITH-NOTES. Suites green on each branch.
+
+### Evaluator verdicts (round 5 commits)
+- `9f3f5dc` PASS. `63865f2` PASS-WITH-NOTES; its notes (BOM refused, unreadable config) are fixed in `b3d7290`. `7ac36a9` PASS.
+
+### Open notes (not fixed)
+- `agent_init_auto`: a relative root resolves against the process cwd. This is an over-refusal, not a bypass; not pinned by a test.
+- `scan` uses the raw root after the containment check: a small TOCTOU window.
+- 8 locale tests skip under `PYTHONUTF8=1`.
+- Installer writes are non-atomic (pre-existing): a crash mid-write can truncate a client config.
+- Hermes and rules-file writes are not wrapped by `_run_config_write`: an OSError there still propagates out of `install_agent_environment`.

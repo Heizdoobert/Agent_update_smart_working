@@ -367,11 +367,13 @@ def test_inject_opencode_replaces_non_servers_mcp_shape(tmp_path: Path) -> None:
     assert json.loads(p.read_text(encoding="utf-8")) == {"mcp": {"servers": {"agent-system": {"type": "local", "command": ["/c", "mcp"]}}}}
 
 
-def test_inject_opencode_invalid_or_blank_file_is_overwritten(tmp_path: Path) -> None:
+def test_inject_opencode_invalid_file_is_refused_and_untouched(tmp_path: Path) -> None:
+    # fix/r6-installer-writes: an unparseable client config is never overwritten (data-loss guard).
     p = tmp_path / "bad.json"
     p.write_text("{not json", encoding="utf-8")
-    inst.inject_opencode_mcp_json(p, "/c", ["mcp"])
-    assert json.loads(p.read_text(encoding="utf-8")) == {"mcp": {"servers": {"agent-system": {"type": "local", "command": ["/c", "mcp"]}}}}
+    with pytest.raises(inst.ConfigParseError):
+        inst.inject_opencode_mcp_json(p, "/c", ["mcp"])
+    assert p.read_text(encoding="utf-8") == "{not json"
     q = tmp_path / "blank.json"
     q.write_text("   \n", encoding="utf-8")
     inst.inject_opencode_mcp_json(q, "/c", ["mcp"])
