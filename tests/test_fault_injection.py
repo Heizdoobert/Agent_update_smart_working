@@ -253,3 +253,43 @@ def test_broken_pipe_on_real_stdout_is_contained_in_child(tmp_path, flag):
     assert proc.returncode == 0, text
     assert "Traceback" not in text, text
     assert text.count(f"{LOOP_LOG}[Errno 32] Broken pipe") == 2
+
+
+# --- Slice 4 evaluator conditions (test-only) ----------------------------------
+
+
+def test_broken_stdout_flag_off_emits_no_event_line(monkeypatch, capsys):
+    # Flag off: no classified event may reach stderr (kills a mutant that prints events unconditionally).
+    monkeypatch.delenv(events.ENV_FLAG, raising=False)
+    server = MCPServer(stdin=io.StringIO(PING_1), stdout=_FailingStdout(BrokenPipeError(32, "Broken pipe")), stderr=io.StringIO())
+
+    server.run_stdio()
+
+    for line in capsys.readouterr().err.splitlines():
+        if line.startswith("{"):
+            assert "kind" not in json.loads(line), line
+
+
+def test_broken_stdout_flag_on_does_not_leak_correlation(monkeypatch):
+    # Flag on: the correlation id bound for the failed write must be reset before run_stdio returns.
+    monkeypatch.setenv(events.ENV_FLAG, "1")
+    server = MCPServer(stdin=io.StringIO(PING_1 + PING_2), stdout=_FailingStdout(BrokenPipeError(32, "Broken pipe")), stderr=io.StringIO())
+
+    server.run_stdio()
+
+    assert events._correlation.get() is None
+
+
+def test_log_propagates_non_oserror_from_stderr(tmp_path):
+    # _log only swallows OSError/ValueError; any other failure of the stderr write must propagate.
+    class _RuntimeErrorStderr:
+        def write(self, text: str) -> int:
+            raise RuntimeError("stderr exploded")
+
+        def flush(self) -> None:
+            return None
+
+    server = MCPServer(root_path=tmp_path, stdin=io.StringIO(""), stdout=io.StringIO(), stderr=_RuntimeErrorStderr())
+
+    with pytest.raises(RuntimeError, match="stderr exploded"):
+        server._log("probe")
