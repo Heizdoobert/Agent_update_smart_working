@@ -59,7 +59,9 @@ Every slice also records a mutation proof (contract rule 11) in `tasks/runtime-t
   - Files: `agent_system/mcp/tools.py` (edit), `tests/test_runtime_invariants.py` (new)
   - Dependencies: slice 1.
 
-- [ ] 4. Fault-injection suite (tests only)
+- [x] 4. Fault-injection suite (tests only)
+
+  - Note: approved by user 2026-12-15 ("duyệt Slice 4"; fixups F1 to F4 applied, see `plan.md`).
 
   - Description: Two new tests only: telemetry raise (`tools.py:358-359` path) and broken stdout (`server.py:141-142` path). Handler raise, SQLite locked, and oversize output are linked to existing tests (`tests/test_mcp_server.py:402,464`; `tests/test_integration_boundaries.py:199`; `tests/test_mcp_tools.py:63,979`).
   - Acceptance: both new tests pass with no source changes; each asserts valid JSON-RPC and loop survival.
