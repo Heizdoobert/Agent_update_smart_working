@@ -1286,7 +1286,8 @@ def test_init_auto_scaffolds_rules_and_reports_manifest(env):
     root.mkdir()
     (root / "pyproject.toml").write_text('[project]\nname = "brown"\n')
     out = json.loads(env["dispatcher"].dispatch("agent_init_auto", {"root": str(root)}))
-    assert set(out) == {"status", "rules_path", "rules_bytes", "chunks_indexed", "manifest"}
+    assert set(out) == {"status", "rules_path", "rules_bytes", "chunks_indexed", "documents_failed", "manifest"}  # documents_failed: fix/s6-s8
+    assert out["documents_failed"] == 0
     assert out["status"] == "SUCCESS"
     rules = Path(out["rules_path"])
     assert rules.is_file()

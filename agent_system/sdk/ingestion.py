@@ -41,6 +41,9 @@ from agent_system.sdk.scanner import MAX_DOC_FILES, MAX_DOC_READ_BYTES, ProjectM
 from agent_system.storage.sqlite_store import SQLiteStore
 
 DEFAULT_RULES_BUDGET = 3072
+# ponytail: fixed ceiling on publish retries per document; a file that keeps changing
+# during embedding is counted in documents_failed and retried on the next run.
+MAX_PUBLISH_ATTEMPTS = 3
 
 
 @dataclass
@@ -53,6 +56,9 @@ class IngestionResult:
     * ``files_skipped``  — number of documentation files skipped as unchanged.
     * ``chunks_skipped`` — number of chunk index operations skipped (0 in v0.5.1
       because the skip is per-file, not per-chunk; kept for API stability).
+    * ``documents_failed`` — documents that could not be read at index or publish
+      time. Their previous index and checkout row are kept, so the next run retries them.
+      ``success`` stays True: the run itself completed, and the count is the signal.
     """
 
     rules_path: Path
@@ -63,6 +69,7 @@ class IngestionResult:
     memory_only: bool = False
     files_skipped: int = 0
     chunks_skipped: int = 0
+    documents_failed: int = 0
 
 
 class KnowledgeIngester:
@@ -171,7 +178,7 @@ class KnowledgeIngester:
                 plugin_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
 
         # 2. Ingest Tier 2 Documentation into Semantic Memory (always runs).
-        indexed, files_skipped = self._ingest_documentation_to_memory(manifest)
+        indexed, files_skipped, documents_failed = self._ingest_documentation_to_memory(manifest)
 
         return IngestionResult(
             rules_path=rules_path,
@@ -182,6 +189,7 @@ class KnowledgeIngester:
             memory_only=self.memory_only,
             files_skipped=files_skipped,
             chunks_skipped=0,
+            documents_failed=documents_failed,
         )
 
     # ── Tier 1 helpers ──────────────────────────────────────────────────────
@@ -226,11 +234,9 @@ class KnowledgeIngester:
         )
 
         if manifest.detected_rules:
-            # Dedup and pick top 8 rules
-            dedup_rules = list(dict.fromkeys(manifest.detected_rules))[:8]
-            for rule in dedup_rules:
-                # Clean prefix
-                clean = re.sub(r"^[-*]\s+", "", rule).strip()
+            # Clean prefix first so "- X" and "X" dedup together; keep first occurrence, top 8
+            cleaned = [re.sub(r"^[-*]\s+", "", rule).strip() for rule in manifest.detected_rules]
+            for clean in list(dict.fromkeys(cleaned))[:8]:
                 lines.append(f"- {clean}")
         else:
             lines.extend(
@@ -256,7 +262,7 @@ class KnowledgeIngester:
             return b"", None
         return data, f"{hashlib.sha256(data).hexdigest()}:{size}"
 
-    def _ingest_documentation_to_memory(self, manifest: ProjectManifest) -> tuple[int, int]:
+    def _ingest_documentation_to_memory(self, manifest: ProjectManifest) -> tuple[int, int, int]:
         store = SQLiteStore(db_path=self.db_path)
         memory = SemanticMemory(store=store)
         checkout = checkout_of(self.root_path)  # git checkout of the root: subdir ingests match repo-root searches
@@ -265,7 +271,7 @@ class KnowledgeIngester:
         prefix = "" if private else hashlib.sha256(os.fsencode(checkout)).hexdigest() + ":"
         with store.transaction() as cur:
             known = dict(cur.execute("SELECT rel_doc, fingerprint FROM checkout_documents WHERE checkout=?", (checkout,)))
-        indexed = skipped = 0
+        indexed = skipped = failed = 0
         selected = manifest.documentation_files[: self.max_doc_files]
         stored_paths = {os.path.normcase(rel): rel for rel in known}
         selected = [stored_paths.get(os.path.normcase(rel), rel) for rel in selected]
@@ -281,10 +287,11 @@ class KnowledgeIngester:
                     pass
                 except OSError:
                     continue
-            while True:
+            for _ in range(MAX_PUBLISH_ATTEMPTS):
                 try:
                     data, fingerprint = self._read_document(path)
                 except OSError:
+                    failed += 1
                     break
                 expected = known.get(rel)
                 if fingerprint == expected and (fingerprint is None or not self.force):
@@ -303,6 +310,7 @@ class KnowledgeIngester:
                     try:
                         _, latest = self._read_document(path)
                     except OSError:
+                        failed += 1
                         break
                     if latest != fingerprint:
                         continue
@@ -314,7 +322,10 @@ class KnowledgeIngester:
                     cur.execute("INSERT OR REPLACE INTO checkout_documents VALUES(?,?,?)", (*key, fingerprint))
                 indexed += len(chunks)
                 break
-        return indexed, skipped
+            else:
+                # for/else: reached only when all attempts are exhausted
+                failed += 1
+        return indexed, skipped, failed
 
     @staticmethod
     def _write_document(

@@ -31,6 +31,7 @@ class ProjectHandlers(HandlerBase):
                 "rules_path": str(res.rules_path),
                 "rules_bytes": res.rules_bytes,
                 "chunks_indexed": res.chunks_indexed,
+                "documents_failed": res.documents_failed,
                 "manifest": manifest.to_dict(),
             },
             indent=2,

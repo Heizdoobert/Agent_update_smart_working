@@ -169,15 +169,14 @@ def test_rules_golden_text_with_commands_test_framework_and_dedup(tmp_path: Path
     assert result.rules_bytes == len(expected.encode("utf-8"))
 
 
-def test_rules_dedup_runs_before_prefix_cleanup_current_behaviour(tmp_path: Path) -> None:
-    # Current behaviour (undocumented): dedup keys on the raw rule string, so
-    # "Always type hints" and "- Always type hints" both survive and render twice.
+def test_rules_dedup_runs_after_prefix_cleanup(tmp_path: Path) -> None:
+    # S6 (owner-approved): prefix is cleaned before dedup, so "- X" and "X" collapse to one rule.
     root = _repo(tmp_path)
     result = KnowledgeIngester(root_path=root).ingest(
         _manifest(root, detected_rules=["Always type hints", "- Always type hints"])
     )
     rule_lines = result.rules_path.read_text(encoding="utf-8").split("## 3. Core Coding Conventions\n", 1)[1]
-    assert rule_lines == "- Always type hints\n- Always type hints\n"
+    assert rule_lines == "- Always type hints\n"
 
 
 def test_rules_defaults_for_unknown_language_no_stack_no_commands_no_rules(tmp_path: Path) -> None:
@@ -594,13 +593,15 @@ def test_empty_document_records_parent_and_empty_fingerprint_without_chunks(tmp_
     assert second.chunks_indexed == 0
 
 
-def test_documentation_entry_that_is_a_directory_is_silently_ignored(tmp_path: Path) -> None:
+def test_documentation_entry_that_is_a_directory_is_counted_as_failed(tmp_path: Path) -> None:
+    # S7 (owner-approved): a listed entry that cannot be read as a file is a failed document, not a silent skip.
     root = _repo(tmp_path)
     (root / "guides").mkdir()
     result = KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["guides"]))
     db = root / ".agent" / "memory.db"
     assert result.chunks_indexed == 0
     assert result.files_skipped == 0
+    assert result.documents_failed == 1
     assert _query(db, "SELECT COUNT(*) FROM checkout_documents") == [(0,)]
     assert _query(db, "SELECT COUNT(*) FROM traces") == [(0,)]
 
@@ -957,11 +958,11 @@ def test_publish_transaction_takes_write_lock_before_reading_checkout_state(
     assert outcomes == ["database is locked"]
 
 
-def test_document_unreadable_at_publish_time_keeps_previous_index_current_behaviour(
+def test_document_unreadable_at_publish_time_is_counted_as_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Current behaviour (undocumented): if the publish-time re-read raises OSError, the
-    # loop breaks silently. The previous index and checkout row stay, and nothing is counted.
+    # S7 (owner-approved): a publish-time re-read OSError is counted in documents_failed.
+    # The previous index and checkout row stay, so the next run retries the document.
     root = _repo(tmp_path)
     doc = root / "README.md"
     doc.write_text(README_TEXT, encoding="utf-8")
@@ -982,11 +983,46 @@ def test_document_unreadable_at_publish_time_keeps_previous_index_current_behavi
     monkeypatch.setattr(embedder, "embed", embed_then_replace_with_directory)
     result = KnowledgeIngester(root_path=root).ingest(manifest)
 
-    assert (result.chunks_indexed, result.files_skipped) == (0, 0)
+    assert (result.chunks_indexed, result.files_skipped, result.documents_failed) == (0, 0, 1)
+    assert result.success is True
     assert _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id") == stored_before
     assert _query(db, "SELECT fingerprint FROM checkout_documents") == [
         (f"{_sha(README_TEXT.encode('utf-8'))}:{len(README_TEXT.encode('utf-8'))}",)
     ]
+
+
+def test_document_changing_on_every_embed_is_bounded_and_counted_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # S8 (owner-approved): a file that changes on every embed must not livelock the publish loop.
+    # Three attempts (embed calls), then the document is counted failed and its row is left alone.
+    root = _repo(tmp_path)
+    doc = root / "README.md"
+    doc.write_text(README_TEXT, encoding="utf-8")
+    manifest = _manifest(root, documentation_files=["README.md"])
+    KnowledgeIngester(root_path=root).ingest(manifest)
+    db = root / ".agent" / "memory.db"
+    stored_before = _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id")
+    fingerprint_before = _query(db, "SELECT fingerprint FROM checkout_documents")
+
+    doc.write_text("# Gateway\n\nRevision 0.\n", encoding="utf-8")
+    real_embed = embedder.embed
+    calls: list[list[str]] = []
+
+    def embed_then_mutate(texts: list[str], query: bool = False) -> list[list[float]] | None:
+        calls.append(texts)
+        if len(calls) > 3:
+            raise AssertionError(f"embed called {len(calls)} times, at most 3 expected")
+        doc.write_text(f"# Gateway\n\nRevision {len(calls)}.\n", encoding="utf-8")
+        return real_embed(texts, query)
+
+    monkeypatch.setattr(embedder, "embed", embed_then_mutate)
+    result = KnowledgeIngester(root_path=root).ingest(manifest)
+
+    assert len(calls) == 3
+    assert (result.chunks_indexed, result.files_skipped, result.documents_failed) == (0, 0, 1)
+    assert _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id") == stored_before
+    assert _query(db, "SELECT fingerprint FROM checkout_documents") == fingerprint_before
 
 
 # ── Locale: explicit encoding must not depend on the process default ──────

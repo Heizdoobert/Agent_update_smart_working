@@ -67,6 +67,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "memory_only": result.memory_only,
                 "files_skipped": result.files_skipped,
                 "chunks_skipped": result.chunks_skipped,
+                "documents_failed": result.documents_failed,
                 "manifest": manifest.to_dict(),
             }
             sys.stdout.write(json.dumps(payload, indent=2) + "\n")
@@ -76,6 +77,8 @@ def cmd_init(args: argparse.Namespace) -> int:
                 extra.append("- Memory-only mode (no AGENTS.md / agent_plugin.json written)")
             if result.files_skipped:
                 extra.append(f"- Incremental: {result.files_skipped} unchanged doc(s) skipped")
+            if result.documents_failed:
+                extra.append(f"- WARNING: {result.documents_failed} doc(s) failed to index; previous index kept, retried next run")
             if manifest.extra_metadata.get("docs_truncated"):
                 extra.append(
                     f"- WARNING: documentation truncated to {MAX_DOC_FILES} markdown files"
