@@ -1,0 +1,494 @@
+# Deep testing validation report — blocked checkpoint
+
+**Status:** **HARD GATE 1 passed** for the contract; the independent Evaluator recorded **HARD GATE 2 BLOCKED / NOT ACCEPTED** in `evaluation.md`. This is an incomplete validation checkpoint, not a six-layer certification. The Planner records evidence here and does not change the Evaluator verdict.
+
+## 1. Summary
+
+Objective: validate unit, integration, end-to-end (E2E), property, fuzz and mutation behavior across the local `agent_system` package, using real SQLite/FTS5, filesystem, CLI and MCP stdio boundaries. Product source and public APIs are outside the Gate 1 edit allowlist. The user authorized implementation; the independent Evaluator approved the concrete Gate 1 contract before this Generator work.
+
+Measured planning baseline: `.venv/bin/python` 3.14.10, pytest 9.2.0, mutmut 3.10.0; **662 tests collected**, then **660 passed, 1 skipped, 1 deselected in 33.08 s** in a temporary store with embedding disabled. The deselected MCP fuzz test passed separately (**1 passed in 0.38 s**) in a disposable copy because it wrote to its source corpus. These are snapshot results, not Gate 2 evidence. The historical dirty `MUTATION_REPORT.md` is excluded from the fresh verdict.
+
+Generator added an independent A* dictionary/Dijkstra oracle and injected-defect shrink proof; actual two-connection SQLite lock retry; source-writing fuzz removal; four replay-first fuzz targets configured for 100 generated cases each with killable workers; and an MCP subprocess path. The independent Evaluator reran three focused property/lock/source-write tests (**3 passed in 2.98 s**) and later lock/corpus/timeout-probe tests (**6 passed in 6.01 s**). Generator reported a disposable injected-defect/timeout-probe run (**2 passed in 5.04 s**) and two green static-gate runs (last about 4.99 s); independent injected-defect execution remained incomplete under host load. The first all-target fuzz attempt had one graph worker timeout at case 9, `{costs:[2,6]}`, after 2 seconds; the exact case later completed in 0.173 seconds. The full-suite attempt stopped at about 20% after three failure marks (exit 130), with node IDs unknown. Later bounded diagnostic `import pytest` timed out **before collection**. All owned sessions were reported reaped. No fresh mutation campaign or three complete repeats occurred.
+
+## 2. Coverage matrix
+
+Codes: **B** = existing test surface included in the planning baseline, with case-level quality still to audit; **F** = Generator-reported focused evidence; **V** = independently rerun focused evidence; **P** = partial or specific gap; **U** = unmeasured/pending; **O** = optional capability unavailable or not yet run. Codes are evidence states, not whole-layer passes. Rows follow the production-source ledger in `contract.md`; detailed case IDs and skip reasons are pending.
+
+| Production surface | Unit | Integration | E2E | Property | Fuzz | Mutation |
+|---|---|---|---|---|---|---|
+| `core/budget.py`, `contracts.py`, `session.py`, `truncator.py` | B | B | P | V: focused property; shrink F; other P | F: truncator 100/replay claimed | U: ≥90% target |
+| `storage/sqlite_store.py` | B | V: real lock; B: reopen | B | B: idempotence | U | U: ≥90% |
+| `memory/` semantic, episodic, scratchpad, embedder | B | B: FTS5/search; focused rerun U | B: ingest/search | P | U | U: ≥90%; optional embed O |
+| `reasoning/` A*, MCTS, transition, graph, priors | B | B | B | F: independent A* oracle/shrink; MCTS P | F: tiny graphs 100 claimed; transient timeout | U: ≥85% |
+| `mcp/` server and tools | B | F: subprocess stdio; Windows unverified | B | P | V: corpus/timeout probe; 100 generated F | U: ≥90% |
+| `sdk/` scanner, ingestion, registry, contracts, installer, wizard | B | B: real filesystem/index | B | P | F: scanner/manifest 100/replay claimed | U: ≥85% |
+| `skills/registry.py` | B | P | B | U | U | U: ≥85% |
+| `reflection/` critic, reflector, adapters, LLM patcher | B | B | P/O: live LLM | B: critic bounds | U | U: ≥85% |
+| `distillation/` and `metrics.py` | B | P | P | U | U | U: ≥85% distillation; ≥90% metrics |
+| `cli/`, `doctor.py`, `flow.py`, package entry points | B | B | B/O: remote FLOW | U | U | U: ≥80% |
+
+**Matrix completion pending:** per-file source ledger, test node IDs, Linux/macOS/Windows outcomes, exact skip reason, and explicit zero-mutant/capability exclusions. Existing tests alone cannot certify the mapped behavior.
+
+## 3. Invariants, fuzz targets and shrink proof
+
+Required invariants: truncation respects UTF-8 byte caps and promised JSON shape; SQLite writes are atomic/idempotent and survive reopen; FTS5 index/search/upsert has observable results; A* paths are legal and minimum-cost against a test-owned transition oracle; fixed-seed MCTS is deterministic; MCP emits valid JSON-RPC responses/errors with correct IDs and bounds; SDK scanning/ingestion is deterministic and bounded; critic verdict/score thresholds and metrics counters match contracts. Case-level assertion review is pending.
+
+Fuzz target contract: replay all committed cases before at least 100 generated cases **each** for MCP parser, truncator, scanner/manifest and tiny reasoning graphs. Parser/planner per-case deadline 2 s, filesystem/stdio 5 s, batch 30 s, target group 300 s; a timed-out process must be killed and reaped, with seed and input saved. Generator reports `tests/test_deep_fuzz.py` plus `tests/fuzz_corpus/deep_cases.json`, corpus and timeout-probe run **5 passed**, graph-generated run **100 passed in 38.83 s**, and an injected defect shrinking to `"é"` in a disposable module copy. The independent Evaluator later reran the lock plus four corpus cases and timeout probe (**6 passed in 6.01 s**), and inspected replay order, batch/group deadlines, artifacts and unreachable graph cases after Generator fixes. The Evaluator inspected the injected-defect source: it copies the full package, reverses a truncator check, uses Hypothesis to find minimal `"é"`, and asserts the loaded module path is inside the copy. An independent execution of that proof stopped incomplete after >100 seconds under competing load; it must be rerun. Full generated-case counts and all-target fuzz completion remain pending; the graph timeout needs repeat triage.
+
+Final attempt detail: the all-target fuzz command exited 1 in 111.37 s with eight tests passed and graph case 9 `{costs:[2,6]}` failed on the 2-second child deadline. The child process was reaped; the exact case later returned optimal cost 8 in 0.173 s. The temporary artifact was purged by later pytest temp rotation, but the traceback retains the case. Generator's disposable injected-defect plus timeout-probe command passed two tests in 5.04 s. Neither observation resolves the flake or substitutes for independent execution of the shrink proof.
+
+## 4. Mutation report
+
+**Fresh campaign: pending.** No new module score, tested-source path proof, complete mutant ledger, or survivor classification is available for this report draft. Historical dirty `MUTATION_REPORT.md` describes ten modules with 2,928 killed and 1,039 survived (73.8%) and 16 SIGXCPU outcomes excluded, but also says “1,501 survivors”; that inconsistency and the limited ten-module scope prevent its use as a current verdict. Earlier wildcard scoping and subprocess-source issues require a fresh exact-ID/focused-copy run.
+
+Targets and scoring: core/storage/memory/MCP/metrics ≥90%; reasoning/SDK/skills/reflection/distillation ≥85%; CLI/doctor/FLOW/package entry points ≥80%. Ledger includes every `agent_system/**/*.py`, including package `__init__.py`, `core/contracts.py`, `memory/embedder.py`, reflection adapters and `llm_patcher.py`. Raw score = valid killed ÷ (valid killed + survived). Timeout, SIGXCPU, crash and untested remain separate; zero-mutant files show N/A. Independently approved equivalent exclusions may be shown in an adjusted score, never silently removed. A module below target or incomplete after its 30-minute attempt remains a Gate 2 failure or requires user-approved scope adjustment.
+
+| Module/group | Valid killed | Survived | Timeout/crash/untested | Raw score | Target | Survivor triage |
+|---|---:|---:|---:|---:|---:|---|
+| Every source-ledger row | Pending | Pending | Pending | Pending | 90/85/80% by group | Pending independent review |
+
+## 5. Gaps and exclusions
+
+- **Current:** First all-target fuzz run experienced a transient 2-second graph worker timeout; one quick rerun does not establish stability. Process scheduling vs case complexity needs repeat evidence and a saved input.
+- **Current:** The timeout probe's Windows-specific negative-return-code assertion was corrected to inspect an integer poll return code. Windows runtime behavior is still unverified.
+- **Current:** The first full-suite attempt stopped at about 20% after three failure marks (exit 130). Node IDs were not captured. Fail-fast broad/narrow attempts also stalled before output and were interrupted. A standalone `timeout 30s .venv/bin/python -u -c 'import faulthandler; faulthandler.dump_traceback_later(8, repeat=True); import pytest; print("pytest imported", flush=True)'` exited **124** after 30 s, before collection. Three stack dumps locate waits in `.venv` pluggy/pygments/`_pytest` file reads/stat. This supports an environment I/O stall for startup attempts; it does not explain the three earlier failure marks.
+- **Current:** Evaluator's independent injected-defect/timeout rerun stopped incomplete after >100 seconds with no output during competing load (exit 130); no independent pass is claimed for that rerun. The Generator reports all owned sessions reaped.
+- **Current:** Fresh mutation campaign, all-module source ledger, survivor triage and score are pending. Historical mutation data is not credited.
+- **Current:** Full-suite repeat runs (three fresh stores), CI macOS/Windows legs and detailed skip reasons are pending. Linux local results do not prove cross-OS behavior.
+- **Capability:** Optional `fastembed` and live external FLOW/LLM paths were not exercised in the isolated BM25-only baseline. Their availability and exclusions need measured disposition.
+- **Method:** Existing `tests/test_integration_boundaries.py` originally skipped a POSIX pipe test on Windows; a Generator-reported subprocess replacement awaits Windows execution. Existing `tests/test_property_invariants.py` previously shared production transition logic; the replacement oracle awaits independent review.
+- **Scope:** Product source, public APIs, CI workflow and unrelated dirty report/test edits are outside this contract. Any product defect is recorded with a reproducer for separate review.
+
+## 6. Flake and runtime evidence
+
+| Run | Environment/result | Runtime | Status |
+|---|---|---:|---|
+| Planning baseline, source-writing fuzz excluded | Linux local; 660 pass, 1 skip, 1 deselect | 33.08 s | Measured, historical snapshot |
+| MCP fuzz in disposable copy | Linux local; 1 pass | 0.38 s | Measured, historical snapshot |
+| Generator corpus/timeout probe | Generator-reported 5 pass | 6.26 s | Provisional |
+| Generator disposable defect/timeout probe | 2 pass; shrink to `"é"` | 5.04 s | Independent source inspection; execution pending |
+| Evaluator focused property/lock/source-write rerun | 3 pass | 2.98 s | Independently measured focused checks |
+| Evaluator lock/corpus/timeout-probe rerun | 6 pass | 6.01 s | Independently measured focused checks; Windows issue pending |
+| Generator graph 100 cases | Generator-reported 100 pass | 38.83 s | Provisional |
+| All-target fuzz attempt | 8 pass, 1 fail: graph case 9 `{costs:[2,6]}` timed out; child reaped; exact case later passed in 0.173 s | 111.37 s | **Flake unresolved** |
+| First full-suite attempt | Three failure marks near 20%; stopped exit 130 | Pending | Incomplete; failure IDs unknown |
+| Standalone `import pytest` with faulthandler | Exit 124 before collection; three dumps in `.venv` reads/stat | 30 s | Environment startup blocker; earlier failures unexplained |
+| Evaluator shrink/timeout rerun | Stopped exit 130 after >100 s with no output during competing load | >100 s | Incomplete, no pass |
+| Full suite runs 1–3, fresh stores | Pending | Pending | Gate 2 prerequisite |
+| Three-OS CI and doctor | Pending | Pending | Gate 2 prerequisite or explicit gap |
+
+Report p50/p95 per complete run and per fuzz target after three repeats. Preserve failure seed/corpus, stdout/stderr and process exit status. No partial run is counted as stable, and a runtime budget overrun is incomplete.
+
+## 7. RAG Last and verdict
+
+**Independent HARD GATE 2: BLOCKED / NOT ACCEPTED.** The planning RAG First read seven static-analysis records only. RAG Last was intended to store this blocked finding in the explicit repo-local `.agent/agent_system.db` and retrieve it by ID within a bounded CLI deadline. Its measured outcome is recorded below. No result here is a success baseline or SHIP authorization. Resumption needs diagnosis of the environment import stall, the three unidentified failure marks, the graph timeout, a full fresh mutation campaign and three complete runs, followed by independent reevaluation.
+
+**RAG Last CLI index: BLOCKED.** Command: `timeout 30s env AGENT_SYSTEM_DB_DIR=/mnt/second_drive/Agent_system/.agent AGENT_SYSTEM_NO_EMBED=1 .venv/bin/agent-system memory index --id agent-system-deep-testing-blocked-20261211 --category engineering --content <blocked finding>`. It produced no output and exited **124** after 30 seconds. The content described Gate 2 BLOCKED, the graph timeout, unidentified failure marks, `.venv` import stall, missing mutation/repeats and unverified OS legs; it did not claim success. **CLI readback was not attempted** because indexing did not complete. Persistence is unverified; do not claim the ID exists. **RAG Last status: BLOCKED.** The RAG First read observed seven pre-existing records; no existing record was intentionally changed.
+
+## Gate 2 follow-up (2026-12-13)
+
+Scope: test harness only. No product source, CI, `pyproject.toml`, `MUTATION_REPORT.md` or `tests/test_scanner_mutation_killers.py` touched. The Evaluator verdict in `evaluation.md` is unchanged. This is not a Gate 2 pass.
+
+**A. Graph worker timeout `{costs:[2,6]}`: harness timing, not product.**
+- Product cost is negligible: planning takes 0.1 ms (`AStarPlanner`, `max_expansions=100`). Worker interpreter start plus `agent_system` imports take about 0.15 s, and unloaded end-to-end spawn is 0.23-0.42 s over 20 sequential runs.
+- The old 2 s deadline covered `Popen` startup and imports. Under load, 8 CPU burners plus 4 concurrent graph loops gave 80/80 rc=0 with p50 747 ms, p95 1158 ms, max 1548 ms. Other agents' pytest runs were also active on the host (load avg about 4 on 12 cores).
+- Fix: the worker now imports product modules and prints `READY`. The parent pumps stdout/stderr in threads and starts the 2 s (scanner 5 s) case clock only after READY. Startup has its own 30 s `STARTUP_LIMIT`, which reaps the child and saves the case. A hang in the case is still killed at the case deadline.
+- Batch/group budget no longer shrinks the per-case deadline. The harness now fails `INCOMPLETE` if remaining budget is below the case deadline, so budget exhaustion cannot be mislabeled as a HANG.
+
+**B. Injected `"é"` shrink proof: no product hang. The test lacked a pristine-code control.**
+- Isolated run before edits: `test_injected_truncator_defect_shrinks_in_disposable_copy` passed in 0.63 s. The earlier >100 s stall matched the host and environment stall, not this test. The NTFS-mounted `/mnt/second_drive` and the 30 s bare `import pytest` stall from the earlier report point the same way.
+- Change: the probe runs on a pristine copy and must find no counterexample (`NoSuchExample` mapped to `None`). It then runs on the injected copy and must shrink to `"é"`. Each child is bounded by `max_examples=50`, `derandomize=True`, `database=None`, and a 60 s subprocess timeout.
+- Sensitivity proof: in a disposable repo copy, the `>=` defect was injected into real `agent_system/core/truncator.py`. The test failed at the pristine-control assertion (`assert 'é' is None`), 1 failed in 0.67 s.
+
+**Files changed**
+- `tests/test_deep_fuzz.py:88` STARTUP_LIMIT; `:91` `_case_deadline`; `:95` `_run` (READY handshake, reader threads, reap); `:220` INCOMPLETE check; `:238-244` worker READY.
+- `tests/test_property_invariants.py:50` `_SHRINK_PROBE`; `:65` `_shrink_probe`; `:74` injected test with pristine control. Ruff `--fix` removed one extra blank line at the import block.
+
+**Commands and results** (env: `AGENT_SYSTEM_DB_DIR=$T/db HYPOTHESIS_STORAGE_DIRECTORY=$T/hyp AGENT_SYSTEM_NO_EMBED=1`, `$T`=`/home/alexheiz/.claude/jobs/ae784125/tmp`)
+- `timeout 300 .venv/bin/python -m pytest tests/test_property_invariants.py::test_injected_truncator_defect_shrinks_in_disposable_copy -q` → 1 passed, 0.63 s (before edit). After edit → 1 passed, 0.79 s.
+- Injected defect in disposable repo copy, same command → exit 1, 1 failed, 0.67 s.
+- 20 sequential graph worker runs, `{costs:[2,6]}` → rc 0 all, 0.23-0.42 s each, cost 8.0.
+- 4 concurrent 20-run loops under 8 burners → 80 rc=0, max 1548 ms (old harness level), before harness change.
+- `-k "graph or corpus"`, 4 concurrent pytest runs under 8 burners, after change → exit 0 each, 5 passed, 90-94 s each.
+- `-k "corpus or timeout"` → 5 passed, 5.6 s (timeout probe still kills and reaps the child).
+- `timeout 600 .venv/bin/python -m pytest tests/test_deep_fuzz.py tests/test_property_invariants.py -q` → exit 0, 18 passed, 134-144 s.
+- `timeout 600 .venv/bin/python scripts/check_static.py` → exit 1 on first run (ruff I001 blank line in my edit). After `ruff check --fix` on the two files → exit 0.
+
+**Unresolved**
+- Windows and macOS legs are not run; the READY/threaded pipe path is POSIX-tested only.
+- Full-suite repeats and the mutation campaign are still pending. The first full-suite failure marks (about 20%) remain unidentified; this follow-up does not explain them.
+- The 2 s deadline still covers case execution. Under severe host load a real case could exceed it. That would show as HANG (fail, not a pass), and the artifact is saved for triage.
+
+## Gate 2 mutation campaign (2026-12-13)
+
+**Status: INCOMPLETE and FAILING.** Only the 90% priority group was measured, and only 10 of 47 ledger files were run. Every measured module is below its 90% target. No survivor has an approved equivalence argument. No product, test, config or CI file in the real repo was changed.
+
+### Scope and denominator
+- Ledger: 47 `.py` files under `agent_system/` (the contract's `rg --files agent_system -g '*.py'` count).
+- Measured (90% group): `core/budget.py`, `core/session.py`, `core/truncator.py`, `storage/sqlite_store.py`, `memory/semantic.py`, `memory/episodic.py`, `memory/scratchpad.py`, `mcp/server.py`, `mcp/tools.py`, `metrics.py`.
+- Not measured: 37 files, including the 85% and 80% groups, `core/contracts.py`, `memory/embedder.py`, all `__init__.py` files and `__main__.py`. Each needs a run or a reviewed exclusion before Gate 2 can pass.
+- Score = killed / (killed + survived). Timeout, crash, suspicious and no-tests are counted separately and are not kills.
+
+### Exact commands
+```
+# disposable copy (real repo never gets mutants/)
+D=/home/alexheiz/.claude/jobs/ae784125/tmp/mut_g2
+rsync -a --exclude __pycache__ --exclude .pytest_cache --exclude .mypy_cache --exclude '*.pyc' \
+  agent_system tests scripts docs pyproject.toml agent_plugin.json README.md CHANGELOG.md LICENSE $D/
+# env (g2_env.sh)
+export AGENT_SYSTEM_DB_DIR=/home/alexheiz/.claude/jobs/ae784125/tmp/run_env/db
+export HYPOTHESIS_STORAGE_DIRECTORY=/home/alexheiz/.claude/jobs/ae784125/tmp/run_env/hypothesis
+export AGENT_SYSTEM_NO_EMBED=1
+export PATH=/mnt/second_drive/Agent_system/.venv/bin:$PATH
+# baseline in copy (with the same deltas as below)
+cd $D && timeout 300 python -m pytest tests -q -p no:cacheprovider --ignore=tests/test_deep_fuzz.py \
+  --deselect=tests/test_property_invariants.py::test_injected_truncator_defect_shrinks_in_disposable_copy \
+  --deselect=tests/test_integration_boundaries.py::test_mcp_stdio_pipe_roundtrip_real \
+  --ignore=tests/test_cli.py ... (pyproject ignore list)   # 597 passed, 1 skipped, 2 deselected, ~9 s
+# mutation run (Python 3.14.10, mutmut 3.10.0)
+timeout 1800 mutmut run --max-children 4     # exit 0, real 6m19s, user 17m53s
+mutmut results ; mutmut show <id> ; mutmut export-cicd-stats
+```
+
+### Config deltas (copy only; real `pyproject.toml` untouched)
+Saved as `/home/alexheiz/.claude/jobs/ae784125/tmp/g2_pyproject_scope90.toml`.
+1. `[tool.mutmut] only_mutate = [the 10 files above]`. The `source_paths` key stays `["agent_system"]`. Restricting `source_paths` to files failed at stats collection with `No module named agent_system.core.contracts`, because mutmut then omits unlisted modules.
+2. `pytest_add_cli_args` += `--deselect=tests/test_property_invariants.py::test_injected_truncator_defect_shrinks_in_disposable_copy`. This test reads the mutated source from `mutants/` and fails (`count == 120`), so stats collection aborted.
+3. `pytest_add_cli_args` += `--deselect=tests/test_integration_boundaries.py::test_mcp_stdio_pipe_roundtrip_real`. It calls `readline()` on a pipe with no deadline. Mutants that suppress the reply left workers blocked in `anon_pipe_read` for more than 10 minutes, so the first run was killed.
+4. `pytest_add_cli_args` += `--ignore=tests/test_deep_fuzz.py`. The uncommitted file stalled indefinitely at `test_seeded_fuzz[mcp]` (case 53 of the copy run, with no process deadline). This is a fuzz-deadline defect for the Evaluator.
+
+### Per-file results (complete run, 4268 mutants)
+| File | Group target | Total | Killed | Survived | Timeout | Suspicious | No tests | Crash | Score | Result |
+|---|---|---|---|---|---|---|---|---|---|---|
+| core/budget.py | 90 | 43 | 29 | 14 | 0 | 0 | 0 | 0 | 67.4% | FAIL |
+| core/session.py | 90 | 359 | 262 | 94 | 0 | 0 | 3 | 0 | 73.6% | FAIL |
+| core/truncator.py | 90 | 274 | 183 | 91 | 0 | 0 | 0 | 0 | 66.8% | FAIL |
+| storage/sqlite_store.py | 90 | 127 | 71 | 56 | 0 | 0 | 0 | 0 | 55.9% | FAIL |
+| memory/semantic.py | 90 | 1081 | 856 | 225 | 0 | 0 | 0 | 0 | 79.2% | FAIL |
+| memory/episodic.py | 90 | 106 | 68 | 38 | 0 | 0 | 0 | 0 | 64.2% | FAIL |
+| memory/scratchpad.py | 90 | 81 | 32 | 37 | 0 | 0 | 12 | 0 | 46.4% | FAIL |
+| mcp/server.py | 90 | 220 | 152 | 49 | 0 | 0 | 19 | 0 | 75.6% | FAIL |
+| mcp/tools.py | 90 | 946 | 589 | 326 | 0 | 0 | 31 | 0 | 64.4% | FAIL |
+| metrics.py | 90 | 1031 | 640 | 391 | 0 | 0 | 0 | 0 | 62.1% | FAIL |
+| **Aggregate (10 files)** | 90 | 4268 | 2882 | 1321 | 0 | 0 | 65 | 0 | 68.6% | FAIL |
+
+Notes: `metrics.py` total 1031 is derived as 4268 minus the other nine totals. The killed/survived/no-tests sums match `mutmut export-cicd-stats` (2882 / 1321 / 65). Raw scores; no equivalence adjustment was applied. Equivalent-looking candidates are listed below as pending.
+
+### Survivor triage (sampled; all still open)
+Killable gaps, each a behavior change that a test should assert:
+- `core/session.py` `record_token_usage`: `usage_action = "continue"` becomes `"CONTINUE"`, and metadata key `last_usage_pct` becomes `LAST_USAGE_PCT`. No test checks the verdict string or key.
+- `core/session.py` `get`: `self.data.get(key, default)` becomes `self.data.get(key, )`. Default-value behavior is untested.
+- `core/truncator.py` `truncate_text`: `truncated[:-1]` becomes `[:-2]`. Off-by-one trimming is not asserted at exact byte cap.
+- `core/truncator.py` code fence parity: `count("```") % 2 == 1` becomes `== 2`, which is never true. Odd-fence payloads are not tested.
+- `mcp/server.py` `_json_error`: the `"message"` key is renamed to `"XXmessageXX"`. The JSON-RPC error shape is not asserted exactly.
+- `mcp/server.py` `handle_message`: the `"version"` key in the initialize result is renamed. Not asserted.
+- `storage/sqlite_store.py` `execute_with_retry`: the busy check `str(e)` becomes `str(None)`, so busy-only errors never match. The bounded retry on a real lock is not asserted for "busy" errors.
+- `storage/sqlite_store.py` `__init__`: `db_path.parent.mkdir(parents=True, ...)` loses `parents=True`. A nested missing directory is not tested.
+- `storage/sqlite_store.py` `_init_db`: `reinforcement_count` column name mutated to `XXreinforcement_countXX`. The migration path survives, so the migration/column check is weak.
+
+Probably equivalent or timing-only, pending Evaluator review (not counted as equivalent):
+- `core/budget.py` `x_context_usage`: `float("nan")` becomes `float("NAN")`. The value is identical.
+- `storage/sqlite_store.py`: SQL keyword case changes (`create index if not exists`, `PRAGMA SYNCHRONOUS`). SQLite is case-insensitive here.
+- `storage/sqlite_store.py` `get_connection`: `timeout=10.0` becomes `11.0`, and retry `base_delay * 2**attempt` becomes `3**attempt`. Observable only through timing, which tests do not measure.
+
+### Comparison with contract thresholds
+- Target is at least 90% for every module in this group. All 10 measured modules FAIL, and the aggregate is 68.6%. Per the contract, a module below target is a Gate 2 failure unless the user approves a scope reduction.
+- The 85% and 80% groups are not measured, so there is no verdict for them.
+- The score is raw. Equivalence adjustment would need independent Evaluator approval, and none has been given. Even if all listed "probably equivalent" items were approved, the aggregate would stay well below 90%.
+
+### Limitations
+- Scope: 10 of 47 files; the 30-minute per-module cap was exceeded for the group and the run was not interrupted.
+- Test exclusions (config deltas 2–4) remove the stdio pipe roundtrip, the self-referential truncator shrink test and the in-progress deep fuzz file from kill credit. Mutants in `mcp/server.py` `run_stdio` may survive for that reason.
+- `tests/fuzz_corpus/mcp_seed.txt` is written by the existing MCP fuzz test during the copy run. This did not touch the real repo.
+- The copy was taken from the working tree at 2026-12-13 with the in-progress uncommitted tests. The real repo's `mutants/` directory (78 MB) was pre-existing, was not read or modified, and was not used as evidence.
+- No new killer tests were written. Survivors are reported only.
+
+## Gate 2 MCP killers (2026-12-13)
+
+Scope: `agent_system/mcp/server.py` and `agent_system/mcp/tools.py` only (`only_mutate`), unit files `tests/test_mcp_server.py` and `tests/test_mcp_tools.py`. Stdio roundtrip (`test_mcp_e2e.py`, `test_mcp_open_pipe.py`) and `test_deep_fuzz.py` deselected as in `g2_pyproject_scope90.toml`. Product source unchanged. Measured in fresh copies under `/home/alexheiz/.claude/jobs/ae784125/tmp/mcp_{base,after,after2,after3,final}`, never in the real repo.
+
+| Module | Before (killed / survived / no-tests) | After (killed / survived / no-tests) | Score before | Score after |
+|---|---|---|---|---|
+| `mcp/server.py` | 155 / 46 / 19 | 218 / 2 / 0 | 77.1% | 99.1% |
+| `mcp/tools.py` | 591 / 324 / 31 | 909 / 37 / 0 | 64.6% | 96.1% |
+
+Score = killed / (killed + survived), raw. Both modules are now at or above the 90% target without any equivalence adjustment.
+
+Tests added (all in-process via `handle_message` or `CognitiveToolsDispatcher.dispatch`, temp DBs via `tmp_path`):
+- `tests/test_mcp_server.py:269-480`: exact JSON-RPC envelopes (parse error, invalid request, `-32601`/`-32602`, id propagation, `"message"` key), notification logging, initialize/tools-list shape, constructor stream and root defaults, `run_stdio` loop and handler-exception survival.
+- `tests/test_mcp_tools.py:430-1315`: exact critic/plan/reflect/memory/context/scan/init payloads, defaults and clamps, auto-detection routing, planner cost/plugin/priors/MCTS branches, flow argv and confirmation-gate messages, dispatch telemetry and session accounting, shape-output rules, and raw two-space indent pins.
+
+Survivors left (37 tools, 2 server). Equivalence is proposed, not approved, so the Evaluator must review it:
+- Equivalent (proposed, 26 tools + 2 server):
+  - `_tool_agent_plan` 10/12/15: a missing `goal_key` always yields `unreachable`; `goal_context` only feeds semantic priors, which the unreachable payload does not expose.
+  - `_tool_agent_plan` 26/28/31/32: `method` is only compared with `"mcts"`, so any other default selects A*.
+  - `_tool_agent_plan` 34/38/39: successor state ids are always `state(...)`, so the root id `"init"` never collides.
+  - `_tool_agent_plan` 44: `action_defs` is falsy on both paths before the error return.
+  - `_tool_agent_context_prepare` 27/28/32/33: an invalid or missing detail level falls back to the literal `"expanded"`.
+  - `_tool_agent_context_prepare` 55/62: for exactly 2 items the reorder is the identity.
+  - `_tool_agent_memory_search` 36/38: `bool(None) == bool(False)`.
+  - `_tool_agent_critic` 8: placeholder `"XXXX"` and `""` both PASS with no diagnostics. `20/22`: `strict=None` is falsy.
+  - `_match_skills` 10: `search_skills` already defaults to `top_k=5`. `_match_skills` 1: no code diff (docstring-level).
+  - `_get_skill_registry` 11: the cached count is never read. `_shape_output` 6: `str(str)` is identity.
+  - `run_stdio` 12/18 (server): `break` becomes `return` at the end of the loop, where nothing follows.
+- Leftover (not proven equivalent, 11 tools):
+  - `_tool_agent_plan` 100/102: `goal_context=None` changes the semantic query text only. No fixture distinguishes it.
+  - `_tool_agent_plan` 116/118-121 and 128/129: MCTS `action_priors`, `max_rollout_depth` and `simulations` are stochastic and tuning-only. A seeded test does not distinguish them.
+  - `_tool_agent_reflect` 34/41: `custom_patcher=None` versus `default_patcher()`. Identical output here, but the default patcher is the optional LLM path, which is unverified.
+
+Static gate: `scripts/check_static.py` exits 1 at its ruff step on `tests/test_memory_upgrade.py` (I001 import order, UP012 `encode` argument). That file is modified by another agent and is not in my allowlist. `ruff check` on both of my files passes, and `mypy agent_system/mcp/` and `compileall` pass. Gate 2 still needs the owner of `test_memory_upgrade.py` to fix those two lints.
+
+Pytest: `.venv/bin/python -m pytest tests/test_mcp_server.py tests/test_mcp_tools.py -q` gives 138 passed (with `AGENT_SYSTEM_NO_EMBED=1` and temp DB/hypothesis dirs).
+
+## Gate 2 core killers (2026-12-13)
+
+Scope: `core/budget.py`, `core/session.py`, `core/truncator.py` only. Files edited: `tests/test_mutation_killers.py`, `tests/test_telemetry_session.py` (`tests/test_contracts.py` checked, unchanged). No product source, config, corpus or other agents' files touched.
+
+Method: fresh copy under `/home/alexheiz/.claude/jobs/ae784125/tmp/core_mine` (before, original tests) and `core_mine2` (after). Config = `g2_pyproject_scope90.toml` with `only_mutate` set to the 3 files; `mutmut run --max-children 2` from the `.venv` (mutmut 3.10.0). Score = killed / (killed + survived); no-test, timeout and crash counts are reported separately (no timeouts; 3 no-test session mutants before, 0 after). Per-file counts read from mutmut `exit_code_by_key` meta files. Surviving mutants after the full run were re-checked one by one with `mutmut run <id>` against the final tests.
+
+| File | Mutants | Before K/S | Before score | After K/S | After score (raw) | After, excluding claimed equivalents |
+|---|---|---|---|---|---|---|
+| core/budget.py | 43 | 29/14 | 67.4% | 42/1 | 97.7% | 100% (1 claimed) |
+| core/session.py | 359 | 262/94 (+3 no-test) | 73.6% | 305/54 | 84.9% | 100% (54 claimed) |
+| core/truncator.py | 274 | 183/91 | 66.8% | 211/63 | 77.0% | 99.5% (62 claimed, 1 open) |
+
+Raw scores are below the 90% target for session and truncator. The adjusted column depends on equivalence claims that have NOT been independently approved; treat it as unverified.
+
+### Tests added
+- `tests/test_mutation_killers.py` 248-286: `context_usage` no-data (None / window<=0), zero-token safe, inclusive 30/40 edges, level-specific actions, clamp and rounding; window=1 at 496.
+- `tests/test_mutation_killers.py` 287-330: exact byte cap (34 + 16-byte suffix), one-byte-under-cap, odd and even fence parity, 70% newline rule.
+- `tests/test_mutation_killers.py` 331-359: `truncate_chars` char (not byte) budget, exact length, non-positive budget, suffix >= budget.
+- `tests/test_mutation_killers.py` 360-408, 450-464, 502-512, 535-539: `truncate_payload` routing, fallbacks, exact-fit JSON, non-ASCII.
+- `tests/test_mutation_killers.py` 409-419, 466-495, 513-534, 540-586: `truncate_json` candidate/indicator boundaries, nested budget thresholds (98/99), long-key drop, zero-omitted case, list count honesty.
+- `tests/test_mutation_killers.py` 420-449: fence branch: multibyte cut, last-newline choice, 70% boundary, three-fence odd count.
+- `tests/test_mutation_killers.py` 486-495: strict xfail for the product bug below.
+- `tests/test_telemetry_session.py` 880-964: `Session.get/set`, `create_session`, `get_session`/`get_or_create`, `save_session` NaN sanitising and upsert, `delete_session`, `list_sessions` order.
+- `tests/test_telemetry_session.py` 965-1065: `record_token_usage` verdict "continue", persisted `last_usage_pct` / `last_level` / `last_action` / `last_tool` / `last_budget_bytes`, 100% clamp, `_unknown` key, zero window, corrupt accounting blobs, return-key contract.
+- `tests/test_telemetry_session.py` 1066-1094: exact timestamp round trip, default store under `AGENT_SYSTEM_DB_DIR`, partial by_tool slot defaults.
+
+Result: 136 passed, 1 xfailed for the three edited files; `scripts/check_static.py` exit 0 (run with `AGENT_SYSTEM_NO_EMBED=1`, temp DB and hypothesis dirs).
+
+### Product bug found (not fixed; needs its own source contract)
+`StructuralTruncator.truncate_json`, dict branch: after the `_omitted` indicator is added, the pop loop removes kept keys to fit the budget, but the count is never recomputed. Repro: `truncate_json({"k1": "x"*10, "k2": "y"*100}, max_bytes=22)` returns `{"_omitted": "1 keys"}`; both keys are dropped. Covered by a strict xfail (`tests/test_mutation_killers.py` ~486). Same undercount shows up for `{"k1","k2","k3"}` at budget 42.
+
+### Equivalent mutants claimed (pending independent Evaluator approval)
+- budget `x_context_usage` #9: `float("NAN")` is the same float as `float("nan")`.
+- truncator `truncate_text` #24-26, #101-119: the degraded trim loops are unreachable. The kept prefix is always valid UTF-8 within the cap, so the re-trim never runs. 200k seeded random inputs never entered either loop.
+- truncator `truncate_text` #6, 11, 16, 19, 32, 35, 59, 74, 77: `"UTF-8"` and default-`utf-8` codec spellings, same codec.
+- truncator `truncate_text` #12, #44, 45, 86, 87: suffix-length `>` vs `>=` and `-1`/`+1` newline sentinels produce the same output (text[:0] is empty; -1 never passes the 70% test).
+- truncator `truncate_chars` #4, #8: `<= 0` vs `< 0` and `>=` vs `>` give identical output (`suffix[:0]` and `text[:0]` are both empty).
+- truncator `truncate_payload` #4, #27: `ensure_ascii=None` is falsy, same as False. #17, #19: assignments in the except branch that are not read later. #33-39, #46, #48-53: fallback strings and final branch are unreachable for dict/list (`'{}'` / `'[]'` always fit first), and `'0'` covers scalars.
+- truncator `truncate_json` #7 (key uppercase, same byte length), #13 (all items can never fit when data is oversized, since the candidate includes an indicator), #19, #22, #26 (`_json_bytes(None)` is 4 bytes but the guarded branches are unreachable), #66, #73 (the guard `len>1` guarantees a removable key, so `break`/`return` is dead).
+- session `create_session` #10, #14: `save_session` overwrites `updated_at` before returning. #13: `created_at` differs only by microseconds, not testable deterministically.
+- session `get_session` #6, #7, #19, #22, #24, #26; `record_token_usage` #28, #29, #35, #38; `delete_session` #6, #7; `list_sessions` #3, #4, #6: SQL keyword and identifier case, and `sqlite3.Row` name lookup, are case-insensitive (checked: `row['SESSION_ID']` works).
+- session `record_token_usage` #16-22: initial values are overwritten in `_apply`, which always runs. #184-189: fallback branch after `_apply` is dead. #199 and the `or True` mutant #194: dead when the row exists. The `or True` mutant differs only if another process deletes the row between write and read (race, not deterministically testable).
+- session `record_token_usage` #206-231: `ta.update` always writes these keys, so the `.get` defaults are unreachable.
+- session JSON options #166-173 and save_session #4-11: `allow_nan` is moot after `_sanitize_floats`; `ensure_ascii` only changes stored text encoding, not the round-tripped value.
+
+### Left open
+- truncator `truncate_json` #36 (`>` vs `>=` on the dict candidate): only killable by asserting the undercount above. Not killed on purpose.
+- Session equivalence claims were argued from the source, not machine-checked. The truncator claims were checked with a seeded random harness (20k inputs per mutant, outputs hashed, 62 of 63 SAME; the one that differed, `truncate_json` #58, is now killed by a test).
+- Mutation-copy DB state was disturbed by per-mutant reruns. The per-file counts above come from the full run plus individual reruns of the affected IDs; they are not a single clean run.
+- Raw session (84.9%) and truncator (77.0%) scores are below the 90% target. Reaching it needs the equivalence claims approved, or a scope reduction approved by the user.
+
+## Gate 2 storage/memory killers (2026-12-13)
+
+Scope: `storage/sqlite_store.py`, `memory/semantic.py`, `memory/episodic.py`, `memory/scratchpad.py`. Product source untouched. Edited only `tests/test_storage.py`, `tests/test_memory_upgrade.py`, `tests/test_semantic_mutation_killers.py`. Other agents' dirty files were not touched.
+
+Method: fresh copies under `/home/alexheiz/.claude/jobs/ae784125/tmp/store_{a,b2,c,d}` (agent_system, tests, scripts, pyproject with `only_mutate` set to the four files, repo ignore list unchanged). Command: `.venv/bin/python -m mutmut run --max-children 2`, then `mutmut results --all true`. Env: `AGENT_SYSTEM_NO_EMBED=1`, temp DB and hypothesis dirs. Clean-suite baseline in the copy: 825 passed, 1 skipped, 2 xfailed. Final run: `store_d`, 1402 mutants, cicd stats killed 1256 / survived 146 / total 1402.
+
+Scores, killed / (killed + survived), raw:
+
+| Module | Before (mut_g2) | After (store_d) | Survivors | Argued equivalent |
+|---|---|---|---|---|
+| storage/sqlite_store.py | 55.9% | 81.1% (103/127) | 24 | 21 (+2 blocked, +1 open) |
+| memory/semantic.py | 79.2% | 90.7% (981/1081) | 100 | 100 |
+| memory/episodic.py | 64.2% | 85.8% (91/106) | 15 | 15 |
+| memory/scratchpad.py | 46.4% (12 no-tests) | 92.0% (81/88) | 7 | 7 |
+
+Equivalence-adjusted scores, if the Evaluator approves the claims below, are 97.1% for sqlite (103/106), 100% for semantic, episodic and scratchpad. These adjusted numbers are not accepted until the Evaluator approves them.
+
+Tests added (all real temp SQLite, the embedder replaced by a table lookup where vectors matter):
+- `tests/test_storage.py:131-372`: default dir from env and HOME, nested parents, cross-thread connection, WAL and busy_timeout pragmas, deferred vs IMMEDIATE (`in_transaction` probe), backoff schedule 0.05..0.8 with 5 attempts, busy and locked message matching, non-lock error surfaces at once, real writer lock held for 5.5 s then retried (about 5.5 s), legacy reinforcement_count migration with exact column list and idempotent reopen, schema and index presence.
+- `tests/test_storage.py:351`: strict xfail reproduction of a product bug (see below).
+- `tests/test_memory_upgrade.py:412-720`: scratchpad default session, missing-key defaults, delete, session isolation, copy semantics, clear scope, lock waits for every operation and for a brand-new session, budget boundaries (exact, bytes cut mid-character, multibyte, U+2028 and escape counting), unserializable fallback. Episodic: trace round-trip, raw UTF-8 and explicit timestamp, ordering and task scope, NULL metadata, recipe upsert and tags.
+- `tests/test_semantic_mutation_killers.py:855-1420`: persisted row columns, source-key precedence, reload fallback and defaults, checkout-scoped reload, dedupe merge and lineage/polarity scan, vector branch (exact cosine, rounding, filters, query flag, metadata), RRF exact scores, rank-4 clamp, parent trace join and 3 KB cap, migration gating (parametrized), no-FTS5 probe, telemetry default and latency units, category filter and 25-candidate cap on the vector branch.
+
+Product bug (not fixed; source off-limits): `SQLiteStore._init_db` creates `idx_semantic_task_id` and `idx_semantic_issue_key` before `ALTER TABLE` adds `source_task_id` and `source_issue_key`. Opening a legacy `semantic_memories` table without those columns raises `sqlite3.OperationalError: no such column`. Reproduced by the strict xfail at `tests/test_storage.py:351`. Fix contract needed: move the ALTER loop before the index creation. Until then the ALTER branch for the source columns is unreachable, so mutants `_init_db` #31 and #35 cannot be killed.
+
+Equivalent mutants claimed (pending independent Evaluator approval):
+- sqlite: `get_connection` #4 (`check_same_thread=None` is falsy, same as False); #6, #9 (`timeout` is overridden by `PRAGMA busy_timeout=5000`); #14, 15, 18, 19, 22, 23 (pragma keyword case). `_init_db` #5, 10, 14, 19, 23, 27, 44, 45, 48 (SQL keyword and identifier case; `sqlite3.Row` names are case-insensitive); #32, 36, 40 (SQLite canonicalises declared type names, so `table_info` reports `TEXT` and `INTEGER`).
+- scratchpad: `__init__` #2 (`self._lock` is never read); `_get_bucket` #4, #5 (dead branch: every caller runs `_get_session_lock` first, which creates the bucket); `_fit_value` #2 (`<` vs `<=` at exact fit, since `truncate_text` returns the text unchanged when it fits); #11 (`decode` default encoding is utf-8); #14 (`"UTF-8"` alias); #21 (`ensure_ascii=None` is falsy).
+- episodic: `record_trace` #5, `record_recipe` #3 (`ensure_ascii=None` is falsy); `get_traces` #23-40 and `lookup_recipe` #10-29 (uppercase `sqlite3.Row` keys).
+- semantic: `has_polarity` #12, 16, 19 (parity only; the change flips both sides); BM25 `_tokenize` #6, `add_document` #5, 7, 8, 16, `search` #4, 30, 32, 33 (dead defaults or guards with identical output); `index_document` #37-52 and in-memory `_finalize` item #106 (`self.fallback_bm25.add_document(item)` is write-only: `search()` rebuilds the index from `semantic_memories` before use); `_load_fallback` #27, 36, 54 (stored score is replaced by BM25 relevance in `search()`); `index_document` #62, 64 (`_dedupe_or_none` ignores `category` and `now`); `index_document` #32 and `_dedupe` #2 (`ensure_ascii=None`; dead default); `_dedupe` #51 (`content` is NOT NULL); `search` #40 (keyword loop cannot see a duplicate id); `_finalize_item` #12, 17 (`truncate_chars` default 200 equals `max(200, 64)`), #42 (`parent=None` is falsy), #87; `truncate_results` #10 (exact fit returns identical content), #36, #37 (`used_bytes` is read only before a break); plus SQL and `sqlite3.Row` case-only mutants in `_ensure_legacy_rows`, `_load_fallback_from_db`, `_dedupe_or_none`, `_vector_search`, `_row_to_item`, `_fetch_trace_text`, `_lookup_recipe`, `_search_fts5`.
+
+Left open:
+- sqlite `execute_with_retry` #4: `last_error=""` changes only the message text when `max_retries=0`. Not killed, since pinning the text is low value; not claimed equivalent.
+- sqlite `_init_db` #31, #35: blocked by the product bug above.
+- Equivalence claims were argued from the source, not machine-checked. The `fallback_bm25` write-only claim holds for all public calls, but a test could read `mem.fallback_bm25.docs` directly; the Evaluator should decide if that counts as observable.
+- Raw semantic 90.7% meets the 90% target without equivalence adjustment; sqlite 81.1% and episodic 85.8% fall short on raw numbers and depend on approval of their equivalence claims.
+- Timing: `test_real_writer_lock_is_waited_out_then_retried` takes about 5.5 s by design. Edited files: 169 passed, 1 xfailed, three repeat runs; `scripts/check_static.py` exit 0; `git diff --check` clean.
+
+## Gate 2 hang fixes (2026-12-13)
+
+Root cause: the stdio/fuzz harnesses could block forever.
+- Unbounded readline: `tests/test_integration_boundaries.py` read the server response with a blocking `readline()`. A hung server stalled the test indefinitely. Now `_read_line_bounded` uses `selectors` with `PIPE_RESPONSE_LIMIT = 10` s.
+- Unbounded reap and stdin, plus grandchild orphans: `tests/test_deep_fuzz.py` waited on workers without a limit, fed stdin synchronously, and killed only the direct child. Now workers start with `start_new_session`, `_kill_group` sends SIGKILL via `killpg` and reaps with `REAP_LIMIT = 10` s, stdin is written from a thread, and `_check_group` enforces `GROUP_LIMIT = 300` s per target group, including corpus replay.
+- Proof: in a disposable copy, hang mutants fail in 3-31 s with 0 orphan processes left behind.
+
+## Source fixes (2026-12-13)
+
+Both product bugs pinned as strict xfail are fixed. Contract: `tasks/deep-testing/source-fix-contract.md`.
+- `agent_system/core/truncator.py` (truncate_json dict trim loop): `_omitted` is now recounted on every popped key. Repro `{"k1","k2"}` at budget 22 gives `{"_omitted": "2 keys"}`.
+- `agent_system/storage/sqlite_store.py` (`_init_db`): the two `semantic_memories` source-column indexes are created after the ALTER migration loop. Legacy tables open.
+- Tests: xfail removed from `test_truncate_json_dict_omitted_count_matches_dropped_keys` and `test_legacy_semantic_table_without_source_columns_opens`. `test_truncate_json_omitted_indicator_honest` expectation changed from the buggy `"1 keys"` to `"3 keys"`. Unused `import pytest` removed (ruff F401).
+- Evidence: the 2 tests pass; the 5-file suite gives 249 passed (exit 0); `scripts/check_static.py` exit 0.
+- Rollback: revert the two source hunks and restore the xfail markers.
+
+## Gate 2 80% group (2026-12-13)
+
+Scope: CLI/doctor/FLOW group plus `core/contracts.py` and `memory/embedder.py` (90% target). Killers in the new file `tests/test_gate2_m80_killers.py` only; no product source, `pyproject.toml` or existing test files touched. Run in disposable copies: `g2m80_base` (before) and `g2m80_after` (after), both mutmut 3.10.0, `--max-children 3`, `AGENT_SYSTEM_NO_EMBED=1`, temp DB/hypothesis dirs. The earlier `m80_before` run was incomplete (0 mutants tested; runner killed) and was not used.
+
+| Module | Target | Before killed/total (raw) | After killed/total (raw) | After, equivalents excluded | Verdict |
+|---|---|---|---|---|---|
+| `cli/main.py` | 80% | 552/2098 (26.3%) | 1178/2098 (56.1%) | 1178/1703 (69.2%) | FAIL |
+| `doctor.py` | 80% | 148/341 (43.4%) | 261/341 (76.5%) | 76.5% | FAIL (close) |
+| `flow.py` | 80% | 24/39 (61.5%) | 30/39 (76.9%) | 76.9% | FAIL (close) |
+| `cli/__init__.py` | 80% | 0/4 (0%, all untested) | 0/4 (0%) | 0% | FAIL (untouched) |
+| `memory/embedder.py` | 90% | 26/79 (32.9%) | 47/79 (59.5%) | 59.5% | FAIL |
+| `core/contracts.py` | 90% | 0 mutants generated | 0 mutants generated | N/A | N/A (mutmut emits trampolines only) |
+| `__init__.py`, `__main__.py`, `cli/__main__.py` | 80% | 0 mutants generated | 0 mutants generated | N/A | N/A (no mutable code) |
+
+Equivalents: 399 `cli/main.py` survivors in the baseline are argparse `help`/`description`/`prog`/`epilog` text only. They were excluded from the adjusted denominator, not from raw counts. 395 still survive after the new tests; the 4 others were killed as a side effect. Reason to treat them as equivalent: they change documentation text, not parsing, defaults or behavior. Note that `prog` also affects the printed usage line; the adjusted figure rests on that judgment and needs approval. The raw figure is the one that counts for the gate.
+
+Killers added (59 pass, 1 skipped): flow resolution and stub-subprocess timeouts; every doctor branch (store failure, connection failure, priors neutral/non-neutral/raise, render layout, MCP-client detection); every `cmd_*` in `cli/main.py` via in-process `main(argv)` with exact stdout/stderr/rc assertions; parser defaults and choices; contracts `is_passed` boundary; embedder pack/unpack, cosine (numpy and pure-Python paths), env short-circuit.
+
+Leftovers (not killed):
+- `cli/main.py` 920 survivors, of which 395 are the help-text equivalents above. The remaining ~525 are real gaps, mostly `build_parser` default/choice variants and `cmd_plan`/`cmd_critic` branch and `None`-substitution mutants.
+- `doctor.py` 80 survivors (the `x_run` mutants on `ensure_ascii`/`EpisodicMemory` argument swaps and `add()` detail strings); `flow.py` 9; `embedder.py` 32 (the `embed()` fastembed model path and remaining cosine variants).
+- `cli/__init__.py`: 4 mutants in `__getattr__`, no test covers the lazy `main` attribute. One assert on `agent_system.cli.main` identity and a bad-name `AttributeError` would likely kill them; not added, since it was not re-measured.
+- fastembed: installed in this venv, so the absent-path test is skipped and the embed model path is unverified. Not faked.
+- Targets not met. Under the contract, all five measured modules are Gate 2 failures unless scope is reduced by the user.
+
+Caveats: the worktree had another session's uncommitted edits (`truncator.py`, `sqlite_store.py`, `test_mutation_killers.py`, `test_storage.py`) during the runs; both copies were taken from that snapshot, and `test_mutation_killers.py` was re-synced after a mid-run change. The test-order-dependent metrics telemetry test was made independent of the process-wide collector. `scripts/check_static.py` exit 0 (ruff covers `tests/`).
+
+## Gate 2 metrics + 85% group (2026-12-13)
+
+Scope: `metrics.py` (90% group) and the 18 non-`__init__` files of the 85% group. Runs used a disposable copy with `only_mutate` set to these files; the worktree was not mutated. Baseline ran on committed HEAD `core/truncator.py` and `storage/sqlite_store.py` (the worktree held another session's uncommitted edits). Three HEAD-failing tests were deselected in the copy only: `test_mutation_killers.py::test_truncate_json_omitted_indicator_honest`, `test_mutation_killers.py::test_truncate_json_dict_omitted_count_matches_dropped_keys`, `test_storage.py::test_legacy_semantic_table_without_source_columns_opens`. They test the other session's files and do not touch these modules.
+
+Baseline (full run, 25 files, 6419 mutants): killed 3895, survived 2362, no tests 156, timeout 6. The 6 `__init__.py` files produced zero mutants (N/A).
+
+| File | Target | Before (K / S) | Raw before | After | Status |
+|---|---|---|---|---|---|
+| `metrics.py` | 90 | 633 / 391 (1024 total, 0 no tests) | 61.8% | not re-measured | FAIL |
+| `reasoning/astar.py` | 85 | 94 / 45 | 67.6% | not re-measured | FAIL |
+| `reasoning/graph.py` | 85 | 136 / 87 (2 timeout) | 61.0% | not re-measured | FAIL |
+| `reasoning/mcts.py` | 85 | 152 / 126 | 54.7% | not re-measured | FAIL |
+| `reasoning/priors.py` | 85 | 102 / 15 | 87.2% | not re-measured | PASS (raw) |
+| `reasoning/transition.py` | 85 | 31 / 16 | 66.0% | not re-measured | FAIL |
+| `reflection/critic.py` | 85 | 169 / 15 | 91.8% | not re-measured | PASS (raw) |
+| `reflection/llm_patcher.py` | 85 | 1 / 6 (94 no tests) | 14.3% | 101 / 0 (101 of 101 killed) | PASS |
+| `reflection/reflector.py` | 85 | 324 / 180 | 64.3% | not re-measured | FAIL |
+| `reflection/adapters/config_rules.py` | 85 | 156 / 194 | 44.6% | not re-measured | FAIL |
+| `reflection/adapters/python_ast.py` | 85 | 199 / 168 (23 no tests) | 54.2% | not re-measured | FAIL |
+| `sdk/contracts.py` | 85 | 20 / 6 | 76.9% | not re-measured | FAIL |
+| `sdk/ingestion.py` | 85 | 340 / 202 (4 timeout) | 62.7% | not re-measured | FAIL |
+| `sdk/installer.py` | 85 | 253 / 343 | 42.4% | not re-measured | FAIL |
+| `sdk/registry.py` | 85 | 175 / 72 | 70.9% | not re-measured | FAIL |
+| `sdk/scanner.py` | 85 | 554 / 60 | 90.2% | not re-measured | PASS (raw) |
+| `sdk/wizard.py` | 85 | 125 / 120 (39 no tests) | 51.0% | not re-measured | FAIL |
+| `skills/registry.py` | 85 | 296 / 206 | 59.0% | not re-measured | FAIL |
+| `distillation/distiller.py` | 85 | 135 / 110 | 55.1% | not re-measured | FAIL |
+
+Equivalents claimed: 0. The one `llm_patcher` survivor (join separator with a single diagnostic) was killed by a two-diagnostic test, not excluded.
+
+Killers: `tests/test_gate2_m85_killers.py` (23 pass) covers `llm_patcher.py` only: rule-fixable filtering, prompt shape, CLI argv and env isolation, the binary-selection branches, reply unwrapping and fallbacks, and the `AGENT_SYSTEM_LLM_PATCH` gate. The fake `subprocess.run` means no tokens are spent.
+
+Leftovers: 14 of the 18 85%-group files and `metrics.py` are below target and have no new killers. `reasoning/priors.py`, `reflection/critic.py`, `sdk/scanner.py` and `llm_patcher.py` pass on raw score; the other 14 do not. Unkilled survivors in the failing files total about 2,270, the largest in `sdk/installer.py` (343), `skills/registry.py` (206), `sdk/ingestion.py` (202) and `reflection/adapters/config_rules.py` (194). `sdk/wizard.py` (39) and `reflection/adapters/python_ast.py` (23) still have untested mutants. A user-approved scope reduction is needed before Gate 2 can pass for this group.
+
+`scripts/check_static.py` exit 0 from the worktree (includes ruff over `tests/` and mypy).
+
+## Gate 2 80% group round 2 (2026-12-13)
+
+Killers: `tests/test_gate2_m80_killers.py` (78 pass, 1 skip pre-existing). Re-measured in fresh copies (`m80r2_x` for doctor/flow/embedder, `m80r3_cli` for cli/__init__.py), mutmut, `--max-children 3`.
+
+| File | Target | Before (K / S) | Raw before | After (K / S) | Raw after | Status |
+|---|---|---|---|---|---|---|
+| `doctor.py` | 80 | 261 / 80 | 76.5% | 303 / 38 | 88.9% | PASS |
+| `flow.py` | 80 | 30 / 9 | 76.9% | 39 / 0 | 100% | PASS |
+| `cli/__init__.py` | 80 | 0 / 4 (4 no tests) | 0% | 4 / 0 | 100% | PASS |
+| `memory/embedder.py` | 90 | 47 / 32 | 59.5% | 79 / 0 | 100% | PASS |
+
+Killers added: doctor inner-probe connect failure, quick_check failure, exact check strings and detail truncation lengths, MCP client name/order, embeddings present (fastembed `find_spec` stubbed), render join, real priors estimator. flow: sibling binary on POSIX and Windows `.exe`. cli/__init__: unknown-name AttributeError message, lazy `main` in a fresh interpreter and in-process. embedder: fastembed stubbed via `sys.modules` (no download), query prefix, load memoization, failed-load memo, numpy spy for cosine.
+
+Equivalents left as survivors (doctor, 38 total): `_registered` default and encoding mutants; `sys.version_info > (3, 14)` (equivalent on 3.14.x); case-insensitive SQLite pragma, table and `Row` key mutants; `EpisodicMemory(None)` (falls back to `SQLiteStore()`).
+
+## Gate 2 metrics killers (2026-12-13)
+
+Scope: `agent_system/metrics.py` only (90% group). Measured in a fresh copy (`only_mutate = metrics.py`, `--max-children 2`); the worktree was not mutated and no existing test file or source was touched.
+
+| File | Target | Before (K / S) | Raw before | After (K / S) | Raw after | Status |
+|---|---|---|---|---|---|---|
+| `metrics.py` | 90 | 633 / 391 (1024) | 61.8% | 1011 / 13 (1024) | 98.7% | PASS (raw) |
+
+Killers: `tests/test_gate2_metrics_killers.py` (97 pass). Covers exact metric names, levels and action strings, boundary operators (80/60/59, 0.8/0.9, 0.6, 160, 0.95/0.8 util), rounding precision (1 to 5 places), clamps (kv min 100, token min 1.0), no-data guards for every missing or zero argument, `flow_should_handoff` default ceiling, and collector clamping, averages, reset state, lazy singleton and `compute_runtime_metrics` branches.
+
+Equivalents claimed (13 survivors, not counted):
+- `_no_data`: `float("NAN")` is the same NaN value.
+- `context_usage_pct` (2): the `level == "no_data"` branch rewritten still returns the identical `Metric(name, nan, "no_data", action)`.
+- `input_output_ratio`: `out_tokens < 0` after the `not out_tokens` guard is the same for all numbers.
+- `record_rrf_search` (`>` to `>=` on max): equal values assign the same max.
+- `record_mcp_dispatch` (3 `>` to `>=` on max, 1 `out_bytes >= 0` clamp): equal values assign the same value; `>= 0` maps 0 to 0.
+- `snapshot` (4: `(calls) or True`, `else 1`, `else 1.0`): a `by_tool` entry always has `calls >= 1`, so the `calls == 0` branch is unreachable.
+
+Leftovers: none in the raw score. The 13 equivalents above are the only survivors. `scripts/check_static.py` exit 0 from the worktree.
+
+## Gate 2 reflection/skills killers (2026-12-13)
+
+Killers: `tests/test_gate2_reflection_killers.py` (106 pass). No existing test or `agent_system/` source touched. Re-measured in fresh copy `rfl_r1` (`mutmut`, `--max-children 2`, `only_mutate` = the five files). Env `AGENT_SYSTEM_NO_EMBED=1`, tmp dirs, scripted critics and fake embedder/memory sinks, no LLM or network.
+
+| File | Target | Before (K / S, total) | Raw before | After (K / S, total) | Raw after | Status |
+|---|---|---|---|---|---|---|
+| `reflection/reflector.py` | 85 | 324 / 180 (504) | 64.3% | 473 / 31 (504) | 93.8% | PASS |
+| `reflection/adapters/config_rules.py` | 85 | 156 / 194 (350) | 44.6% | 340 / 10 (350) | 97.1% | PASS |
+| `reflection/adapters/python_ast.py` | 85 | 222 / 168 (390, 23 no tests) | 54.2% | 352 / 38 (390) | 90.3% | PASS |
+| `skills/registry.py` | 85 | 296 / 206 (502) | 59.0% | 455 / 47 (502) | 90.6% | PASS |
+| `distillation/distiller.py` | 85 | 135 / 110 (245) | 55.1% | 230 / 15 (245) | 93.9% | PASS |
+
+Leftover survivors: 141 in total (31, 10, 38, 47, 15). Not individually audited in this pass; the 23 former "no tests" python_ast mutants are now classified.
+
+Claimed equivalents (from analysis, not counted as killed, not re-verified per mutant): `cast()` identity; `re.UNICODE` default for str patterns; `list.pop(key)` on existing key; `breakpoint` redundant with literal fallback in forbidden sets; `max(1, ...)` guards; `range(1, max+2)` where the loop breaks at `iteration >= max_iterations`; `avgdl ... or True` when history non-empty; `_regressed` reason unused when not regressed; `diag_sig=None` under deterministic critics; `content_hash[:13]` used for membership only; `UTF-8` vs `utf-8` same codec; `encoding=None` under UTF-8 locale; `df.get(term, default)` when term always present; `fused.get(name, 1.0)` uniform offset.
+
+Pinned observed quirk: `SelfReflector._apply_fixes` drops a trailing newline (`splitlines()` then `join`), so a patch counts as a change and a no-op fix needs an extra iteration. Tests pin the current behaviour; if the trailing newline should be preserved, the tests in this file need updating with the fix.
+
+`scripts/check_static.py` exit 0 from the worktree (ruff over `tests/`, mypy, compileall, AST gate).
+
+## Gate 2 cli/main (2026-12-13)
+
+Scope: `agent_system/cli/main.py` only. Killers are in `tests/test_gate2_cli_killers.py` (177 pass; ruff clean; `scripts/check_static.py` exit 0). Measured in a disposable copy with `only_mutate` set to `cli/main.py`, `--max-children 2`; the worktree was not mutated.
+
+Raw score: before 1178/2098 killed = 56.1% (920 survived); after 1837/2098 killed = 87.5% (261 survived). Target of 80% met. The after survivor breakdown was not recomputed; the earlier 920-survivor split was build_parser 507, cmd_critic 80, cmd_metrics 75, cmd_plan 71, cmd_init 34, cmd_scan 32, cmd_reflect 24, cmd_memory 24, cmd_skill 21, cmd_session 15, cmd_install 14, _read_input 11, main 8, cmd_doctor 3, cmd_mcp 1.
+
+Equivalents: none excluded. The raw number counts every mutant as-is.
+
+Help snapshot (change-detector): `_HELP` pins the rendered `--help` of the root and all 23 subcommands (COLUMNS=80). It kills the argparse help/description text mutants. It is deliberately a change-detector: any help edit must update the table on purpose. It was chosen because it is the only cheap, deterministic way to pin those strings.
+
+Caveat: the copy's suite includes the other agents' `test_gate2_m80_killers.py` and `test_gate2_m85_killers.py`, so the gain is not isolated to the new file. An isolated run was not done.
+
+## Gate 2 sdk killers (2026-12-13)
+
+Scope: `agent_system/sdk/{installer,ingestion,registry,wizard,contracts}.py`. Killers are in `tests/test_gate2_sdk_killers.py` (130 pass; ruff clean; `scripts/check_static.py` exit 0). Measured in a disposable copy with `only_mutate` scoped to the five files, `--max-children 2`; the worktree was not mutated. Source and existing tests were not changed.
+
+| File | Before (raw) | After (killed/(killed+survived)) |
+|---|---|---|
+| installer.py | 42.4% (253/343 survived) | 94.5% (563 killed / 33 survived of 596) |
+| ingestion.py | 62.7% (202 survived) | 90.2% (489 killed / 53 survived; 4 timeouts counted as detected) |
+| registry.py | 70.9% (72 survived) | 93.5% (231 killed / 16 survived) |
+| wizard.py | 51.0% (120 survived) | 93.3% (265 killed / 19 survived) |
+| contracts.py | 76.9% (6 survived) | 100% (26 killed / 0 survived) |
+
+Killer techniques: exact dict and text equality for installer outputs; monkeypatched HOME, HERMES_HOME, APPDATA, AGENT_SYSTEM_DB_DIR and AGENT_SYSTEM_NO_EMBED; a spy on `KnowledgeIngester._read_document` with a convergence guard for the race branches; stream stubs for TTY and print-failure paths in the wizard; `Path.symlink_to` and `importlib.util.spec_from_file_location` patches.
+
+Claimed equivalents (not counted): `encoding=None`, omitted encoding, and `"UTF-8"` vs `"utf-8"` (same codec, UTF-8 locale assumed); `ensure_ascii` variants where output is ASCII; SQL keyword and identifier case flips (SQLite is case-insensitive); `cast()` identity; `zip(strict=...)` on equal-length lists; default-argument mutants equal to the default; `mkdir(exist_ok=...)` and `unlink(missing_ok=...)` where a guard makes the call safe; `stored_paths.get(None, rel)` (normcase identity on POSIX); `success=True` and `chunks_skipped=0` removals (dataclass defaults); `or True` guards that are always true given invariants.
+
+Leftovers (not audited per mutant): installer `write_hermes` and `write_managed_block` rstrip variants with trailing spaces, and `inject_mcp_config` `ensure_ascii=True`, indent and invalid-JSON mutants; ingestion memory-only `or True` and literal path mutants; registry `load_plugin` `truncate_text(max_bytes=3073)`, which needs a payload whose truncation point differs between 3072 and 3073 (the first probe did not reach the limit).

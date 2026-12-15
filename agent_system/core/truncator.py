@@ -151,6 +151,8 @@ class StructuralTruncator:
                     if not keys_to_remove:
                         break
                     del trimmed_dict[keys_to_remove[-1]]
+                    omitted += 1
+                    trimmed_dict["_omitted"] = f"{omitted} keys"
 
             # Final safety check: if still exceeding, degrade to minimal dict
             if _json_bytes(trimmed_dict) > max_bytes:

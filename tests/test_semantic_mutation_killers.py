@@ -19,8 +19,11 @@ survivor count:
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
+import time as _real_time
 from collections.abc import Callable
+from contextlib import contextmanager
 
 import pytest
 
@@ -847,3 +850,565 @@ def test_search_fts5_no_filter_sql_exact_and_default_top_k() -> None:
     m._search_fts5("foo bar")
     assert _norm_sql(store.sql) == f"{_SQL_HEAD} {_SQL_TAIL}"
     assert store.params == ['"foo" OR "bar"', 3]
+
+
+# ── Gate 2 killers: persisted rows, reload fallback, vector branch ───────────
+# Real temp SQLite files. The embedder is replaced by a table lookup so vectors
+# and cosine values are exact; FTS5 is switched off where the BM25 reload path
+# is under test (that is the documented no-FTS5 capability path).
+
+from agent_system.memory import embedder  # noqa: E402
+from agent_system.storage.sqlite_store import SQLiteStore  # noqa: E402
+
+
+@pytest.fixture
+def no_embed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(embedder, "embed", lambda texts, query=False: None)
+
+
+def _vectors(monkeypatch: pytest.MonkeyPatch, table: dict[str, list[float]]) -> None:
+    dim = len(next(iter(table.values())))
+    monkeypatch.setattr(
+        embedder, "embed", lambda texts, query=False: [list(table.get(t, [0.0] * dim)) for t in texts]
+    )
+
+
+def _no_fts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
+
+
+def _sql(db, query: str, args: tuple = ()) -> list[tuple]:
+    conn = sqlite3.connect(str(db))
+    try:
+        return conn.execute(query, args).fetchall()
+    finally:
+        conn.close()
+
+
+def test_index_document_persists_semantic_and_memories_rows(tmp_path, no_embed) -> None:
+    import time as _time
+
+    db = tmp_path / "rows.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    before = _time.time()
+    mem.index_document("doc-1", "Rotate the TLS certificate", metadata={"task_id": "T-9", "issue_key": "ISS-4", "note": "Việt"})
+    after = _time.time()
+
+    ((content, task, issue, rc, meta_json, updated, emb),) = _sql(
+        db,
+        "SELECT content, source_task_id, source_issue_key, reinforcement_count, metadata_json, updated_at, embedding "
+        "FROM semantic_memories WHERE item_id = 'doc-1'",
+    )
+    assert content == "Rotate the TLS certificate"
+    assert (task, issue, rc, emb) == ("T-9", "ISS-4", 1, None)
+    assert before <= updated <= after
+    assert json.loads(meta_json) == {"category": "general", "task_id": "T-9", "issue_key": "ISS-4", "note": "Việt"}
+    assert '"Việt"' in meta_json  # raw UTF-8, not \u escapes
+
+    ((cat, score, ts, mj),) = _sql(db, "SELECT category, score, timestamp, metadata_json FROM memories WHERE item_id = 'doc-1'")
+    assert (cat, score) == ("general", 1.0)
+    assert before <= ts <= after
+    assert mj == meta_json
+
+
+def test_index_document_explicit_category_and_score_reach_legacy_row(tmp_path, no_embed) -> None:
+    db = tmp_path / "rows2.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    mem.index_document("doc-2", "Deploy freeze window", category="recipe", score=2.5, metadata={"category": "meta-cat"})
+    ((cat, score, mj),) = _sql(db, "SELECT category, score, metadata_json FROM memories WHERE item_id = 'doc-2'")
+    assert (cat, score) == ("recipe", 2.5)
+    assert json.loads(mj)["category"] == "meta-cat"  # caller's metadata category wins in the payload
+
+
+@pytest.mark.parametrize(
+    ("meta", "task", "issue"),
+    [
+        ({"task_id": "T-1"}, "T-1", None),
+        ({"issue_key": "I-1"}, None, "I-1"),
+        ({"source_task_id": "S-1", "task_id": "T-1"}, "S-1", None),
+        ({"source_issue_key": "SI-1", "issue_key": "I-1"}, None, "SI-1"),
+        ({"source_task_id": "", "task_id": "T-2"}, "T-2", None),
+        ({"unrelated": 1}, None, None),
+    ],
+)
+def test_source_keys_resolve_with_documented_precedence(tmp_path, no_embed, meta, task, issue) -> None:
+    db = tmp_path / "keys.db"
+    SemanticMemory(SQLiteStore(db)).index_document("k", "key precedence text", metadata=meta)
+    assert _sql(db, "SELECT source_task_id, source_issue_key FROM semantic_memories WHERE item_id = 'k'") == [(task, issue)]
+
+
+def test_reopened_bm25_index_restores_item_fields(tmp_path, no_embed, monkeypatch) -> None:
+    # No-FTS5 build: the reload path rebuilds the in-memory index from semantic_memories.
+    _no_fts(monkeypatch)
+    db = tmp_path / "reload.db"
+    SemanticMemory(SQLiteStore(db)).index_document(
+        "d1", "database failover runbook", category="ops", score=0.75, metadata={"task_id": "T-5", "issue_key": "I-5"}
+    )
+    reopened = SemanticMemory(SQLiteStore(db))
+    (item,) = [i for i in reopened.search("failover", top_k=5, expand_parents=False) if i.item_id == "d1"]
+    assert item.item_id == "d1"
+    assert item.category == "ops"
+    assert item.content == "database failover runbook"
+    assert item.source_task_id == "T-5"
+    assert item.source_issue_key == "I-5"
+    assert item.reinforcement_count == 1
+    assert item.metadata == {"category": "ops", "task_id": "T-5", "issue_key": "I-5"}
+    assert item.timestamp > 1_000_000_000
+
+    # Explicit source_* keys win on reload too (no task_id/issue_key fallback needed).
+    SemanticMemory(SQLiteStore(db)).index_document(
+        "d2", "failover drill checklist", metadata={"source_task_id": "S-R", "source_issue_key": "SI-R"}
+    )
+    second = SemanticMemory(SQLiteStore(db))
+    (item2,) = [i for i in second.search("failover drill", top_k=5, expand_parents=False) if i.item_id == "d2"]
+    assert (item2.source_task_id, item2.source_issue_key) == ("S-R", "SI-R")
+
+
+def test_reload_defaults_for_bare_legacy_row(tmp_path, no_embed, monkeypatch) -> None:
+    _no_fts(monkeypatch)
+    db = tmp_path / "bare.db"
+    store = SQLiteStore(db)
+    SemanticMemory(store)  # creates schema
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "INSERT INTO semantic_memories (item_id, content, reinforcement_count, metadata_json, updated_at) "
+        "VALUES ('bare', 'legacy bare row content', 3, NULL, NULL)"
+    )
+    conn.commit()
+    conn.close()
+    index = SemanticMemory(store)._load_fallback_from_db()
+    (item,) = index.search("legacy", top_k=5)
+    assert item.item_id == "bare"
+    assert item.category == "general"
+    assert item.score > 0  # BM25 relevance, not the stored score
+    assert item.timestamp == 0.0
+    assert item.metadata == {}
+    assert item.source_task_id is None and item.source_issue_key is None
+    assert item.reinforcement_count == 3
+
+
+def test_checkout_scoped_reload_returns_only_matching_rows(tmp_path, no_embed, monkeypatch) -> None:
+    _no_fts(monkeypatch)
+    db = tmp_path / "ckpt.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    mem.index_document("in", "shared phrase alpha", metadata={"checkout": "/proj/a"})
+    mem.index_document("out", "shared phrase alpha", metadata={"checkout": "/proj/b"})
+    mem.index_document("none", "shared phrase alpha")
+    scoped = mem._load_fallback_from_db(checkout="/proj/a")
+    assert [i.item_id for i in scoped.search("alpha", top_k=10)] == ["in"]
+    assert sorted(i.item_id for i in mem._load_fallback_from_db().search("alpha", top_k=10)) == ["in", "none", "out"]
+
+
+def test_dedupe_merge_keeps_canonical_id_and_reports_reinforcement(tmp_path, monkeypatch) -> None:
+    table = {"Redis restore procedure": [1.0, 0.0, 0.0, 0.0, 0.0], "Redis restore procedure copy": [0.99, 0.1, 0.0, 0.0, 0.0]}
+    _vectors(monkeypatch, table)
+    db = tmp_path / "merge.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    mem.index_document("orig", "Redis restore procedure")
+    mem.index_document("dup", "Redis restore procedure copy", metadata={"task_id": "T-D"})
+    assert {r[0] for r in _sql(db, "SELECT item_id FROM memories")} == {"orig"}
+    assert _sql(db, "SELECT reinforcement_count, source_task_id FROM semantic_memories") == [(2, "T-D")]
+    merged = SemanticMemory(SQLiteStore(db)).search("restore", top_k=5, expand_parents=False)
+    assert [i.item_id for i in merged] == ["orig"]
+
+
+def test_index_document_stores_vector_row_for_new_document(tmp_path, monkeypatch) -> None:
+    _vectors(monkeypatch, {"vector doc": [0.0, 1.0, 0.0]})
+    db = tmp_path / "vec.db"
+    SemanticMemory(SQLiteStore(db)).index_document("v1", "vector doc")
+    ((item_id, blob),) = _sql(db, "SELECT item_id, vec FROM memory_vectors")
+    assert item_id == "v1"
+    assert embedder.unpack(blob) == pytest.approx([0.0, 1.0, 0.0])
+
+
+def test_vector_search_orders_scores_and_honours_filters(tmp_path, monkeypatch) -> None:
+    table = {
+        "alpha doc": [1.0, 0.0, 0.0],
+        "beta doc": [0.6, 0.8, 0.0],
+        "gamma doc": [0.0, 1.0, 0.0],
+        "Q-alpha": [1.0, 0.0, 0.0],
+        "Q-odd": [1.0, 0.7, 0.0],
+    }
+    _vectors(monkeypatch, table)
+    db = tmp_path / "vsearch.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    mem.index_document("a", "alpha doc", category="ops", metadata={"task_id": "T-A", "checkout": "/p"})
+    mem.index_document("b", "beta doc", category="ops", metadata={"issue_key": "I-B"})
+    mem.index_document("g", "gamma doc", category="recipe")
+
+    hits = mem._vector_search("Q-alpha", None, top_k=3)
+    assert [h.item_id for h in hits] == ["a", "b", "g"]
+    assert [h.score for h in hits] == [1.0, 0.6, 0.0]
+    assert hits[0].source_task_id == "T-A" and hits[0].category == "ops" and hits[0].content == "alpha doc"
+    assert hits[1].source_issue_key == "I-B" and hits[1].source_task_id is None
+    assert all(h.reinforcement_count == 1 for h in hits)
+
+    assert [h.item_id for h in mem._vector_search("Q-alpha", None, top_k=2)] == ["a", "b"]
+    assert [h.item_id for h in mem._vector_search("Q-alpha", "recipe", top_k=5)] == ["g"]
+    assert [h.item_id for h in mem._vector_search("Q-alpha", None, top_k=5, checkout="/p")] == ["a"]
+
+    odd = next(h for h in mem._vector_search("Q-odd", None, top_k=5) if h.item_id == "a")
+    assert odd.score == pytest.approx(0.8192)  # cos = 1/sqrt(1.49), rounded to 4 dp, not 5
+
+
+def test_vector_search_without_query_vector_is_empty(tmp_path, monkeypatch) -> None:
+    _vectors(monkeypatch, {"doc": [1.0, 0.0]})
+    mem = SemanticMemory(SQLiteStore(tmp_path / "vnone.db"))
+    mem.index_document("d", "doc")
+    monkeypatch.setattr(embedder, "embed", lambda texts, query=False: None)
+    assert mem._vector_search("anything", None, top_k=5) == []
+
+
+def test_vector_only_row_without_semantic_row_defaults_reinforcement_to_one(tmp_path, monkeypatch) -> None:
+    _vectors(monkeypatch, {"Q": [1.0, 0.0]})
+    db = tmp_path / "orphan.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "INSERT INTO memories (item_id, category, content, score, timestamp, metadata_json) "
+        "VALUES ('orphan', 'general', 'orphan text', 1.0, 5.0, '{\"issue_key\": \"O-1\"}')"
+    )
+    conn.execute("INSERT INTO memory_vectors (item_id, vec) VALUES ('orphan', ?)", (embedder.pack([1.0, 0.0]),))
+    conn.commit()
+    conn.close()
+    (hit,) = mem._vector_search("Q", None, top_k=5)
+    assert hit.reinforcement_count == 1
+    assert hit.source_issue_key == "O-1"
+    assert hit.timestamp == 5.0
+
+
+# ── Gate 2 killers, round 2: search fusion, dedupe scan, migration, telemetry ──
+# Same discipline as above: real temp SQLite, table-driven embeddings, and exact
+# expected values (RRF = sum 1/(60+rank), BM25 with the textbook formula).
+
+from types import SimpleNamespace  # noqa: E402
+
+from agent_system.core.contracts import TraceRecord  # noqa: E402
+from agent_system.core.truncator import ContextBudget  # noqa: E402
+from agent_system.memory import semantic as semantic_mod  # noqa: E402
+from agent_system.memory.episodic import EpisodicMemory  # noqa: E402
+
+
+def _recording_vectors(monkeypatch: pytest.MonkeyPatch, table: dict[str, list[float]]) -> list[tuple[tuple[str, ...], bool]]:
+    calls: list[tuple[tuple[str, ...], bool]] = []
+    dim = len(next(iter(table.values())))
+
+    def fake(texts, query=False):  # type: ignore[no-untyped-def]
+        calls.append((tuple(texts), bool(query)))
+        return [list(table.get(t, [0.0] * dim)) for t in texts]
+
+    monkeypatch.setattr(embedder, "embed", fake)
+    return calls
+
+
+def _sql_rows(db, query: str, args: tuple = ()) -> list[tuple]:
+    return _sql(db, query, args)
+
+
+def test_keyword_pool_is_top_25_and_category_filter_applies(tmp_path, no_embed, monkeypatch) -> None:
+    monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
+    mem = SemanticMemory(SQLiteStore(tmp_path / "pool.db"))
+    for i in range(30):
+        mem.index_document(f"p{i}", f"alpha item {i}", category="ops" if i % 2 == 0 else "recipe")
+    assert len(mem.search("alpha", top_k=40, expand_parents=False)) == 25  # documented top-25 keyword pool
+    ops = mem.search("alpha", category="ops", top_k=40, expand_parents=False)
+    assert ops and all(item.category == "ops" for item in ops)
+
+
+def test_search_default_top_k_is_ten(tmp_path, no_embed, monkeypatch) -> None:
+    monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
+    mem = SemanticMemory(SQLiteStore(tmp_path / "topk.db"))
+    for i in range(12):
+        mem.index_document(f"t{i}", f"alpha note {i}")
+    assert len(mem.search("alpha", expand_parents=False)) == 10
+
+
+def test_bm25_default_top_k_and_unknown_first_term(tmp_path) -> None:
+    idx = PurePythonBM25()
+    for i in range(5):
+        idx.add_document(_base(item_id=f"b{i}", content=f"alpha body {i}"))
+    assert len(idx.search("alpha")) == 3  # default top_k
+    assert len(idx.search("zzz alpha", top_k=5)) == 5  # an unknown term must not stop the scan
+
+
+def test_bm25_scores_match_textbook_formula_on_one_token_corpus() -> None:
+    # avg_doc_len is exactly 1 here; the length normalisation must use that, not a floor of 2.
+    idx = PurePythonBM25()
+    for item_id, text in (("x", "alpha"), ("y", "beta"), ("z", "gamma")):
+        idx.add_document(_base(item_id=item_id, content=text))
+    n, df = 3, 1
+    idf = math.log((n - df + 0.5) / (df + 0.5) + 1.0)
+    k1, b, tf, doc_len, avg = 1.5, 0.75, 1, 1, 1.0
+    expected = idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (doc_len / avg)))
+    (hit,) = idx.search("alpha", top_k=3)
+    assert hit.item_id == "x"
+    assert hit.score == pytest.approx(round(expected, 4), abs=1e-4)
+
+
+def test_index_document_item_fields_visible_in_memory_search(tmp_path, no_embed, monkeypatch) -> None:
+    monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
+    db = tmp_path / "fields.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    mem.index_document(
+        "f1", "gamma runbook text", category="ops", metadata={"source_task_id": "S-F", "source_issue_key": "SI-F"}
+    )
+    ((updated,),) = _sql(db, "SELECT updated_at FROM semantic_memories WHERE item_id = 'f1'")
+    (item,) = mem.search("gamma", expand_parents=False)
+    assert item.item_id == "f1"
+    assert item.category == "ops"
+    assert item.content == "gamma runbook text"
+    assert item.timestamp == pytest.approx(updated)
+    assert item.metadata == {"category": "ops", "source_task_id": "S-F", "source_issue_key": "SI-F"}
+    assert (item.source_task_id, item.source_issue_key, item.reinforcement_count) == ("S-F", "SI-F", 1)
+
+
+def test_rrf_scores_are_exact_sums_of_reciprocal_ranks(tmp_path, monkeypatch) -> None:
+    table = {"alpha shared": [1.0, 0.0, 0.0], "beta other": [0.5, 0.866025, 0.0], "alpha": [1.0, 0.0, 0.0]}
+    _vectors(monkeypatch, table)
+    mem = SemanticMemory(SQLiteStore(tmp_path / "rrf.db"))
+    mem.index_document("shared", "alpha shared")
+    mem.index_document("other", "beta other")
+    by_id = {i.item_id: i for i in mem.search("alpha", top_k=5, expand_parents=False)}
+    assert by_id["shared"].score == pytest.approx(round(2 / 61, 6))  # rank 1 in keyword AND vector lists
+    assert by_id["other"].score == pytest.approx(round(1 / 62, 6))  # rank 2 in the vector list only
+
+
+def test_rrf_list_position_drives_the_rank_four_clamp(tmp_path, no_embed, monkeypatch) -> None:
+    monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
+    mem = SemanticMemory(SQLiteStore(tmp_path / "clamp.db"))
+    originals = []
+    for i in range(5):
+        text = "alpha " + "x" * 395 + f" doc{i}"
+        originals.append(text)
+        mem.index_document(f"c{i}", text, metadata={"task_id": "T-NONE"})
+    results = mem.search("alpha", top_k=5, expand_parents=False)
+    assert [r.item_id for r in results] == [f"c{i}" for i in range(5)]
+    assert [r.content for r in results[:3]] == originals[:3]  # ranks 1-3 keep full text
+    for r, original in zip(results[3:], originals[3:]):
+        assert len(r.content) < len(original)  # ranks 4+ are clamped to an insight
+
+
+def test_parent_trace_text_is_joined_by_newlines_and_not_capped_at_3kb(tmp_path, no_embed, monkeypatch) -> None:
+    monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
+    store = SQLiteStore(tmp_path / "parent.db")
+    episodic = EpisodicMemory(store)
+    episodic.record_trace(TraceRecord("T-P", 0, "a", "o0"))
+    episodic.record_trace(TraceRecord("T-P", 1, "b", "o" * 5000))
+    mem = SemanticMemory(store)
+    mem.index_document("p1", "alpha parent doc", metadata={"task_id": "T-P"})
+    (item,) = mem.search("alpha", top_k=1, max_bytes=ContextBudget.EPISODIC_PARENT_BYTES + 4096)
+    assert "[PARENT TRACE T-P]\nstep 0: a -> o0\nstep 1: b -> " in item.content
+    assert item.content.count("o") >= 5000
+    assert "[TRUNCATED]" not in item.content
+
+
+def test_dedupe_merge_is_visible_on_same_instance_search(tmp_path, monkeypatch) -> None:
+    _vectors(monkeypatch, {"Redis restore procedure": [1.0, 0.0, 0.0], "Redis restore copy": [0.99, 0.1, 0.0]})
+    monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
+    db = tmp_path / "samehit.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    mem.index_document("orig", "Redis restore procedure")
+    mem.index_document("dup", "Redis restore copy")
+    (hit,) = mem.search("restore", top_k=5, expand_parents=False)
+    assert hit.item_id == "orig"
+    assert hit.reinforcement_count == 2
+    (vhit,) = mem._vector_search("Redis restore procedure", None, top_k=5)
+    assert (vhit.item_id, vhit.reinforcement_count) == ("orig", 2)
+
+
+def test_dedupe_newcomer_without_issue_key_still_merges(tmp_path, monkeypatch) -> None:
+    _vectors(monkeypatch, {"keyed row": [1.0, 0.0], "issueless copy": [1.0, 0.0]})
+    db = tmp_path / "issueless.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    mem.index_document("keyed", "keyed row", metadata={"issue_key": "I-1"})
+    mem.index_document("plain", "issueless copy")
+    assert _sql(db, "SELECT item_id FROM semantic_memories") == [("keyed",)]
+
+
+def test_dedupe_scan_skips_other_lineage_and_polarity_then_merges(tmp_path, monkeypatch) -> None:
+    table = {
+        "Other lineage restore": [1.0, 0.0, 0.0],
+        "Disable redis restore procedure": [0.99, 0.141067, 0.0],
+        "Enable redis restore procedure backup": [0.95, 0.312250, 0.0],
+        "Enable redis restore procedure": [1.0, 0.0, 0.0],
+    }
+    _vectors(monkeypatch, table)
+    db = tmp_path / "scan.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    mem.index_document("r1", "Other lineage restore", metadata={"issue_key": "I-OTHER"})
+    mem.index_document("r2", "Disable redis restore procedure", metadata={"issue_key": "I-NEW"})
+    mem.index_document("r3", "Enable redis restore procedure backup", metadata={"issue_key": "I-NEW"})
+    assert {r[0] for r in _sql(db, "SELECT item_id FROM semantic_memories")} == {"r1", "r2", "r3"}
+    mem.index_document("newdoc", "Enable redis restore procedure", metadata={"issue_key": "I-NEW"})
+    assert {r[0] for r in _sql(db, "SELECT item_id FROM semantic_memories")} == {"r1", "r2", "r3"}
+    assert _sql(db, "SELECT reinforcement_count FROM semantic_memories WHERE item_id = 'r3'") == [(2,)]
+
+
+@pytest.mark.parametrize(
+    ("legacy_rows", "semantic_rows", "expect_copied"),
+    [
+        (1, 0, True),  # a single legacy row must still migrate
+        (2, 0, True),
+        (0, 0, False),
+        (2, 2, False),  # semantic store already at least as large: no migration
+    ],
+)
+def test_legacy_memories_migrate_only_when_semantic_store_is_behind(tmp_path, legacy_rows, semantic_rows, expect_copied) -> None:
+    db = tmp_path / f"mig-{legacy_rows}-{semantic_rows}.db"
+    store = SQLiteStore(db)
+    SemanticMemory(store)  # schema only
+    conn = sqlite3.connect(str(db))
+    for i in range(legacy_rows):
+        conn.execute(
+            "INSERT INTO memories (item_id, category, content, score, timestamp, metadata_json) VALUES (?, 'general', ?, 1.0, 5.0, ?)",
+            (f"L{i}", f"legacy text {i}", json.dumps({"task_id": f"T-L{i}"})),
+        )
+    for i in range(semantic_rows):
+        conn.execute(
+            "INSERT INTO semantic_memories (item_id, content, reinforcement_count, metadata_json, updated_at) "
+            "VALUES (?, ?, 1, '{}', 1.0)",
+            (f"S{i}", f"semantic text {i}"),
+        )
+    conn.commit()
+    conn.close()
+
+    SemanticMemory(store)  # the migration runs in the constructor
+    ids = {r[0] for r in _sql(db, "SELECT item_id FROM semantic_memories")}
+    if expect_copied:
+        assert ids == {f"L{i}" for i in range(legacy_rows)}
+        rows = _sql(db, "SELECT item_id, source_task_id, reinforcement_count, updated_at FROM semantic_memories ORDER BY item_id")
+        assert rows[0] == ("L0", "T-L0", 1, 5.0)
+    else:
+        assert ids == {f"S{i}" for i in range(semantic_rows)}
+
+
+def test_failed_fts5_probe_disables_fts_and_search_still_answers(tmp_path, no_embed) -> None:
+    class _NoFts5Cursor:
+        def __init__(self, inner: sqlite3.Cursor) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+            if "fts5" in sql.lower():
+                raise sqlite3.OperationalError("no such module: fts5")
+            return self._inner.execute(sql, *args)
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._inner, name)
+
+    class _NoFts5Store(SQLiteStore):
+        @contextmanager
+        def transaction(self, immediate: bool = False):  # type: ignore[no-untyped-def]
+            with super().transaction(immediate=immediate) as cur:
+                yield _NoFts5Cursor(cur)
+
+    mem = SemanticMemory(_NoFts5Store(tmp_path / "nofts.db"))
+    assert mem.has_fts5 is False
+    mem.index_document("n1", "fallback keyword path works")
+    assert [i.item_id for i in mem.search("fallback", expand_parents=False)] == ["n1"]
+
+
+def test_default_telemetry_collector_is_used_when_none_passed(tmp_path, no_embed, monkeypatch) -> None:
+    class _Collector:
+        def __init__(self) -> None:
+            self.calls: list[tuple[float, int]] = []
+
+        def record_rrf_search(self, latency_ms: float, parent_expansion_bytes: int) -> None:
+            self.calls.append((latency_ms, parent_expansion_bytes))
+
+    default = _Collector()
+    monkeypatch.setattr(semantic_mod, "get_default_telemetry", lambda: default)
+    mem = SemanticMemory(SQLiteStore(tmp_path / "tel.db"))
+    mem.index_document("t1", "telemetry probe text")
+    mem.search("telemetry", expand_parents=False)
+    assert len(default.calls) == 1
+
+
+def test_search_reports_latency_in_milliseconds_and_expansion_bytes(tmp_path, no_embed, monkeypatch) -> None:
+    class _Collector:
+        def __init__(self) -> None:
+            self.calls: list[tuple[float, int]] = []
+
+        def record_rrf_search(self, latency_ms: float, parent_expansion_bytes: int) -> None:
+            self.calls.append((latency_ms, parent_expansion_bytes))
+
+    collector = _Collector()
+    mem = SemanticMemory(SQLiteStore(tmp_path / "lat.db"), telemetry=collector)
+    mem.index_document("l1", "latency probe text")
+    clock = iter([1.0, 1.25])
+    monkeypatch.setattr(semantic_mod, "time", SimpleNamespace(perf_counter=lambda: next(clock), time=_real_time.time))
+    mem.search("latency", expand_parents=False)
+    assert collector.calls == [(250.0, 0)]
+
+
+def test_vector_branch_receives_query_flag_and_honours_both_filters(tmp_path, monkeypatch) -> None:
+    table = {"alpha doc": [1.0, 0.0, 0.0], "Q-alpha": [1.0, 0.0, 0.0]}
+    calls = _recording_vectors(monkeypatch, table)
+    mem = SemanticMemory(SQLiteStore(tmp_path / "flag.db"))
+    mem.index_document("a", "alpha doc", category="ops", metadata={"checkout": "/p"})
+    hits = mem._vector_search("Q-alpha", "ops", top_k=5, checkout="/p")
+    assert [h.item_id for h in hits] == ["a"]
+    assert ((("Q-alpha",), True)) in calls  # query embedding is requested with query=True
+    assert all(flag is False for texts, flag in calls if texts == ("alpha doc",))
+
+
+def test_vector_hits_expose_metadata_keys_and_null_metadata_defaults(tmp_path, monkeypatch) -> None:
+    table = {"vec doc": [1.0, 0.0], "Q": [1.0, 0.0]}
+    _vectors(monkeypatch, table)
+    db = tmp_path / "vmeta.db"
+    mem = SemanticMemory(SQLiteStore(db))
+    mem.index_document(
+        "v1", "vec doc", metadata={"source_task_id": "S-V", "task_id": "T-V", "source_issue_key": "SI-V"}
+    )
+    (hit,) = mem._vector_search("Q", None, top_k=5)
+    assert hit.metadata == {"category": "general", "source_task_id": "S-V", "task_id": "T-V", "source_issue_key": "SI-V"}
+    assert (hit.source_task_id, hit.source_issue_key) == ("S-V", "SI-V")
+
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "INSERT INTO memories (item_id, category, content, score, timestamp, metadata_json) "
+        "VALUES ('nullmeta', 'general', 'null meta text', 1.0, 2.0, NULL)"
+    )
+    conn.execute("INSERT INTO memory_vectors (item_id, vec) VALUES ('nullmeta', ?)", (embedder.pack([1.0, 0.0]),))
+    conn.commit()
+    conn.close()
+    null_hit = next(h for h in mem._vector_search("Q", None, top_k=5) if h.item_id == "nullmeta")
+    assert null_hit.metadata == {}
+    assert null_hit.reinforcement_count == 1
+
+
+def test_search_category_filter_also_applies_to_vector_branch(tmp_path, monkeypatch) -> None:
+    table = {"ops doc": [1.0, 0.0], "recipe doc": [0.9, 0.436], "Q": [1.0, 0.0]}
+    _vectors(monkeypatch, table)
+    mem = SemanticMemory(SQLiteStore(tmp_path / "catvec.db"))
+    mem.index_document("ops1", "ops doc", category="ops")
+    mem.index_document("rec1", "recipe doc", category="recipe")
+    hits = mem.search("Q", category="recipe", top_k=5, expand_parents=False)
+    assert [h.item_id for h in hits] == ["rec1"]
+
+
+def test_vector_branch_is_capped_at_25_candidates(tmp_path, monkeypatch) -> None:
+    # Orthogonal unit vectors: no pair is near-duplicate (dedupe stays out of the way).
+    table = {f"vec {i}": [1.0 if j == i else 0.0 for j in range(27)] for i in range(27)}
+    table["Q"] = [1.0] * 27
+    _vectors(monkeypatch, table)
+    mem = SemanticMemory(SQLiteStore(tmp_path / "vcap.db"))
+    for i in range(27):
+        mem.index_document(f"v{i}", f"vec {i}")
+    hits = mem.search("Q", top_k=40, expand_parents=False)  # no keyword match: vector branch only
+    assert len(hits) == 25
+
+
+def test_rank_three_keeps_parent_expansion_and_timestamps_are_preserved(tmp_path, no_embed, monkeypatch) -> None:
+    monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
+    store = SQLiteStore(tmp_path / "rank3.db")
+    EpisodicMemory(store).record_trace(TraceRecord("T-R3", 0, "a", "o"))
+    mem = SemanticMemory(store)
+    for i in range(4):
+        mem.index_document(f"r{i}", f"alpha rank doc {i}", metadata={"task_id": "T-R3"})
+    hits = mem.search("alpha", top_k=4, max_bytes=ContextBudget.EPISODIC_PARENT_BYTES)
+    assert [h.item_id for h in hits][:3] == ["r0", "r1", "r2"]
+    for h in hits[:3]:
+        assert "[PARENT TRACE T-R3]" in h.content  # rank 3 is still expanded
+    stored = dict(_sql(tmp_path / "rank3.db", "SELECT item_id, updated_at FROM semantic_memories"))
+    for h in hits:
+        assert h.timestamp == pytest.approx(stored[h.item_id])

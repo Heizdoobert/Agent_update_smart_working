@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_system import flow
+from agent_system.core import events
 from agent_system.core.contracts import CriticProtocol, MemoryItem
 from agent_system.core.session import SessionManager
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
@@ -317,6 +318,19 @@ def clear_skill_cache() -> None:
     _SKILL_REGISTRY_CACHE.clear()
 
 
+# Same cap as server.py `_EVENT_FIELD_CAP` (runtime-truth Slice 2). Duplicated because server.py imports this module.
+_EVENT_FIELD_CAP = 256
+
+
+def _event_text(value: object) -> str:
+    """Capped text for an event field. Never raises (a raising __str__ gives a placeholder)."""
+    try:
+        text = str(value)
+    except Exception:
+        text = f"<unformattable: {type(value).__name__}>"
+    return text[:_EVENT_FIELD_CAP]
+
+
 class CognitiveToolsDispatcher:
     """Dispatches MCP tool invocations to the in-memory agent_system cognitive modules."""
 
@@ -349,6 +363,8 @@ class CognitiveToolsDispatcher:
             raise ValueError(f"Unknown tool: '{tool_name}'")
         raw_output = handler(arguments)
         budget = self._budget_for(tool_name, arguments)
+        if events.enabled():
+            self._report_budget(tool_name, raw_output, budget)
         shaped = self._shape_output(raw_output, budget)
         out_bytes = len(shaped.encode("utf-8"))
 
@@ -373,9 +389,45 @@ class CognitiveToolsDispatcher:
                     # Surface it on stderr: silently swallowing an accounting
                     # failure (e.g. SQLite locked) would under-count spend with
                     # no trace.
+                    # Emit before the WARN print: the print formats `exc`, and a raising
+                    # __str__ makes it raise, which would skip any later emit.
+                    if events.enabled():
+                        events.emit(
+                            "session_accounting_failed",
+                            _event_text(tool_name),
+                            error=_event_text(exc),
+                            error_type=_event_text(type(exc).__name__),
+                        )
                     print(f"[agent_system] WARN: session token accounting failed: {exc}", file=sys.stderr)
 
         return shaped
+
+    def _report_budget(self, tool_name: str, raw_output: Any, budget: int) -> None:
+        """Emit budget_violation when raw output exceeds the egress budget. Only called with the flag on; never raises.
+
+        Measures the same text the shaping guard measures (`truncate_payload` / `truncate_text`).
+        """
+        try:
+            if isinstance(raw_output, str):
+                text = raw_output
+            elif isinstance(raw_output, dict | list):
+                try:
+                    text = json.dumps(raw_output, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    text = str(raw_output)
+            else:
+                text = str(raw_output)
+            raw_bytes = len(text.encode("utf-8"))
+            if raw_bytes > budget:
+                events.emit(
+                    "budget_violation",
+                    "output over budget",
+                    tool=_event_text(tool_name),
+                    raw_bytes=raw_bytes,
+                    budget=budget,
+                )
+        except Exception:
+            pass  # best-effort diagnostic; the response is unchanged
 
     @staticmethod
     def _budget_for(tool_name: str, arguments: dict[str, Any]) -> int:

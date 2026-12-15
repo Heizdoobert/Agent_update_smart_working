@@ -15,12 +15,14 @@ so they never depend on (or leak into) the process-wide default.
 
 from __future__ import annotations
 
+import math
 import threading
+import time
 
 import pytest
 
 from agent_system.core.contracts import TraceRecord
-from agent_system.core.session import SessionManager, estimate_tokens
+from agent_system.core.session import Session, SessionManager, estimate_tokens
 from agent_system.mcp.tools import CognitiveToolsDispatcher
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory
@@ -870,3 +872,220 @@ def test_cli_metrics_default_output_unchanged_shape(capsys):
     assert "Runtime Telemetry" in out
     assert "Per-Tool Telemetry" not in out  # only with --by-tool
 
+
+
+# ── Gate 2: core.session killers (observable state, not implementation) ─────
+
+
+def test_session_get_returns_stored_value_or_caller_default():
+    """Session.get: stored value wins; missing key yields the caller's default (None when omitted)."""
+    s = Session(session_id="g-1", data={"a": 1})
+    assert s.get("a") == 1
+    assert s.get("a", 7) == 1
+    assert s.get("missing") is None
+    assert s.get("missing", 7) == 7
+
+
+def test_session_set_stores_value_and_bumps_updated_at_only():
+    s = Session(session_id="g-2", created_at=0.0, updated_at=0.0)
+    s.set("k", {"v": 2})
+    assert s.data == {"k": {"v": 2}}
+    assert s.updated_at > 0.0
+    assert s.created_at == 0.0
+
+
+def test_create_session_generates_short_id_and_empty_data_by_default(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    a = sm.create_session()
+    b = sm.create_session()
+    assert len(a.session_id) == 8
+    assert a.session_id != b.session_id  # two anonymous sessions never collide
+    assert a.data == {}
+    persisted = sm.get_session(a.session_id)
+    assert persisted is not None
+    assert persisted.data == {}
+    assert persisted.created_at == a.created_at  # REAL column round-trips exactly
+
+
+def test_create_session_keeps_explicit_id_and_initial_data(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    sm.create_session("named-1", initial_data={"goal": "ship"})
+    got = sm.get_session("named-1")
+    assert got is not None
+    assert got.session_id == "named-1"
+    assert got.data == {"goal": "ship"}
+
+
+def test_get_session_missing_returns_none_and_get_or_create_is_idempotent(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    assert sm.get_session("nope") is None
+    sm.create_session("keep", initial_data={"a": 1})
+    again = sm.get_or_create("keep")
+    assert again.data == {"a": 1}  # existing data is not overwritten
+    fresh = sm.get_or_create("fresh")
+    assert fresh.session_id == "fresh"
+    assert fresh.data == {}
+    assert sm.get_session("fresh") is not None
+
+
+def test_save_session_upserts_and_sanitizes_non_finite_floats(store: SQLiteStore):
+    """NaN/Inf cannot be stored as JSON; they must round-trip as 0.0 rather than raise or corrupt."""
+    sm = SessionManager(store=store)
+    s = Session(session_id="s-float", data={"x": float("nan"), "y": [float("inf"), 2.5]})
+    sm.save_session(s)
+    got = sm.get_session("s-float")
+    assert got is not None
+    assert got.data == {"x": 0.0, "y": [0.0, 2.5]}
+
+    s.data = {"x": 9}
+    sm.save_session(s)  # second save overwrites the same row
+    assert sm.get_session("s-float").data == {"x": 9}
+    assert sm.list_sessions().count("s-float") == 1
+
+
+def test_delete_session_reports_whether_a_row_was_removed(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    sm.create_session("del-me")
+    assert sm.delete_session("del-me") is True
+    assert sm.get_session("del-me") is None
+    assert sm.delete_session("del-me") is False
+
+
+def test_list_sessions_most_recently_updated_first(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    for sid in ("old", "mid", "new"):
+        sm.create_session(sid)
+        time.sleep(0.01)
+    assert sm.list_sessions() == ["new", "mid", "old"]
+    time.sleep(0.01)
+    sm.save_session(sm.get_session("old"))  # touching a session moves it to the front
+    assert sm.list_sessions() == ["old", "new", "mid"]
+
+
+def test_record_token_usage_safe_verdict_is_continue_and_persisted(store: SQLiteStore):
+    """Safe usage returns action 'continue' and persists last_* fields that a caller can read back."""
+    sm = SessionManager(store=store)
+    r = sm.record_token_usage("s-verdict", 4000, tool_name="agent_scan", budget_bytes=16_384)
+    assert r["action"] == "continue"
+    assert r["level"] == "safe"
+    assert r["usage_pct"] == pytest.approx(0.4)  # 1000 tokens / 256_000 window, 1 decimal
+
+    ta = sm.get_token_accounting("s-verdict")
+    assert ta is not None
+    assert ta["last_usage_pct"] == pytest.approx(0.4)
+    assert ta["last_level"] == "safe"
+    assert ta["last_action"] == "continue"
+    assert ta["last_tool"] == "agent_scan"
+    assert ta["last_budget_bytes"] == 16_384
+    assert ta["window_tokens"] == 256_000
+
+
+def test_record_token_usage_last_fields_track_warn_then_critical(store: SQLiteStore):
+    """last_usage_pct / last_level / last_action follow the most recent call, not the first."""
+    sm = SessionManager(store=store)
+    # window 1000 tokens: 1200 bytes -> 300 tokens -> exactly 30% -> warn
+    warn = sm.record_token_usage("s-track", 1200, window_tokens=1000)
+    assert warn["level"] == "warn"
+    assert warn["usage_pct"] == pytest.approx(30.0)
+    assert warn["action"] != "continue"
+    ta = sm.get_token_accounting("s-track")
+    assert ta["last_usage_pct"] == pytest.approx(30.0)
+    assert ta["last_level"] == "warn"
+    assert ta["last_action"] == warn["action"]
+    assert ta["last_budget_bytes"] is None  # budget not supplied -> recorded as None
+    assert ta["last_tool"] is None
+
+    # cumulative 2800 bytes -> 700 tokens -> 70% -> critical
+    crit = sm.record_token_usage("s-track", 1600, window_tokens=1000)
+    assert crit["level"] == "critical"
+    assert crit["usage_pct"] == pytest.approx(70.0)
+    ta = sm.get_token_accounting("s-track")
+    assert ta["last_usage_pct"] == pytest.approx(70.0)
+    assert ta["last_level"] == "critical"
+    assert ta["last_action"] == crit["action"]
+    assert ta["last_action"] != warn["action"]
+
+
+def test_record_token_usage_clamps_pct_at_100_and_reports_unknown_tool(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    r = sm.record_token_usage("s-over", 40_000, window_tokens=1000)  # 10_000 tokens in a 1000 window
+    assert r["usage_pct"] == pytest.approx(100.0)
+    assert r["level"] == "critical"
+    ta = sm.get_token_accounting("s-over")
+    assert ta["by_tool"]["_unknown"] == {"bytes": 40_000, "tokens_est": 10_000, "calls": 1}
+
+
+def test_record_token_usage_zero_window_is_no_data_not_crash(store: SQLiteStore):
+    """context_usage treats a non-positive window as unmeasured; the session call must still persist."""
+    sm = SessionManager(store=store)
+    r = sm.record_token_usage("s-nowin", 400, window_tokens=0)
+    assert r["level"] == "no_data"
+    assert math.isnan(r["usage_pct"])  # NaN is the no-data marker
+    assert sm.get_token_accounting("s-nowin")["total_bytes"] == 400
+
+
+def test_record_token_usage_recovers_from_corrupt_accounting_blobs(store: SQLiteStore):
+    """Non-dict accounting containers are replaced, not propagated, so one bad write cannot brick a session."""
+    sm = SessionManager(store=store)
+    sm.create_session("s-bad-ta", initial_data={"token_accounting": "garbage"})
+    r = sm.record_token_usage("s-bad-ta", 100, tool_name="t")
+    assert r["total_bytes"] == 100
+    assert r["tool_calls"] == 1
+
+    sm.create_session("s-bad-tool", initial_data={"token_accounting": {"total_bytes": 50, "by_tool": "x"}})
+    r = sm.record_token_usage("s-bad-tool", 100, tool_name="t")
+    assert r["total_bytes"] == 150  # existing totals kept
+    assert r["by_tool"] == {"t": {"bytes": 100, "tokens_est": 25, "calls": 1}}
+
+    sm.create_session("s-bad-slot", initial_data={"token_accounting": {"by_tool": {"t": 5}}})
+    r = sm.record_token_usage("s-bad-slot", 100, tool_name="t")
+    assert r["by_tool"]["t"] == {"bytes": 100, "tokens_est": 25, "calls": 1}
+
+
+def test_record_token_usage_return_contract_keys(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    r = sm.record_token_usage("s-keys", 1000, tool_name="x", window_tokens=1000)
+    assert set(r) == {
+        "session_id",
+        "total_bytes",
+        "total_tokens_est",
+        "tool_calls",
+        "window_tokens",
+        "by_tool",
+        "usage_pct",
+        "level",
+        "action",
+    }
+    assert r["session_id"] == "s-keys"
+    assert r["total_tokens_est"] == 250
+    assert r["usage_pct"] == pytest.approx(25.0)
+    assert r["level"] == "safe"
+    assert r["action"] == "continue"
+
+
+def test_session_timestamps_round_trip_exactly(store: SQLiteStore):
+    sm = SessionManager(store=store)
+    s = sm.create_session("ts-1")
+    s.data = {"n": 1}
+    sm.save_session(s)
+    got = sm.get_session("ts-1")
+    assert got is not None
+    assert got.created_at == s.created_at
+    assert got.updated_at == s.updated_at  # save_session stamps updated_at before writing
+
+
+def test_session_manager_default_store_honours_db_dir(tmp_path, monkeypatch):
+    """SessionManager() with no store must open the default SQLite store under AGENT_SYSTEM_DB_DIR."""
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path))
+    sm = SessionManager()
+    sm.create_session("dflt-1", initial_data={"x": 1})
+    assert SessionManager().get_session("dflt-1").data == {"x": 1}
+    assert any(tmp_path.iterdir())  # the store file landed in the pinned directory
+
+
+def test_record_token_usage_fills_defaults_for_partial_by_tool_slot(store: SQLiteStore):
+    """A by_tool slot that is a dict but lacks its counters starts from zero, not from None/1 defaults."""
+    sm = SessionManager(store=store)
+    sm.create_session("s-partial", initial_data={"token_accounting": {"by_tool": {"t": {}}}})
+    r = sm.record_token_usage("s-partial", 100, tool_name="t")
+    assert r["by_tool"]["t"] == {"bytes": 100, "tokens_est": 25, "calls": 1}

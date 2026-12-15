@@ -14,9 +14,9 @@ ingest -> search) end to end, deterministically, on isolated tmp data.
 from __future__ import annotations
 
 import json
+import os
 import random
 import string
-import time
 from pathlib import Path
 
 import pytest
@@ -77,21 +77,16 @@ def _rand_rpc(rng: random.Random) -> str:
 
 def test_fuzz_mcp_handle_message_no_crash(tmp_path: Path) -> None:
     rng = random.Random(FUZZ_SEED)
-    server = MCPServer(root_path=tmp_path, stderr=open("/dev/null", "w"))
-    outcomes = {"OK": 0, "CRASH": 0, "HANG": 0, "BADSHAPE": 0}
+    server = MCPServer(root_path=tmp_path, stderr=open(os.devnull, "w"))
+    outcomes = {"OK": 0, "CRASH": 0, "BADSHAPE": 0}
 
     for _ in range(1500):
         msg = _rand_rpc(rng)
-        start = time.perf_counter()
         try:
             result = server.handle_message(msg)
         except BaseException as exc:  # noqa: BLE001 - the whole point: catch ANY escape
             outcomes["CRASH"] += 1
             raise AssertionError(f"handle_message raised on fuzz input {msg[:80]!r}: {exc!r}") from exc
-        elapsed = time.perf_counter() - start
-        if elapsed > 2.0:
-            outcomes["HANG"] += 1
-            raise AssertionError(f"handle_message hung {elapsed:.1f}s on {msg[:80]!r}")
         # Output contract: either None (notification/blank) or a JSON-RPC envelope.
         if result is None:
             outcomes["OK"] += 1
@@ -110,11 +105,8 @@ def test_fuzz_mcp_handle_message_no_crash(tmp_path: Path) -> None:
             assert parsed.get("id") == req.get("id")
         outcomes["OK"] += 1
 
-    assert outcomes["CRASH"] == 0 and outcomes["HANG"] == 0 and outcomes["BADSHAPE"] == 0
-    # Corpus retained: write the seed to disk so future runs can replay exactly.
-    corpus = Path(__file__).parent / "fuzz_corpus"
-    corpus.mkdir(exist_ok=True)
-    (corpus / "mcp_seed.txt").write_text(str(FUZZ_SEED), encoding="utf-8")
+    assert outcomes["CRASH"] == 0 and outcomes["BADSHAPE"] == 0
+    # The versioned seed is replayed by test_deep_fuzz; normal tests never edit it.
 
 
 def _safe_json(text: str) -> dict | None:
