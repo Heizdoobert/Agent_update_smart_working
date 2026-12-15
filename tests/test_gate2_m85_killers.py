@@ -35,6 +35,7 @@ def fake_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Recorder:
     rec = _Recorder()
     monkeypatch.setattr(lp.subprocess, "run", rec)
     monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", "/fake/claude")
+    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path / "db"))  # isolate the cross-run spend ledger
     return rec
 
 
@@ -77,13 +78,13 @@ def test_prompt_contains_instructions_and_full_artifact(fake_run: _Recorder) -> 
 
 def test_cli_argv_pins_model_budget_timeout_and_isolation(fake_run: _Recorder) -> None:
     """Cost and isolation flags are the safety contract: budget cap, no tools, no session, strict MCP."""
-    lp.claude_patcher(model="sonnet", max_usd=0.5, timeout=45)("a", [_d("X")])
+    lp.claude_patcher(model="sonnet", max_usd=0.3, timeout=45)("a", [_d("X")])
     call = fake_run.calls[0]
     argv = call["argv"]
     assert argv[0] == "/fake/claude"
     assert argv[1:] == [
         "-p", "--model", "sonnet", "--output-format", "json", "--no-session-persistence",
-        "--max-budget-usd", "0.5", "--setting-sources", "project", "--strict-mcp-config",
+        "--max-budget-usd", "0.3", "--setting-sources", "project", "--strict-mcp-config",
         "--disable-slash-commands", "--tools", "",
     ]
     assert call["timeout"] == 45
