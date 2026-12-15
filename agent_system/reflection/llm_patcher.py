@@ -149,6 +149,14 @@ def _stored_names(node: ast.AST) -> frozenset[str]:
 
 
 def _facts(source: str) -> _Facts | None:
+    """Collect the capability inventory of a source; None if it cannot be parsed or analysed."""
+    try:
+        return _facts_of(source)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):  # deep trees hit RecursionError in ast.dump
+        return None
+
+
+def _facts_of(source: str) -> _Facts | None:
     """Collect the capability inventory of a source; None if it does not parse."""
     try:
         tree = ast.parse(source)
@@ -264,12 +272,15 @@ def _accept(original: str, candidate: str) -> bool:
 
 
 def _mutation_root_is_import(source: str, target_dump: str, import_bound: set[str]) -> bool:
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        for target in _assign_targets(node):
-            if ast.dump(target) == target_dump:
-                root = _root_name(target)
-                return root is not None and root in import_bound
+    try:
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            for target in _assign_targets(node):
+                if ast.dump(target) == target_dump:
+                    root = _root_name(target)
+                    return root is not None and root in import_bound
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return True  # unanalysable: fail closed, treat as rooted in an import
     return False
 
 
@@ -448,12 +459,15 @@ class ClaudePatcher:
             except (OSError, subprocess.TimeoutExpired) as exc:
                 _note(f"claude invocation failed: {type(exc).__name__}; keeping original")
                 return None, None
+            except UnicodeDecodeError:  # text-mode decode of the child's stdout failed (undecodable bytes)
+                _note("claude output is not JSON; keeping original")
+                return None, None
         if proc.returncode != 0:
             _note(f"claude exited with status {proc.returncode}; keeping original")
             return None, None
         try:
             payload = json.loads(proc.stdout)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):  # deeply nested JSON overflows the decoder
             _note("claude output is not JSON; keeping original")
             return None, None
         if not isinstance(payload, dict):

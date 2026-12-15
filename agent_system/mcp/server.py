@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import sys
 from contextvars import Token
 from pathlib import Path
@@ -67,11 +68,19 @@ class MCPServer:
             return _json_error(None, -32600, "Invalid Request: expected JSON object")
 
         req_id = req.get("id")
+        # JSON-RPC 2.0: id MUST be a String, Number or Null. Bool, object and array are Invalid Request.
+        if "id" in req and (
+            isinstance(req_id, bool)
+            or not isinstance(req_id, (str, int, float, type(None)))
+            or (isinstance(req_id, float) and not math.isfinite(req_id))
+        ):
+            return _json_error(None, -32600, "Invalid Request: id must be a string, number or null")
         method = req.get("method", "")
         params = req.get("params", {})
 
-        # Handle notifications (requests without 'id')
-        if req_id is None:
+        # JSON-RPC 2.0: a notification is a request with the id member ABSENT.
+        # "id": null is a real request and must be answered with "id": null.
+        if "id" not in req:
             if method == "notifications/initialized":
                 self._log("Client completed MCP initialization.")
             return None

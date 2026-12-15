@@ -346,3 +346,33 @@ def test_schema_critic_score_bounds_and_no_false_pass(required: list[str], prese
         assert all(k in present for k in required), "critic passed an artifact missing required keys"
     else:
         assert any(k not in present for k in required)
+
+
+def test_injected_truncator_defect_shrinks_in_disposable_copy_s2s4(tmp_path: Path) -> None:
+    """A deliberately reversed byte check shrinks to one multibyte character."""
+    source = Path(__file__).resolve().parents[1] / "agent_system"
+    copied = tmp_path / "agent_system"
+    shutil.copytree(source, copied)
+    module = copied / "core" / "truncator.py"
+    original = module.read_text(encoding="utf-8")
+    needle = "if len(encoded) <= max_bytes:"
+    assert original.count(needle) == 1
+    module.write_text(original.replace(needle, "if len(encoded) >= max_bytes:", 1), encoding="utf-8")
+
+    probe = """import json, sys
+from hypothesis import find, settings, strategies as st
+sys.path.insert(0, sys.argv[1])
+from agent_system.core.truncator import StructuralTruncator
+example = find(st.text(alphabet='é', min_size=1, max_size=5),
+    lambda s: len(StructuralTruncator.truncate_text(s, max_bytes=1).encode('utf-8')) > 1,
+    settings=settings(max_examples=50, derandomize=True, database=None))
+print(json.dumps({'example': example, 'module': sys.modules['agent_system.core.truncator'].__file__}))
+"""
+    env = os.environ.copy()
+    env["AGENT_SYSTEM_DB_DIR"] = str(tmp_path / "db")
+    child = subprocess.run([sys.executable, "-c", probe, str(tmp_path)],
+                           cwd=tmp_path, env=env, capture_output=True, text=True,
+                           encoding="utf-8", timeout=10, check=True)
+    evidence = json.loads(child.stdout)
+    assert evidence["example"] == "é"
+    assert Path(evidence["module"]).resolve() == module.resolve()

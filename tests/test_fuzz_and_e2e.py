@@ -14,9 +14,11 @@ ingest -> search) end to end, deterministically, on isolated tmp data.
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import string
+import threading
 from pathlib import Path
 
 import pytest
@@ -75,6 +77,29 @@ def _rand_rpc(rng: random.Random) -> str:
     return "[" * depth + "]" * depth
 
 
+PER_CASE_DEADLINE = 5.0
+
+
+def _bounded_handle(server: MCPServer, msg: str, deadline: float) -> str | None:
+    """Run handle_message in a daemon thread so a hang fails the test instead of blocking the run."""
+    box: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = server.handle_message(msg)
+        except BaseException as exc:  # re-raised in the caller
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(deadline)
+    if worker.is_alive():
+        raise AssertionError(f"handle_message exceeded {deadline}s on fuzz input {msg[:80]!r}")
+    if "error" in box:
+        raise box["error"]  # type: ignore[misc]
+    return box["value"]  # type: ignore[return-value]
+
+
 def test_fuzz_mcp_handle_message_no_crash(tmp_path: Path) -> None:
     rng = random.Random(FUZZ_SEED)
     server = MCPServer(root_path=tmp_path, stderr=open(os.devnull, "w"))
@@ -83,7 +108,7 @@ def test_fuzz_mcp_handle_message_no_crash(tmp_path: Path) -> None:
     for _ in range(1500):
         msg = _rand_rpc(rng)
         try:
-            result = server.handle_message(msg)
+            result = _bounded_handle(server, msg, PER_CASE_DEADLINE)
         except BaseException as exc:  # noqa: BLE001 - the whole point: catch ANY escape
             outcomes["CRASH"] += 1
             raise AssertionError(f"handle_message raised on fuzz input {msg[:80]!r}: {exc!r}") from exc
@@ -101,8 +126,14 @@ def test_fuzz_mcp_handle_message_no_crash(tmp_path: Path) -> None:
         assert "result" in parsed or "error" in parsed
         req = _safe_json(msg)
         if "error" in parsed and req is not None:
-            # A well-formed request that produced an error must still echo its id.
-            assert parsed.get("id") == req.get("id")
+            # A request that produced an error echoes its id when it is a string,
+            # number or null; any other id is an Invalid Request with id null.
+            rid = req.get("id")
+            valid = rid is None or (
+                isinstance(rid, (str, int, float)) and not isinstance(rid, bool)
+                and (not isinstance(rid, float) or math.isfinite(rid))
+            )
+            assert parsed.get("id") == (rid if valid else None)
         outcomes["OK"] += 1
 
     assert outcomes["CRASH"] == 0 and outcomes["BADSHAPE"] == 0

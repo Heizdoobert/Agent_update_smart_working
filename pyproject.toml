@@ -7,7 +7,7 @@ dependencies = []
 
 [project.optional-dependencies]
 embed = ["fastembed>=0.3"]  # semantic memory; without it search falls back to BM25
-test = ["pytest", "hypothesis>=6.100"]  # property-based tests (test-only)
+test = ["pytest", "hypothesis>=6.100", "mypy", "ruff"]  # property tests + static-gate hook tests need mypy/ruff in the test env
 mutation = ["mutmut>=3.1"]  # mutation testing (test-only, run locally)
 
 [project.scripts]
@@ -87,6 +87,8 @@ pytest_add_cli_args = [
     "--ignore=tests/test_sdk_brownfield_e2e.py",
     "--ignore=tests/test_static_gate.py",
     "--ignore=tests/test_tier3_adversarial.py",
+    "--ignore=tests/test_deep_fuzz.py",
+    "--deselect=tests/test_property_invariants.py::test_injected_truncator_defect_shrinks_in_disposable_copy",
 ]
 # Per-mutant running the full (excluded-subprocess) suite under fork isolation is
 # slow; a 15x multiplier starves mutants into "timeout" (counted as killed, i.e.

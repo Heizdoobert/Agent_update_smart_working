@@ -1,14 +1,6 @@
 {
  "equiv_literal": [
   {
-   "mutant": "truncate_json_6",
-   "diff": "candidate = trimmed_list + [item, {\"XX_truncatedXX\": f\"{len(data) - len(trimmed_list)} omitted\"}]"
-  },
-  {
-   "mutant": "truncate_json_7",
-   "diff": "candidate = trimmed_list + [item, {\"_TRUNCATED\": f\"{len(data) - len(trimmed_list)} omitted\"}]"
-  },
-  {
    "mutant": "truncate_payload_27",
    "diff": "res = json.dumps(truncated_obj, ensure_ascii=None)"
   },
@@ -369,6 +361,16 @@
   {
    "mutant": "truncate_text_88",
    "diff": "if last_nl != -1 and last_nl > len(truncated_raw) * 0.7:"
+  },
+  {
+   "mutant": "truncate_json_6",
+   "diff": "candidate = trimmed_list + [item, {\"XX_truncatedXX\": f\"{len(data) - len(trimmed_list)} omitted\"}]",
+   "note": "KILLED, not equivalent: changes the _truncated key asserted at tests/test_truncator_killers.py:52,60 (moved here from equiv_literal)"
+  },
+  {
+   "mutant": "truncate_json_7",
+   "diff": "candidate = trimmed_list + [item, {\"_TRUNCATED\": f\"{len(data) - len(trimmed_list)} omitted\"}]",
+   "note": "KILLED, not equivalent: changes the _truncated key asserted at tests/test_truncator_killers.py:52,60 (moved here from equiv_literal)"
   }
  ]
 }
