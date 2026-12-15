@@ -421,3 +421,4 @@ Scope: docs and tests only. No product code change. Slice 6 is NOT ticked in `to
 - Machine load at the full-suite start: 9.27 (uptime before the run). See report section 9.
 - No product code changed under `agent_system/`. The only product-tree diff is `.gitignore` (`.venv/` line changed to `.venv`, duplicate `.venv/` removed in the Virtual Environments block; from `bf467f0`, previously undisclosed).
 - Approval records: HARD GATE 1 "duyệt plan runtime-truth, bắt đầu Slice 0" (verbatim, chat). Slice approvals in chat: "duyệt Slice N, bắt đầu Slice N+1". Gate 2 start: "duyệt Slice 6, chạy HARD GATE 2".
+- Doc: report folded section 9 into 8.1 (8 sections), SHIP GO line recorded, Gate 1 confirmation added (user 2026-12-15).

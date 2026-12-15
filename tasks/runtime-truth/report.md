@@ -58,7 +58,7 @@ Status key: MET (evidence cited), PARTIAL (met with a named exception), GAP (not
 - Generator run at `38365d2` (tree = `f0d8d76` for `agent_system`): `1687 passed, 2 skipped in 196.55s`, EXIT=0 (one run, no retry).
 - Evaluator run at `38365d2` (`evg2rt_suite.log`): `1 failed, 1686 passed, 2 skipped in 273.57s`, EXIT=1. Failure: `tests/test_deep_fuzz.py::test_seeded_fuzz[truncator]`, group deadline "INCOMPLETE ... before case 82". Load-sensitive harness deadline, not a product assertion. `truncator.py` is unchanged. Load 5.12 before, 8.44 after (12 CPUs).
 - Both runs are recorded. The suite is not green in a single run on a loaded machine. See section 8 item 2.
-- Fix-branch run (`g2rtfix`, tip after the C6 test, see section 9): see section 9.
+- Fix-branch run (`g2rtfix`, tip after the C6 test, see section 8.1): see section 8.1.
 - Uptime (load average, 12 CPUs): before `12:25:29 up 1 day, load average: 2.49, 4.11, 5.54`; after `12:28:46, load average: 7.01, 5.99, 6.02` (`g2rt_uptime_before.txt`, `g2rt_uptime_after.txt`) [VERIFY]: load was not quiet (quiet threshold was load below 2, never met in earlier slices).
 
 ### 4.2 Static gate, this run
@@ -116,7 +116,7 @@ Source: `baseline.md`, "Slice 6 gate re-measure", interleaved pairs.
 | 5 | Set-ordered `ping` list (hash-seed) | Survived in-process, killed by cross-process test | `ev5_slice5_verdict.md`, `ev5b_fixups_verdict.md` (`00f2ae5`) |
 | 5 | Event swap, full-text ISO regex | Killed | `ev5b_fixups_verdict.md` |
 | 6 | Sticky first-read flag cache in `server.py` (mut1) | Caught: 4 failed, 51 passed; new test alone fails | `ev6c_slice6_verdict.md` section 7 |
-| 6 | Skip emit on mid-write flag flip (mut2) | Survived in Evaluator run. Killed by `test_mid_write_flag_flip_emits_stdio_write_failed` (section 9) | `ev6c_slice6_verdict.md`, `plan.md` Slice 6 known limits |
+| 6 | Skip emit on mid-write flag flip (mut2) | Survived in Evaluator run. Killed by `test_mid_write_flag_flip_emits_stdio_write_failed` (section 8.1) | `ev6c_slice6_verdict.md`, `plan.md` Slice 6 known limits |
 
 Note: `progress.md` and `baseline.md` record the Generator mutation logs; the table above uses the Evaluator's re-runs where they exist.
 
@@ -145,6 +145,8 @@ Note: `progress.md` and `baseline.md` record the Generator mutation logs; the ta
 | (chat) | Each slice approved in chat with "duyệt Slice N, bắt đầu Slice N+1" (Slice 0 to 5 as listed above) | user chat; `todo.md` notes |
 | (chat) | Gate 2 start: verbatim "duyệt Slice 6, chạy HARD GATE 2" | user chat; `todo.md` Slice 6 note |
 | 2026-12-15 | Decisions for the Evaluator conditions: C6 = "Thêm test (Recommended)"; load flakes = "Pass, theo dõi riêng (Recommended)"; report = "Chấp nhận + thêm SHIP (Recommended)" | user chat (2026-12-15) |
+
+Gate 1 approval confirmation: Confirmed by user 2026-12-15: 'duyệt SHIP runtime-truth, xác nhận câu duyệt Gate 1 đúng'. Evaluator re-check verdict: `/home/alexheiz/.claude/jobs/ae784125/tmp/evg2rt2_verdict.md` (HARD GATE 2: PASS once these doc fixes land). Mini-verdict for `8e79f05`: PASS.
 
 ## 6. Known limits and residual risks
 
@@ -189,13 +191,13 @@ Follow-ups (none is a gate blocker, per the Evaluator and `plan.md`):
    - Isolated reruns at `38365d2`: deep_fuzz alone, round 1 `9 passed` (163 s, EXIT=0), round 2 `9 passed` (170 s, EXIT=0); `tests/test_mcp_open_pipe*` alone `1 passed` (EXIT=0). Logs `g2rtfix_deepfuzz_r1.log`, `g2rtfix_deepfuzz_r2.log`, `g2rtfix_mcp_open_pipe.log`.
 3. Quiet-machine re-measure: flag-off per-request cost (1.34 to 1.70 µs vs 2.00 µs) and suite wall time, both marked [VERIFY].
 4. Trailer note (PR description): `761899a` (Slice 4 fixup) and `c50dfe2` (Slice 0 golden) carry "Claude Haiku 5.5"; `ceebcf7` (Slice 2 tick) has no trailer. Pre-existing history, not rewritten (Evaluator C5). Slice 1 to 6 commits carry Opus 5.5. This tick, `8e44cee`, and the gate commit carry Opus 5.5 as the task requires.
-5. Mid-write flag flip (C6): now pinned by `test_mid_write_flag_flip_emits_stdio_write_failed` (section 9). It is still a known limit: env flips mid-request are not supported.
+5. Mid-write flag flip (C6): now pinned by `test_mid_write_flag_flip_emits_stdio_write_failed` (section 8.1). It is still a known limit: env flips mid-request are not supported.
 6. Condition 4 (Evaluator verdict for `8e79f05`, the replay normalizer narrowing): independent re-check scheduled (Operator-owned). No verdict file exists yet.
 7. HARD GATE 1 user approval: recorded in section 5 (chat approval, verbatim).
 
-RAG Last: PENDING. The memory store is not updated by the Generator. The Operator updates it after the gate.
+RAG Last: pending (Operator records to memory store after this commit).
 
-## 9. HARD GATE 2 fix run (branch `g2rt-fix`, from `38365d2`)
+### 8.1 HARD GATE 2 fix run (branch `g2rt-fix`, from `38365d2`)
 
 Scope: test and doc only. `git diff 38365d2 -- agent_system` is empty.
 
@@ -210,7 +212,7 @@ Scope: test and doc only. `git diff 38365d2 -- agent_system` is empty.
 - Approvals recorded in section 5: HARD GATE 1 "duyệt plan runtime-truth, bắt đầu Slice 0"; each slice "duyệt Slice N, bắt đầu Slice N+1"; Gate 2 start "duyệt Slice 6, chạy HARD GATE 2".
 - Condition 4 (Evaluator verdict for `8e79f05`, the replay normalizer narrowing, test-only): independent re-check scheduled (Operator-owned).
 
-8-section fallback: [ASSUMPTION] as in the header. Sections 1 to 9 above.
+8-section fallback: [ASSUMPTION] as in the header. Sections 1 to 8 above (section 8.1 folded into section 8.1).
 
-SHIP decision: pending HARD GATE 2 Evaluator re-check and user approval
+SHIP: GO, runtime-truth HARD GATE 2 PASS on feat/runtime-truth-gate2 at d7be854. Flag off by default. Rollback: unset AGENT_SYSTEM_EVENTS, or git revert 38381a7..HEAD. Open: load flakes (deep_fuzz graph/truncator, mcp_open_pipe) tracked separately; quiet-machine [VERIFY]; trailers recorded, not rewritten. Decided by user 2026-12-15.
 
