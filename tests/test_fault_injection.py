@@ -1,6 +1,6 @@
 """Fault injection for the MCP runtime: raising telemetry and broken stdout (runtime-truth Slice 4).
 
-Tests only; no source change. Two faults are covered here:
+Two faults are covered here (Slice 4; the flag-on event and the stderr guard were added in the Slice 4 fixup):
 
 - telemetry sink raises during ``dispatch`` (``agent_system/mcp/tools.py``, the
   best-effort ``record_mcp_dispatch`` call);
@@ -156,25 +156,44 @@ def test_broken_stdout_does_not_escape_run_stdio(fault, events_flag):
     assert err.getvalue().count(f"{LOOP_LOG}{fault}\n") == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known gap, not a fix in Slice 4: a stdout write failure is only a plain stderr log line. "
-        "EVENT_KINDS is closed (tool_error, budget_violation, session_accounting_failed) and has no stdio kind, "
-        "so flag-on emits no classified, correlated event. Needs a user decision on a new kind."
-    ),
-)
-def test_broken_stdout_flag_on_emits_classified_correlated_event(monkeypatch):
+def test_broken_stdout_flag_on_emits_classified_correlated_event(monkeypatch, capsys):
     monkeypatch.setenv(events.ENV_FLAG, "1")
     err = io.StringIO()
     server = MCPServer(stdin=io.StringIO(PING_1), stdout=_FailingStdout(BrokenPipeError(32, "Broken pipe")), stderr=err)
 
     server.run_stdio()
 
-    event_lines = [json.loads(line) for line in err.getvalue().splitlines() if line.startswith("{")]
+    # Events go to sys.stderr (core/events.py); the plain log line goes to the injected stderr.
+    event_lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
     assert event_lines, "no classified event line on stderr"
-    assert event_lines[0]["kind"] in events.EVENT_KINDS
-    assert "correlation_id" in event_lines[0]
+    assert event_lines[0]["kind"] == "stdio_write_failed"
+    assert event_lines[0]["correlation_id"] is not None
+    assert err.getvalue().count(f"{LOOP_LOG}[Errno 32] Broken pipe\n") == 1
+
+
+class _FailingStderr:
+    """Stderr whose every write fails (closed or EIO), used together with a failing stdout."""
+
+    def write(self, text: str) -> int:
+        raise OSError(5, "Input/output error")
+
+    def flush(self) -> None:
+        raise OSError(5, "Input/output error")
+
+
+@pytest.mark.parametrize("flag", [None, "1"], ids=["flag-off", "flag-on"])
+def test_stdout_and_stderr_both_failing_keeps_loop_running(monkeypatch, flag, capsys):
+    # Approved behavior change (Slice 4 F4): a failing stderr log no longer escapes run_stdio.
+    if flag is None:
+        monkeypatch.delenv(events.ENV_FLAG, raising=False)
+    else:
+        monkeypatch.setenv(events.ENV_FLAG, flag)
+    stdout = _FailingStdout(BrokenPipeError(32, "Broken pipe"))
+    server = MCPServer(stdin=io.StringIO(PING_1 + PING_2 + PING_1), stdout=stdout, stderr=_FailingStderr())
+
+    server.run_stdio()
+
+    assert stdout.attempts == 3
 
 
 # --- Fault 2 over a real OS pipe (POSIX only) ----------------------------------

@@ -16,7 +16,9 @@ from contextvars import ContextVar, Token
 from typing import Final
 
 ENV_FLAG: Final = "AGENT_SYSTEM_EVENTS"
-EVENT_KINDS: Final[frozenset[str]] = frozenset({"tool_error", "budget_violation", "session_accounting_failed"})
+EVENT_KINDS: Final[frozenset[str]] = frozenset(
+    {"tool_error", "budget_violation", "session_accounting_failed", "stdio_write_failed"}
+)
 
 _correlation: ContextVar[str | None] = ContextVar("agent_system_correlation", default=None)
 _dropped: int = 0

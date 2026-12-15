@@ -138,8 +138,7 @@ class MCPServer:
                     break
                 response = self.handle_message(line)
                 if response:
-                    self.stdout.write(response + "\n")
-                    self.stdout.flush()
+                    self._write_response(response)
             except (KeyboardInterrupt, EOFError):
                 break
             except Exception as e:
@@ -172,7 +171,38 @@ class MCPServer:
             if token is not None:
                 events.reset_correlation(token)
 
+    def _write_response(self, response: str) -> None:
+        """Write one JSON-RPC response line. A failed write is re-raised after the flag-gated event."""
+        token: Token[str | None] | None = None
+        if events.enabled():
+            token = events.bind_correlation(events.new_correlation_id())
+        try:
+            self.stdout.write(response + "\n")
+            self.stdout.flush()
+        except Exception as exc:
+            if token is not None:
+                try:
+                    text = str(exc)
+                except Exception:
+                    text = f"<unformattable: {type(exc).__name__}>"
+                events.emit(
+                    "stdio_write_failed",
+                    "stdout write failed",
+                    error=text[:_EVENT_FIELD_CAP],
+                    error_type=type(exc).__name__[:_EVENT_FIELD_CAP],
+                )
+            raise
+        finally:
+            if token is not None:
+                events.reset_correlation(token)
+
     def _log(self, message: str) -> None:
-        """Log diagnostic messages exclusively to stderr to protect stdout JSON-RPC stream."""
-        self.stderr.write(f"[agent-system:mcp] {message}\n")
-        self.stderr.flush()
+        """Log diagnostic messages exclusively to stderr to protect stdout JSON-RPC stream.
+
+        Never raises: when stderr is also broken, the stdio loop must keep running (approved behavior change, Slice 4 F4).
+        """
+        try:
+            self.stderr.write(f"[agent-system:mcp] {message}\n")
+            self.stderr.flush()
+        except (OSError, ValueError):
+            pass

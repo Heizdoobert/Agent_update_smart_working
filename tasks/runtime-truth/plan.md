@@ -40,7 +40,7 @@ Out of scope:
 | D2 | Events written with `print(..., file=sys.stderr)`; no `logging` | YAGNI. A logging handler adds global logger state and propagation to host logging for one line of output. Amendment 12. |
 | D3 | Flags read per call, never cached at import | Tests toggle with `monkeypatch`. Amendment 10 (E5). |
 | D4 | Correlation id server-generated (`uuid4().hex`) only when enabled; `null` outside a request | Keeps flag-off cost at one env lookup. Amendment 5 (E3). |
-| D5 | Closed event kinds: `tool_error`, `budget_violation`, `session_accounting_failed`. Unknown kind is dropped and counted, never raised | Amendment 5 (E2). |
+| D5 | Closed event kinds: `tool_error`, `budget_violation`, `session_accounting_failed`, `stdio_write_failed` (added by the Slice 4 fixup, see below). Unknown kind is dropped and counted, never raised | Amendment 5 (E2). |
 | D6 | Ledger is for feature flags only. Config keys (`AGENT_SYSTEM_NO_EMBED`, `AGENT_SYSTEM_DB_DIR`, `AGENT_SYSTEM_CLAUDE`, `AGENT_SYSTEM_NO_WIZARD`) are listed as exempt by name in the ledger test | Amendment 8 (E6) |
 | D7 | Flag owner "repo maintainer" (role). Expiry 2027-06-30, enforced by the ledger test | Amendment 8 (E4) |
 | D8 | Ledger test is a literal-string check (regex over source text), not an AST scanner | Amendment 12 (Y4). Catches every `AGENT_SYSTEM_*` token, which is what a flag needs. |
@@ -67,7 +67,7 @@ Replaces the earlier "[VERIFY fallback]" line.
 |---|---|---|---|---|---|---|
 | MCP tools/call and dispatch (`mcp/server.py:95-119`, `mcp/tools.py:345`) | Output within budget, valid JSON | Handler exceptions contained | `tests/test_mcp_server.py:402,464`; `tests/test_mcp_tools.py:63,979`; `tests/test_deep_fuzz.py` | Correlation + `tool_error` (2); golden (0); replay (5) | `AGENT_SYSTEM_EVENTS` (new) | Planned |
 | Session accounting (`mcp/tools.py:372-376`, `core/session.py:111`) | Atomic record of usage | Failure is printed and not raised | `tests/test_tier3_adversarial.py:235` (`test_mcp_concurrent_dispatch_isolation`) | WARN event + no-raise (3) | N/A (event only, follows `AGENT_SYSTEM_EVENTS`) | Planned |
-| Telemetry (`mcp/tools.py:357-359`, `metrics.py`) | Snapshot shape stable | Best-effort, never raises | Non-raising uses in `tests/test_telemetry_session.py`; swallow untested | Telemetry raise (4) | N/A | Planned |
+| Telemetry (`mcp/tools.py:372-375`, `metrics.py`) | Snapshot shape stable | Best-effort, never raises | Non-raising uses in `tests/test_telemetry_session.py`; swallow tested in `tests/test_fault_injection.py` | Telemetry raise (4) | N/A | Planned |
 | SQLite store (`storage/sqlite_store.py:69,95`) | Lock retry bounded | Non-lock errors not retried | `tests/test_integration_boundaries.py:199,251` | None (linked in 4); no source change | N/A | Existing only |
 | Truncator (`core/truncator.py:100,189`) | Valid JSON, bounded | Property tests | `tests/test_property_invariants.py` | Golden covers truncation bytes (0) | N/A | Tests only |
 | LLM patcher (`reflection/llm_patcher.py:50`) | Off unless flag set | Never implicit (costs tokens) | No gate test | Ledger row only (1); gate test is residual risk | `AGENT_SYSTEM_LLM_PATCH` (existing, default off) | Ledger only |
@@ -88,9 +88,9 @@ Removed rows (amendment 7): planner A*/MCTS; canary and shadow-compare. Reasons 
 
 | Layer | Fault class | Guarantee | Status |
 |---|---|---|---|
-| Stdio loop (`server.py:141-142`) | Unexpected exception, including broken stdout | Logged to stderr; loop continues | Existing; broken-stdout test in Slice 4 |
+| Stdio loop (`server.py:144-145`, write in `_write_response` at `server.py:174-197`) | Unexpected exception, including broken stdout | Logged to stderr; loop continues; flag on: `stdio_write_failed` event with correlation id (Slice 4 fixup). Stderr also broken: loop continues (approved behavior change, F4) | Existing; broken-stdout and double-failure tests in Slice 4 |
 | Tool call (`server.py:104-119`) | Handler exception | `isError: true` result; `tool_error` event when on | Existing (`test_mcp_server.py:402,464`); event in Slice 2 |
-| Telemetry (`mcp/tools.py:357-359`) | Exception | Swallowed | Existing swallow; test in Slice 4 |
+| Telemetry (`mcp/tools.py:372-375`) | Exception | Swallowed; flag-on exception: no event (best-effort, F2) | Existing swallow; test in Slice 4 |
 | Session accounting (`mcp/tools.py:372-376`) | Store locked or raised | Printed WARN; no raise; event when on | Existing print; event in Slice 3 |
 | Store (`sqlite_store.py:69,95`) | Lock contention | Bounded retry; non-lock not retried | Existing; no change |
 | Output shaping (`mcp/tools.py:392`) | Oversize output | Shaped to budget; `budget_violation` event when on | Existing shaping; event in Slice 3 |
@@ -147,12 +147,20 @@ None open. Defaults used are in D1 to D11 and are recorded in `baseline.md`.
 | R6 | Citation `test_deep_fuzz.py:25-30` wrong | Root at `:30`, DB dir at `:127` (contract Slice 5, baseline claim 2) |
 | R7 | Golden breaks on version bump (`server.py:84`) | `serverInfo.version` normalized to `<VERSION>`; regen only with `GOLDEN_UPDATE=1` (contract Slice 0) |
 
+## Slice 4 fixup decisions (user, 2026-12-15; Evaluator verdict `ev4_slice4_verdict.md`)
+
+- F1 (user chose "Thêm event"): new kind `stdio_write_failed` in `EVENT_KINDS`. Emitted from `_write_response` only when `events.enabled()`, when the stdout write or flush raises. The write runs under a fresh correlation id, so `correlation_id` is not null. The plain stderr line `Unexpected error in MCP stdio loop: ...` is kept unchanged. The write failure is re-raised to the loop, so the loop still logs once and continues. Flag off: no new code runs beyond one `events.enabled()` check, and output is byte-identical.
+- F2 (user chose "Chấp nhận"): flag-on exception. A telemetry raise is swallowed with no event and no `dropped_count()` change. "Best-effort, never raises" is the telemetry invariant, and telemetry is outside the event surface. Pinned by `test_raising_telemetry_keeps_tools_call_response_valid`.
+- F3 (Evaluator ruling, accepted; recorded in Known limits): shutdown rc 120 after broken stdout. Base interpreter flush behavior, flag-independent. The test child uses `os._exit(0)` to isolate the loop from this.
+- F4 (user chose "Sửa _log"): approved flag-off behavior change, limited to the double-failure case. `_log` swallows `OSError` and `ValueError` from the stderr write, so a broken stderr no longer escapes `run_stdio` (before: the exception escaped and the loop exited). Pinned by `test_stdout_and_stderr_both_failing_keeps_loop_running` (flag off and on). This is the only flag-off output change in runtime-truth, and it is a stop-crash fix, not a byte change.
+
 ## Known limits and Slice 2 notes (from Slice 1 verdict)
 
 - No size cap on event lines. A huge `message` or field yields a huge stderr line while the flag is on. Ceiling is not set yet: Slice 2 call sites must cap `message` and string fields (value to be chosen in Slice 2).
 - Signature misuse (missing positional `message`, `message=` as keyword) raises `TypeError` at the call site. "Never raises" covers runtime data only.
 - Flag off: an unknown kind is not counted (`emit` returns before the kind check). Flag on: counted.
 - Ledger scan covers `agent_system/**/*.py` string literals only. Flags read from `scripts/`, `tests/`, non-`.py` files, or dynamically built names are not covered. Widen the scan to `scripts/` in Slice 2, or keep this as a known limit.
+- Shutdown exit code 120 after broken stdout (Slice 4 F3, accepted): when the stdout pipe reader is gone and buffered data remains, the base interpreter's shutdown flush prints `BrokenPipeError` and exits 120. Flag-independent; the loop does not raise. Only a host that treats a nonzero exit from a disconnected stdio child as a crash sees it. Not fixed here (product change, out of scope).
 - `_dropped += 1` is not atomic on free-threaded CPython builds. Fine on the pinned 3.14.10 GIL build. Revisit if the free-threaded build is adopted.
 
 ## Slice 2 decisions (Generator, 2026-12-13)

@@ -29,7 +29,7 @@ These rules apply to every slice. A slice that breaks one of them is rejected.
 File: `agent_system/core/events.py`.
 
 - `ENV_FLAG = "AGENT_SYSTEM_EVENTS"`. Enabled only when the value is exactly `"1"`.
-- `EVENT_KINDS = frozenset({"tool_error", "budget_violation", "session_accounting_failed"})`. Closed set. Amendment 5 / E2.
+- `EVENT_KINDS = frozenset({"tool_error", "budget_violation", "session_accounting_failed", "stdio_write_failed"})`. Closed set. Amendment 5 / E2. `stdio_write_failed` added by the Slice 4 fixup (user decision F1, 2026-12-15).
 - `enabled() -> bool`: reads the env var on each call.
 - `new_correlation_id() -> str`: `uuid.uuid4().hex`. Called only when enabled (keeps flag-off cost at one env lookup).
 - `_correlation: ContextVar[str | None]`, default `None`. `bind_correlation(cid) -> Token`, `reset_correlation(token) -> None`.
@@ -126,6 +126,11 @@ File: `agent_system/core/events.py`.
 - Rollback: unset flag; `git revert`.
 
 ### Slice 4: fault-injection suite (tests only)
+
+Slice 4 fixup (user decisions 2026-12-15, Evaluator verdict F1, F2, F4). Approved amendments to this slice:
+- F1: `agent_system/core/events.py` adds the kind `stdio_write_failed`. `agent_system/mcp/server.py` moves the response write into `_write_response`, which, only when `events.enabled()`, binds a fresh correlation id, and on failure emits `stdio_write_failed` (`error` and `error_type` capped at `_EVENT_FIELD_CAP`) and re-raises. The xfail is removed; the test uses `capsys` because events go to `sys.stderr`.
+- F4 (approved flag-off behavior change, double-failure only): `_log` swallows `OSError` and `ValueError` from the stderr write, so `run_stdio` keeps looping when stdout and stderr both fail. Test: `test_stdout_and_stderr_both_failing_keeps_loop_running`.
+- F2 and F3: documented in `plan.md`, "Slice 4 fixup decisions". No code change.
 
 - Allowlist: `tests/test_fault_injection.py` (new). No source changes.
 - Scope (amendment 5): only the two faults not already covered. The other three are covered and are linked, not duplicated:
