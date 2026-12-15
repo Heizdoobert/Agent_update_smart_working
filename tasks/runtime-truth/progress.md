@@ -279,3 +279,16 @@ Child `MCPServer.run_stdio()` with stdout a pipe whose read end is closed, two `
 - Full suite (`AGENT_SYSTEM_NO_EMBED=1`, DB and hypothesis dirs from `mktemp -d` prefix `s5_`, `timeout 1800`, `-p no:cacheprovider`): 1684 passed, 2 skipped, rc=0 (EXIT=0), 378.95 s pytest wall.
 - Static: `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py` exit 0.
 - Production code, goldens: unchanged (`git diff origin/feat/runtime-truth-s4 -- agent_system tests/golden` empty).
+
+## Slice 5 fixup (Generator, 2026-12-15; Evaluator verdict `ev5_slice5_verdict.md`)
+
+User decisions: normalizer "Giữ, thu hẹp (Recommended)"; hash seed "Thêm check (Recommended)". Tests and docs only. No product code change (`git diff 52dccc8 -- agent_system tests/golden` empty).
+
+- Normalizer narrowed to structural rules (exact list in `contract.md`, Slice 5). Full-text ISO regex removed. User text under non-volatile keys is preserved.
+- New tests: `test_replay_is_identical_across_hash_seeds` (two subprocesses, PYTHONHASHSEED 0 and 12345, timeout 180 s each), `test_user_memory_text_survives_normalization`. Flag-on replay now has two `tool_error` events (requests 107 and 109); the test asserts kinds and messages in request order.
+- Product nondeterminism under hash seed: none found on the replay set. No xfail added.
+- File run 5 times: 6 passed each run (1.0 to 5.5 s).
+- Mutants, throwaway copies under the job tmp dir (`s5fix_m2`, `s5fix_eo`, `s5fix_nov`), command `.venv/bin/python -m pytest tests/test_replay_determinism.py -q`:
+  - m2 (`ping` returns a set-ordered list, `server.py`): 1 failed, 5 passed. `FAILED test_replay_is_identical_across_hash_seeds`. The in-process tests pass, as the verdict predicted.
+  - event-order swap (`events.emit` holds one event and prints the next one first): 1 failed, 5 passed. `FAILED test_replay_flag_on_events_are_identical`: `['another_missing_tool', 'no_such_tool'] != ['no_such_tool', 'another_missing_tool']`.
+  - normalizer over-reach (full-text ISO regex put back in `_normalize`): 2 failed, 4 passed. `FAILED test_user_memory_text_survives_normalization` (the user text is rewritten, so the survival assertion fails first) and `FAILED test_normalizer_erases_only_declared_volatile_values` (`'{"content": "freeze 2026-01-01T10:00:00Z"}' == '{"content": "freeze 2027-05-05T18:30:00Z"}'`).

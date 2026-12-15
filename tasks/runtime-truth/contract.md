@@ -148,13 +148,26 @@ Slice 4 fixup (user decisions 2026-12-15, Evaluator verdict F1, F2, F4). Approve
 
 - Allowlist: `tests/test_replay_determinism.py` (new).
 - Replay set (amendment 6):
-  - the 4 entries of `"mcp"` in `tests/fuzz_corpus/deep_cases.json`, in-process, root from `case["root"]` as in `tests/test_deep_fuzz.py:30`, and `AGENT_SYSTEM_DB_DIR` per run as in `tests/test_deep_fuzz.py:127`;
-  - plus a fixed list of `tools/call` requests that include `agent_memory_index` (the only uuid source, `agent_system/mcp/tools.py:657`), added because the 4 existing entries never call it (planner-level extension, justified in `plan.md`).
+  - the 4 entries of `"mcp"` in `tests/fuzz_corpus/deep_cases.json`, in-process, and `AGENT_SYSTEM_DB_DIR` per run as in `tests/test_deep_fuzz.py:127`. The root is a per-run root (`run_dir / "root"`, created fresh each run), not `case["root"]` (`tests/test_deep_fuzz.py:30`);
+  - plus a fixed list of 9 `tools/call` and protocol requests that include `agent_memory_index` (the only uuid source, `agent_system/mcp/tools.py:657`), added because the 4 existing entries never call it (planner-level extension, justified in `plan.md`). Two calls to unknown tools (positions 107 and 109) give two `tool_error` events with flag on, so the event order is checked.
 - Before each run: `clear_skill_cache()` (`agent_system/mcp/tools.py:315`). `_SKILL_REGISTRY_CACHE` (`tools.py:312`) is module-global, so run 2 would otherwise hit run 1's cache (R1).
 - Each run uses a fresh `AGENT_SYSTEM_DB_DIR` (`tmp_path` per run) and a fresh `MCPServer`.
-- Normalization: before comparison, replace `ins-[0-9a-f]{12}` with `ins-<ID>`. Documented as the only normalization.
-- Acceptance: run 1 and run 2 are byte-equal after normalization.
-- Proof: the test itself. Mutation: in a temp copy, make `tools.py:657` non-deterministic beyond the regex (for example a counter-based id with a different width) → test fails.
+- Hash seed: a second check replays in two fresh subprocesses with `PYTHONHASHSEED=0` and `PYTHONHASHSEED=12345` (timeout 180 s each) and compares the normalized output. An in-process replay cannot see hash-seed order differences.
+- Normalization (approved by the user, 2026-12-15, "Giữ, thu hẹp"). The normalizer parses each response or event line as JSON and rewrites only these, structurally:
+  1. `version` whose value equals the server version → `<VERSION>` (`serverInfo.version`);
+  2. exact per-run root and DB path strings (textual, run-dir only) → `<RUN>`;
+  3. `item_id` whose whole value matches `ins-[0-9a-f]{12}` → `ins-<ID>`;
+  4. `correlation_id` whose whole value matches a dashed uuid or 32-hex string → `<UUID>`;
+  5. `at`, `ts`, `timestamp`, `created_at`, `updated_at` whose whole value matches ISO-8601 → `<TIMESTAMP>`;
+  6. `duration_ms` whose value is a number → `<DURATION>`;
+  7. the `text` key of a tool result, when its value is a JSON array or object, is parsed, normalized by rules 1 to 6, and re-serialized (tool results nest JSON in text).
+  Any other key, and every other string, is never rewritten. No full-text regex is applied to a response, so user-supplied text (memory content, queries, notes) is preserved. Rule 2 is the only textual rewrite, and it matches only the exact run path.
+- Acceptance: run 1 and run 2 are byte-equal after normalization. A user memory text containing a timestamp, a uuid and a 32-hex string survives normalization, and two runs with different user text compare unequal (`test_user_memory_text_survives_normalization`).
+- Proof: the test itself. Mutations, in throwaway copies (real tree not edited):
+  - `ping` returns a set-ordered list (hash-seed dependent): killed by the cross-process test only (in-process replay cannot see it);
+  - `events.emit` swaps adjacent events: killed by the event order assertion;
+  - the full-text ISO regex put back in `_normalize`: killed by the user-text survival test and the normalizer test.
+  - Mutation: in a temp copy, make `tools.py:657` non-deterministic beyond the regex (for example a counter-based id with a different width) → test fails.
 - `mcp_seed.txt` is not used (8 bytes, no JSON-RPC content).
 - Rollback: `git revert` (test-only).
 
