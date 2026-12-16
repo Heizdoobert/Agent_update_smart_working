@@ -1409,5 +1409,97 @@
       "mcp": "PASS-WITH-NOTES",
       "sdk": "PASS-WITH-NOTES"
     }
+  },
+  "round6": {
+    "status": "per-module before/after on integration branch test/deep-validation; see DEEP_TESTING_2026-12-12.md section 13",
+    "score_formula": "killed / (total - timeout)",
+    "modules": {
+      "cli.commands.common": {
+        "before": 30.0,
+        "after": 86.7
+      },
+      "cli.commands.project": {
+        "before": 44.3,
+        "after": 95.1
+      },
+      "cli.commands.reasoning": {
+        "before": 28.4,
+        "after": 90.5
+      },
+      "cli.commands.reflection": {
+        "before": 25.7,
+        "after": 93.7
+      },
+      "cli.commands.system": {
+        "before": 40.4,
+        "after": 93.3
+      },
+      "cli.main": {
+        "before": 41.0,
+        "after": 98.8
+      },
+      "doctor": {
+        "before": 44.0,
+        "after": 89.4
+      },
+      "memory.scratchpad": {
+        "before": 44.3,
+        "after": 92.0
+      },
+      "memory.embedder": {
+        "before": 44.9,
+        "after": 100.0
+      },
+      "mcp.handlers.base": {
+        "before": 87.0,
+        "after": 100.0,
+        "killed": 33,
+        "total": 33
+      },
+      "mcp.handlers.memory": {
+        "before": 73.9,
+        "after": 98.7
+      },
+      "mcp.handlers.project": {
+        "after": 100.0,
+        "killed": 45,
+        "total": 45
+      },
+      "mcp.handlers.context": {
+        "after": 92.5,
+        "killed": 124,
+        "total": 134
+      },
+      "sdk.installer": {
+        "after": 99.1,
+        "killed": 673,
+        "total": 679
+      },
+      "reflection.reflector": {
+        "before": 97.3,
+        "after": 97.1,
+        "killed": 496,
+        "total": 511,
+        "note": "round 4 was 97.3; 2 loop-flag mutants became equivalent after the patched fix; accepted"
+      }
+    },
+    "evaluator": {
+      "verdicts": "all branches PASS or PASS-WITH-NOTES",
+      "root_bypass_inputs_refused": 26,
+      "triage_correction": "scratchpad _5 reclassified from equivalent to killed",
+      "cli_score_mismatch": "corrected"
+    },
+    "open": [
+      "installer does not preserve owner/ACL/hard links",
+      "no parent-dir fsync",
+      "SIGKILL may leave hidden .tmp",
+      "last-writer-wins concurrency",
+      "agent_init_auto creates nonexistent in-root dir",
+      "reflector recipe gate can record no-op recipe with nondeterministic critic",
+      "embedder.unpack struct.error on bad blob length; cosine ragged input pinned as current",
+      "sdk.installer ensure_ascii=None survivor (non-ASCII config bytes unpinned)",
+      "18+5 killable-but-unpinned survivors in triage docs",
+      "locale-encoding survivors in cli.system"
+    ]
   }
 }
