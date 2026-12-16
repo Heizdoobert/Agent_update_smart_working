@@ -140,7 +140,7 @@ Full tool contracts: [API_SPEC.md](API_SPEC.md).
 | BR-05 | A critic exception never aborts the critic run | To-Be | A-4.1 |
 | BR-06 | Mutation targets per module: 90% core/memory/storage, 85% reasoning/reflection/sdk, 80% cli/doctor/flow; run on demand; not a release gate | To-Be | A-4.7 |
 | BR-07 | Secrets come only from environment variables and are never written to logs or memory | To-Be | A-6.2 |
-| BR-08 | As-Is: the patcher binary can already be overridden with `AGENT_SYSTEM_CLAUDE`; only the fallback `~/.local/bin/claude.real` is hard-coded. To-Be: remove that hard-coded fallback | As-Is + To-Be | `agent_system/reflection/llm_patcher.py:20-21`; A-6.2 |
+| BR-08 | As-Is: the patcher binary is `AGENT_SYSTEM_CLAUDE` or `claude` on PATH; relative paths are refused. The former `~/.local/bin/claude.real` fallback is removed (`dd3443a`). To-Be: none further | As-Is | `agent_system/reflection/llm_patcher.py:287-289`; A-6.2 |
 | BR-09 | Single version source is `pyproject.toml`; each release gets a CHANGELOG entry and a git tag; the owner owns the CHANGELOG | To-Be | A-6.6 |
 | BR-10 | Schema changes use `PRAGMA user_version` with numbered forward-only migrations | To-Be | A-5.2; today ad-hoc `ALTER` at `agent_system/storage/sqlite_store.py:166-174` |
 

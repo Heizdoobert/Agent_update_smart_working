@@ -311,7 +311,7 @@ As-Is, when the plan budget cannot cover a step reserve, the step is marked `fai
 | MCP authentication | None. Trust comes from the parent process over stdio (`agent_system/mcp/server.py:124`). No HTTP listener. | Unchanged: no auth, no rate limit; load is bounded by `FLOW_MAX_AGENTS=4` and budgets (A-6.7) |
 | Approval gate | Boolean `confirmed=true` on `flow_task_submit` and `flow_plan_approve` (`agent_system/mcp/tools.py:681`, `:698`); FLOW also requires `--confirm` (`FLOW_SKILL/flow_engine/cli.py:153`) | Owner-only approval of the orchestrator's plan; sub-agents fully authorised after approval (A-2.4) |
 | Sub-agent sandbox | Linux bubblewrap only; read-only root, writable worktree; without bwrap only a post-step escaping-path check (`FLOW_SKILL/flow_engine/sandbox.py:1-12`, `:39-52`) | Windows: native, no sandbox, worktree-only writes, warning logged; WSL optional (A-6.1, [ADR 0005](ADR/0005-windows-without-sandbox.md)) |
-| Secrets | FLOW strips secret env vars from sub-agents (`FLOW_SKILL/flow_engine/sandbox.py:5`); `llm_patcher` sets `NO_SANDBOX=1` and prefers `~/.local/bin/claude.real` unless `AGENT_SYSTEM_CLAUDE` is set (`agent_system/reflection/llm_patcher.py:20-21`, `:37`) | Secrets only from env, never written to logs or memory; binary path configurable via `AGENT_SYSTEM_CLAUDE` (A-6.2) — the override already exists, the hard-coded fallback remains |
+| Secrets | FLOW strips secret env vars from sub-agents (`FLOW_SKILL/flow_engine/sandbox.py:5`); `llm_patcher` gives the claude child an env allowlist only (`agent_system/reflection/llm_patcher.py:72-78`, `_child_env` at `:298`): exact names plus `ANTHROPIC_*`, `CLAUDE_*`, `XDG_*`; no `NO_SANDBOX` injection; the child runs in an empty scratch cwd | Secrets only from env, never written to logs or memory; binary is `AGENT_SYSTEM_CLAUDE` or `claude` on PATH and must be absolute (`_resolve_binary`, `:287`); the hard-coded `~/.local/bin/claude.real` fallback was removed (`dd3443a`) (A-6.2) |
 | Audit log | No dedicated audit log; per-step journal `plans/<pid>/journal/<sid>.jsonl` (`FLOW_SKILL/flow_engine/plan/execute.py:149-174`); engine log `logs/flow_engine.log` | Append-only JSON-lines audit of approve, push, PR, cancel and budget stop with actor, time and commit SHA (A-6.3) |
 
 ### 7.3 Portability
@@ -374,7 +374,7 @@ Each repository keeps its own configuration (A-5.6). FLOW_SKILL reads env > `.en
 | `AGENT_SYSTEM_DB_DIR` | `~/.agent_system` | SQLite directory | `agent_system/storage/sqlite_store.py:22` |
 | `AGENT_SYSTEM_NO_EMBED` | unset | Disable fastembed vectors | `agent_system/memory/embedder.py:28` |
 | `AGENT_SYSTEM_LLM_PATCH` | unset | `1` enables the `claude -p` patcher | `agent_system/reflection/llm_patcher.py:49-50` |
-| `AGENT_SYSTEM_CLAUDE` | `~/.local/bin/claude.real` if present, else `claude` | Claude binary for the patcher | `agent_system/reflection/llm_patcher.py:21` |
+| `AGENT_SYSTEM_CLAUDE` | unset: `claude` on PATH; must be an absolute path | Claude binary for the patcher | `agent_system/reflection/llm_patcher.py:287` |
 | `AGENT_SYSTEM_NO_WIZARD` | unset | Skip onboarding wizard | `agent_system/sdk/wizard.py:41` |
 | `FLOW_TASK_BIN` | interpreter dir, then PATH | Path to `flow-task` | `agent_system/flow.py:13-15` |
 | `HERMES_HOME` | `~/.hermes` | Hermes config location for `install` | `agent_system/sdk/installer.py:75-76` |
