@@ -738,7 +738,8 @@ def test_plan_json_raw_text_keeps_unicode_and_two_space_indent(capsys: pytest.Ca
     assert "\\u01b0" not in out
 
 
-def test_reflector_max_iteration_noop_patcher_reports_not_patched() -> None:
+def test_reflector_max_iteration_noop_patcher_reports_patched_attempt() -> None:
+    # Main semantics: `patched` means a patch iteration ran, even if the net result is unchanged.
     from agent_system.reflection.adapters.python_ast import PythonAstCritic
     from agent_system.reflection.critic import CriticEngine
     from agent_system.reflection.reflector import SelfReflector
@@ -752,4 +753,4 @@ def test_reflector_max_iteration_noop_patcher_reports_not_patched() -> None:
     res = reflector.reflect_and_patch(unfixable, context={"language": "python"})
     assert res.success is False
     assert res.final_artifact == unfixable
-    assert res.patched is False
+    assert res.patched is True

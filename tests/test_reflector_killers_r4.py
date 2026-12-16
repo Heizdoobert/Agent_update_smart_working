@@ -403,7 +403,7 @@ def test_finalize_without_history_has_no_insight_current_behaviour() -> None:
         artifact="A",
         iterations=0,
         history=[],
-        initial_artifact="A",
+        patched_any=True,
         message="m",
     )
 
@@ -424,7 +424,7 @@ def test_finalize_failure_distills_last_report() -> None:
         artifact="B",
         iterations=2,
         history=[r1, r2],
-        initial_artifact="A",
+        patched_any=True,
         message="m",
     )
 
@@ -443,7 +443,7 @@ def test_finalize_success_after_patch_distills_first_failing_report() -> None:
         artifact="B",
         iterations=2,
         history=[r1, r2],
-        initial_artifact="A",
+        patched_any=True,
         message="m",
     )
 
@@ -460,7 +460,7 @@ def test_finalize_success_without_failing_start_distills_last_report() -> None:
         artifact="A",
         iterations=1,
         history=[report(95)],
-        initial_artifact="A",
+        patched_any=True,
         message="m",
     )
 
@@ -546,7 +546,7 @@ def test_max_iterations_exhaustion_bounds_evaluations_exactly() -> None:
     assert res.final_artifact == "A"
     assert res.iterations == 3
     assert len(res.history) == 3
-    assert res.patched is False  # final_artifact is the input: net effect is no patch
+    assert res.patched is True  # patcher changed the text on some iteration; net-zero result still counts as patched
     assert res.message == "Max iteration limit (3) reached without achieving pass score."
 
 
@@ -565,7 +565,7 @@ def test_no_improvement_keeps_earlier_best_on_max_iterations() -> None:
     assert res.final_artifact == "A"
     assert res.iterations == 2
     assert len(res.history) == 2
-    assert res.patched is False  # final_artifact is the input: net effect is no patch
+    assert res.patched is True  # patcher changed the text on some iteration; net-zero result still counts as patched
     assert res.message == "Max iteration limit (2) reached without achieving pass score."
 
 
@@ -675,7 +675,7 @@ def test_syntax_error_already_in_best_is_not_a_regression() -> None:
 
     assert res.final_artifact == "A"
     assert res.iterations == 2
-    assert res.patched is False  # final_artifact is the input: net effect is no patch
+    assert res.patched is True  # patcher changed the text on some iteration; net-zero result still counts as patched
     assert res.message == "Max iteration limit (2) reached without achieving pass score."
 
 
@@ -938,10 +938,10 @@ def test_unknown_code_on_a_line_with_except_text_is_not_rewritten() -> None:
     assert out == "    except:"
 
 
-def test_oscillation_without_net_change_reports_not_patched() -> None:
+def test_oscillation_without_net_change_reports_patched_attempt() -> None:
     # A -> B -> A: equal scores, so no candidate is better and best stays A. The
     # oscillation guard returns A, which is byte-identical to the input, so the
-    # result must not claim a patch.
+    # result still reports patched: main semantics (a patch iteration ran).
     critic = ScriptedCritic(
         {
             "A": [report(60, diag("E1", line=1))],
@@ -955,4 +955,4 @@ def test_oscillation_without_net_change_reports_not_patched() -> None:
     assert res.success is False
     assert res.final_artifact == "A"
     assert res.message == "Oscillation detected: conflicting rule corrections produced recurring state."
-    assert res.patched is False
+    assert res.patched is True
