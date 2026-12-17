@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
+import venv
 from pathlib import Path
 
 import pytest
@@ -203,7 +205,7 @@ def test_hook_refuses_partial_staging(tmp_path: Path) -> None:
     assert "partial staging" in result.stderr
 
 
-def _hook_repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+def _hook_repo(tmp_path: Path, with_venv: bool = True) -> tuple[Path, dict[str, str]]:
     repo = tmp_path / "hook-repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
@@ -232,12 +234,16 @@ def _hook_repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
             tool_path = bin_dir / tool
             tool_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             tool_path.chmod(0o755)
-    # The hook's bare `python` must use the interpreter running this suite,
-    # even when pytest was invoked by path without activating its environment.
+    # The hook runs only the project .venv python (beside the git common dir),
+    # never a bare `python` from PATH; the interpreter dir is dropped from PATH.
+    if with_venv:
+        venv.create(repo / ".venv", with_pip=False, symlinks=os.name != "nt")
     # Windows env names are case-insensitive: keep one PATH key, not "PATH" beside "Path".
     env = dict(os.environ)
     path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
-    env[path_key] = os.pathsep.join([str(bin_dir), str(Path(sys.executable).parent), env.get(path_key, "")])
+    interpreter_dir = os.path.normcase(str(Path(sys.executable).parent))
+    inherited = [p for p in env.get(path_key, "").split(os.pathsep) if p and os.path.normcase(p) != interpreter_dir]
+    env[path_key] = os.pathsep.join([str(bin_dir), *inherited])
     return repo, env
 
 
@@ -288,3 +294,45 @@ def test_hook_refuses_untracked_python_input(tmp_path: Path) -> None:
     result = _commit(repo, env)
     assert result.returncode == 1
     assert "untracked analysis input" in result.stderr
+
+
+_GIT_ID = {
+    "GIT_AUTHOR_NAME": "Probe",
+    "GIT_AUTHOR_EMAIL": "probe@example.invalid",
+    "GIT_COMMITTER_NAME": "Probe",
+    "GIT_COMMITTER_EMAIL": "probe@example.invalid",
+}
+
+
+def test_hook_fails_closed_and_ignores_worktree_venv(tmp_path: Path) -> None:
+    repo, env = _hook_repo(tmp_path, with_venv=False)
+    subprocess.run(["git", "add", ".githooks", "scripts", "agent_system", "mypy", "pyproject.toml"], cwd=repo, check=True)
+    result = _commit(repo, env)
+    assert result.returncode == 1
+    assert "no project .venv python" in result.stderr
+
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, env={**env, **_GIT_ID}, check=True)
+    wt = tmp_path / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", str(wt)], cwd=repo, env=env, check=True)
+    for stub in (wt / ".venv" / "bin" / "python", wt / ".venv" / "Scripts" / "python.exe"):
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        stub.chmod(0o755)
+    (wt / "agent_system" / "__init__.py").write_text("value = 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "agent_system"], cwd=wt, check=True)
+    result = _commit(wt, env)
+    assert result.returncode == 1
+    assert "no project .venv python" in result.stderr
+
+
+def test_tool_prefers_sibling_of_interpreter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = importlib.util.spec_from_file_location("check_static_probe", CHECKER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    tool = tmp_path / ("ruff.cmd" if os.name == "nt" else "ruff")
+    tool.write_text("@exit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
+    assert Path(module._tool("ruff")) == tool

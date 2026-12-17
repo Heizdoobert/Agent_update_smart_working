@@ -276,6 +276,9 @@ def _run(command: list[str]) -> int:
 
 
 def _tool(name: str) -> str:
+    sibling = shutil.which(name, path=str(Path(sys.executable).parent))
+    if sibling:
+        return sibling
     local = Path(".venv") / ("Scripts" if sys.platform == "win32" else "bin") / name
     if local.exists():
         return str(local)
