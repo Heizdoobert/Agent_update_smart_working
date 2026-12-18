@@ -1,0 +1,10 @@
+{
+  "permissions": {"disableBypassPermissionsMode": "disable",
+    "allow": ["Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "Bash"],
+    "deny": ["Agent", "mcp__agent-system__*", "mcp__caveman__*", "mcp__airtest__*", "mcp__filesystem__*", "mcp__claude-in-chrome__*"]},
+  "allowManagedPermissionRulesOnly": true, "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true, "strictPluginOnlyCustomization": true,
+  "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+    {"type": "command", "command": "/usr/bin/python3.11 -I /etc/claude-code/hooks/handover_only.py"}]}]},
+  "env": {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+}
