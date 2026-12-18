@@ -13,7 +13,7 @@ from agent_system.core.contracts import CriticProtocol, MemoryItem
 from agent_system.core.session import SessionManager
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_key, checkout_of, git_toplevel
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.reasoning.astar import AStarPlanner
 from agent_system.reasoning.mcts import MCTSPlanner
@@ -50,6 +50,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "goal_key": {
                     "type": "string",
                     "description": "State attribute key that marks goal completion.",
+                },
+                "all": {
+                    "type": "boolean",
+                    "description": "Fold memory from every checkout into priors, not only the current git checkout (default false).",
                 },
                 "goal_value": {
                     "description": "Expected value for goal_key (default: true).",
@@ -142,6 +146,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "expand_parents": {
                     "type": "boolean",
                     "description": "Expand top-3 results with parent trace/recipe context (default false).",
+                },
+                "all": {
+                    "type": "boolean",
+                    "description": "Search every checkout, not only the current git checkout (default false).",
                 },
                 "detail_level": {
                     "type": "string",
@@ -255,6 +263,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": ["summary", "expanded"],
                     "description": "'expanded' (default) returns full parent context; 'summary' returns clamped insights.",
+                },
+                "all": {
+                    "type": "boolean",
+                    "description": "Use memories from every checkout, not only the current git checkout (default false).",
                 },
             },
             "required": ["goal"],
@@ -401,6 +413,14 @@ class CognitiveToolsDispatcher:
             return StructuralTruncator.truncate_text(text, max_bytes=max_bytes)
 
     @staticmethod
+    def _memory_scope(root: Path, args: dict[str, Any]) -> dict[str, Any]:
+        """search() kwargs for the git checkout of ``root``; ``all: true`` or a non-git root = unscoped."""
+        top = None if args.get("all") is True else git_toplevel(root)
+        if top is None:
+            return {}
+        return {"checkout": checkout_key(top), "include_untagged": True}  # pre-checkout rows have no owner
+
+    @staticmethod
     def _memory_item_payload(r: MemoryItem) -> dict[str, Any]:
         """Serialize one MemoryItem for MCP egress (full content when expanded)."""
         return {
@@ -509,6 +529,7 @@ class CognitiveToolsDispatcher:
                 priors = MemoryPriorEstimator(
                     semantic_memory=SemanticMemory(store=self.store),
                     episodic_memory=EpisodicMemory(store=self.store),
+                    checkout=self._memory_scope(self.root_path, args).get("checkout"),
                 ).estimate(action_defs, goal_context=goal_key)
             except Exception:
                 priors = PriorEstimationResult()  # storage unavailable -> plain planner
@@ -609,6 +630,7 @@ class CognitiveToolsDispatcher:
             episodic=EpisodicMemory(store=self.store),
             task_id=str(task_id) if task_id else None,
             issue_key=str(issue_key) if issue_key else None,
+            checkout=checkout_of(self.root_path),
         )
         result = reflector.reflect_and_patch(code)
         # Return a structured JSON payload, consistent with _tool_agent_critic and
@@ -641,6 +663,7 @@ class CognitiveToolsDispatcher:
             top_k=top_k,
             expand_parents=expand_parents,
             max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
+            **self._memory_scope(self.root_path, args),
         )
         return [self._memory_item_payload(r) for r in results]
 
@@ -650,7 +673,7 @@ class CognitiveToolsDispatcher:
             return "error: empty text"
         task_id = str(args.get("task_id", "bridge"))
         issue_key = args.get("issue_key")
-        metadata = {"task_id": task_id}
+        metadata = {"task_id": task_id, "checkout": checkout_of(self.root_path)}
         if issue_key:
             metadata["issue_key"] = str(issue_key)
         SemanticMemory(store=self.store).index_document(
@@ -743,6 +766,7 @@ class CognitiveToolsDispatcher:
             top_k=5,
             expand_parents=expand_parents,
             max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
+            **self._memory_scope(root, args),
         )
         items = [self._memory_item_payload(r) for r in results]
 

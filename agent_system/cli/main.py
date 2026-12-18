@@ -13,7 +13,7 @@ from agent_system import __version__
 from agent_system.core.session import SessionManager
 from agent_system.mcp.server import MCPServer
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_key, checkout_of, git_toplevel
 from agent_system.metrics import (
     FLOW_RETRY_CEILING,
     FLOW_RETRY_CEILING_SINGLE,
@@ -280,6 +280,7 @@ def cmd_reflect(args: argparse.Namespace) -> int:
         episodic=EpisodicMemory(store=store),
         task_id=args.task_id,
         issue_key=args.issue_key,
+        checkout=checkout_of(Path.cwd()),
     )
 
     res = reflector.reflect_and_patch(content, context={"language": "python"})
@@ -304,16 +305,44 @@ def cmd_memory(args: argparse.Namespace) -> int:
     # Các thao tác với bộ nhớ: index tài liệu, tìm kiếm ngữ nghĩa (BM25), ghi/đọc recovery recipe
     """Memory operations (semantic search, indexing, recovery recipes)."""
     if args.memory_action == "index":
-        # Lưu tài liệu vào bộ nhớ ngữ nghĩa theo category để tìm kiếm về sau
+        # Lưu tài liệu vào bộ nhớ ngữ nghĩa theo category để tìm kiếm về sau; gắn checkout (git root của --root)
         mem = SemanticMemory()
-        mem.index_document(args.id, args.content, category=args.category)
+        try:
+            mem.index_document(args.id, args.content, category=args.category, metadata={"checkout": checkout_of(args.root)})
+        except ValueError as exc:
+            sys.stderr.write(f"error: {exc}\n")
+            return 1
         sys.stdout.write(f"Indexed document '{args.id}' into category '{args.category}'.\n")
         return 0
 
     elif args.memory_action == "search":
         # Tìm kiếm BM25 trong bộ nhớ ngữ nghĩa, trả top_k kết quả liên quan nhất
+        # Mặc định chỉ tìm trong checkout git của --root (cwd); --all tìm mọi checkout; ngoài git thì không lọc
         mem = SemanticMemory()
-        results = mem.search(args.query, category=args.category, top_k=args.top_k, expand_parents=args.expand_parents)
+        top = None if args.all else git_toplevel(args.root)
+        checkout = checkout_key(top) if top else None
+        results = mem.search(
+            args.query,
+            category=args.category,
+            top_k=args.top_k,
+            expand_parents=args.expand_parents,
+            checkout=checkout,
+            include_untagged=True,  # pre-checkout rows have no owner; keep them visible, noted below
+        )
+        if checkout is not None:
+            # Mục cũ chưa có thẻ checkout được giữ lại (không mất) nhưng không thuộc checkout nào: báo trên stderr
+            with mem.store.transaction() as cur:
+                sql = "SELECT COUNT(*) FROM memories WHERE json_extract(metadata_json, '$.checkout') IS NULL"
+                params: list[str] = []
+                if args.category:
+                    sql += " AND category = ?"
+                    params.append(args.category)
+                untagged = cur.execute(sql, params).fetchone()[0]
+            if untagged:
+                sys.stderr.write(
+                    f"note: {untagged} memory item(s) have no checkout tag, so they are included from every checkout; "
+                    "re-index them with --root to scope them.\n"
+                )
         output = [
             {
                 "id": r.item_id,
@@ -652,12 +681,19 @@ def build_parser() -> argparse.ArgumentParser:
     m_idx.add_argument("--id", required=True, help="Document ID")
     m_idx.add_argument("--content", required=True, help="Document text")
     m_idx.add_argument("--category", default="general", help="Category tag")
+    m_idx.add_argument("--root", default=".", help="Checkout the document belongs to (default: cwd; its git root is stored)")
 
     m_search = mem_sub.add_parser("search", help="BM25 search over semantic memory")
     m_search.add_argument("--query", required=True, help="Search query")
     m_search.add_argument("--category", default=None, help="Filter category")
     m_search.add_argument("--top-k", type=int, default=3, help="Max results")
     m_search.add_argument("--expand-parents", action="store_true", help="Expand top-3 with parent trace/recipe context")
+    m_search.add_argument("--root", default=".", help="Search this checkout (default: cwd)")
+    m_search.add_argument(
+        "--all",
+        action="store_true",
+        help="Search every checkout. Outside a git repo nothing is filtered (all checkouts are searched).",
+    )
 
     m_rec_set = mem_sub.add_parser("recipe-record", help="Record recovery recipe")
     m_rec_set.add_argument("--key", required=True, help="Error or issue key")
