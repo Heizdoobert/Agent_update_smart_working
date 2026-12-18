@@ -9,7 +9,7 @@
 # b1_undo.sh refuses while grants/, memory/approved/approved.db or the flowexec home hold data.
 # /etc/claude-code is left in place (UA-2).
 B1=$(CDPATH= cd -P -- "$(dirname -- "$0")" >/dev/null && pwd -P); TB=$(dirname "$B1"); . "$B1/lib.sh"; cd /; BR=${BR:-/var/lib/agent-bridge}; H=alexheiz
-STEPS=(users bridgew home700 bridge etcdirs)
+STEPS=(users bridgew home700 bridge staging etcdirs)
 
 step_users() {
   if getent passwd agent >/dev/null; then ok "user agent"
@@ -43,6 +43,45 @@ step_bridge() {
   mkd 755 agent:agent "$BR/memory/inbox"
   mkd 755 "$H:$H" "$BR/memory/approved"
   mkd 755 root:root "$BR/probes"
+}
+
+TOP="HEAD config hooks objects refs"      # the exact top-level set; P22 asserts the same
+staging_ok() { local r=$BR/staging/$1.git kv fm d   # ok when the whole lock holds (G14, E-58, E-65)
+  [[ "$(meta "$r")" == "755 root:root" && "$(ls -A "$r" | LC_ALL=C sort | paste -sd' ')" == "$TOP" && -z "$(ls -A "$r/hooks" 2>/dev/null)" ]] || return 1
+  for d in objects refs; do [[ "$(meta "$r/$d")" == "2770 root:bridgew" ]] || return 1; done
+  for fm in config:644 HEAD:644 hooks:755; do [[ "$(meta "$r/${fm%:*}")" == "${fm#*:} root:root" ]] || return 1; done
+  [[ "$(cat "$r/HEAD")" == "ref: refs/heads/staging-head-unused" ]] || return 1
+  for kv in core.sharedRepository=group core.hooksPath=/dev/null receive.autogc=false gc.auto=0 receive.denyDeletes=true core.alternateRefsCommand=true; do
+    [[ "$(git config --file "$r/config" "${kv%%=*}")" == "${kv#*=}" ]] || return 1; done
+  (cd "$BR/staging" && grep -qxF "$(sha256sum "$1.git/config")" "$SHAF") 2>/dev/null
+}
+
+# G14, F-3, H-1, UD-1: the top dir is root:root 755, so no bridgew member can create, rename or delete a top-level
+# entry (a planted commondir would make git read another config); only objects/ and refs/ are root:bridgew 2770, so
+# nothing flowexec or alexheiz write makes alexheiz's receive-pack run code (UA-5's -c core.hooksPath=/dev/null is
+# the second lock). receive.denyDeletes and core.alternateRefsCommand=true are in the sha-pinned config; HEAD names
+# a ref nobody pushes (a push to the branch HEAD names would need HEAD.lock in the root-owned top dir).
+# No git safe-directory wildcard here: UA-5 adds one exact entry per repo; P22 checks it.
+step_staging() { local n r kv fix=0 t
+  for n in "${REPOS[@]}"; do r=$BR/staging/$n.git
+    if staging_ok "$n"; then ok "$r locked"; continue; fi
+    [[ -d $r ]] || run git init -q --bare --initial-branch=staging-head-unused --shared=group --template= "$r"
+    run chown root:root "$r"; run chmod 00755 "$r"   # lock the top first; 00755: a plain 755 keeps git init's setgid (2755)
+    run find "$r" -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs -exec rm -rf -- {} +   # a stray entry
+    run install -d -m 755 -o root -g root "$r/hooks"; run find "$r/hooks" -mindepth 1 -delete
+    for kv in core.sharedRepository=group core.hooksPath=/dev/null receive.autogc=false gc.auto=0 receive.denyDeletes=true core.alternateRefsCommand=true; do
+      run git config --file "$r/config" "${kv%%=*}" "${kv#*=}"; done
+    run sh -c 'printf '\''ref: refs/heads/staging-head-unused\n'\'' > "$1"' sh "$r/HEAD"
+    run chown root:root "$r/config" "$r/HEAD"; run chmod 644 "$r/config" "$r/HEAD"
+    run chown -R root:bridgew "$r/objects" "$r/refs"; run chmod -R g+rwX,o-rwx "$r/objects" "$r/refs"
+    run find "$r/objects" "$r/refs" -type d -exec chmod 2770 {} +
+    fix=1
+  done
+  (( fix )) || [[ ! -e $SHAF ]] || return 0
+  mkd 755 root:root "${SHAF%/*}"
+  if [[ $MODE == apply ]]; then t=$(mktemp)
+    (cd "$BR/staging" && sha256sum "${REPOS[@]/%/.git/config}") > "$t"; putf 644 root:root "$t" "$SHAF"; rm -f -- "$t"
+  else echo "would: write $SHAF"; STEPW=$((STEPW+1)); fi
 }
 
 step_etcdirs() {

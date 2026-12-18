@@ -10,7 +10,7 @@
 # back them up and empty them first. /etc/claude-code is left to UA-2.
 B1=$(CDPATH= cd -P -- "$(dirname -- "$0")" >/dev/null && pwd -P); TB=$(dirname "$B1"); . "$B1/lib.sh"; cd /; BR=${BR:-/var/lib/agent-bridge}; H=alexheiz
 FXH=${FXH:-/var/lib/flowexec}
-STEPS=(etcdirs bridge home700 bridgew users)
+STEPS=(etcdirs staging bridge home700 bridgew users)
 
 guard_data() { local d   # F-10: runs in dry-run too; L4: a dir it cannot read is not "empty"
   for d in "$BR" "$BR/grants" "$BR/memory" "$BR/memory/approved" "$FXH"; do
@@ -23,6 +23,10 @@ guard_data() { local d   # F-10: runs in dry-run too; L4: a dir it cannot read i
 step_etcdirs() { local p
   for p in /usr/local/bin/agent-claude /opt/claude-code /etc/agent-claude-code /etc/flowexec; do rmx "$p"; done
 }
+
+step_staging() { local n   # the repos only (staging/ itself goes with step bridge); re-push after a re-apply
+  for n in "${REPOS[@]}"; do rmx "$BR/staging/$n.git"; done
+  rmx "$SHAF"; }
 
 step_bridge() { guard_data
   if [[ -e $BR ]] || getent passwd agent >/dev/null; then   # L5: data guard_data does not cover

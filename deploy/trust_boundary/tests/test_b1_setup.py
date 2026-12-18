@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 SRC = pathlib.Path(__file__).resolve().parents[1]
-STEPS = "users bridgew home700 bridge etcdirs".split()
+STEPS = "users bridgew home700 bridge staging etcdirs".split()
 
 
 @pytest.fixture
@@ -215,3 +215,97 @@ def test_lib_path_value(tb: pathlib.Path) -> None:   # R2-1/R2-4: the PATH lib.s
   r = subprocess.run([shutil.which("bash") or "bash", "-c", '. "$1"; echo "$PATH"', "_", str(tb / "b1" / "lib.sh")],
                      capture_output=True, text=True, env={**os.environ, "PATH": "/nonexistent"})
   assert r.returncode == 0 and r.stdout.strip() == "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin", r.stderr
+
+
+def test_staging_layout(tb: pathlib.Path) -> None:   # G14, UD-1 (E-58, E-65): the superseded 3770 design must be absent
+  s = (tb / "b1" / "b1_setup.sh").read_text()
+  assert "safe.directory" not in s and "3770" not in s
+  for ln in ("receive.denyDeletes=true", "HEAD config hooks objects refs", "--initial-branch=staging-head-unused",
+             "ref: refs/heads/staging-head-unused", "core.alternateRefsCommand=true"):
+    assert ln in s, ln
+  assert "--initial-branch=main" not in s
+  assert 'TOP="HEAD config hooks objects refs"' in s   # the exact top-level set; P22 asserts the same
+  assert "SHAF=/etc/agent-bridge/staging.sha256" in (tb / "b1" / "lib.sh").read_text()   # fixed, never from the env
+  u = (tb / "b1" / "b1_undo.sh").read_text()
+  assert 'rmx "$BR/staging/$n.git"' in u and 'rmx "$SHAF"' in u
+
+
+KEYS = ("core.sharedRepository=group", "core.hooksPath=/dev/null", "receive.autogc=false", "gc.auto=0",
+        "receive.denyDeletes=true", "core.alternateRefsCommand=true")
+
+
+def test_staging_dry_run_fix(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # the whole fix path, as would: lines
+  br = tmp_path / "nobr"
+  r = run(tb, "b1_setup.sh", "--only", "staging", BR=str(br))
+  assert r.returncode == 0 and not re.search(r"^do:", r.stdout, re.M), r.stderr
+  assert not br.exists()                                 # dry-run never writes
+  out = r.stdout.splitlines()
+  for n in ("Agent_system", "Close_workflow"):
+    p = f"{br}/staging/{n}.git"
+    want = [f"git init -q --bare --initial-branch=staging-head-unused --shared=group --template= {p}",
+            f"chown root:root {p}", f"chmod 00755 {p}",   # 00755: a plain 755 keeps the setgid bit git init sets (2755)
+            f"find {p} -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs"
+            " -exec rm -rf -- {} +",
+            f"install -d -m 755 -o root -g root {p}/hooks", f"find {p}/hooks -mindepth 1 -delete",
+            *(f"git config --file {p}/config {k.split('=')[0]} {k.split('=')[1]}" for k in KEYS),
+            f"sh -c printf 'ref: refs/heads/staging-head-unused\\n' > \"$1\" sh {p}/HEAD",
+            f"chown root:root {p}/config {p}/HEAD", f"chmod 644 {p}/config {p}/HEAD",
+            f"chown -R root:bridgew {p}/objects {p}/refs", f"chmod -R g+rwX,o-rwx {p}/objects {p}/refs",
+            f"find {p}/objects {p}/refs -type d -exec chmod 2770 {{}} +"]
+    got = [ln[len("would: "):] for ln in out if ln.startswith("would: ") and f"{p}" in ln]
+    assert got == want, got
+  assert "would: write /etc/agent-bridge/staging.sha256" in out
+  assert [ln for ln in out if ln.startswith("ok:")] == ["ok: summary changes=0"]
+
+
+M = {"top": "755 root:root", "objects": "2770 root:bridgew", "refs": "2770 root:bridgew",
+     "config": "644 root:root", "HEAD": "644 root:root", "hooks": "755 root:root"}
+DEFECTS = {"clean": {}, "top-setgid": {"top": "2755 root:root"}, "top-group": {"top": "755 root:bridgew"},
+           "objects-2775": {"objects": "2775 root:bridgew"}, "refs-owner": {"refs": "2770 root:root"},
+           "config-664": {"config": "664 root:root"}, "head-owner": {"HEAD": "644 alexheiz:root"},
+           "hooks-group": {"hooks": "755 root:bridgew"}, "commondir": {}, "hook-file": {}, "head-main": {},
+           "sha-missing": {}, "sha-stale": {}, **{f"no-{k.split('=')[0]}": {} for k in KEYS}}
+
+
+@pytest.mark.parametrize("case", DEFECTS)
+def test_staging_ok_logic(tb: pathlib.Path, tmp_path: pathlib.Path, case: str) -> None:   # meta stubbed (root owners)
+  st = tmp_path / "staging"
+  r = st / "A.git"
+  subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=staging-head-unused", "--shared=group", "--template=",
+                  str(r)], check=True)
+  (r / "hooks").mkdir()
+  for k in KEYS:
+    subprocess.run(["git", "config", "--file", str(r / "config"), *k.split("=")], check=True)
+  shaf = tmp_path / "staging.sha256"
+  if case == "sha-stale":
+    shaf.write_text("0" * 64 + "  A.git/config\n")
+  if case.startswith("no-"):
+    subprocess.run(["git", "config", "--file", str(r / "config"), "--unset", case[3:]], check=True)
+  if case == "commondir":
+    (r / "commondir").write_text("/tmp\n")
+  if case == "hook-file":
+    (r / "hooks" / "post-update").write_text("x")
+  if case == "head-main":
+    (r / "HEAD").write_text("ref: refs/heads/main\n")
+  if case not in ("sha-stale", "sha-missing"):
+    shaf.write_text(subprocess.run(["sha256sum", "A.git/config"], cwd=st, capture_output=True, text=True).stdout)
+  s = (tb / "b1" / "b1_setup.sh").read_text()
+  m = re.search(r"^TOP=.*$", s, re.M)
+  f = re.search(r"^staging_ok\(\) \{.*?^\}$", s, re.M | re.S)
+  assert m and f
+  meta = 'meta() { local k=${1##*/}; [[ $1 == "$BR/staging/A.git" ]] && k=top; local v=M_$k; echo "${!v}"; }'
+  env = {**os.environ, **{f"M_{k}": v for k, v in {**M, **DEFECTS[case]}.items()}}
+  o = subprocess.run(["bash", "-c", f'set -u; BR=$1; SHAF=$2; {m.group(0)}\n{meta}\n{f.group(0)}\nstaging_ok A',
+                      "_", str(tmp_path), str(shaf)], capture_output=True, text=True, env=env)
+  assert (o.returncode == 0) == (case == "clean"), (o.returncode, o.stdout, o.stderr)
+
+
+def test_staging_undo(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # removes the repos (re-push after re-apply), keeps staging/
+  br = tmp_path / "br"
+  (br / "staging" / "Agent_system.git").mkdir(parents=True)
+  r = run(tb, "b1_undo.sh", "--only", "staging", BR=str(br))
+  assert r.returncode == 0, r.stderr
+  assert f"would: rm -r --one-file-system -- {br}/staging/Agent_system.git" in r.stdout
+  assert f"{br}/staging " not in r.stdout + " " and (br / "staging" / "Agent_system.git").is_dir()
+  g = run(tb, "b1_undo.sh", "--only", "staging", BR=str(tmp_path / "gone"))
+  assert f"ok: absent {tmp_path}/gone/staging/Close_workflow.git" in g.stdout

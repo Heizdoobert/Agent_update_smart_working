@@ -2,6 +2,7 @@
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin   # L8 + R2-1, as E-80 (5); /usr/local/bin last (docker)
 MODE=dry; ONLY=""; CHANGES=0; STEPW=0
+REPOS=(Agent_system Close_workflow); SHAF=/etc/agent-bridge/staging.sha256   # G14 staging repos; fixed, never from the env
 parse_args() {
   while (( $# )); do case $1 in --dry-run) MODE=dry;; --apply) MODE=apply;; --only) [[ -n ${2:-} ]] || usage; ONLY=$2; shift;;
     *) usage;; esac; shift; done
