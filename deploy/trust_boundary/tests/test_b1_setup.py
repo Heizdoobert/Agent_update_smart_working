@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 SRC = pathlib.Path(__file__).resolve().parents[1]
-STEPS = "users bridgew home700 bridge staging etcdirs".split()
+STEPS = "users bridgew home700 bridge staging etcdirs redis-acl nft probes".split()
 
 
 @pytest.fixture
@@ -309,3 +309,41 @@ def test_staging_undo(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # rem
   assert f"{br}/staging " not in r.stdout + " " and (br / "staging" / "Agent_system.git").is_dir()
   g = run(tb, "b1_undo.sh", "--only", "staging", BR=str(tmp_path / "gone"))
   assert f"ok: absent {tmp_path}/gone/staging/Close_workflow.git" in g.stdout
+
+
+def test_nft_and_redis(tb: pathlib.Path) -> None:
+  out = run(tb, "b1_setup.sh", "--only", "nft").stdout
+  for ln in ('info: rule: meta skuid "agent" ct state new fib daddr type local meta l4proto tcp reject with tcp reset',
+             "tcp dport { 80, 5037, 12154 } reject with tcp reset", "priority -150", "info: unit: After=nftables.service",
+             "info: unit: PartOf=nftables.service", "info: unit: ReloadPropagatedFrom=nftables.service", "info: unit: ExecReload="):
+    assert ln in out
+  out = run(tb, "b1_setup.sh", "--only", "redis-acl").stdout
+  assert "ACL SETUSER agent reset on >*** resetkeys resetchannels -@all" in out
+  assert "REDIS_PASSWORD" not in out and "redis.env" not in out
+  ra = (tb / "b1" / "redis_acl_apply.sh").read_text()
+  assert "GETUSER" not in ra and "set -a" not in ra and "source " not in ra
+  assert "^[0-9a-f]{64}$" in ra
+  assert "grep -m1 '^REDIS_PASSWORD='" in ra and "ACL DRYRUN agent SET task:p5 1" in ra
+  assert "ACL SETUSER agent" in ra and "## Rollback" in ra
+  bs = (tb / "b1" / "b1_setup.sh").read_text()
+  assert "redis.env" not in bs and "GETUSER" not in bs
+  (tb / "b1" / "nft_ports.txt").write_text("")
+  r = run(tb, "b1_setup.sh", "--only", "nft")
+  assert r.returncode == 1 and "nft_ports.txt" in r.stderr
+
+
+def test_redis_pass_symlink(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:
+  v = tmp_path / "victim"
+  v.write_text("keep")
+  link = tmp_path / "pass"
+  link.symlink_to(v)
+  r = run(tb, "b1_setup.sh", "--only", "redis-acl", PASSF=str(link))
+  assert r.returncode == 1 and "symlink" in r.stderr and v.read_text() == "keep"
+  r = run(tb, "redis_acl_apply.sh", "--dry-run", PASSF=str(tmp_path / "absent"))
+  assert r.returncode == 0 and "would: write" in r.stdout
+
+
+def test_undo_new_steps_and_passf_header(tb: pathlib.Path) -> None:
+  u = (tb / "b1" / "b1_undo.sh").read_text()
+  assert "STEPS=(probes nft redis-acl etcdirs" in u and "ACL DELUSER agent" in u
+  assert "PASSF" in (tb / "b1" / "lib.sh").read_text() and "test override only" in (tb / "b1" / "redis_acl_apply.sh").read_text()

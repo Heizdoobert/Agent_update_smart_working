@@ -8,8 +8,9 @@
 # 2. sudo bash /root/stage-<commit>/deploy/trust_boundary/b1/b1_undo.sh --apply
 # b1_undo.sh refuses while grants/, memory/approved/approved.db or the flowexec home hold data.
 # /etc/claude-code is left in place (UA-2).
+# Env overrides BR, FXH, PASSF are for non-root tests only: as root lib.sh dies unless they are unset or the default.
 B1=$(CDPATH= cd -P -- "$(dirname -- "$0")" >/dev/null && pwd -P); TB=$(dirname "$B1"); . "$B1/lib.sh"; cd /; BR=${BR:-/var/lib/agent-bridge}; H=alexheiz
-STEPS=(users bridgew home700 bridge staging etcdirs)
+STEPS=(users bridgew home700 bridge staging etcdirs redis-acl nft probes)
 
 step_users() {
   if getent passwd agent >/dev/null; then ok "user agent"
@@ -94,6 +95,59 @@ step_etcdirs() {
   [[ $MODE == dry || -x $B1/claude ]] || die "$B1/claude missing: UA-4 stages it"
   putf 755 root:root "$B1/claude" /opt/claude-code/claude          # the staged, SHA256SUMS-covered binary, never ~ (M-5)
   putf 755 root:root "$B1/agent-claude" /usr/local/bin/agent-claude   # explicit 755: git records 100644 (E-76)
+}
+
+write_pass() { local t; t=$(mktemp -p /root); ( umask 077; openssl rand -hex 32 > "$t" )   # H-4: temp is root-only
+  runuser -u agent -- sh -c 'umask 077; n=$(mktemp "$1.XXXXXX") && cat > "$n" && mv -f -T "$n" "$1"' _ "$pf" < "$t"; rm -f "$t"; }   # H-4: agent owns /home/agent, so any root path write there races (uutils install chmods by path); the agent uid writes its own file
+step_redis_acl() { local pf=${PASSF:-/home/agent/.redis_agent_pass}
+  [[ ! -L $pf ]] || die "$pf is a symlink (H-4): remove it, then rerun"
+  [[ -s $pf ]] || run write_pass
+  if [[ $MODE == apply ]]; then bash "$B1/redis_acl_apply.sh" --apply
+  else echo "would: ACL SETUSER agent reset on >*** resetkeys resetchannels -@all"; STEPW=$((STEPW+1)); fi; }
+
+render_nft() { cat <<EOF
+table inet agent_bridge
+delete table inet agent_bridge
+table inet agent_bridge {
+  chain output {
+    type filter hook output priority -150; policy accept;
+    meta skuid "agent" ct state new fib daddr type local meta l4proto tcp reject with tcp reset
+    meta skuid "flowexec" ct state new fib daddr type local meta l4proto tcp tcp dport { $1 } reject with tcp reset
+  }
+}
+EOF
+}
+render_unit() { cat <<'EOF'
+[Unit]
+Description=agent-bridge local TCP rejects
+After=nftables.service
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/agent-bridge/nft.conf
+ExecReload=/usr/sbin/nft -f /etc/agent-bridge/nft.conf
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+step_nft() {   # GAP-2, GAP-12: -150 runs before docker dstnat (-100)
+  local pf="$B1/nft_ports.txt" ports conf=/etc/agent-bridge/nft.conf unit=/etc/systemd/system/agent-bridge-nft.service c0 t u
+  [[ -s $pf ]] || die "$pf missing or empty (run inventory.sh first)"
+  ports=$(sort -nu "$pf" | paste -sd, - | sed 's/,/, /g'); c0=$((CHANGES+STEPW)); t=$(mktemp); u=$(mktemp)
+  render_nft "$ports" > "$t"; render_unit > "$u"
+  mkd 755 root:root /etc/agent-bridge; putf 644 root:root "$t" "$conf"; putf 644 root:root "$u" "$unit"
+  if (( CHANGES+STEPW > c0 )); then
+    render_nft "$ports" | sed -n 's/^ *\(type filter.*\|meta skuid.*\)/info: rule: \1/p'; render_unit | grep -E '^(After|PartOf|ReloadPropagatedFrom|ExecReload)=' | sed 's/^/info: unit: /'; fi
+  rm -f "$t" "$u"
+  if (( CHANGES+STEPW == c0 )) && systemctl is-active -q agent-bridge-nft.service 2>/dev/null; then ok "agent-bridge-nft active"; return 0; fi
+  run systemctl daemon-reload; run nft -c -f "$conf"; run systemctl enable agent-bridge-nft.service; run systemctl restart agent-bridge-nft.service; }
+
+step_probes() {
+  install_tree "$TB/probes" "$BR/probes" 755
+  putf 644 root:root "$B1/nft_ports.txt" "$BR/probes/nft_ports.txt"
+  putf 644 root:root "$B1/inventory_ports.txt" "$BR/probes/inventory_ports.txt"
 }
 
 parse_args "$@"; steps_main

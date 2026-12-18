@@ -18,6 +18,7 @@ info() { echo "info: $*"; }; die() { echo "error: $*" >&2; exit 1; }
 usage() { echo "usage: $0 [--dry-run|--apply] [--only STEP]" >&2; exit 2; }
 # M1 (E-84): BR/FXH overrides are for non-root tests only; as root they would set the reach of rm -r and chown
 (( EUID != 0 )) || [[ ${BR:-/var/lib/agent-bridge} == /var/lib/agent-bridge && ${FXH:-/var/lib/flowexec} == /var/lib/flowexec ]] || die "BR/FXH overrides are for non-root tests only"
+(( EUID != 0 )) || [[ ${PASSF:-/home/agent/.redis_agent_pass} == /home/agent/.redis_agent_pass ]] || die "PASSF override is for non-root tests only (R2-8)"
 run() { if [[ $MODE == apply ]]; then echo "do: $*"; "$@"; CHANGES=$((CHANGES+1)); else echo "would: $*"; STEPW=$((STEPW+1)); fi; }
 meta() { stat -c '%a %U:%G' "$1" 2>/dev/null || echo none; }
 mkd() { if [[ "$(meta "$3")" == "$1 $2" ]]; then ok "$3 $1 $2"; else [[ -d $3 ]] || run mkdir -p "$3"; run chown "$2" "$3"; run chmod "$1" "$3"; fi; }

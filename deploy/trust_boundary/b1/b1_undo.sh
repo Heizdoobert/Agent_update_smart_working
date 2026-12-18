@@ -10,7 +10,7 @@
 # back them up and empty them first. /etc/claude-code is left to UA-2.
 B1=$(CDPATH= cd -P -- "$(dirname -- "$0")" >/dev/null && pwd -P); TB=$(dirname "$B1"); . "$B1/lib.sh"; cd /; BR=${BR:-/var/lib/agent-bridge}; H=alexheiz
 FXH=${FXH:-/var/lib/flowexec}
-STEPS=(etcdirs staging bridge home700 bridgew users)
+STEPS=(probes nft redis-acl etcdirs staging bridge home700 bridgew users)
 
 guard_data() { local d   # F-10: runs in dry-run too; L4: a dir it cannot read is not "empty"
   for d in "$BR" "$BR/grants" "$BR/memory" "$BR/memory/approved" "$FXH"; do
@@ -19,6 +19,22 @@ guard_data() { local d   # F-10: runs in dry-run too; L4: a dir it cannot read i
   [[ ! -e $BR/memory/approved/approved.db ]] || die "refusing: $BR/memory/approved/approved.db holds data; back it up and empty it first"
   [[ -z "$(ls -A "$FXH" 2>/dev/null)" ]] || die "refusing: $FXH holds data; back it up and empty it first"
 }
+
+step_probes() { rmx "$BR/probes"; }
+
+step_nft() { local unit=/etc/systemd/system/agent-bridge-nft.service
+  if [[ -e $unit ]]; then run systemctl disable --now agent-bridge-nft.service; else ok "absent $unit"; fi
+  if nft list table inet agent_bridge >/dev/null 2>&1; then run nft delete table inet agent_bridge; else ok "absent nft table agent_bridge"; fi
+  rmx "$unit"; rmx /etc/agent-bridge
+  [[ $MODE == apply ]] && run systemctl daemon-reload; return 0; }
+
+step_redis_acl() { local pf=/home/agent/.redis_agent_pass ef=/home/alexheiz/.config/flow_redis/redis.env
+  if [[ $MODE != apply ]]; then echo "would: ACL DELUSER agent; remove $pf"; STEPW=$((STEPW+1)); return 0; fi
+  if [[ -n "$(docker ps -q -f name='^flow_redis$' 2>/dev/null)" ]]; then
+    REDISCLI_AUTH=$(grep -m1 '^REDIS_PASSWORD=' "$ef" | cut -d= -f2-); [[ -n $REDISCLI_AUTH ]] || die "REDIS_PASSWORD missing in $ef"; export REDISCLI_AUTH
+    run docker exec -e REDISCLI_AUTH flow_redis redis-cli ACL DELUSER agent </dev/null >/dev/null
+  else info "flow_redis not running"; fi
+  rmx "$pf"; }
 
 step_etcdirs() { local p
   for p in /usr/local/bin/agent-claude /opt/claude-code /etc/agent-claude-code /etc/flowexec; do rmx "$p"; done
