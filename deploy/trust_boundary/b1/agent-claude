@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+CLAUDE_BIN=/opt/claude-code/claude
+POLICY_DIR=/etc/agent-claude-code
+BWRAP=/usr/bin/bwrap
+die() { echo "agent-claude: $*" >&2; exit 1; }
+check_user() { [[ "$(id -un)" == "$1" ]] || die "must run as uid $1"; }
+check_policy_dir() {
+  local d=$1 u m
+  [[ -d $d && ! -L $d ]] || die "policy dir missing: $d"
+  read -r u m < <(stat -c '%u %a' "$d")
+  [[ $u == 0 ]] || die "policy dir not root-owned: $d"
+  (( (8#$m & 8#022) == 0 )) || die "policy dir group/other-writable: $d"
+}
+check_tree() {
+  local bad
+  [[ -e $1 ]] || die "missing: $1"
+  bad=$(find "$1" \( ! -user root -o -perm /022 -o -type l \) -print -quit) || die "cannot scan: $1"
+  [[ -z $bad ]] || die "not root-owned or group/other-writable, or a symlink: $1"
+}
+build_argv() { local claude=$1 policy=$2; shift 2
+  ARGV=("$BWRAP" --dev-bind / / --ro-bind "$policy" /etc/claude-code --die-with-parent -- "$claude" "$@"); }
+main() {
+  check_user agent; check_policy_dir "$POLICY_DIR"
+  [[ -x $CLAUDE_BIN ]] || die "claude binary missing: $CLAUDE_BIN"
+  check_tree "$POLICY_DIR"; check_tree "$(dirname "$CLAUDE_BIN")"
+  build_argv "$CLAUDE_BIN" "$POLICY_DIR" "$@"
+  if [[ ${AGENT_CLAUDE_PRINT_ARGV:-} == 1 ]]; then printf '%s\n' "${ARGV[@]}"; return 0; fi
+  exec "${ARGV[@]}"
+}
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || main "$@"
