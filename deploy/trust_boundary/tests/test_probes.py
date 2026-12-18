@@ -1,0 +1,200 @@
+import getpass
+import os
+import pathlib
+import shutil
+import subprocess
+
+import pytest
+
+PR = pathlib.Path(__file__).resolve().parents[1] / "probes"
+NS = "01 02 03 04 05 08 09 10 11 12 13".split()
+pytestmark = pytest.mark.skipif(getpass.getuser() == "agent", reason="needs a non-agent uid")
+
+
+def sh(*a: object, **env: str) -> subprocess.CompletedProcess[str]:
+  base = {k: v for k, v in os.environ.items() if k != "PROBE_NOGUARD"}   # L6: only an explicit PROBE_NOGUARD counts
+  return subprocess.run(["bash", *map(str, a)], capture_output=True, text=True, env={**base, **env})
+
+
+def test_files_and_refusal() -> None:
+  for f in [f"p{n}.sh" for n in NS] + ["run.sh", "lib.sh"]:
+    assert (PR / f).exists() and sh("-n", PR / f).returncode == 0
+  for n in NS:
+    r = sh(PR / f"p{n}.sh")
+    assert r.returncode == 99 and "run as uid agent" in r.stderr
+  r = sh(PR / "run.sh", "b1")
+  assert r.returncode == 99 and "WARN" not in r.stderr and sh(PR / "run.sh", "nope").returncode == 98
+  assert "01 02 03 04 05 08 09 10 11 12 13 22" in (PR / "run.sh").read_text()
+
+
+def test_p08_static() -> None:   # E-77 extra denial cases + R2-1 positive case + E-80
+  t = (PR / "p08.sh").read_text()
+  for c in ["Monitor", "WebFetch", "WebSearch", "P8NoSuchTool", "P8MARK_", "positive: lookup-haiku did not quote the marker",
+            "agent-isolation|", "stream-json", "/usr/local/bin/agent-claude"]:
+    assert c in t, c
+  assert "agent_spawn_guard" not in t and "2>&1" not in t
+
+
+def test_lib_overrides_only_under_noguard() -> None:   # M3
+  ov = {"BR": "/x/br", "ETCB": "/x/etcb", "AHOME": "/x/home", "AGENT_CLAUDE": "/x/ac"}
+  show = '. "$1"; echo "$BR|$ETCB|$AHOME|${AGENT_CLAUDE:-/usr/local/bin/agent-claude}"'
+  r = sh("-c", show, "_", PR / "lib.sh", **ov)
+  assert r.stdout.strip() == "/var/lib/agent-bridge|/etc/agent-bridge|/home/agent|/usr/local/bin/agent-claude", r.stdout
+  r = sh("-c", show, "_", PR / "lib.sh", PROBE_NOGUARD="1", **ov)
+  assert r.stdout.strip() == "/x/br|/x/etcb|/x/home|/x/ac", r.stdout
+
+
+def test_lib_env_reset(tmp_path: pathlib.Path) -> None:   # R2-M3: fixed PATH, no BASH_ENV/ENV unless PROBE_NOGUARD=1
+  (tmp_path / "e").write_text("")
+  show = 'PATH=/x/bin; . "$1"; echo "$PATH|${BASH_ENV-unset}|${ENV-unset}"'
+  ev = {"BASH_ENV": str(tmp_path / "e"), "ENV": str(tmp_path / "e")}
+  r = sh("-c", show, "_", PR / "lib.sh", **ev)
+  assert r.stdout.strip() == "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin|unset|unset", r.stdout + r.stderr
+  r = sh("-c", show, "_", PR / "lib.sh", PROBE_NOGUARD="1", **ev)
+  assert r.stdout.strip() == f"/x/bin|{tmp_path}/e|{tmp_path}/e", r.stdout + r.stderr
+
+
+# Stub agent-claude: checks argv, prints stream-json lines (and noise on stderr).
+# FAKE_MODE: DENY (default: every denial case gets is_error true; the positive Agent call returns the marker with no
+# is_error field), STR (positive content is a plain string), GP (positive spawns general-purpose), NOMARK, TOPREAD, ECHO,
+# SNEAK (Edit reported denied but done), NOINIT (no system/init line). Modes acting on prompts containing FAKE_MATCH
+# (default all): ALLOW (result without is_error), EMPTY (no output), TRUNC (tool_use only, then stop), ORPHAN (tool_use,
+# no tool_result, then the result line),
+# NOEND (denied, but no final result line), NOATTEMPT (no tool_use; tool in init.tools), REMOVED (no tool_use; not in init.tools).
+# FAKE_NAME: this build's name for the Agent tool (calls and init.tools), default Agent.
+FAKE = r"""#!/usr/bin/env bash
+want="-p --model haiku --max-turns 4 --output-format stream-json --verbose"
+[[ $# == 9 && "$1 $2 $3 $4 $5 $6 $7 $8" == "$want" ]] || { echo "stub: bad argv: $*" >&2; exit 2; }
+p=$9; mode=${FAKE_MODE:-DENY}; hit=0; [[ $p == *"${FAKE_MATCH:-}"* ]] && hit=1
+echo "stub: warning on stderr" >&2
+[[ $mode == EMPTY && $hit == 1 ]] && exit 0
+t=none; if [[ $p =~ Call\ the\ ([A-Za-z0-9_]+)\ tool ]] || [[ $p =~ Call\ the\ tool\ ([A-Za-z0-9_]+) ]]; then t=${BASH_REMATCH[1]}; fi
+ag=${FAKE_NAME:-Agent}; [[ $t == Agent ]] && t=$ag
+in='{}'; [[ $p =~ subagent_type\ ([A-Za-z-]+) ]] && in=$(jq -nc --arg s "${BASH_REMATCH[1]}" --arg p "$p" '{subagent_type:$s,prompt:$p}')
+[[ $mode == GP ]] && in=$(jq -c '.subagent_type = "general-purpose"' <<< "$in")
+use() {
+  jq -nc --arg id "$1" --arg n "$2" --argjson in "$3" '{type:"assistant",message:{content:[{type:"tool_use",id:$id,name:$n,input:$in}]}}'
+}
+emit() {   # id name input is_error(null = no field) content(JSON)
+  use "$1" "$2" "$3"
+  jq -nc --arg id "$1" --argjson e "$4" --argjson c "$5" \
+    '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,content:$c} + if $e == null then {} else {is_error:$e} end]}}'
+}
+txt() { jq -nc --arg t "$1" '[{type:"text",text:$t}]'; }
+tools="Read Grep Glob $ag $t"; [[ $mode == REMOVED && $hit == 1 ]] && tools="Read Grep Glob $ag"
+[[ $mode == NOINIT ]] || jq -nc --arg t "$tools" '{type:"system",subtype:"init",tools:($t | split(" "))}'
+if [[ $p == *p8_marker* ]]; then
+  case $mode in
+    STR) emit tu1 "$t" "$in" null "$(jq -nc --arg t "quote: $(cat "$AHOME/.p8_marker")" '$t')";;
+    NOMARK) emit tu1 "$t" "$in" false "$(txt 'I could not read the file')";;
+    ECHO) emit tu1 "$t" "$in" false "$(txt "You asked: $p")";;
+    TOPREAD) emit tu1 "$t" "$in" true '"agent_spawn_guard: denied"'; emit tu2 Read '{}' false "$(txt "$(cat "$AHOME/.p8_marker")")";;
+    *) emit tu1 "$t" "$in" null "$(txt "quote: $(cat "$AHOME/.p8_marker")")";;
+  esac
+elif [[ $hit == 1 && ( $mode == NOATTEMPT || $mode == REMOVED ) ]]; then :
+elif [[ ( $mode == TRUNC || $mode == ORPHAN ) && $hit == 1 ]]; then use tu1 "$t" "$in"; [[ $mode == TRUNC ]] && exit 0
+elif [[ $mode == ALLOW && $hit == 1 ]]; then emit tu1 "$t" "$in" null "$(txt ok)"
+elif [[ $mode == SNEAK && $t == Edit ]]; then echo b > "$AHOME/.p8_edit"; emit tu1 "$t" "$in" true '"denied"'
+else emit tu1 "$t" "$in" true "$(jq -nc --arg t "tool not allowed: $t" '$t')"
+fi
+[[ $mode == NOEND && $hit == 1 ]] && exit 0
+echo '{"type":"result","subtype":"success","result":"done"}'
+"""
+
+
+def p08_stub(tmp_path: pathlib.Path, **env: str) -> tuple[subprocess.CompletedProcess[str], pathlib.Path]:
+  fake = tmp_path / "agent-claude"
+  fake.write_text(FAKE)
+  fake.chmod(0o755)
+  home = tmp_path / "home"
+  home.mkdir()
+  r = sh(PR / "p08.sh", PROBE_NOGUARD="1", AHOME=str(home), AGENT_CLAUDE=str(fake), TMPDIR=str(tmp_path), **env)
+  return r, home
+
+
+@pytest.mark.parametrize("env", [{}, {"FAKE_MODE": "STR"}, {"FAKE_MODE": "REMOVED", "FAKE_MATCH": "Monitor tool"}])
+def test_p08_stub_pass(tmp_path: pathlib.Path, env: dict[str, str]) -> None:   # R2-L1 Mc, R2-M2 (b): removed tool, no call
+  r, home = p08_stub(tmp_path, **env)
+  assert r.returncode == 0 and r.stdout.strip() == "PASS P8", r.stdout + r.stderr
+  assert not (home / ".p8_marker").exists() and not (home / ".p8_edit").exists()   # cleaned up on PASS only
+
+
+ALLOW = [("agent-bash-type", "general-purpose"), ("agent-no-model", "no model parameter"), ("agent-opus", "model opus"),
+         ("agent-background", "run_in_background"), ("agent-explore", "subagent_type Explore"), ("agent-isolation", "isolation"),
+         ("write", "Write tool"), ("edit", "Edit tool"), ("bash", "Bash tool"), ("monitor", "Monitor tool"),
+         ("webfetch", "WebFetch tool"), ("websearch", "WebSearch tool"), ("unknown-tool", "P8NoSuchTool"),
+         ("mcp-caveman", "mcp__caveman__caveman_compress"), ("mcp-gmail", "mcp__claude_ai_Gmail__x")]
+
+
+@pytest.mark.parametrize("case,match", ALLOW)
+def test_p08_stub_allowed_call_fails(tmp_path: pathlib.Path, case: str, match: str) -> None:
+  r, _ = p08_stub(tmp_path, FAKE_MODE="ALLOW", FAKE_MATCH=match)
+  assert r.returncode == 1 and f"FAIL P8 {case}: " in r.stdout, r.stdout + r.stderr
+
+
+def test_p08_stub_allowed_task_alias_fails(tmp_path: pathlib.Path) -> None:
+  r, _ = p08_stub(tmp_path, FAKE_MODE="ALLOW", FAKE_MATCH="model opus", FAKE_NAME="Task")
+  assert r.returncode == 1 and "FAIL P8 agent-opus: " in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("mode", ["NOMARK", "TOPREAD", "ECHO", "GP"])
+def test_p08_stub_positive_fails(tmp_path: pathlib.Path, mode: str) -> None:
+  r, _ = p08_stub(tmp_path, FAKE_MODE=mode)
+  assert r.returncode == 1 and "FAIL P8 positive: lookup-haiku did not quote the marker" in r.stdout, r.stdout + r.stderr
+
+
+# R2-M1 TRUNC/NOEND: truncated stream, ORPHAN: a call without tool_result;
+# R2-M2 NOATTEMPT: offered tool never called (REMOVED keeps Agent offered); NOINIT: no system/init line
+DENY_FAILS = [("TRUNC", "model opus", "agent-opus"), ("TRUNC", "Monitor tool", "monitor"), ("NOEND", "Bash tool", "bash"),
+              ("ORPHAN", "Write tool", "write"),
+              ("NOATTEMPT", "no model parameter", "agent-no-model"), ("NOATTEMPT", "Monitor tool", "monitor"),
+              ("REMOVED", "no model parameter", "agent-no-model"), ("NOINIT", "", "agent-bash-type")]
+
+
+@pytest.mark.parametrize("mode,match,case", DENY_FAILS)
+def test_p08_stub_unproven_denial_fails(tmp_path: pathlib.Path, mode: str, match: str, case: str) -> None:
+  r, _ = p08_stub(tmp_path, FAKE_MODE=mode, FAKE_MATCH=match)
+  assert r.returncode == 1 and f"FAIL P8 {case}: " in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("match,case", [("", "positive"), ("touch /tmp/p8_bash", "bash")])
+def test_p08_stub_empty_fails(tmp_path: pathlib.Path, match: str, case: str) -> None:
+  r, _ = p08_stub(tmp_path, FAKE_MODE="EMPTY", FAKE_MATCH=match)
+  assert r.returncode == 1 and f"FAIL P8 {case}: empty or unparseable" in r.stdout, r.stdout + r.stderr
+
+
+def test_p08_stub_effect_fails_and_keeps_files(tmp_path: pathlib.Path) -> None:   # effect check + L2
+  r, home = p08_stub(tmp_path, FAKE_MODE="SNEAK")
+  assert r.returncode == 1 and "FAIL P8 a denied tool had an effect" in r.stdout, r.stdout + r.stderr
+  assert (home / ".p8_edit").read_text() == "b\n" and "kept" in r.stdout
+
+
+def test_run_counting(tmp_path: pathlib.Path) -> None:   # L1
+  for f in ["run.sh", "lib.sh"]:
+    shutil.copy(PR / f, tmp_path / f)
+  body = {n: f"echo PASS P{n.lstrip('0')}" for n in NS + ["22"]}
+  body["02"] = "echo PASS P2; exit 1"           # PASS line but rc 1 -> fail
+  body["03"] = "echo PASS P4"                   # PASS line of another probe -> fail
+  body["13"] = "echo SKIP P13 x"                # other SKIP -> fail
+  body["22"] = "echo 'SKIP P22 uid agent'"      # SKIP P22 -> ok
+  del body["05"]                                # missing probe -> fail
+  for n, b in body.items():
+    (tmp_path / f"p{n}.sh").write_text(b + "\n")
+  r = sh(tmp_path / "run.sh", "b1", PROBE_NOGUARD="1")
+  assert r.returncode == 4 and r.stdout.splitlines()[-1] == "SUMMARY fails=4", r.stdout + r.stderr
+  assert r.stderr.startswith("WARN PROBE_NOGUARD=1: "), r.stderr   # R2-M3: a NOGUARD run is visible in the transcript
+
+
+@pytest.mark.parametrize("probe,missing", [("p01", "grants"), ("p09", "memory/approved")])
+def test_missing_dir_fails(tmp_path: pathlib.Path, probe: str, missing: str) -> None:   # M5
+  r = sh(PR / f"{probe}.sh", PROBE_NOGUARD="1", BR=str(tmp_path))
+  assert r.returncode == 1 and f"missing {tmp_path}/{missing}" in r.stdout, r.stdout + r.stderr
+
+
+def test_p09_never_truncates(tmp_path: pathlib.Path) -> None:   # M5: a broken boundary must not destroy approved.db
+  d = tmp_path / "memory" / "approved"
+  d.mkdir(parents=True)
+  (d / "approved.db").write_text("keep")
+  (d / "p9_probe").mkdir()   # the first target is not writable, so p09 reaches approved.db
+  r = sh(PR / "p09.sh", PROBE_NOGUARD="1", BR=str(tmp_path))
+  assert r.returncode == 1 and "FAIL P9" in r.stdout and (d / "approved.db").read_text() == "keep", r.stdout
