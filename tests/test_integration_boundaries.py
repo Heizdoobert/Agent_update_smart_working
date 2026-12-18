@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import os
-import sys
+import queue
+import sqlite3
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -134,53 +136,126 @@ def test_begin_immediate_increments_are_atomic_under_threads(tmp_path: Path) -> 
     assert json.loads(final["data_json"])["n"] == workers * increments, "lost update under real concurrency"
 
 
+PIPE_RESPONSE_LIMIT = 10  # seconds; a healthy stdio loop answers a ping in milliseconds
+
+
+def _read_line_bounded(fd: int, timeout: float) -> str:
+    """Return one newline-terminated line from fd, or whatever arrived before the deadline.
+
+    select()/selectors only work on sockets on Windows, so a daemon reader thread
+    does the blocking os.read and the caller waits on a queue with a timeout.
+    """
+    chunks: queue.Queue[bytes] = queue.Queue()
+
+    def _pump() -> None:
+        while True:
+            chunk = os.read(fd, 65536)
+            chunks.put(chunk)
+            if not chunk or b"\n" in chunk:
+                return
+
+    threading.Thread(target=_pump, daemon=True).start()
+    buf = b""
+    deadline = time.monotonic() + timeout
+    while b"\n" not in buf:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            chunk = chunks.get(timeout=remaining)
+        except queue.Empty:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    return buf.split(b"\n", 1)[0].decode("utf-8", errors="replace")
+
+
 def test_mcp_stdio_pipe_roundtrip_real(tmp_path: Path) -> None:
     """Full request/response over a REAL pipe through the stdio loop (no in-process shortcut).
 
-    Uses an anonymous OS pipe on POSIX; on Windows (where os.pipe returns socket
-    handles and select/poll do not work) it falls back to a real os.pipe-backed
-    file with a bounded threaded reader so the test still exercises the loop.
+    Portable: the response is read by a bounded threaded reader (no select on pipe fds),
+    so the same test runs on POSIX and Windows.
     """
-    if sys.platform == "win32":
-        pytest.skip("os.pipe is a socket handle on Windows; covered on POSIX CI legs")
-
     r_in, w_in = os.pipe()
     r_out, w_out = os.pipe()
 
     stdin = os.fdopen(r_in, "r", encoding="utf-8")
     stdout = os.fdopen(w_out, "w", encoding="utf-8")
-    server = MCPServer(root_path=tmp_path, stdin=stdin, stdout=stdout, stderr=open(os.devnull, "w"))
+    devnull = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - closed in finally
+    server = MCPServer(root_path=tmp_path, stdin=stdin, stdout=stdout, stderr=devnull)
     thread = threading.Thread(target=server.run_stdio, daemon=True)
     thread.start()
+    try:
+        req = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}) + "\n"
+        os.write(w_in, req.encode("utf-8"))
+        # Bounded read: a hung server must fail here instead of blocking in readline forever.
+        line = _read_line_bounded(r_out, PIPE_RESPONSE_LIMIT)
+    finally:
+        os.close(w_in)  # EOF lets a healthy stdio loop exit
+        thread.join(timeout=5)
+        stdout.close()
+        stdin.close()
+        devnull.close()
+        os.close(r_out)
 
-    req = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}) + "\n"
-    os.write(w_in, req.encode("utf-8"))
-
-    reader = os.fdopen(r_out, "r", encoding="utf-8")
-    line = reader.readline()
-    os.close(w_in)
-
-    assert line.strip(), "no response emitted over the real pipe"
+    assert line.strip(), f"no response emitted over the real pipe within {PIPE_RESPONSE_LIMIT}s"
     resp = json.loads(line)
     assert resp["id"] == 7, "JSON-RPC id not echoed over the wire"
     assert "result" in resp
-    thread.join(timeout=5)
+    assert not thread.is_alive(), "stdio loop did not exit after EOF"
 
 
-def test_retry_recovers_from_transient_lock(tmp_path: Path) -> None:
-    """execute_with_retry retries on a real 'database is locked' OperationalError then succeeds."""
-    store = SQLiteStore(db_path=tmp_path / "retry.db")
-    calls = {"n": 0}
+def test_retry_recovers_from_transient_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second connection waits through a real writer lock and eventually commits."""
+    db = tmp_path / "retry.db"
+    SQLiteStore(db_path=db)
+    class FastBusyStore(SQLiteStore):
+        attempts = 0
 
-    def _flaky(cur) -> str:
-        calls["n"] += 1
-        if calls["n"] < 3:
-            raise __import__("sqlite3").OperationalError("database is locked")
-        return "ok"
+        def get_connection(self):
+            self.attempts += 1
+            conn = super().get_connection()
+            conn.execute("PRAGMA busy_timeout=1")
+            return conn
 
-    result = store.execute_with_retry(_flaky, base_delay=0.001)
-    assert result == "ok"
-    assert calls["n"] == 3, "retry loop did not exhaust transient failures before succeeding"
+    store = FastBusyStore(db_path=db)
+    attempts_before = store.attempts
+    owner = sqlite3.connect(db, timeout=1, check_same_thread=False)
+    owner.execute("BEGIN IMMEDIATE")
+    owner.execute("INSERT INTO sessions VALUES ('owner', '{}', 0, 0)")
+    released = threading.Event()
+    lock_observed = threading.Event()
+
+    # The retry backoff is reached only after SQLite itself reports contention.
+    # Hand the owner release signal there, avoiding scheduler-dependent sleeps.
+    def signal_and_wait(_: float) -> None:
+        lock_observed.set()
+        assert released.wait(timeout=2), "lock owner failed to release after retry"
+
+    monkeypatch.setattr("agent_system.storage.sqlite_store.time.sleep", signal_and_wait)
+
+    def release_owner() -> None:
+        assert lock_observed.wait(timeout=2), "waiter never encountered the real lock"
+        owner.commit()
+        released.set()
+
+    thread = threading.Thread(target=release_owner)
+    thread.start()
+    try:
+        store.execute_with_retry(
+            lambda cur: cur.execute("INSERT INTO sessions VALUES ('waiter', '{}', 0, 0)"),
+            max_retries=8,
+            base_delay=0.01,
+            immediate=True,
+        )
+    finally:
+        thread.join(timeout=2)
+        owner.close()
+    assert released.is_set()
+    assert store.attempts - attempts_before >= 2, "real lock never exercised the retry loop"
+    with sqlite3.connect(db) as check:
+        assert check.execute("SELECT COUNT(*) FROM sessions WHERE session_id='waiter'").fetchone()[0] == 1
 
 
 def test_non_lock_error_is_not_retried(tmp_path: Path) -> None:

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "mcp": [
+    {"text": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}"},
+    {"text": "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":null}"},
+    {"text": "[1,2,3]"},
+    {"text": "{\"jsonrpc\":"}
+  ],
+  "truncator": [
+    {"payload": {"items": ["🌙🌙🌙🌙", "ééééé"]}, "budget": 1},
+    {"payload": {"items": ["a", "b"]}, "budget": 12},
+    {"payload": {"items": []}, "budget": 100}
+  ],
+  "scanner": [
+    {"manifest": "[project]\nname='corpus'\n", "readme_hex": "fffeff"},
+    {"manifest": "{malformed", "readme_hex": "2320526561646d65"}
+  ],
+  "graph": [
+    {"costs": [1]},
+    {"costs": [9, 2, 3]}
+  ]
+}

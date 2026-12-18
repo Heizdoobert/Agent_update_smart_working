@@ -1,0 +1,148 @@
+# Runtime Truth Plan
+
+Status: HARD GATE 1: Evaluator PASS (amendments applied); user approval pending.
+
+Revision 2, after HARD GATE 1 FAIL (see `evaluation.md`). Corrected claims and file:line citations are in `baseline.md`. The contract is in `contract.md`, the task list in `todo.md`.
+
+## Goal
+
+Make the agent-system MCP runtime observable and provably fault-tolerant without changing behavior for existing users. Add a small stdlib-only event channel that is off by default, correlate MCP requests, emit classified events for invariant violations that are currently only printed or swallowed, and prove containment with targeted fault tests and a replay test.
+
+## Base
+
+- Generator starts only from a committed SHA with `git status` empty, including untracked files: [FILL AT BASE COMMIT]. Details in `baseline.md`.
+- The operator commits the in-progress `truncator.py` and `sqlite_store.py` fixes first. They are concurrent Gate 2 work, not runtime-truth work.
+- Slice 0 captures goldens, timeit numbers, and suite counts and time on that SHA.
+- Interpreter: `.venv/bin/python` (CPython 3.14.10), per `pyproject.toml:5` and CI. This overrides the 3.11 default in the global protocol for this repo.
+
+## Scope
+
+In scope:
+- `agent_system/core/events.py` (new): stdlib event emitter, off by default, writes one JSON line to stderr.
+- Per-request correlation id in `tools/call` (one call-site change, one helper).
+- Session-accounting WARN and budget violations emitted as classified events. Existing prints and response bytes unchanged.
+- Fault tests for the two faults not already covered (telemetry raise, broken stdout).
+- Replay determinism test over the MCP corpus.
+- Flag ledger `docs/reference/flags.md` for feature flags, with a test that enforces owner, default, and expiry.
+
+Out of scope:
+- Rollout, canary, auto-rollback, metrics export, dashboards, distributed tracing (see N/A).
+- Reviving the removed feature-flag JSON loader (`1977543`).
+- Changing `truncate_json`, `_init_db`, `execute_with_retry` (contract rule 7).
+- Changing response bytes of any tool while the flag is off.
+- Seeded planner determinism (no seed exists; see Residual risks).
+
+## Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| D1 | Events opt-in: `AGENT_SYSTEM_EVENTS=1`, default off | Contract rule 4 |
+| D2 | Events written with `print(..., file=sys.stderr)`; no `logging` | YAGNI. A logging handler adds global logger state and propagation to host logging for one line of output. Amendment 12. |
+| D3 | Flags read per call, never cached at import | Tests toggle with `monkeypatch`. Amendment 10 (E5). |
+| D4 | Correlation id server-generated (`uuid4().hex`) only when enabled; `null` outside a request | Keeps flag-off cost at one env lookup. Amendment 5 (E3). |
+| D5 | Closed event kinds: `tool_error`, `budget_violation`, `session_accounting_failed`. Unknown kind is dropped and counted, never raised | Amendment 5 (E2). |
+| D6 | Ledger is for feature flags only. Config keys (`AGENT_SYSTEM_NO_EMBED`, `AGENT_SYSTEM_DB_DIR`, `AGENT_SYSTEM_CLAUDE`, `AGENT_SYSTEM_NO_WIZARD`) are listed as exempt by name in the ledger test | Amendment 8 (E6) |
+| D7 | Flag owner "repo maintainer" (role). Expiry 2027-06-30, enforced by the ledger test | Amendment 8 (E4) |
+| D8 | Ledger test is a literal-string check (regex over source text), not an AST scanner | Amendment 12 (Y4). Catches every `AGENT_SYSTEM_*` token, which is what a flag needs. |
+| D9 | Ledger row lands in Slice 1 with the first flag | Amendment 2 (G1) |
+| D10 | Timing (flag-off lookup, flag-on emit, suite time) measured in Slice 0 and recorded, not asserted in CI | Shared runners make µs assertions flaky across the 3-OS matrix. Thresholds still apply at gate review. |
+| D11 | Replay adds a fixed `tools/call` list to the 4 `deep_cases` entries | The 4 entries never call `agent_memory_index`, the only uuid source (`agent_system/mcp/tools.py:657`), so the corpus alone tests almost nothing. Extension is in the same test file. |
+| D12 | Event fields are formatted with `str()` inside `emit`'s try; a field whose `str()` raises becomes `"<unformattable: TypeName>"` and the event is still written once | Lets the `tool_error` path emit exactly one event even when the exception's `__str__` raises (R2) |
+| D13 | One flag-off threshold: 2 µs added per dispatch, checked at gate review against Slice 0's measurement, never in CI | Removes the conflicting 1 µs stop rule (R4) |
+
+## Violation policy (amendment 9)
+
+Replaces the earlier "[VERIFY fallback]" line.
+
+- `emit` never raises into the product path.
+- If serialization fails, or writing to `sys.stderr` raises (closed stream), or `sys.stderr is None`, the event is dropped and an in-process counter `dropped_count()` is incremented. The event never falls back to stdout, because stdout is the JSON-RPC channel.
+- Unknown kind: dropped and counted.
+- A field whose `str()` raises is recorded as `"<unformattable: TypeName>"`; the event is still written once (D12).
+- Exposure: `events.dropped_count()`, checked by tests. Not wired into `doctor`: `doctor` runs in a separate process, so an in-process counter would always read 0 there. This is the simplest honest equivalent of "exposed via doctor/snapshot" (amendment 9 allows an equivalent that is justified).
+- Ceiling: while the flag is on, a closed stderr is silent to the user. Stated as a known limit; the counter is visible only to in-process callers.
+
+## Surface map
+
+| Surface | Assertions | Invariants | Existing proof | New proof (slice) | Flags | Status |
+|---|---|---|---|---|---|---|
+| MCP tools/call and dispatch (`mcp/server.py:95-119`, `mcp/tools.py:345`) | Output within budget, valid JSON | Handler exceptions contained | `tests/test_mcp_server.py:402,464`; `tests/test_mcp_tools.py:63,979`; `tests/test_deep_fuzz.py` | Correlation + `tool_error` (2); golden (0); replay (5) | `AGENT_SYSTEM_EVENTS` (new) | Planned |
+| Session accounting (`mcp/tools.py:372-376`, `core/session.py:111`) | Atomic record of usage | Failure is printed and not raised | `tests/test_tier3_adversarial.py:235` (`test_mcp_concurrent_dispatch_isolation`) | WARN event + no-raise (3) | N/A (event only, follows `AGENT_SYSTEM_EVENTS`) | Planned |
+| Telemetry (`mcp/tools.py:357-359`, `metrics.py`) | Snapshot shape stable | Best-effort, never raises | Non-raising uses in `tests/test_telemetry_session.py`; swallow untested | Telemetry raise (4) | N/A | Planned |
+| SQLite store (`storage/sqlite_store.py:69,95`) | Lock retry bounded | Non-lock errors not retried | `tests/test_integration_boundaries.py:199,251` | None (linked in 4); no source change | N/A | Existing only |
+| Truncator (`core/truncator.py:100,189`) | Valid JSON, bounded | Property tests | `tests/test_property_invariants.py` | Golden covers truncation bytes (0) | N/A | Tests only |
+| LLM patcher (`reflection/llm_patcher.py:50`) | Off unless flag set | Never implicit (costs tokens) | No gate test | Ledger row only (1); gate test is residual risk | `AGENT_SYSTEM_LLM_PATCH` (existing, default off) | Ledger only |
+| CLI installer (`sdk/installer.py:185-223`) | Dry-run writes nothing | Dry-run plan equals real plan | `tests/test_installer.py` (uses `dry_run`) | None | N/A | Not in scope unless a gap is found |
+
+Removed rows (amendment 7): planner A*/MCTS; canary and shadow-compare. Reasons in N/A.
+
+## N/A
+
+- Canary and rollout: no traffic and no deploy target. Shadow-compare is not a real invariant here.
+- Auto-rollback: rollback is unsetting `AGENT_SYSTEM_EVENTS` and `git revert` per slice. No runtime cohort exists.
+- Dashboards, SLO, metrics export: no collector. Output is stderr lines only.
+- Distributed correlation: single-process stdio loop, so one per-request id is enough.
+- Planner determinism (A*, MCTS): `agent_system/reasoning/mcts.py:140,142` use unseeded global `random`, and nothing under `agent_system/` takes a seed. Adding a seed parameter changes planner behavior, which breaks contract rule 1. Residual risk, not a slice.
+- Feature-flag JSON loader: removed in `1977543`; flags stay env vars read by their caller.
+
+## Containment
+
+| Layer | Fault class | Guarantee | Status |
+|---|---|---|---|
+| Stdio loop (`server.py:141-142`) | Unexpected exception, including broken stdout | Logged to stderr; loop continues | Existing; broken-stdout test in Slice 4 |
+| Tool call (`server.py:104-119`) | Handler exception | `isError: true` result; `tool_error` event when on | Existing (`test_mcp_server.py:402,464`); event in Slice 2 |
+| Telemetry (`mcp/tools.py:357-359`) | Exception | Swallowed | Existing swallow; test in Slice 4 |
+| Session accounting (`mcp/tools.py:372-376`) | Store locked or raised | Printed WARN; no raise; event when on | Existing print; event in Slice 3 |
+| Store (`sqlite_store.py:69,95`) | Lock contention | Bounded retry; non-lock not retried | Existing; no change |
+| Output shaping (`mcp/tools.py:392`) | Oversize output | Shaped to budget; `budget_violation` event when on | Existing shaping; event in Slice 3 |
+| Events module (`core/events.py`) | Unserializable, closed or None stderr, unknown kind | Never raises; drop and count | Slice 1 |
+| Flags | Unset or any value other than `"1"` | Off; baseline behavior | Slice 1 |
+
+## Cost budget
+
+- Flag off, per dispatch: at most 2 µs added (D13). Single threshold. Measured in Slice 0 and checked at gate review (Slice 6), not a CI assertion. A value above 2 µs fails gate review.
+- Flag on, per event: one stderr line. Time recorded in `baseline.md` at gate; not asserted in CI (D10).
+- Suite wall time: at most base × 1.10 (local, median of 3).
+- No new runtime dependency.
+
+## Rollback
+
+- Operational: unset `AGENT_SYSTEM_EVENTS`. Behavior returns to baseline with no code change.
+- Code: `git revert` each slice in reverse order (5 to 1, then 0). Slices touch disjoint allowlists except Slices 2 and 3, which both edit different files (`server.py`, `tools.py`).
+- Verification after rollback: full suite passes with the base counts in `baseline.md`.
+
+## Residual risks
+
+- Planner randomness (MCTS unseeded global `random`, `reasoning/mcts.py:140,142`): not tested for determinism. Accepted; out of scope.
+- LLM patcher gate (`reflection/llm_patcher.py:50`): no gate test. Accepted; out of scope. Ledger row exists.
+- Closed stderr with flag on: events are silent to the user; only `dropped_count()` in-process shows it (Violation policy).
+- Replay corpus is small (4 entries); the fixed `tools/call` list extends it (D11). Not a general fuzz claim.
+
+## Open questions
+
+None open. Defaults used are in D1 to D11 and are recorded in `baseline.md`.
+
+## Amendment log
+
+| # | Evaluator amendment | Change in this revision |
+|---|---|---|
+| 1 | Clean base SHA; goldens and timing on it | Base section; Slice 0 captures goldens, timing, counts on base SHA (`baseline.md`) |
+| 2 | Slice 1 includes `flags.md` and `test_flag_ledger.py` | Slice 1 allowlist (`contract.md`), D9 |
+| 3 | Helper method for `tools/call`; no re-indent | Slice 2: `_dispatch_with_correlation`; `server.py:105` call-site only |
+| 4 | Raw size only when flag on; event kinds; `null` correlation | Slice 3 `_report_budget` behind `enabled()`; event contract; D4, D5 |
+| 5 | Telemetry raise and broken stdout only; link existing tests | Slice 4 scope; existing tests linked |
+| 6 | Replay `deep_cases` `"mcp"` in-process; normalize uuid; drop `mcp_seed.txt` | Slice 5; D11; `baseline.md` claim 2 and 3 |
+| 7 | Remove planner and canary rows; N/A and residual risk | Surface map; N/A; Residual risks |
+| 8 | Owner, expiry enforced, feature-only ledger with config list | D6, D7; Slice 1 ledger test |
+| 9 | Concrete violation policy | Violation policy section; counter via `dropped_count()` (doctor wiring declined, reason given) |
+| 10 | Static gate and mutation proof per slice | Contract rule 11; `todo.md` per slice |
+| 11 | Interpreter `.venv` 3.14.10 | Base section; `baseline.md` Interpreter |
+| 12 | `print` vs `logging`; literal-string ledger check | D2, D8 |
+| False claims 1-10 | Fixed | `baseline.md` Corrected claims table |
+| Extra | Surface map, containment, and cost section updated to new facts | This file |
+| R1 | Replay order-dependent via `_SKILL_REGISTRY_CACHE` (`tools.py:312`) | Slice 5 calls `clear_skill_cache()` (`tools.py:315`) before each run (contract) |
+| R2 | Helper formatting `exc` can raise before `emit` | Helper passes `error=exc`; `emit` formats inside its try (D12); Slice 2 test with raising `__str__` |
+| R3 | Rule 7 vs operator-committed base edits | Rule 7 scoped to runtime-truth slices 0-5; base may contain operator fixes (contract) |
+| R4 | Two flag-off thresholds (1 µs stop vs 2 µs) | Single 2 µs threshold, gate-review check (D13, Cost budget) |
+| R5 | Clean-tree precondition ignored untracked files | Precondition requires `git status` empty incl. untracked (todo.md, baseline.md) |
+| R6 | Citation `test_deep_fuzz.py:25-30` wrong | Root at `:30`, DB dir at `:127` (contract Slice 5, baseline claim 2) |
+| R7 | Golden breaks on version bump (`server.py:84`) | `serverInfo.version` normalized to `<VERSION>`; regen only with `GOLDEN_UPDATE=1` (contract Slice 0) |

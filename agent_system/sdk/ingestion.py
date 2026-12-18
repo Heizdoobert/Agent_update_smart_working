@@ -139,7 +139,7 @@ class KnowledgeIngester:
             rules_content = self._synthesize_rules(manifest)
             truncated_rules = StructuralTruncator.truncate_text(rules_content, max_bytes=self.max_rules_bytes)
             rules_bytes = len(truncated_rules.encode("utf-8"))
-            rules_path.write_text(truncated_rules, encoding="utf-8")
+            rules_path.write_text(truncated_rules, encoding="utf-8", newline="\n")
 
             # Create symlink or companion AGENTS.md in repo root
             agents_link = self.root_path / "AGENTS.md"
@@ -150,7 +150,7 @@ class KnowledgeIngester:
                     agents_link.symlink_to(rel_target)
                 except OSError, NotImplementedError:
                     # Fallback on filesystems that disallow symlinks
-                    agents_link.write_text(truncated_rules, encoding="utf-8")
+                    agents_link.write_text(truncated_rules, encoding="utf-8", newline="\n")
 
             # Create agent_plugin.json if absent
             plugin_path = self.root_path / "agent_plugin.json"
