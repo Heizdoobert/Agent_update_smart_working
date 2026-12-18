@@ -263,8 +263,113 @@ def test_node_package_without_scripts_or_name(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# _detect_rust / _detect_go: exact commands and manifest entries
+# Extra killers: node/python dep-list entries, project_name guard, ordering
 # --------------------------------------------------------------------------
+def test_node_vue_express_tailwind_detected(tmp_path):
+    _write(
+        tmp_path / "package.json",
+        json.dumps({"dependencies": {"vue": "3", "express": "4", "tailwind": "3"}}),
+    )
+    m = CodebaseScanner(root_path=tmp_path).scan()
+    assert m.tech_stack == ["JavaScript", "express", "tailwind", "vue"]
+
+
+def test_node_vitest_dev_dep_and_js_stack(tmp_path):
+    _write(
+        tmp_path / "package.json",
+        json.dumps({"devDependencies": {"vitest": "1"}}),
+    )
+    m = CodebaseScanner(root_path=tmp_path).scan()
+    assert m.tech_stack == ["JavaScript", "vitest"]
+
+
+def test_node_project_name_not_overwritten(tmp_path):
+    _write(tmp_path / "package.json", json.dumps({"name": "second_name"}))
+    m = ProjectManifest(root_path=str(tmp_path), extra_metadata={"project_name": "first_name"})
+    CodebaseScanner(root_path=tmp_path)._detect_node(m, set(), [])
+    assert m.extra_metadata["project_name"] == "first_name"
+
+
+def test_python_pandas_pydantic_django_flask_torch_detected(tmp_path):
+    _write(
+        tmp_path / "pyproject.toml",
+        '[project]\ndependencies = ["django", "flask", "pandas", "torch", "pydantic"]\n',
+    )
+    m = CodebaseScanner(root_path=tmp_path).scan()
+    assert m.tech_stack == ["Python", "django", "flask", "pandas", "pydantic", "torch"]
+
+
+def test_requirements_pandas_and_pytest_detected(tmp_path):
+    _write(tmp_path / "requirements.txt", "pandas>=2\npytest==8\n")
+    m = CodebaseScanner(root_path=tmp_path).scan()
+    assert m.tech_stack == ["Python", "pandas", "pytest"]
+
+
+def test_detect_python_sets_primary_language_directly(tmp_path):
+    # Kills the `== "Unknown"` -> `!=` / wrong-literal mutants which the
+    # scan() finalisation loop would otherwise mask.
+    _write(tmp_path / "setup.py", "setup()\n")
+    m = ProjectManifest(root_path=str(tmp_path))
+    stack: set[str] = set()
+    CodebaseScanner(root_path=tmp_path)._detect_python(m, stack, [])
+    assert m.primary_language == "Python"
+    assert stack == {"Python"}
+
+
+def test_scan_finalize_picks_python_from_stack(monkeypatch, tmp_path):
+    # Kills the "XXPythonXX"/"python"/"PYTHON" entries in the finalize loop.
+    scanner = CodebaseScanner(root_path=tmp_path)
+    monkeypatch.setattr(scanner, "_detect_python", lambda m, s, f: s.add("Python"))
+    assert scanner.scan().primary_language == "Python"
+
+
+def test_scan_finalize_picks_typescript_from_stack(monkeypatch, tmp_path):
+    # Kills the "TypeScript" element mutants (wrong-case literals) in finalize.
+    scanner = CodebaseScanner(root_path=tmp_path)
+    monkeypatch.setattr(scanner, "_detect_node", lambda m, s, f: s.add("TypeScript"))
+    assert scanner.scan().primary_language == "TypeScript"
+
+
+def test_scan_finalize_picks_rust_from_stack(monkeypatch, tmp_path):
+    # Kills the "XXRustXX"/"rust"/"RUST" finalize entries.
+    scanner = CodebaseScanner(root_path=tmp_path)
+    monkeypatch.setattr(scanner, "_detect_python", lambda m, s, f: s.add("Rust"))
+    assert scanner.scan().primary_language == "Rust"
+
+
+def test_scan_finalize_picks_go_from_stack(monkeypatch, tmp_path):
+    # Kills the "XXGoXX"/"go"/"GO" finalize entries.
+    scanner = CodebaseScanner(root_path=tmp_path)
+    monkeypatch.setattr(scanner, "_detect_python", lambda m, s, f: s.add("Go"))
+    assert scanner.scan().primary_language == "Go"
+
+
+def test_scan_finalize_prefers_python_over_javascript(tmp_path):
+    # Kills ordering/`break` mutants: Python is checked before JavaScript.
+    scanner = CodebaseScanner(root_path=tmp_path)
+    def fake_py(mf, s, f):
+        s.add("JavaScript")
+        s.add("Python")
+    scanner._detect_python = fake_py
+    assert scanner.scan().primary_language == "Python"
+
+
+def test_iter_uses_name_plus_slash_key(tmp_path):
+    # A dir and a file with names that sort differently under the key vs the
+    # default Path ordering. Key appends "/" to dirs.
+    _write(tmp_path / "docs" / "a.md", "a")
+    _write(tmp_path / "docs" / "a" / "z.md", "z")  # dir "a" -> key "a/"
+    rel = [
+        p.relative_to(tmp_path).as_posix()
+        for p in CodebaseScanner(root_path=tmp_path)._iter_markdown_files()
+    ]
+    # key reverse: "a/" (dir, 'a/' > 'a.md') first, then "a.md"; pop a.md
+    # first, then descend into a/.  Net doc order: a.md then a/z.md.
+    assert rel == ["docs/a.md", "docs/a/z.md"]
+
+
+
+
 def test_rust_exact(tmp_path):
     _write(tmp_path / "Cargo.toml", "[package]\nname='x'\n")
     m = CodebaseScanner(root_path=tmp_path).scan()

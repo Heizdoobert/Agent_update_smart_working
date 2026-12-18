@@ -15,4 +15,6 @@ if [ -n "$untracked_inputs" ]; then
     exit 1
 fi
 
-exec python scripts/check_static.py
+py=python
+[ -x .venv/bin/python ] && py=.venv/bin/python
+exec "$py" scripts/check_static.py
