@@ -70,7 +70,7 @@ step_staging() { local n r kv fix=0 t new
     new=0; [[ -d $r ]] || { run git init -q --bare --initial-branch=staging-head-unused --shared=group --template= "$r"; new=1; }
     [[ ! -L $r ]] || die "$r is a symlink (L1): remove it, then rerun"
     run chown root:root "$r"; run chmod 00755 "$r"   # lock the top first; 00755: a plain 755 keeps git init's setgid (2755)
-    run find "$r" -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs -exec rm -rf --one-file-system -- {} +   # a stray entry (L1: a planted link is removed, not followed)
+    run find "$r" -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs -exec rm -rf --one-file-system -- {} +   # a stray entry (L1: rm does not follow a planted link)
     run install -d -m 755 -o root -g root "$r/hooks"; run find "$r/hooks" -mindepth 1 -delete
     for kv in core.sharedRepository=group core.hooksPath=/dev/null receive.autogc=false gc.auto=0 receive.denyDeletes=true core.alternateRefsCommand=true; do
       run git config --file "$r/config" "${kv%%=*}" "${kv#*=}"; done

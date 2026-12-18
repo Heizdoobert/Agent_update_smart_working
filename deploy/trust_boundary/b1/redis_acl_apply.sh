@@ -12,7 +12,8 @@ if [[ $MODE != apply ]]; then
 docker ps -q -f name='^flow_redis$' | grep -q . || die "flow_redis is not running"
 REDISCLI_AUTH=$(grep -m1 '^REDIS_PASSWORD=' "$ef" | cut -d= -f2-); [[ -n $REDISCLI_AUTH ]] || die "REDIS_PASSWORD missing in $ef"; export REDISCLI_AUTH
 rc() { docker exec -i -e REDISCLI_AUTH flow_redis redis-cli "$@"; }
-pw=$(runuser -u agent -- cat -- "$pf")   # L3: the agent uid reads its own file; [[ $pw =~ ^[0-9a-f]{64}$ ]] || die "$pf is not 64 hex (H-4)"; [[ "$(printf 'ACL SETUSER agent reset on >%s resetkeys resetchannels -@all\n' "$pw" | rc 2>&1)" == OK ]] || die "ACL SETUSER failed"
+pw=$(runuser -u agent -- cat -- "$pf")   # L3: the agent uid reads its own file
+[[ $pw =~ ^[0-9a-f]{64}$ ]] || die "$pf is not 64 hex (H-4)"; [[ "$(printf 'ACL SETUSER agent reset on >%s resetkeys resetchannels -@all\n' "$pw" | rc 2>&1)" == OK ]] || die "ACL SETUSER failed"
 ok "ACL SETUSER agent"   # always applied, no read-back shortcut
 [[ "$(rc ACL DRYRUN agent SET task:p5 1 </dev/null 2>&1)" == *"no permissions"* ]] || die "ACL DRYRUN agent SET task:p5 1: expected a no-permission reply"
 ok "ACL DRYRUN agent SET task:p5 1 -> no permission"

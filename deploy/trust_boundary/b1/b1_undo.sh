@@ -34,7 +34,7 @@ step_redis_acl() { local pf=/home/agent/.redis_agent_pass ef=/home/alexheiz/.con
   if [[ $MODE != apply ]]; then echo "would: ACL DELUSER agent; remove $pf"; STEPW=$((STEPW+1)); return 0; fi
   if [[ -n "$(docker ps -q -f name='^flow_redis$' 2>/dev/null)" ]]; then
     REDISCLI_AUTH=$(grep -m1 '^REDIS_PASSWORD=' "$ef" | cut -d= -f2-); [[ -n $REDISCLI_AUTH ]] || die "REDIS_PASSWORD missing in $ef"; export REDISCLI_AUTH
-    echo "do: ACL DELUSER agent"; o=$(docker exec -e REDISCLI_AUTH flow_redis redis-cli ACL DELUSER agent </dev/null 2>&1); [[ $o == [01] ]] || die "ACL DELUSER agent failed"; CHANGES=$((CHANGES+1))   # L4a
+    echo "do: ACL DELUSER agent"; o=$(docker exec -e REDISCLI_AUTH flow_redis redis-cli ACL DELUSER agent </dev/null 2>&1) || o=failed; [[ $o == [01] ]] || die "ACL DELUSER agent failed"; CHANGES=$((CHANGES+1))   # L4a
   else info "flow_redis not running"; fi
   if [[ -e $pf || -L $pf ]]; then   # L4b: no rm -r inside the agent-owned home
     if getent passwd agent >/dev/null; then run runuser -u agent -- rm -f -- "$pf"; else run rm -f -- "$pf"; fi

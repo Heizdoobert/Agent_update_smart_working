@@ -395,9 +395,9 @@ def test_probes_keeps_port_files(tb: pathlib.Path, tmp_path: pathlib.Path) -> No
 
 
 def test_secret_and_rule_pins(tb: pathlib.Path) -> None:   # review M2: the secret-handling and rule-shape lines
-  ra = (tb / "b1" / "redis_acl_apply.sh").read_text()
-  bs = (tb / "b1" / "b1_setup.sh").read_text()
-  bu = (tb / "b1" / "b1_undo.sh").read_text()
+  def code(f: str) -> str:   # R2-1: pins must hit code, not a trailing comment
+    return "\n".join(re.sub(r"(^|\s)#.*$", "", ln) for ln in (tb / "b1" / f).read_text().splitlines())
+  ra, bs, bu = code("redis_acl_apply.sh"), code("b1_setup.sh"), code("b1_undo.sh")
   assert "printf 'ACL SETUSER agent reset on >%s resetkeys resetchannels -@all\\n' \"$pw\" | rc" in ra
   assert 'rc() { docker exec -i -e REDISCLI_AUTH flow_redis redis-cli "$@"; }' in ra
   assert ra.count('"$pw"') == 1 and "[[ $pw =~ ^[0-9a-f]{64}$ ]] || die" in ra
