@@ -5,6 +5,7 @@
 #
 # ## Rollback
 # This script is the rollback of b1_setup.sh: run it with --dry-run first (read every line), then --apply.
+# Undo later phases first (B2 owns /etc/flowexec/repos.list, which step etcdirs removes with /etc/flowexec).
 # To undo this undo, rerun the staged b1_setup.sh (--dry-run, then --apply).
 # It refuses (also in dry-run) while grants/, memory/approved/approved.db or the flowexec home hold data:
 # back them up and empty them first. /etc/claude-code is left to UA-2.
@@ -45,8 +46,8 @@ step_staging() { local n   # the repos only (staging/ itself goes with step brid
   rmx "$SHAF"; }
 
 step_bridge() { guard_data
-  if [[ -e $BR ]] || getent passwd agent >/dev/null; then   # L5: data guard_data does not cover
-    info "not guarded, lost on --apply: $BR/{plans,memory/inbox,reports,checkouts,staging,probes} and /home/agent (userdel -r, step users)"; fi
+  if [[ -e $BR ]]; then   # L5, R2-5: data guard_data does not cover (/home/agent is named in step users)
+    info "not guarded, lost on --apply: $BR/{plans,memory/inbox,reports,checkouts}"; fi
   rmx "$BR"; }
 
 step_home700() {
@@ -59,6 +60,7 @@ step_bridgew() {
 
 step_users() { local u
   guard_data
+  ! getent passwd agent >/dev/null || info "not guarded, lost on --apply: /home/agent (userdel -r)"
   for u in agent flowexec; do
     if getent passwd "$u" >/dev/null; then run userdel -r "$u"; else ok "absent user $u"; fi
   done

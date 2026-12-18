@@ -7,7 +7,7 @@ parse_args() {
   while (( $# )); do case $1 in --dry-run) MODE=dry;; --apply) MODE=apply;; --only) [[ -n ${2:-} ]] || usage; ONLY=$2; shift;;
     *) usage;; esac; shift; done
   if [[ $MODE == apply ]]; then local e=""   # M3 (E-84): --apply needs root AND the staged copy (G13); print every failed reason, exit 1
-    (( EUID == 0 )) || e="must run as root for --apply"$'\n'
+    (( EUID == 0 )) || e="error: must run as root for --apply"$'\n'
     [[ $B1 =~ ^/root/stage-[0-9a-f]{40}/deploy/trust_boundary/b1$ && "$(stat -c %U:%a -- "${B1%/deploy/*}" 2>/dev/null)" == root:700 ]] ||
       e+="error: not the staged copy (G13): --apply runs only from /root/stage-<40hex>/deploy/trust_boundary/b1 (stage dir root:700), not $B1"$'\n'
     [[ -z $e ]] || { printf '%s' "$e" >&2; exit 1; }
@@ -26,8 +26,10 @@ putf() { if [[ -f $4 ]] && cmp -s "$3" "$4" && [[ "$(meta "$4")" == "$1 $2" ]]; 
 rmx() { if [[ -e $1 || -L $1 ]]; then run rm -r --one-file-system -- "$1"; else ok "absent $1"; fi; }
 install_tree() { local src=$1 dst=$2 fm=$3 rel; [[ -d $src ]] || die "missing source: $src"; mkd 755 root:root "$dst"
   while IFS= read -r -d '' rel; do mkd 755 root:root "$dst/$rel"; done < <(cd "$src" && find . -mindepth 1 -type d -printf '%P\0')
-  while IFS= read -r -d '' rel; do putf "$fm" root:root "$src/$rel" "$dst/$rel"; done < <(cd "$src" && find . -type f -printf '%P\0'); }
+  while IFS= read -r -d '' rel; do putf "$fm" root:root "$src/$rel" "$dst/$rel"; done < <(cd "$src" && find . -type f -printf '%P\0')
+  [[ -d $dst ]] || return 0   # M4: a file under dst with no src counterpart is stale policy: remove it, never leave it live
+  while IFS= read -r -d '' rel; do [[ -f $src/$rel && ! -L $src/$rel ]] || run rm -f -- "$dst/$rel"; done < <(cd "$dst" && find . ! -type d -printf '%P\0'); }
 steps_main() { local s
-  [[ -z $ONLY || " ${STEPS[*]} " == *" $ONLY "* ]] || { echo "unknown step: $ONLY" >&2; exit 2; }
+  [[ -z $ONLY || " ${STEPS[*]} " == *" $ONLY "* && $ONLY != *" "* ]] || { echo "unknown step: $ONLY" >&2; exit 2; }   # R2-7: no multi-word match
   for s in "${STEPS[@]}"; do [[ -z $ONLY || $ONLY == "$s" ]] || continue; STEPW=0; echo "== step $s =="; "step_${s//-/_}"; done
   STEPW=0; ok "summary changes=$CHANGES"; }

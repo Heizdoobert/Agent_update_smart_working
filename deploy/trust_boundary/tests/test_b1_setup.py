@@ -128,7 +128,7 @@ def test_core_lines_pinned(tb: pathlib.Path) -> None:   # M2: these steps print 
              "run useradd --system --no-create-home --home-dir /var/lib/flowexec --shell /usr/sbin/nologin --user-group flowexec",
              "mkd 700 agent:agent /home/agent", "mkd 700 flowexec:flowexec /var/lib/flowexec",
              '"$(id -nG agent)" == agent ]] || die', 'for u in flowexec "$H"; do', 'run chmod 700 "/home/$H"',
-             '[[ -z "$(ls -A /etc/claude-code 2>/dev/null)" ]] || die', "-x $B1/claude ]] || die"):
+             '[[ -z "$(ls -A /etc/claude-code 2>/dev/null)" ]] || die', "-f $B1/claude ]] || {"):
     assert ln in s, ln
   assert "bridgew agent" not in s and not re.search(r"usermod.*\bagent\b", s)   # G14: agent never joins bridgew
   assert s.index("ls -A /etc/claude-code") < s.index("mkd 755 root:root /etc/claude-code")   # L1: check before chown/chmod
@@ -195,7 +195,7 @@ def test_undo_names_unguarded_loss(tb: pathlib.Path, tmp_path: pathlib.Path) -> 
   r = run(tb, "b1_undo.sh", "--only", "bridge", BR=str(br), FXH=str(tmp_path / "nofxh"))
   info = [ln for ln in r.stdout.splitlines() if ln.startswith("info:")]
   assert r.returncode == 0 and len(info) == 1, r.stdout
-  assert "memory/inbox" in info[0] and "/home/agent" in info[0] and f"would: rm -r --one-file-system -- {br}" in r.stdout
+  assert "memory/inbox" in info[0] and "/home/agent" not in info[0] and f"would: rm -r --one-file-system -- {br}" in r.stdout
 
 
 STAGE = "/root/stage-" + "a" * 40 + "/deploy/trust_boundary/b1"
@@ -264,7 +264,7 @@ DEFECTS = {"clean": {}, "top-setgid": {"top": "2755 root:root"}, "top-group": {"
            "objects-2775": {"objects": "2775 root:bridgew"}, "refs-owner": {"refs": "2770 root:root"},
            "config-664": {"config": "664 root:root"}, "head-owner": {"HEAD": "644 alexheiz:root"},
            "hooks-group": {"hooks": "755 root:bridgew"}, "commondir": {}, "hook-file": {}, "head-main": {},
-           "sha-missing": {}, "sha-stale": {}, **{f"no-{k.split('=')[0]}": {} for k in KEYS}}
+           "sha-missing": {}, "sha-stale": {}, "sha-extra": {}, **{f"no-{k.split('=')[0]}": {} for k in KEYS}}
 
 
 @pytest.mark.parametrize("case", DEFECTS)
@@ -289,13 +289,15 @@ def test_staging_ok_logic(tb: pathlib.Path, tmp_path: pathlib.Path, case: str) -
     (r / "HEAD").write_text("ref: refs/heads/main\n")
   if case not in ("sha-stale", "sha-missing"):
     shaf.write_text(subprocess.run(["sha256sum", "A.git/config"], cwd=st, capture_output=True, text=True).stdout)
+  if case == "sha-extra":   # T5c gap: an extra line must fail the exact check
+    shaf.write_text(shaf.read_text() + "0" * 64 + "  B.git/config\n")
   s = (tb / "b1" / "b1_setup.sh").read_text()
   m = re.search(r"^TOP=.*$", s, re.M)
   f = re.search(r"^staging_ok\(\) \{.*?^\}$", s, re.M | re.S)
   assert m and f
   meta = 'meta() { local k=${1##*/}; [[ $1 == "$BR/staging/A.git" ]] && k=top; local v=M_$k; echo "${!v}"; }'
   env = {**os.environ, **{f"M_{k}": v for k, v in {**M, **DEFECTS[case]}.items()}}
-  o = subprocess.run(["bash", "-c", f'set -u; BR=$1; SHAF=$2; {m.group(0)}\n{meta}\n{f.group(0)}\nstaging_ok A',
+  o = subprocess.run(["bash", "-c", f'set -u; BR=$1; SHAF=$2; REPOS=(A); {m.group(0)}\n{meta}\n{f.group(0)}\nstaging_ok A',
                       "_", str(tmp_path), str(shaf)], capture_output=True, text=True, env=env)
   assert (o.returncode == 0) == (case == "clean"), (o.returncode, o.stdout, o.stderr)
 
@@ -347,3 +349,26 @@ def test_undo_new_steps_and_passf_header(tb: pathlib.Path) -> None:
   u = (tb / "b1" / "b1_undo.sh").read_text()
   assert "STEPS=(probes nft redis-acl etcdirs" in u and "ACL DELUSER agent" in u
   assert "PASSF" in (tb / "b1" / "lib.sh").read_text() and "test override only" in (tb / "b1" / "redis_acl_apply.sh").read_text()
+
+
+def test_install_tree_removes_stale(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # M4
+  src, dst = tmp_path / "src", tmp_path / "dst"
+  (src / "d").mkdir(parents=True)
+  (src / "d" / "keep").write_text("k")
+  (dst / "d").mkdir(parents=True)
+  (dst / "d" / "stale").write_text("s")
+  code = f'B1={tb / "b1"}; . {tb / "b1" / "lib.sh"}; install_tree {src} {dst} 644'
+  r = subprocess.run(["bash", "-c", code], capture_output=True, text=True)
+  assert r.returncode == 0 and f"would: rm -f -- {dst}/d/stale" in r.stdout, r.stdout + r.stderr
+  assert f"rm -f -- {dst}/d/keep" not in r.stdout
+
+
+def test_only_rejects_multiword_and_claude_hint(tb: pathlib.Path) -> None:   # R2-7, L3
+  assert run(tb, "b1_setup.sh", "--only", "users bridgew").returncode == 2
+  r = run(tb, "b1_setup.sh", "--only", "etcdirs")
+  assert "info: " in r.stdout and "claude missing: UA-4 stages it" in r.stdout
+
+
+def test_undo_split_info(tb: pathlib.Path) -> None:   # R2-5, L6
+  assert "Undo later phases first" in (tb / "b1" / "b1_undo.sh").read_text()
+  assert "/home/agent (userdel -r)" in (tb / "b1" / "b1_undo.sh").read_text()

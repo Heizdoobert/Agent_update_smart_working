@@ -19,7 +19,7 @@ step_users() {
   else run useradd --system --no-create-home --home-dir /var/lib/flowexec --shell /usr/sbin/nologin --user-group flowexec; fi
   mkd 700 agent:agent /home/agent
   mkd 700 flowexec:flowexec /var/lib/flowexec
-  [[ $MODE == dry || "$(id -nG agent)" == agent ]] || die "agent must be in group agent only, got: $(id -nG agent)"
+  ! getent passwd agent >/dev/null || [[ "$(id -nG agent)" == agent ]] || die "agent must be in group agent only, got: $(id -nG agent)"   # L2: also in dry-run
 }
 
 step_bridgew() { local u
@@ -54,6 +54,7 @@ staging_ok() { local r=$BR/staging/$1.git kv fm d   # ok when the whole lock hol
   [[ "$(cat "$r/HEAD")" == "ref: refs/heads/staging-head-unused" ]] || return 1
   for kv in core.sharedRepository=group core.hooksPath=/dev/null receive.autogc=false gc.auto=0 receive.denyDeletes=true core.alternateRefsCommand=true; do
     [[ "$(git config --file "$r/config" "${kv%%=*}")" == "${kv#*=}" ]] || return 1; done
+  [[ "$(wc -l < "$SHAF" 2>/dev/null)" == "${#REPOS[@]}" ]] || return 1   # exact: one line per repo, no extras (P22 asserts the same)
   (cd "$BR/staging" && grep -qxF "$(sha256sum "$1.git/config")" "$SHAF") 2>/dev/null
 }
 
@@ -92,7 +93,7 @@ step_etcdirs() {
   mkd 755 root:root /etc/flowexec
   install_tree "$TB/policy/worker" /etc/flowexec/worker-claude-code 644
   mkd 755 root:root /opt/claude-code
-  [[ $MODE == dry || -x $B1/claude ]] || die "$B1/claude missing: UA-4 stages it"
+  [[ -f $B1/claude ]] || { [[ $MODE == dry ]] && info "$B1/claude missing: UA-4 stages it" || die "$B1/claude missing: UA-4 stages it"; }   # L3
   putf 755 root:root "$B1/claude" /opt/claude-code/claude          # the staged, SHA256SUMS-covered binary, never ~ (M-5)
   putf 755 root:root "$B1/agent-claude" /usr/local/bin/agent-claude   # explicit 755: git records 100644 (E-76)
 }
