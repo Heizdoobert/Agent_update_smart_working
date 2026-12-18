@@ -1,0 +1,217 @@
+import grp
+import os
+import pathlib
+import pwd
+import re
+import shutil
+import subprocess
+
+import pytest
+
+SRC = pathlib.Path(__file__).resolve().parents[1]
+STEPS = "users bridgew home700 bridge etcdirs".split()
+
+
+@pytest.fixture
+def tb(tmp_path: pathlib.Path) -> pathlib.Path:
+  for d in ("b1", "policy", "probes"):
+    shutil.copytree(SRC / d, tmp_path / d)
+  (tmp_path / "b1" / "nft_ports.txt").write_text("5037\n80\n12154\n")
+  (tmp_path / "b1" / "inventory_ports.txt").write_text("53\n80\n5037\n6379\n12154\n")
+  return tmp_path
+
+
+def run(tb: pathlib.Path, script: str, *a: str, **env: str) -> subprocess.CompletedProcess[str]:
+  return subprocess.run(["bash", str(tb / "b1" / script), *a], capture_output=True, text=True, env={**os.environ, **env})
+
+
+def test_dry_run_and_steps(tb: pathlib.Path) -> None:
+  for script in ("b1_setup.sh", "b1_undo.sh"):
+    r = run(tb, script)                                   # no flag = dry-run
+    assert r.returncode == 0 and "mode: dry-run" in r.stdout and not re.search(r"^do:", r.stdout, re.M)
+    seen = False                                          # F-10: no ok: after a would: inside one step
+    for ln in r.stdout.splitlines():
+      assert re.match(r"(mode: |== step |ok: |would: |info: )", ln)
+      if ln.startswith(("== step", "ok: summary")):
+        seen = False
+      elif ln.startswith("would:"):
+        seen = True
+      elif ln.startswith("ok:"):
+        assert not seen, ln
+    for s in STEPS:
+      o = run(tb, script, "--only", s)
+      assert o.returncode == 0 and f"== step {s} ==" in o.stdout and o.stdout.count("== step") == 1
+    assert run(tb, script, "--only", "nope").returncode == 2
+    assert "## Rollback" in (tb / "b1" / script).read_text()
+
+
+def test_undo_refuses_data(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:
+  d = tmp_path / "br"
+  (d / "grants").mkdir(parents=True)
+  (d / "grants" / "g1").write_text("x")
+  r = run(tb, "b1_undo.sh", "--only", "bridge", BR=str(d))
+  assert r.returncode == 1 and "refusing" in r.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs a non-root uid")
+def test_apply_needs_root(tb: pathlib.Path) -> None:
+  r = run(tb, "b1_setup.sh", "--apply")
+  assert r.returncode == 1 and "must run as root" in r.stderr
+
+
+def test_step_order(tb: pathlib.Path) -> None:           # undo runs the steps in reverse; /etc/claude-code is left to UA-2
+  for script, want in (("b1_setup.sh", STEPS), ("b1_undo.sh", STEPS[::-1])):
+    r = run(tb, script, "--dry-run")
+    assert r.returncode == 0 and re.findall(r"^== step (\S+) ==$", r.stdout, re.M) == want
+    assert r.stdout.splitlines()[-1] == "ok: summary changes=0"
+  assert "/etc/claude-code" not in run(tb, "b1_undo.sh").stdout
+
+
+@pytest.mark.parametrize("plant", ["approved", "fxh"])
+def test_undo_refuses_other_data(tb: pathlib.Path, tmp_path: pathlib.Path, plant: str) -> None:
+  br, fxh = tmp_path / "br", tmp_path / "fxh"
+  (br / "memory" / "approved").mkdir(parents=True)
+  fxh.mkdir()
+  (br / "memory" / "approved" / "approved.db" if plant == "approved" else fxh / "f").write_text("x")
+  for step in ("bridge", "users"):                       # guard_data runs in dry-run too (F-10)
+    r = run(tb, "b1_undo.sh", "--only", step, BR=str(br), FXH=str(fxh))
+    assert r.returncode == 1 and "refusing" in r.stderr and "would: rm" not in r.stdout
+
+
+def test_etcdirs_sources_from_own_path(tb: pathlib.Path) -> None:   # G13: the staged copy, never $W or ~; E-76: explicit modes
+  (tb / "b1" / "agent-claude").write_text((tb / "b1" / "agent-claude").read_text() + "# t\n")
+  (tb / "policy" / "agent" / "zz_t.json").write_text("{}\n")
+  r = run(tb, "b1_setup.sh", "--only", "etcdirs")
+  assert r.returncode == 0, r.stderr
+  assert f"would: install -D -m 755 -o root -g root {tb}/b1/agent-claude /usr/local/bin/agent-claude" in r.stdout
+  assert f"would: install -D -m 755 -o root -g root {tb}/b1/claude /opt/claude-code/claude" in r.stdout
+  assert f"would: install -D -m 644 -o root -g root {tb}/policy/agent/zz_t.json /etc/agent-claude-code/zz_t.json" in r.stdout
+  assert str(SRC) not in r.stdout
+
+
+def owner(p: pathlib.Path) -> str:
+  st = p.stat()
+  return f"{pwd.getpwuid(st.st_uid).pw_name}:{grp.getgrgid(st.st_gid).gr_name}"
+
+
+def test_bridge_dry_run_ok_and_no_writes(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:
+  br = tmp_path / "br"
+  (br / "memory" / "approved").mkdir(parents=True)
+  (br / "memory" / "approved").chmod(0o755)
+  if owner(br / "memory" / "approved") != "alexheiz:alexheiz":
+    pytest.skip("needs uid alexheiz (H) so one bridge dir already matches")
+  before = sorted(br.rglob("*"))
+  r = run(tb, "b1_setup.sh", "--only", "bridge", BR=str(br))
+  assert r.returncode == 0 and f"would: chown root:root {br}" in r.stdout
+  assert [ln for ln in r.stdout.splitlines() if ln.startswith("ok:")] == ["ok: summary changes=0"]   # F-10
+  assert sorted(br.rglob("*")) == before
+  gone = tmp_path / "gone"
+  u = run(tb, "b1_undo.sh", "--only", "bridge", BR=str(gone), FXH=str(tmp_path / "nofxh"))
+  assert u.returncode == 0 and f"ok: absent {gone}" in u.stdout
+
+
+def test_bridge_modes(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # F-1/E-22 grants, G14/E-65 staging
+  br = tmp_path / "nobr"
+  out = run(tb, "b1_setup.sh", "--only", "bridge", BR=str(br)).stdout
+  b = re.escape(str(br))
+  own = {p: o for o, p in re.findall(rf"^would: chown (\S+) {b}/?(\S*)$", out, re.M)}
+  mode = {p: m for m, p in re.findall(rf"^would: chmod (\d+) {b}/?(\S*)$", out, re.M)}
+  want = {"": "755 root:root", "plans": "755 agent:agent", "grants": "750 alexheiz:flowexec", "staging": "750 root:bridgew",
+          "checkouts": "755 flowexec:flowexec", "reports": "755 flowexec:flowexec", "memory": "755 root:root",
+          "memory/inbox": "755 agent:agent", "memory/approved": "755 alexheiz:alexheiz", "probes": "755 root:root"}
+  assert {p: f"{mode[p]} {own[p]}" for p in own} == want
+
+
+def test_core_lines_pinned(tb: pathlib.Path) -> None:   # M2: these steps print only live-state would: lines, so pin the text
+  s = (tb / "b1" / "b1_setup.sh").read_text()
+  for ln in ("run useradd --create-home --home-dir /home/agent --shell /bin/bash --user-group agent",
+             "run useradd --system --no-create-home --home-dir /var/lib/flowexec --shell /usr/sbin/nologin --user-group flowexec",
+             "mkd 700 agent:agent /home/agent", "mkd 700 flowexec:flowexec /var/lib/flowexec",
+             '"$(id -nG agent)" == agent ]] || die', 'for u in flowexec "$H"; do', 'run chmod 700 "/home/$H"',
+             '[[ -z "$(ls -A /etc/claude-code 2>/dev/null)" ]] || die', "-x $B1/claude ]] || die"):
+    assert ln in s, ln
+  assert "bridgew agent" not in s and not re.search(r"usermod.*\bagent\b", s)   # G14: agent never joins bridgew
+  assert s.index("ls -A /etc/claude-code") < s.index("mkd 755 root:root /etc/claude-code")   # L1: check before chown/chmod
+  u = (tb / "b1" / "b1_undo.sh").read_text()
+  for ln in ("for p in /usr/local/bin/agent-claude /opt/claude-code /etc/agent-claude-code /etc/flowexec; do",
+             'run chmod 750 "/home/$H"'):
+    assert ln in u, ln
+
+
+def test_root_guards_pinned(tb: pathlib.Path) -> None:   # M1, M3, L5, L8: root-only branches a uid-1000 test cannot run
+  lib = (tb / "b1" / "lib.sh").read_text()
+  for ln in ("(( EUID != 0 )) || [[ ${BR:-/var/lib/agent-bridge} == /var/lib/agent-bridge"
+             " && ${FXH:-/var/lib/flowexec} == /var/lib/flowexec ]] || die",
+             "^/root/stage-[0-9a-f]{40}/deploy/trust_boundary/b1$", 'stat -c %U:%a -- "${B1%/deploy/*}"', "== root:700",
+             "rm -r --one-file-system --"):
+    assert ln in lib, ln
+  for script in ("b1_setup.sh", "b1_undo.sh"):
+    assert 'B1=$(CDPATH= cd -P -- "$(dirname -- "$0")" >/dev/null && pwd -P)' in (tb / "b1" / script).read_text()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs a non-root uid")
+def test_apply_needs_stage(tb: pathlib.Path) -> None:   # M3: --apply from any path but /root/stage-<40hex> fails, next to the root check
+  for script in ("b1_setup.sh", "b1_undo.sh"):
+    r = run(tb, script, "--apply", "--only", "home700")
+    assert r.returncode == 1 and "must run as root" in r.stderr and "not the staged copy" in r.stderr, r.stderr
+    assert "mode:" not in r.stdout
+
+
+def test_only_needs_value(tb: pathlib.Path) -> None:    # L7: bad usage exits 2
+  for script in ("b1_setup.sh", "b1_undo.sh"):
+    for a in (["--only"], ["--only", ""]):
+      r = run(tb, script, *a)
+      assert r.returncode == 2 and "usage:" in r.stderr, (a, r.stderr)
+
+
+def test_cdpath_ignored(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # L8: a relative $0 resolves to the script's own dir
+  (tmp_path / "decoy" / "b1").mkdir(parents=True)
+  r = subprocess.run(["bash", "b1/b1_setup.sh", "--only", "etcdirs"], cwd=tb, capture_output=True, text=True,
+                     env={**os.environ, "CDPATH": str(tmp_path / "decoy")})
+  assert r.returncode == 0 and f"{tb.resolve()}/b1/claude " in r.stdout, r.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any dir")
+@pytest.mark.parametrize(("blind", "mode"), [("grants", 0), ("fxh", 0), ("fxh", 0o300), ("grants", 0o600),
+                                             ("memory", 0), ("memory", 0o600), ("memory/approved", 0), ("memory/approved", 0o600)])
+def test_undo_blind_dir_fails_closed(tb: pathlib.Path, tmp_path: pathlib.Path, blind: str, mode: int) -> None:   # L4, R2-3
+  br, fxh = tmp_path / "br", tmp_path / "fxh"
+  (br / "grants").mkdir(parents=True)
+  (br / "memory" / "approved").mkdir(parents=True)
+  (br / "memory" / "approved" / "approved.db").write_text("x")   # a blind dir hides this from [[ -e ]]: must fail closed, not open
+  fxh.mkdir()
+  d = fxh if blind == "fxh" else br / blind
+  d.chmod(mode)                                          # 0o300: no read, 0o600: no search
+  try:
+    r = run(tb, "b1_undo.sh", "--only", "bridge", BR=str(br), FXH=str(fxh))
+  finally:
+    d.chmod(0o700)
+  assert r.returncode == 1 and f"cannot inspect {d}" in r.stderr and "would: rm" not in r.stdout, r.stderr
+
+
+def test_undo_names_unguarded_loss(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # L5: the dry-run reader sees what goes
+  br = tmp_path / "br"
+  br.mkdir()
+  r = run(tb, "b1_undo.sh", "--only", "bridge", BR=str(br), FXH=str(tmp_path / "nofxh"))
+  info = [ln for ln in r.stdout.splitlines() if ln.startswith("info:")]
+  assert r.returncode == 0 and len(info) == 1, r.stdout
+  assert "memory/inbox" in info[0] and "/home/agent" in info[0] and f"would: rm -r --one-file-system -- {br}" in r.stdout
+
+
+STAGE = "/root/stage-" + "a" * 40 + "/deploy/trust_boundary/b1"
+
+
+@pytest.mark.parametrize(("b1", "st", "refused"), [
+  (STAGE, "root:700", False), (STAGE, "alexheiz:700", True), (STAGE, "root:755", True),
+  ("/home/x/deploy/trust_boundary/b1", "root:700", True), (STAGE + "/x", "root:700", True),
+  ("/root/stage-" + "a" * 39 + "/deploy/trust_boundary/b1", "root:700", True)])
+def test_stage_check_logic(tb: pathlib.Path, b1: str, st: str, refused: bool) -> None:   # R2-2: run the regex/stat branch, stat stubbed
+  r = subprocess.run(["bash", "-c", 'B1=$1; . "$2"; ST=$3; stat() { echo "$ST"; }; parse_args --apply', "_", b1,
+                      str(tb / "b1" / "lib.sh"), st], capture_output=True, text=True)
+  assert r.returncode == 1 and ("not the staged copy" in r.stderr) == refused, r.stderr
+
+
+def test_lib_path_value(tb: pathlib.Path) -> None:   # R2-1/R2-4: the PATH lib.sh really sets (docker lives in /usr/local/bin)
+  r = subprocess.run([shutil.which("bash") or "bash", "-c", '. "$1"; echo "$PATH"', "_", str(tb / "b1" / "lib.sh")],
+                     capture_output=True, text=True, env={**os.environ, "PATH": "/nonexistent"})
+  assert r.returncode == 0 and r.stdout.strip() == "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin", r.stderr

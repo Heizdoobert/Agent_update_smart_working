@@ -1,0 +1,31 @@
+# Sourced by b1_setup.sh and b1_undo.sh from their own staged directory (G13, E-84); not run directly.
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin   # L8 + R2-1, as E-80 (5); /usr/local/bin last (docker)
+MODE=dry; ONLY=""; CHANGES=0; STEPW=0
+parse_args() {
+  while (( $# )); do case $1 in --dry-run) MODE=dry;; --apply) MODE=apply;; --only) [[ -n ${2:-} ]] || usage; ONLY=$2; shift;;
+    *) usage;; esac; shift; done
+  if [[ $MODE == apply ]]; then local e=""   # M3 (E-84): --apply needs root AND the staged copy (G13); print every failed reason, exit 1
+    (( EUID == 0 )) || e="must run as root for --apply"$'\n'
+    [[ $B1 =~ ^/root/stage-[0-9a-f]{40}/deploy/trust_boundary/b1$ && "$(stat -c %U:%a -- "${B1%/deploy/*}" 2>/dev/null)" == root:700 ]] ||
+      e+="error: not the staged copy (G13): --apply runs only from /root/stage-<40hex>/deploy/trust_boundary/b1 (stage dir root:700), not $B1"$'\n'
+    [[ -z $e ]] || { printf '%s' "$e" >&2; exit 1; }
+  fi
+  echo "mode: $([[ $MODE == apply ]] && echo apply || echo dry-run)"; }
+ok() { [[ $MODE == dry && $STEPW -gt 0 ]] || echo "ok: $*"; }   # F-10
+info() { echo "info: $*"; }; die() { echo "error: $*" >&2; exit 1; }
+usage() { echo "usage: $0 [--dry-run|--apply] [--only STEP]" >&2; exit 2; }
+# M1 (E-84): BR/FXH overrides are for non-root tests only; as root they would set the reach of rm -r and chown
+(( EUID != 0 )) || [[ ${BR:-/var/lib/agent-bridge} == /var/lib/agent-bridge && ${FXH:-/var/lib/flowexec} == /var/lib/flowexec ]] || die "BR/FXH overrides are for non-root tests only"
+run() { if [[ $MODE == apply ]]; then echo "do: $*"; "$@"; CHANGES=$((CHANGES+1)); else echo "would: $*"; STEPW=$((STEPW+1)); fi; }
+meta() { stat -c '%a %U:%G' "$1" 2>/dev/null || echo none; }
+mkd() { if [[ "$(meta "$3")" == "$1 $2" ]]; then ok "$3 $1 $2"; else [[ -d $3 ]] || run mkdir -p "$3"; run chown "$2" "$3"; run chmod "$1" "$3"; fi; }
+putf() { if [[ -f $4 ]] && cmp -s "$3" "$4" && [[ "$(meta "$4")" == "$1 $2" ]]; then ok "$4"; else run install -D -m "$1" -o "${2%:*}" -g "${2#*:}" "$3" "$4"; fi; }
+rmx() { if [[ -e $1 || -L $1 ]]; then run rm -r --one-file-system -- "$1"; else ok "absent $1"; fi; }
+install_tree() { local src=$1 dst=$2 fm=$3 rel; [[ -d $src ]] || die "missing source: $src"; mkd 755 root:root "$dst"
+  while IFS= read -r -d '' rel; do mkd 755 root:root "$dst/$rel"; done < <(cd "$src" && find . -mindepth 1 -type d -printf '%P\0')
+  while IFS= read -r -d '' rel; do putf "$fm" root:root "$src/$rel" "$dst/$rel"; done < <(cd "$src" && find . -type f -printf '%P\0'); }
+steps_main() { local s
+  [[ -z $ONLY || " ${STEPS[*]} " == *" $ONLY "* ]] || { echo "unknown step: $ONLY" >&2; exit 2; }
+  for s in "${STEPS[@]}"; do [[ -z $ONLY || $ONLY == "$s" ]] || continue; STEPW=0; echo "== step $s =="; "step_${s//-/_}"; done
+  STEPW=0; ok "summary changes=$CHANGES"; }

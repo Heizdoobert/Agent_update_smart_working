@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# b1_undo.sh: undo b1_setup.sh, steps in reverse order.
+# Usage: b1_undo.sh [--dry-run|--apply] [--only STEP]   (default dry-run; --apply needs root)
+# Run only the staged, root-owned copy (G13): sudo bash /root/stage-<commit>/deploy/trust_boundary/b1/b1_undo.sh
+#
+# ## Rollback
+# This script is the rollback of b1_setup.sh: run it with --dry-run first (read every line), then --apply.
+# To undo this undo, rerun the staged b1_setup.sh (--dry-run, then --apply).
+# It refuses (also in dry-run) while grants/, memory/approved/approved.db or the flowexec home hold data:
+# back them up and empty them first. /etc/claude-code is left to UA-2.
+B1=$(CDPATH= cd -P -- "$(dirname -- "$0")" >/dev/null && pwd -P); TB=$(dirname "$B1"); . "$B1/lib.sh"; cd /; BR=${BR:-/var/lib/agent-bridge}; H=alexheiz
+FXH=${FXH:-/var/lib/flowexec}
+STEPS=(etcdirs bridge home700 bridgew users)
+
+guard_data() { local d   # F-10: runs in dry-run too; L4: a dir it cannot read is not "empty"
+  for d in "$BR" "$BR/grants" "$BR/memory" "$BR/memory/approved" "$FXH"; do
+    [[ ! -e $d || ( -r $d && -x $d ) ]] || die "cannot inspect $d: run under sudo"; done
+  [[ -z "$(ls -A "$BR/grants" 2>/dev/null)" ]] || die "refusing: $BR/grants holds data; back it up and empty it first"
+  [[ ! -e $BR/memory/approved/approved.db ]] || die "refusing: $BR/memory/approved/approved.db holds data; back it up and empty it first"
+  [[ -z "$(ls -A "$FXH" 2>/dev/null)" ]] || die "refusing: $FXH holds data; back it up and empty it first"
+}
+
+step_etcdirs() { local p
+  for p in /usr/local/bin/agent-claude /opt/claude-code /etc/agent-claude-code /etc/flowexec; do rmx "$p"; done
+}
+
+step_bridge() { guard_data
+  if [[ -e $BR ]] || getent passwd agent >/dev/null; then   # L5: data guard_data does not cover
+    info "not guarded, lost on --apply: $BR/{plans,memory/inbox,reports,checkouts,staging,probes} and /home/agent (userdel -r, step users)"; fi
+  rmx "$BR"; }
+
+step_home700() {
+  if [[ "$(stat -c %a "/home/$H")" == 750 ]]; then ok "/home/$H 750"; else run chmod 750 "/home/$H"; fi
+}
+
+step_bridgew() {
+  if getent group bridgew >/dev/null; then run groupdel bridgew; else ok "absent group bridgew"; fi
+}
+
+step_users() { local u
+  guard_data
+  for u in agent flowexec; do
+    if getent passwd "$u" >/dev/null; then run userdel -r "$u"; else ok "absent user $u"; fi
+  done
+}
+
+parse_args "$@"; steps_main
