@@ -8,7 +8,7 @@ if [ -n "$(git diff --name-only --diff-filter=ACMRTUXB)" ]; then
     exit 1
 fi
 
-untracked_inputs=$(git ls-files --others --exclude-standard -- '*.py' 'pyproject.toml' 'scripts/check_static.py')
+untracked_inputs=$(git ls-files --others --exclude-standard -- '*.py' '*.sh' 'pyproject.toml' 'scripts/check_static.py')
 if [ -n "$untracked_inputs" ]; then
     echo "static gate: untracked analysis input detected; stage or remove it before committing:" >&2
     echo "$untracked_inputs" >&2

@@ -336,3 +336,16 @@ def test_tool_prefers_sibling_of_interpreter(tmp_path: Path, monkeypatch: pytest
     tool.chmod(0o755)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
     assert Path(module._tool("ruff")) == tool
+
+
+@pytest.mark.skipif(os.name == "nt", reason="deploy/ shell scripts are Linux-only; bash -n needs a POSIX bash")
+@pytest.mark.parametrize("name", ["bad.sh", "bad-launcher"])
+def test_hook_static_gate_rejects_deploy_shell_syntax_error(tmp_path: Path, name: str) -> None:
+    repo, env = _hook_repo(tmp_path)
+    script = repo / "deploy" / "b1" / name
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/usr/bin/env bash\nif true; then\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".githooks", "scripts", "agent_system", "mypy", "pyproject.toml", "deploy"], cwd=repo, check=True)
+    result = _commit(repo, env)
+    assert result.returncode == 1
+    assert f"bash -n deploy/b1/{name}" in result.stderr  # git routes hook stdout to stderr

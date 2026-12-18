@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -285,6 +286,16 @@ def _tool(name: str) -> str:
     return shutil.which(name) or name
 
 
+def _shell_scripts(root: Path) -> list[str]:
+    """*.sh files plus extensionless sh/bash-shebang scripts (e.g. b1/agent-claude)."""
+    shebang = re.compile(rb"#![^\n]*\b(ba)?sh\b")
+    return sorted(
+        str(path)
+        for path in root.rglob("*")
+        if path.is_file() and (path.suffix == ".sh" or shebang.match(path.read_bytes().split(b"\n", 1)[0]))
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("agent_system"))
@@ -293,15 +304,21 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.imports or args.exports:
         return check_ast(args.root, imports=args.imports, exports=args.exports)
-    for command in (
-        [_tool("ruff"), "check", "agent_system/", "tests/"],
-        [_tool("mypy"), "agent_system/"],
-        [sys.executable, "-m", "mypy", "--no-site-packages", "--no-incremental", "agent_system/"],
-        [sys.executable, "-m", "compileall", "-q", "agent_system", "tests/"],
-    ):
-        result = _run(command)
-        if result:
-            return result if result in (1, 2) else 2
+    shell = _shell_scripts(Path("deploy"))
+    # compileall writes bytecode by design; send it to a throwaway prefix so the
+    # gate never leaves __pycache__ in the tree (deploy/ policy tests forbid it).
+    with tempfile.TemporaryDirectory() as pycache:
+        for command in (
+            [_tool("ruff"), "check", "agent_system/", "tests/", "deploy/"],
+            # deploy/ tests import pytest, so only the site-packages run covers deploy/.
+            [_tool("mypy"), "agent_system/", "deploy/"],
+            [sys.executable, "-m", "mypy", "--no-site-packages", "--no-incremental", "agent_system/"],
+            [sys.executable, "-X", f"pycache_prefix={pycache}", "-m", "compileall", "-q", "agent_system", "tests/", "deploy/"],
+            *[["bash", "-n", script] for script in shell],
+        ):
+            result = _run(command)
+            if result:
+                return result if result in (1, 2) else 2
     return check_ast(args.root, imports=True, exports=True)
 
 
