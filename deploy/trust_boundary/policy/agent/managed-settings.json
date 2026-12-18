@@ -1,0 +1,14 @@
+{
+  "permissions": {"disableBypassPermissionsMode": "disable",
+    "allow": ["Read", "Grep", "Glob", "Agent", "SendMessage", "AskUserQuestion", "ToolSearch",
+      "mcp__agent-bridge__plan_submit", "mcp__agent-memory__inbox_add", "mcp__agent-memory__approved_search"],
+    "deny": ["Write", "Edit", "NotebookEdit", "Bash", "Monitor", "WebFetch", "WebSearch", "Agent(model:opus)", "Agent(model:fable)",
+      "Agent(Explore)", "Agent(Plan)", "Agent(claude-code-guide)", "Agent(general-purpose)", "Agent(claude)",
+      "Agent(statusline-setup)", "Agent(web-fetch)", "Agent(worker-opus)", "Agent(worker-sonnet)", "Agent(worker-haiku)",
+      "mcp__agent-system__*", "mcp__caveman__*", "mcp__claude-in-chrome__*", "mcp__airtest__*", "mcp__filesystem__*"]},
+  "allowManagedPermissionRulesOnly": true, "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true, "strictPluginOnlyCustomization": true,
+  "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+    {"type": "command", "command": "/usr/bin/python3.11 -I /etc/claude-code/hooks/agent_spawn_guard.py"}]}]},
+  "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "3", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+}
