@@ -245,13 +245,13 @@ def test_staging_dry_run_fix(tb: pathlib.Path, tmp_path: pathlib.Path) -> None: 
     want = [f"git init -q --bare --initial-branch=staging-head-unused --shared=group --template= {p}",
             f"chown root:root {p}", f"chmod 00755 {p}",   # 00755: a plain 755 keeps the setgid bit git init sets (2755)
             f"find {p} -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs"
-            " -exec rm -rf -- {} +",
+            " -exec rm -rf --one-file-system -- {} +",
             f"install -d -m 755 -o root -g root {p}/hooks", f"find {p}/hooks -mindepth 1 -delete",
             *(f"git config --file {p}/config {k.split('=')[0]} {k.split('=')[1]}" for k in KEYS),
             f"sh -c printf 'ref: refs/heads/staging-head-unused\\n' > \"$1\" sh {p}/HEAD",
             f"chown root:root {p}/config {p}/HEAD", f"chmod 644 {p}/config {p}/HEAD",
-            f"chown -R root:bridgew {p}/objects {p}/refs", f"chmod -R g+rwX,o-rwx {p}/objects {p}/refs",
-            f"find {p}/objects {p}/refs -type d -exec chmod 2770 {{}} +"]
+            f"chmod -R g+rwX,o-rwx {p}/objects {p}/refs", f"find {p}/objects {p}/refs -type d -exec chmod 2770 {{}} +",
+            f"chown -R root:bridgew {p}/objects {p}/refs"]   # M3: recursion while root-only, chown last
     got = [ln[len("would: "):] for ln in out if ln.startswith("would: ") and f"{p}" in ln]
     assert got == want, got
   assert "would: write /etc/agent-bridge/staging.sha256" in out
@@ -372,3 +372,41 @@ def test_only_rejects_multiword_and_claude_hint(tb: pathlib.Path) -> None:   # R
 def test_undo_split_info(tb: pathlib.Path) -> None:   # R2-5, L6
   assert "Undo later phases first" in (tb / "b1" / "b1_undo.sh").read_text()
   assert "/home/agent (userdel -r)" in (tb / "b1" / "b1_undo.sh").read_text()
+
+
+def test_staging_existing_repo_no_recursion(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # M3: no root recursion on an old repo
+  br = tmp_path / "br"
+  (br / "staging" / "Agent_system.git").mkdir(parents=True)
+  out = run(tb, "b1_setup.sh", "--only", "staging", BR=str(br)).stdout
+  p = f"{br}/staging/Agent_system.git"
+  assert f"would: chown root:bridgew {p}/objects {p}/refs" in out and f"would: chmod 2770 {p}/objects {p}/refs" in out
+  assert f"{p}/objects {p}/refs -type d" not in out and f"chown -R root:bridgew {p}" not in out
+
+
+def test_probes_keeps_port_files(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # M1: no rm/install churn on a converged tree
+  br = tmp_path / "br"
+  (br / "probes").mkdir(parents=True)
+  for n in ("nft_ports.txt", "inventory_ports.txt"):
+    (br / "probes" / n).write_text("1\n")
+  (br / "probes" / "stale.sh").write_text("x")
+  out = run(tb, "b1_setup.sh", "--only", "probes", BR=str(br)).stdout
+  assert f"would: rm -f -- {br}/probes/stale.sh" in out
+  assert "rm -f" not in out.replace(f"rm -f -- {br}/probes/stale.sh", "")
+
+
+def test_secret_and_rule_pins(tb: pathlib.Path) -> None:   # review M2: the secret-handling and rule-shape lines
+  ra = (tb / "b1" / "redis_acl_apply.sh").read_text()
+  bs = (tb / "b1" / "b1_setup.sh").read_text()
+  bu = (tb / "b1" / "b1_undo.sh").read_text()
+  assert "printf 'ACL SETUSER agent reset on >%s resetkeys resetchannels -@all\\n' \"$pw\" | rc" in ra
+  assert 'rc() { docker exec -i -e REDISCLI_AUTH flow_redis redis-cli "$@"; }' in ra
+  assert ra.count('"$pw"') == 1 and "[[ $pw =~ ^[0-9a-f]{64}$ ]] || die" in ra
+  assert "pw=$(runuser -u agent -- cat -- \"$pf\")" in ra   # L3
+  for text in (ra, bs, bu):
+    assert not re.search(r'REDISCLI_AUTH=["$]|>\$pw', text.replace('REDISCLI_AUTH=$(grep', ''))
+  assert "runuser -u agent -- sh -c 'umask 077; n=$(mktemp \"$1.XXXXXX\") && cat > \"$n\" && mv -f -T \"$n\" \"$1\"'" in bs
+  assert "[[ -s $pf ]] || run write_pass" in bs and 'run nft -c -f "$conf"' in bs and 'run nft -c -f "$t"' in bs
+  assert "run nft delete table inet agent_bridge" in bu and "WantedBy=multi-user.target nftables.service" in bs
+  out = run(tb, "b1_setup.sh", "--only", "nft").stdout
+  assert ('info: rule: meta skuid "flowexec" ct state new fib daddr type local meta l4proto tcp '
+          "tcp dport { 80, 5037, 12154 } reject with tcp reset") in out

@@ -25,17 +25,20 @@ step_probes() { rmx "$BR/probes"; }
 
 step_nft() { local unit=/etc/systemd/system/agent-bridge-nft.service
   if [[ -e $unit ]]; then run systemctl disable --now agent-bridge-nft.service; else ok "absent $unit"; fi
+  (( EUID == 0 )) || info "cannot inspect nft as non-root"   # L7
   if nft list table inet agent_bridge >/dev/null 2>&1; then run nft delete table inet agent_bridge; else ok "absent nft table agent_bridge"; fi
-  rmx "$unit"; rmx /etc/agent-bridge
+  rmx "$unit"; rmx /etc/agent-bridge/nft.conf   # L7: staging.sha256 belongs to step staging
   [[ $MODE == apply ]] && run systemctl daemon-reload; return 0; }
 
 step_redis_acl() { local pf=/home/agent/.redis_agent_pass ef=/home/alexheiz/.config/flow_redis/redis.env
   if [[ $MODE != apply ]]; then echo "would: ACL DELUSER agent; remove $pf"; STEPW=$((STEPW+1)); return 0; fi
   if [[ -n "$(docker ps -q -f name='^flow_redis$' 2>/dev/null)" ]]; then
     REDISCLI_AUTH=$(grep -m1 '^REDIS_PASSWORD=' "$ef" | cut -d= -f2-); [[ -n $REDISCLI_AUTH ]] || die "REDIS_PASSWORD missing in $ef"; export REDISCLI_AUTH
-    run docker exec -e REDISCLI_AUTH flow_redis redis-cli ACL DELUSER agent </dev/null >/dev/null
+    echo "do: ACL DELUSER agent"; o=$(docker exec -e REDISCLI_AUTH flow_redis redis-cli ACL DELUSER agent </dev/null 2>&1); [[ $o == [01] ]] || die "ACL DELUSER agent failed"; CHANGES=$((CHANGES+1))   # L4a
   else info "flow_redis not running"; fi
-  rmx "$pf"; }
+  if [[ -e $pf || -L $pf ]]; then   # L4b: no rm -r inside the agent-owned home
+    if getent passwd agent >/dev/null; then run runuser -u agent -- rm -f -- "$pf"; else run rm -f -- "$pf"; fi
+  else ok "absent $pf"; fi; }
 
 step_etcdirs() { local p
   for p in /usr/local/bin/agent-claude /opt/claude-code /etc/agent-claude-code /etc/flowexec; do rmx "$p"; done
@@ -43,7 +46,8 @@ step_etcdirs() { local p
 
 step_staging() { local n   # the repos only (staging/ itself goes with step bridge); re-push after a re-apply
   for n in "${REPOS[@]}"; do rmx "$BR/staging/$n.git"; done
-  rmx "$SHAF"; }
+  rmx "$SHAF"
+  if [[ -d /etc/agent-bridge ]]; then run rmdir --ignore-fail-on-non-empty /etc/agent-bridge; else ok "absent /etc/agent-bridge"; fi; }   # L7
 
 step_bridge() { guard_data
   if [[ -e $BR ]]; then   # L5, R2-5: data guard_data does not cover (/home/agent is named in step users)

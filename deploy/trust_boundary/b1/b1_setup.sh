@@ -64,24 +64,27 @@ staging_ok() { local r=$BR/staging/$1.git kv fm d   # ok when the whole lock hol
 # the second lock). receive.denyDeletes and core.alternateRefsCommand=true are in the sha-pinned config; HEAD names
 # a ref nobody pushes (a push to the branch HEAD names would need HEAD.lock in the root-owned top dir).
 # No git safe-directory wildcard here: UA-5 adds one exact entry per repo; P22 checks it.
-step_staging() { local n r kv fix=0 t
+step_staging() { local n r kv fix=0 t new
   for n in "${REPOS[@]}"; do r=$BR/staging/$n.git
     if staging_ok "$n"; then ok "$r locked"; continue; fi
-    [[ -d $r ]] || run git init -q --bare --initial-branch=staging-head-unused --shared=group --template= "$r"
+    new=0; [[ -d $r ]] || { run git init -q --bare --initial-branch=staging-head-unused --shared=group --template= "$r"; new=1; }
+    [[ ! -L $r ]] || die "$r is a symlink (L1): remove it, then rerun"
     run chown root:root "$r"; run chmod 00755 "$r"   # lock the top first; 00755: a plain 755 keeps git init's setgid (2755)
-    run find "$r" -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs -exec rm -rf -- {} +   # a stray entry
+    run find "$r" -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs -exec rm -rf --one-file-system -- {} +   # a stray entry (L1: a planted link is removed, not followed)
     run install -d -m 755 -o root -g root "$r/hooks"; run find "$r/hooks" -mindepth 1 -delete
     for kv in core.sharedRepository=group core.hooksPath=/dev/null receive.autogc=false gc.auto=0 receive.denyDeletes=true core.alternateRefsCommand=true; do
       run git config --file "$r/config" "${kv%%=*}" "${kv#*=}"; done
     run sh -c 'printf '\''ref: refs/heads/staging-head-unused\n'\'' > "$1"' sh "$r/HEAD"
     run chown root:root "$r/config" "$r/HEAD"; run chmod 644 "$r/config" "$r/HEAD"
-    run chown -R root:bridgew "$r/objects" "$r/refs"; run chmod -R g+rwX,o-rwx "$r/objects" "$r/refs"
-    run find "$r/objects" "$r/refs" -type d -exec chmod 2770 {} +
+    if (( new )); then   # M3: recurse only while the whole tree is still root-only, chown to bridgew last (a bridgew member could swap a link under a root recursion)
+      run chmod -R g+rwX,o-rwx "$r/objects" "$r/refs"; run find "$r/objects" "$r/refs" -type d -exec chmod 2770 {} +
+      run chown -R root:bridgew "$r/objects" "$r/refs"
+    else run chown root:bridgew "$r/objects" "$r/refs"; run chmod 2770 "$r/objects" "$r/refs"; fi   # top is root-locked: race-free; inner modes come from core.sharedRepository=group
     fix=1
   done
   (( fix )) || [[ ! -e $SHAF ]] || return 0
   mkd 755 root:root "${SHAF%/*}"
-  if [[ $MODE == apply ]]; then t=$(mktemp)
+  if [[ $MODE == apply ]]; then t=$(tmpf)
     (cd "$BR/staging" && sha256sum "${REPOS[@]/%/.git/config}") > "$t"; putf 644 root:root "$t" "$SHAF"; rm -f -- "$t"
   else echo "would: write $SHAF"; STEPW=$((STEPW+1)); fi
 }
@@ -130,23 +133,26 @@ RemainAfterExit=yes
 ExecStart=/usr/sbin/nft -f /etc/agent-bridge/nft.conf
 ExecReload=/usr/sbin/nft -f /etc/agent-bridge/nft.conf
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target nftables.service
 EOF
 }
 step_nft() {   # GAP-2, GAP-12: -150 runs before docker dstnat (-100)
   local pf="$B1/nft_ports.txt" ports conf=/etc/agent-bridge/nft.conf unit=/etc/systemd/system/agent-bridge-nft.service c0 t u
   [[ -s $pf ]] || die "$pf missing or empty (run inventory.sh first)"
-  ports=$(sort -nu "$pf" | paste -sd, - | sed 's/,/, /g'); c0=$((CHANGES+STEPW)); t=$(mktemp); u=$(mktemp)
+  ! grep -Evq '^[0-9]{1,5}$' "$pf" || die "$pf: one port per line"   # L6b
+  ports=$(sort -nu "$pf" | paste -sd, - | sed 's/,/, /g'); c0=$((CHANGES+STEPW)); t=$(tmpf); u=$(tmpf)
   render_nft "$ports" > "$t"; render_unit > "$u"
-  mkd 755 root:root /etc/agent-bridge; putf 644 root:root "$t" "$conf"; putf 644 root:root "$u" "$unit"
+  mkd 755 root:root /etc/agent-bridge
+  { [[ -f $conf ]] && cmp -s "$t" "$conf"; } || run nft -c -f "$t"   # L6a: check the new rules before they replace the live conf
+  putf 644 root:root "$t" "$conf"; putf 644 root:root "$u" "$unit"
   if (( CHANGES+STEPW > c0 )); then
-    render_nft "$ports" | sed -n 's/^ *\(type filter.*\|meta skuid.*\)/info: rule: \1/p'; render_unit | grep -E '^(After|PartOf|ReloadPropagatedFrom|ExecReload)=' | sed 's/^/info: unit: /'; fi
+    render_nft "$ports" | sed -n 's/^ *\(type filter.*\|meta skuid.*\)/info: rule: \1/p'; render_unit | grep -E '^(After|PartOf|ReloadPropagatedFrom|ExecReload|WantedBy)=' | sed 's/^/info: unit: /'; fi
   rm -f "$t" "$u"
-  if (( CHANGES+STEPW == c0 )) && systemctl is-active -q agent-bridge-nft.service 2>/dev/null; then ok "agent-bridge-nft active"; return 0; fi
+  if (( CHANGES+STEPW == c0 )) && systemctl is-active -q agent-bridge-nft.service 2>/dev/null && nft list table inet agent_bridge >/dev/null 2>&1; then ok "agent-bridge-nft active"; return 0; fi
   run systemctl daemon-reload; run nft -c -f "$conf"; run systemctl enable agent-bridge-nft.service; run systemctl restart agent-bridge-nft.service; }
 
 step_probes() {
-  install_tree "$TB/probes" "$BR/probes" 755
+  install_tree "$TB/probes" "$BR/probes" 755 nft_ports.txt inventory_ports.txt   # M1: the two port files come from $B1, keep them
   putf 644 root:root "$B1/nft_ports.txt" "$BR/probes/nft_ports.txt"
   putf 644 root:root "$B1/inventory_ports.txt" "$BR/probes/inventory_ports.txt"
 }
