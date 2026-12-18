@@ -67,6 +67,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "memory_only": result.memory_only,
                 "files_skipped": result.files_skipped,
                 "chunks_skipped": result.chunks_skipped,
+                "documents_failed": result.documents_failed,
                 "manifest": manifest.to_dict(),
             }
             sys.stdout.write(json.dumps(payload, indent=2) + "\n")
@@ -76,6 +77,8 @@ def cmd_init(args: argparse.Namespace) -> int:
                 extra.append("- Memory-only mode (no AGENTS.md / agent_plugin.json written)")
             if result.files_skipped:
                 extra.append(f"- Incremental: {result.files_skipped} unchanged doc(s) skipped")
+            if result.documents_failed:
+                extra.append(f"- WARNING: {result.documents_failed} doc(s) failed to index; previous index kept, retried next run")
             if manifest.extra_metadata.get("docs_truncated"):
                 extra.append(
                     f"- WARNING: documentation truncated to {MAX_DOC_FILES} markdown files"
@@ -106,6 +109,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         return 0
 
     results = install_agent_environment(target=args.target, dry_run=args.dry_run)
+    failed = sum(1 for item in [*results["mcp_installed"], *results["rules_installed"]] if item["status"].startswith("FAILED"))
     if args.json:
         sys.stdout.write(json.dumps(results, indent=2, ensure_ascii=False) + "\n")
     else:
@@ -117,8 +121,11 @@ def cmd_install(args: argparse.Namespace) -> int:
         sys.stdout.write("\n2. Global System Instructions & Rules:\n")
         for item in results["rules_installed"]:
             sys.stdout.write(f"  - {item['path']} [{item['bytes']} bytes] ({item['status']})\n")
-        sys.stdout.write("\nInstallation complete. Restart your AI client (Claude Desktop / Cursor) to activate.\n")
-    return 0
+        if failed:
+            sys.stdout.write(f"\nInstallation finished with errors: {failed} target(s) failed.\n")
+        else:
+            sys.stdout.write("\nInstallation complete. Restart your AI client (Claude Desktop / Cursor) to activate.\n")
+    return 1 if failed else 0
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:

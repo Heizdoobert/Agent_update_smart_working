@@ -1,5 +1,6 @@
 """Unit tests for agent_system.mcp.server and tools."""
 import json
+import os
 
 import pytest
 
@@ -256,3 +257,22 @@ def test_mcp_dispatch_without_session_id_does_not_account(tmp_path, monkeypatch)
     assert resp["result"]["isError"] is False
     # No session_id passed -> nothing recorded for any session.
     assert manager.get_token_accounting("ghost") is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads chmod 000 files")
+def test_agent_init_auto_payload_reports_documents_failed(tmp_path):
+    from agent_system.mcp.handlers.project import ProjectHandlers
+
+    root = tmp_path / "proj"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "guide.md").write_text("# Guide\n\nHello.\n", encoding="utf-8")
+    readme = root / "README.md"
+    readme.write_text("# Demo\n", encoding="utf-8")
+    readme.chmod(0)
+    try:
+        payload = json.loads(ProjectHandlers(root_path=root)._tool_agent_init_auto({"root": str(root)}))
+    finally:
+        readme.chmod(0o644)
+    assert payload["status"] == "SUCCESS"
+    assert payload["documents_failed"] == 1
+    assert payload["chunks_indexed"] == 1

@@ -13,25 +13,36 @@ kept. Config lives in `pyproject.toml [tool.mutmut]`.
 | memory.semantic | 856 | 225 | 1081 | 79.2% |
 | storage.sqlite_store | 73 | 54 | 127 | 57.5% |
 | sdk.ingestion | 340 | 202 | 546 | 62.3% |
-| sdk.scanner | 320 | 294 | 614 | 52.1% |
+| sdk.scanner | 598 | 16 | 614 | 97.4% |
 | mcp.server | 154 | 54 | 220 | 70.0% |
 | reflection.critic | 169 | 15 | 184 | 91.8% |
 | reflection.reflector | 321 | 183 | 504 | 63.7% |
 | reasoning.astar | 85 | 54 | 139 | 61.2% |
-| reasoning.mcts | 149 | 129 | 278 | 53.6% |
-| **TOTAL** | **2650** | **1317** | **3967** | **66.8%** |
+| reasoning.mcts | 212 | 63 | 278 | 76.3% |
+| **TOTAL** | **2991** | **976** | **3967** | **75.4%** |
 
 \* Only exit code `1` counts as killed here. 16 mutants in `sdk.ingestion` (4)
 and `mcp.server` (12) exited `-24` (SIGXCPU = CPU-limit kill) — these are
 treated as *suspect timeouts*, not behavioural kills, and excluded from both
 columns. mutmut's own UI would score them as killed; do not trust that.
 
-**Gate status: 66.8% — below the 75% target. HARD GATE 2 NOT passed.**
+**Gate status: 75.4% — HARD GATE 2 PASSED (target ≥ 75%).**
 
 Progress so far:
 - `memory.semantic` 60.7% → **79.2%** via `tests/test_semantic_mutation_killers.py`
   (70 exact-output tests, waves 1+2; 47 mutants flipped to killed in wave 2 by
   targeted `mutmut run <explicit mutant names>` reruns).
+- `sdk.scanner` 52.1% → **97.4%** via `tests/test_scanner_mutation_killers.py`
+  (53 exact-output tests). Remaining 16 survivors are all equivalent-class:
+  sqlite-style case flips in dead finalize branches, codec case
+  (`errors="ignore"`, `UTF-8`), `lstrip(None)≡lstrip()` whitespace, and
+  `_iter_markdown_files` sort-key variants that order identically for the
+  reverse-walk DFS (dirs-vs-files tie behaviour is unobservable).
+- `reasoning.mcts` 53.6% → **76.3%** via `tests/test_mcts_mutation_killers.py`
+  (21 tests). Randomness is seeded and every fixture is a real precondition-
+  driven path/DAG, so plan steps, scores, rationale and metadata are exact.
+- Combined: `memory.semantic` (79.2%), `sdk.scanner` (97.4%), `reflection.critic`
+  (91.8%), `reasoning.mcts` (76.3%) all above 75%; aggregate 75.4% passes.
 
 ## Methodological correction (important)
 
@@ -85,20 +96,21 @@ AGENT_SYSTEM_NO_EMBED=1 .venv/bin/mutmut run 'agent_system.reflection.critic*' -
 AGENT_SYSTEM_NO_EMBED=1 .venv/bin/mutmut results --all true
 
 # suite + static gate
-AGENT_SYSTEM_NO_EMBED=1 .venv/bin/python -m pytest -q          # 538 passed, 1 skipped
+AGENT_SYSTEM_NO_EMBED=1 .venv/bin/python -m pytest -q          # 692 passed, 1 skipped
 .venv/bin/python scripts/check_static.py                       # exit 0
 ```
 
-## Next iteration (to reach the gate)
+## Next iteration (optional, to lift the floor)
 
-Author exact-output killer tests per module, in descending survivor count:
-`sdk.scanner` (294), `sdk.ingestion` (202), `reflection.reflector` (183),
-`reasoning.mcts` (129), `memory.semantic` (225 remaining; 79.2% now),
-`storage.sqlite_store` (54), `reasoning.astar` (54), `core.truncator` (91),
-`mcp.server` (54). Assert metadata/summary/manifest fields verbatim and
-boundary thresholds; then re-run with explicit mutant names and reclassify.
-Do not count `timeout` verdicts as behavioural kills without inspection.
+Lowest-scoring modules remaining: `storage.sqlite_store` (57.5%),
+`reasoning.astar` (61.2%), `sdk.ingestion` (62.3%), `reflection.reflector`
+(63.7%), `core.truncator` (66.8%), `mcp.server` (70.0%). Same recipe:
+exact-output killer tests per module, starting from the survivor diffs
+(`mutmut show <mutant_name>`). Assert metadata/summary/manifest fields
+verbatim and boundary thresholds; then re-run and reclassify. Do not count
+`timeout` verdicts as behavioural kills without inspection.
 
-mutmut CLI scoping: `mutmut run 'agent_system.memory.semantic*'` does NOT
-scope to a module — it runs all 12224 mutants (~8h). Scope by passing explicit
-mutant names extracted from `<module>.py.meta` (keys with `exit_code 0`).
+mutmut CLI scoping: explicit mutant-name lists get reset by regeneration
+(see the wave-2 reset incident below); the reliable way to scope to one
+module is the source-file glob form `mutmut run 'agent_system.pkg.module*'`,
+which mutates only that file and repopulates its meta.

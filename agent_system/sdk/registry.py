@@ -147,7 +147,7 @@ class PluginRegistry:
                     return None
 
                 plugin_instance = plugin_cls(manifest=manifest, context=context)
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 sys.stderr.write(
                     f"Warning: Failed to load plugin entrypoint '{manifest.entrypoint}': {e}\n"
                 )
@@ -156,7 +156,13 @@ class PluginRegistry:
             # Default fallback plugin when no custom class entrypoint is specified
             plugin_instance = BasePlugin(manifest=manifest, context=context)
 
-        plugin_instance.on_load()
+        try:
+            plugin_instance.on_load()
+        except (Exception, SystemExit) as e:
+            sys.stderr.write(
+                f"Warning: Plugin '{manifest.name}' on_load() failed: {e}\n"
+            )
+            return None
         self._active_plugins[manifest.name] = plugin_instance
         return plugin_instance
 
@@ -166,7 +172,7 @@ class PluginRegistry:
         if plugin:
             try:
                 plugin.on_unload()
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 sys.stderr.write(
                     f"Warning: Error during plugin '{name}' on_unload(): {e}\n"
                 )
@@ -249,7 +255,7 @@ class PluginRegistry:
                 res = invoker(plugin, current)
                 if res is not None:
                     current = res
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 sys.stderr.write(
                     f"Warning: Exception in plugin '{plugin.manifest.name}' {hook_name}: {e}\n"
                 )
