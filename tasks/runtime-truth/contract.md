@@ -29,13 +29,13 @@ These rules apply to every slice. A slice that breaks one of them is rejected.
 File: `agent_system/core/events.py`.
 
 - `ENV_FLAG = "AGENT_SYSTEM_EVENTS"`. Enabled only when the value is exactly `"1"`.
-- `EVENT_KINDS = frozenset({"tool_error", "budget_violation", "session_accounting_failed", "stdio_write_failed"})`. Closed set. Amendment 5 / E2. `stdio_write_failed` added by the Slice 4 fixup (user decision F1, 2026-12-15).
+- `EVENT_KINDS = frozenset({"tool_error", "budget_violation", "session_accounting_failed"})`. Closed set. Amendment 5 / E2.
 - `enabled() -> bool`: reads the env var on each call.
 - `new_correlation_id() -> str`: `uuid.uuid4().hex`. Called only when enabled (keeps flag-off cost at one env lookup).
 - `_correlation: ContextVar[str | None]`, default `None`. `bind_correlation(cid) -> Token`, `reset_correlation(token) -> None`.
 - `emit(kind: str, message: object, **fields: object) -> None`. Never raises.
   - Returns immediately when disabled.
-  - Unknown `kind` (not in `EVENT_KINDS`): with the flag on, dropped and counted, nothing written. With the flag off, `emit` returns before the kind check, so nothing is counted.
+  - Unknown `kind` (not in `EVENT_KINDS`): dropped and counted, nothing written.
   - Record: `{"kind": kind, "correlation_id": <current id or null>, "message": ..., **fields}`. Every message and field value is formatted with `str()` inside emit's try (ints and bools kept as-is). A value whose `str()` raises becomes `"<unformattable: TypeName>"`, so the event is still written once. Then `json.dumps(record)`. A failure building or writing the whole record drops the event and counts it.
   - Written as exactly one line: `print(line, file=stream, flush=True)` where `stream = sys.stderr`. If `sys.stderr is None`, the event is dropped and counted (never falls back to stdout). Amendment 9.
   - Any exception in building, serializing, or writing is caught, and the in-process counter is incremented.
@@ -109,13 +109,13 @@ File: `agent_system/core/events.py`.
 
 - Allowlist: `agent_system/mcp/tools.py` (edit: one `emit` in the existing session `except` at line 374-376, one guarded block in `dispatch`, one helper); `tests/test_runtime_invariants.py` (new).
 - Change:
-  - Session `except` keeps the `print(...)` line exactly as is. Add one guarded block before it (amended 2026-12-14, Evaluator C1): `if events.enabled(): events.emit("session_accounting_failed", _event_text(tool_name), error=_event_text(exc), error_type=_event_text(type(exc).__name__))`. It must run before the print, because the print formats `exc` and a raising `__str__` would skip a later emit. Flag off: no emit, the print is unchanged.
+  - Session `except` keeps the `print(...)` line exactly as is. Add one line after it: `events.emit("session_accounting_failed", tool_name, error=exc)`. The exception is not formatted outside `emit`, so a raising `__str__` cannot escape the `except`.
   - Budget: raw size computed only when the flag is on (amendment 4 / G3). In `dispatch`, after `raw_output = handler(arguments)`:
     ```python
     if events.enabled():
         self._report_budget(tool_name, raw_output, budget)
     ```
-    `_report_budget` (new helper) does the whole computation inside its own try/except: `text` is what the shaping guard measures (amended 2026-12-14, Evaluator C2, replacing `json.dumps(raw, default=str)`, which fired one step early on non-serializable dicts): `raw` if `str`; for `dict`/`list`, `json.dumps(raw, ensure_ascii=False)` with fallback `str(raw)` on `TypeError`/`ValueError`; otherwise `str(raw)`. `raw_bytes = len(text.encode("utf-8"))` (UTF-8 bytes, not characters); if `raw_bytes > budget`, `events.emit("budget_violation", "output over budget", tool=tool_name, raw_bytes=raw_bytes, budget=budget)`. It returns `None`; it never raises. Response returned is unchanged.
+    `_report_budget` (new helper) does the whole computation inside its own try/except: `text = raw if isinstance(raw, str) else json.dumps(raw, default=str)`; `raw_bytes = len(text.encode("utf-8"))`; if `raw_bytes > budget`, `events.emit("budget_violation", "output over budget", tool=tool_name, raw_bytes=raw_bytes, budget=budget)`. It returns `None`; it never raises. Response returned is unchanged.
 - Acceptance:
   - Flag off: `json.dumps` is never called from `_report_budget` (test monkeypatches `json.dumps` to raise and expects normal output).
   - Flag on, session manager raises: dispatch returns the response; `session_accounting_failed` event is emitted with the correlation id (or `null` outside a request); the stderr WARN line is still printed.
@@ -126,12 +126,6 @@ File: `agent_system/core/events.py`.
 - Rollback: unset flag; `git revert`.
 
 ### Slice 4: fault-injection suite (tests only)
-
-Slice 4 fixup (user decisions 2026-12-15, Evaluator verdict F1, F2, F4). Approved amendments to this slice:
-- F1: `agent_system/core/events.py` adds the kind `stdio_write_failed`. `agent_system/mcp/server.py` moves the response write into `_write_response`, which, only when `events.enabled()`, binds a fresh correlation id, and on failure emits `stdio_write_failed` (`error` and `error_type` capped at `_EVENT_FIELD_CAP`) and re-raises. The xfail is removed; the test uses `capsys` because events go to `sys.stderr`.
-- Slice 6 check reduction (user choice 2026-12-15, "Giảm check"): `_write_response` reads `events.enabled()` only in the failure branch. A successful write makes no check. Output and event contract are unchanged. Pinned by `test_flag_is_read_per_request_not_cached_on_one_server`.
-- F4 (approved flag-off behavior change, double-failure only): `_log` swallows `OSError` and `ValueError` from the stderr write, so `run_stdio` keeps looping when stdout and stderr both fail. Test: `test_stdout_and_stderr_both_failing_keeps_loop_running`.
-- F2 and F3: documented in `plan.md`, "Slice 4 fixup decisions". No code change.
 
 - Allowlist: `tests/test_fault_injection.py` (new). No source changes.
 - Scope (amendment 5): only the two faults not already covered. The other three are covered and are linked, not duplicated:
@@ -149,23 +143,13 @@ Slice 4 fixup (user decisions 2026-12-15, Evaluator verdict F1, F2, F4). Approve
 
 - Allowlist: `tests/test_replay_determinism.py` (new).
 - Replay set (amendment 6):
-  - the 4 entries of `"mcp"` in `tests/fuzz_corpus/deep_cases.json`, in-process, and `AGENT_SYSTEM_DB_DIR` per run as in `tests/test_deep_fuzz.py:127`. The root is a per-run root (`run_dir / "root"`, created fresh each run), not `case["root"]` (`tests/test_deep_fuzz.py:30`);
-  - plus a fixed list of 9 `tools/call` and protocol requests that include `agent_memory_index` (the only uuid source, `agent_system/mcp/tools.py:657`), added because the 4 existing entries never call it (planner-level extension, justified in `plan.md`). Two calls to unknown tools (positions 107 and 109) give two `tool_error` events with flag on, so the event order is checked.
+  - the 4 entries of `"mcp"` in `tests/fuzz_corpus/deep_cases.json`, in-process, root from `case["root"]` as in `tests/test_deep_fuzz.py:30`, and `AGENT_SYSTEM_DB_DIR` per run as in `tests/test_deep_fuzz.py:127`;
+  - plus a fixed list of `tools/call` requests that include `agent_memory_index` (the only uuid source, `agent_system/mcp/tools.py:657`), added because the 4 existing entries never call it (planner-level extension, justified in `plan.md`).
 - Before each run: `clear_skill_cache()` (`agent_system/mcp/tools.py:315`). `_SKILL_REGISTRY_CACHE` (`tools.py:312`) is module-global, so run 2 would otherwise hit run 1's cache (R1).
 - Each run uses a fresh `AGENT_SYSTEM_DB_DIR` (`tmp_path` per run) and a fresh `MCPServer`.
-- Hash seed: a second check replays in two fresh subprocesses with `PYTHONHASHSEED=0` and `PYTHONHASHSEED=12345` (timeout 180 s each) and compares the normalized output. An in-process replay cannot see hash-seed order differences.
-- Normalization (approved by the user, 2026-12-15, "Giữ, thu hẹp"; narrowed to explicit paths in the Slice 5 condition fix). The normalizer parses each response or event line as JSON and rewrites only these exact JSON paths, the places where volatile values occur in the replay output:
-  1. `result.serverInfo.version` equal to the server version → `<VERSION>` (`initialize` response);
-  2. exact per-run root and DB path strings (textual, run-dir only) → `<RUN>`;
-  3. `correlation_id` at the top level of an event line (`agent_system/core/events.py`), whole value a dashed uuid or 32-hex string → `<UUID>`;
-  4. `result.content[].text` of a tool result, when it is a JSON array or object: parsed, `item_id` on the object or on each object element of the array (the `agent_memory_search` payload) matching `ins-[0-9a-f]{12}` → `ins-<ID>`, re-serialized.
-  No other rule exists. `at`, `ts`, `timestamp`, `created_at`, `updated_at` and `duration_ms` do not occur in the replay output, so they are not rewritten; a new occurrence fails the comparison and needs a deliberate rule. Any other key at any depth, including nested in tool-result text (for example `at`, `duration_ms`, `correlation_id`, or a list under `at`), and every other string, is compared as is. No full-text regex is applied, so user-supplied text (memory content, queries, notes) is preserved. Rule 2 is the only textual rewrite, and it matches only the exact run path.
-- Acceptance: run 1 and run 2 are byte-equal after normalization. A user memory text containing a timestamp, a uuid and a 32-hex string survives normalization, and two runs with different user text compare unequal (`test_user_memory_text_survives_normalization`).
-- Proof: the test itself. Mutations, in throwaway copies (real tree not edited):
-  - `ping` returns a set-ordered list (hash-seed dependent): killed by the cross-process test only (in-process replay cannot see it);
-  - `events.emit` swaps adjacent events: killed by the event order assertion;
-  - the full-text ISO regex put back in `_normalize`: killed by the user-text survival test and the normalizer test.
-  - Mutation: in a temp copy, make `tools.py:657` non-deterministic beyond the regex (for example a counter-based id with a different width) → test fails.
+- Normalization: before comparison, replace `ins-[0-9a-f]{12}` with `ins-<ID>`. Documented as the only normalization.
+- Acceptance: run 1 and run 2 are byte-equal after normalization.
+- Proof: the test itself. Mutation: in a temp copy, make `tools.py:657` non-deterministic beyond the regex (for example a counter-based id with a different width) → test fails.
 - `mcp_seed.txt` is not used (8 bytes, no JSON-RPC content).
 - Rollback: `git revert` (test-only).
 

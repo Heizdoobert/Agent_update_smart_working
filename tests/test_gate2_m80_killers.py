@@ -8,6 +8,7 @@ scripts under tmp_path. All state under tmp_path via AGENT_SYSTEM_DB_DIR.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -80,6 +81,7 @@ def test_flow_run_unavailable_returns_exact_error(isolated, monkeypatch):
     assert flow.run("status", "T1") == "error: flow-task not installed (install FLOW_SKILL, or set FLOW_TASK_BIN)"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="fake flow-task is a POSIX shell-style script; WinError 193 on Windows")
 def test_flow_run_executes_binary_and_merges_streams(isolated, monkeypatch):
     fake = _fake_flow_bin(isolated / "flow-task")
     monkeypatch.setenv("FLOW_TASK_BIN", str(fake))
@@ -790,6 +792,7 @@ import types  # noqa: E402
 import agent_system  # noqa: E402
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX bin/ layout; Windows looks in Scripts/")
 def test_flow_find_sibling_of_interpreter_on_posix(isolated, monkeypatch):
     bindir = isolated / "venv" / "bin"
     bindir.mkdir(parents=True)

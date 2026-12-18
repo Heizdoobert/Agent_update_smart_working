@@ -898,7 +898,7 @@ def test_match_skills_entry_omits_instructions_when_body_is_empty(env):
     matches = env["dispatcher"]._match_skills("zebra totally empty body", env["tmp"])
     hit = next(m for m in matches if m["name"] == "emptyone")
     assert set(hit) == {"name", "description", "path"}
-    assert hit["path"].endswith("empty-body-skill/SKILL.md")
+    assert Path(hit["path"]).parts[-2:] == ("empty-body-skill", "SKILL.md")
 
 
 # ── dispatch(): telemetry, session accounting, error and output shaping ────
@@ -1307,6 +1307,15 @@ def test_run_stdio_applies_utf8_and_line_buffering_to_text_stdout():
     MCPServer(stdin=inp, stdout=out, stderr=io.StringIO()).run_stdio()
     assert out.encoding == "utf-8"
     assert out.line_buffering is True
+    assert raw.getvalue() == b'{"jsonrpc": "2.0", "id": 1, "result": {}}\n'
+
+
+def test_run_stdio_emits_lf_when_stream_translates_newlines():
+    # Windows text streams translate "\n" to "\r\n"; simulate that on any OS.
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="utf-8", newline="\r\n")
+    inp = io.StringIO('{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+    MCPServer(stdin=inp, stdout=out, stderr=io.StringIO()).run_stdio()
     assert raw.getvalue() == b'{"jsonrpc": "2.0", "id": 1, "result": {}}\n'
 
 

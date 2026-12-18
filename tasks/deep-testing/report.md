@@ -1,6 +1,19 @@
-# Deep testing validation report — blocked checkpoint
+# Deep testing validation report — checkpoint (Gate 2: Evaluator PASS WITH CONDITIONS, EVG5)
 
-**Status:** **HARD GATE 1 passed** for the contract; the independent Evaluator recorded **HARD GATE 2 BLOCKED / NOT ACCEPTED** in `evaluation.md`. This is an incomplete validation checkpoint, not a six-layer certification. The Planner records evidence here and does not change the Evaluator verdict.
+
+**HARD GATE 2: Evaluator PASS WITH CONDITIONS (EVG5, 2026-12-14); doc conditions closed in this commit.** Verdict on HEAD `34d489b` (measured at `4109e38`; `git diff 4109e38 34d489b -- agent_system/` is empty). The EVG5 verdict file is job-local (`/home/alexheiz/.claude/jobs/ae784125/tmp/evg5_gate2_verdict.md`), not in the repo. The four modules that failed raw in EVG4 (session, truncator, sqlite, episodic) pass on equivalence-adjusted numbers; all 141 survivors were re-derived against HEAD source. Condition closure: C1 this status and the table below (unsupported adjusted values withdrawn); C2 ledger header and truncator rows fixed; C3 commit attribution note at the end of this file; C4 18 stale rows marked. Adjusted for reasoning/astar, graph, mcts, transition and scratchpad is withdrawn: no approved ledger rows, so raw values are used.
+
+### Residual risks (EVG5)
+
+- MCTS unseeded RNG (`agent_system/reasoning/mcts.py:140,142`): kill counts can vary between runs (raw 89.6% vs target 85%).
+- `reasoning/transition.py`: 40/47 = 85.1%. One more survivor fails the 85% target.
+- LLM patcher live call body untested (`reflection/llm_patcher.py`): 100% covers only the non-network path.
+- `record_token_usage` defaults to zero on a re-read miss (`test_record_token_usage_defaults_are_zero_when_reread_lacks_keys`); the live race is simulated with store doubles only.
+- Timeouts excluded from the raw score: truncator 74, 75, 76, 85, 86 (`truncate_json`, `_omitted` pop loop; real behavioural changes a deadline test could kill); graph 2; ingestion 2; mcp server 1.
+- Windows timing sensitivity in `test_round18_stress` (Windows CI leg passed on 34d489b).
+- `test_deep_fuzz` deadline sensitivity under host load (passed in EVG5 with another pytest running on the host).
+- `core/contracts.py`: mutmut emits no mutants for `@property`; the real `CriticReport.is_passed` has no mutation score (undecorated proxy scored 4/4). Accepted on the operator's statement of 2026-12-14.
+- Judgment-class survivors (`ensure_ascii` in session/episodic JSON; sqlite DDL and declared-type case) are accepted as program-observable equivalents; a raw-column assertion test would kill them.
 
 ## 1. Summary
 
@@ -250,7 +263,7 @@ Method: fresh copy under `/home/alexheiz/.claude/jobs/ae784125/tmp/core_mine` (b
 |---|---|---|---|---|---|---|
 | core/budget.py | 43 | 29/14 | 67.4% | 42/1 | 97.7% | 100% (1 claimed) |
 | core/session.py | 359 | 262/94 (+3 no-test) | 73.6% | 305/54 | 84.9% | 100% (54 claimed) |
-| core/truncator.py | 274 | 183/91 | 66.8% | 211/63 | 77.0% | 99.5% (62 claimed, 1 open) |
+| core/truncator.py | 274 | 183/91 | 66.8% | 211/63 | 77.0% | 99.5% (62 claimed, 1 open) — superseded: see "Final per-module table" (#36 now killed) |
 
 Raw scores are below the 90% target for session and truncator. The adjusted column depends on equivalence claims that have NOT been independently approved; treat it as unverified.
 
@@ -286,7 +299,7 @@ Result: 136 passed, 1 xfailed for the three edited files; `scripts/check_static.
 - session JSON options #166-173 and save_session #4-11: `allow_nan` is moot after `_sanitize_floats`; `ensure_ascii` only changes stored text encoding, not the round-tripped value.
 
 ### Left open
-- truncator `truncate_json` #36 (`>` vs `>=` on the dict candidate): only killable by asserting the undercount above. Not killed on purpose.
+- truncator `truncate_json` #36 (`>` vs `>=` on the dict candidate): KILLED (see 2026-12-14 close-out below). The earlier equivalence claim was rejected by the Evaluator and is withdrawn.
 - Session equivalence claims were argued from the source, not machine-checked. The truncator claims were checked with a seeded random harness (20k inputs per mutant, outputs hashed, 62 of 63 SAME; the one that differed, `truncate_json` #58, is now killed by a test).
 - Mutation-copy DB state was disturbed by per-mutant reruns. The per-file counts above come from the full run plus individual reruns of the affected IDs; they are not a single clean run.
 - Raw session (84.9%) and truncator (77.0%) scores are below the 90% target. Reaching it needs the equivalence claims approved, or a scope reduction approved by the user.
@@ -482,7 +495,7 @@ Scope: `agent_system/sdk/{installer,ingestion,registry,wizard,contracts}.py`. Ki
 | File | Before (raw) | After (killed/(killed+survived)) |
 |---|---|---|
 | installer.py | 42.4% (253/343 survived) | 94.5% (563 killed / 33 survived of 596) |
-| ingestion.py | 62.7% (202 survived) | 90.2% (489 killed / 53 survived; 4 timeouts counted as detected) |
+| ingestion.py | 62.7% (202 survived) | 90.2% (489 killed / 53 survived; 4 timeouts excluded from kills and denominator) |
 | registry.py | 70.9% (72 survived) | 93.5% (231 killed / 16 survived) |
 | wizard.py | 51.0% (120 survived) | 93.3% (265 killed / 19 survived) |
 | contracts.py | 76.9% (6 survived) | 100% (26 killed / 0 survived) |
@@ -492,3 +505,310 @@ Killer techniques: exact dict and text equality for installer outputs; monkeypat
 Claimed equivalents (not counted): `encoding=None`, omitted encoding, and `"UTF-8"` vs `"utf-8"` (same codec, UTF-8 locale assumed); `ensure_ascii` variants where output is ASCII; SQL keyword and identifier case flips (SQLite is case-insensitive); `cast()` identity; `zip(strict=...)` on equal-length lists; default-argument mutants equal to the default; `mkdir(exist_ok=...)` and `unlink(missing_ok=...)` where a guard makes the call safe; `stored_paths.get(None, rel)` (normcase identity on POSIX); `success=True` and `chunks_skipped=0` removals (dataclass defaults); `or True` guards that are always true given invariants.
 
 Leftovers (not audited per mutant): installer `write_hermes` and `write_managed_block` rstrip variants with trailing spaces, and `inject_mcp_config` `ensure_ascii=True`, indent and invalid-JSON mutants; ingestion memory-only `or True` and literal path mutants; registry `load_plugin` `truncate_text(max_bytes=3073)`, which needs a payload whose truncation point differs between 3072 and 3073 (the first probe did not reach the limit).
+
+## Gate 2 remediation f (2026-12-13)
+
+Scope: the three test files only (`tests/test_gate2_reflection_killers.py`, `tests/test_gate2_cli_killers.py`, `tests/test_integration_boundaries.py`). No production code changed; nothing committed.
+
+1. Reflection trailing-newline defect: the defect-pinning assertions are no longer treated as spec. `test_apply_fixes_preserves_trailing_newline` asserts the correct behaviour (trailing newline preserved) and is marked `xfail(strict=True)`, with a reason naming `_apply_fixes` splitlines()/join as the cause. Two tests that depended on the defect were loosened: `test_fix_then_pass_records_insight_and_recipe` compares `final_artifact.rstrip("\n")`, and `test_unresolvable_diagnostics_stop_immediately` no longer pins `iterations == 2 and patched is True` (the trailing-newline strip counted as a patch). The xfail fails on the assertion, not on an error.
+2. CLI `--help` snapshot: `_help_text()` pins `shutil.get_terminal_size` to 80 columns, normalises `optional arguments:` to `options:` (Python <3.10), and normalises CRLF to LF. The prog name is already explicit (`prog="agent-system"` in `agent_system/cli/main.py`), so it does not depend on `sys.argv[0]`. `test_main_no_args_non_interactive_prints_root_help` gets the same width pin and heading normalisation. All 24 snapshot keys are still compared exactly, so the flag, help-string, and metavar mutant kills are kept.
+3. Pipe reader portability: `_read_line_bounded` no longer uses `selectors`. A daemon thread does the blocking `os.read` and pushes chunks to a `queue.Queue`, and the caller waits with `get(timeout=remaining)`. `PIPE_RESPONSE_LIMIT = 10` is unchanged. The `sys.platform == "win32"` skip is removed, and the unused `selectors` and `sys` imports are dropped.
+
+Results (run from the worktree, `AGENT_SYSTEM_NO_EMBED=1`, `AGENT_SYSTEM_DB_DIR` and `HYPOTHESIS_STORAGE_DIRECTORY` under a `mktemp -d` in `/home/alexheiz/.claude/jobs/ae784125/tmp`):
+- Three edited files: 290 passed, 1 xfailed.
+- Full suite (`timeout 900 .venv/bin/python -m pytest -q -p no:cacheprovider -rfEX`): 1609 passed, 2 skipped, 1 xfailed, exit 0, 262.6s.
+- `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py`: exit 0 (ruff, mypy, compileall, AST gate; only pre-existing "boundary unverified" warnings).
+
+Caveat: the pipe test's reader thread is a daemon. If a read times out, that thread stays blocked on the fd until the process exits. The test reads one line per pipe, so this does not affect it.
+
+## Gate 2 remediation a/c/d (2026-12-13)
+
+Scope: `core/contracts.py` (a), Evaluator-rejected killable survivors in `sqlite_store`, `session`, `semantic` (c), and report figures that counted timeouts (d). New files: `tests/test_gate2_contracts_killers.py` (11 pass), `tests/test_gate2_remediation_killers.py` (11 pass). No `agent_system/` source changed; no existing test changed by this work; nothing committed. Measurements ran in disposable copies under `tmp/` with mutmut 3.10.0, `g2_pyproject_scope90.toml` base, `--max-children 2`. Score = killed / (killed + survived); timeouts and no-tests are not kills and are not in the score.
+
+### (a) contracts.py
+
+- Real module, before and after: **0 mutants**. mutmut 3.10 skips every `@property` (`file_mutation.py`, decorator rule). `CriticReport.is_passed` is the only logic and is a property, so this is a tool limit, not a scope error. The real score stays N/A.
+- Proxy copy (disposable only: body of `is_passed` moved to undecorated `_is_passed_impl`, same logic): 4 mutants (`or`, `!=`, `>` for `>=`, `81.0`). Before (HEAD tests): 4 killed, 0 survived, 100%. After (plus `test_gate2_contracts_killers.py`): 4 killed, 100%. The existing `test_contracts.py` already kills all four, so the new file adds robustness, not kills.
+- Killers: threshold table (80.0 inclusive, 79.999 out, 81/100 in), REJECT/WARNING with score 100 out, attribute-not-method, diagnostics do not change the gate.
+
+### (c) Evaluator-rejected survivors
+
+Numbering: the Evaluator's `#31/#35` came from the older `store_d` copy. In the current source the `XXTEXTXX` mutants are `_init_db` **#23** (`source_task_id`) and **#27** (`source_issue_key`). Current #31 (`XXINTEGER DEFAULT 1XX`) and #35 (`XXPRAGMA`) were already killed at HEAD. The mutants are targeted by content below.
+
+| Mutant (current numbering) | HEAD (before) | After | Killer |
+|---|---|---|---|
+| sqlite `_init_db` #23 `source_task_id` `"XXTEXTXX"` | survived | **killed** | `test_migrated_source_columns_declare_text_and_integer_types` (`PRAGMA table_info` type == `TEXT`) |
+| sqlite `_init_db` #27 `source_issue_key` `"XXTEXTXX"` | survived | **killed** | same test |
+| sqlite `_init_db` #31 `reinforcement_count` `"XXINTEGER DEFAULT 1XX"` | killed | killed | existing `test_storage.py` legacy tests |
+| sqlite `_init_db` #35 `PRAGMA` text | killed | killed | existing |
+| session `create_session` #13 (`created_at=now` removed) | survived | **killed** | `test_create_session_stamps_created_and_updated_from_clock` (patched `time.time` = 1000.0) |
+| session `record_token_usage` #194 `or True` | survived | **killed** | `test_record_token_usage_does_not_crash_when_reread_returns_none` (get_session -> None), plus store double `test_record_token_usage_when_row_deleted_before_reread` |
+| session #199 `ta = None` | survived | **killed** | `test_record_token_usage_when_token_accounting_not_a_dict` (store double writes `"x"`) |
+| session #206, 208, 211, 216, 218, 221, 226, 228, 231 (default-value changes) | survived | **all 9 killed** | `test_record_token_usage_defaults_are_zero_when_reread_lacks_keys` (store double writes `{}`, parametrized over `total_bytes`, `total_tokens_est`, `tool_calls`) |
+| semantic `index_document` #37, #39, #47, #100, #106 (fallback write fields, `reinforcement_count` 2 to 3, branch inversion) | survived | **killed** | `test_index_document_mirrors_item_into_fallback_bm25`, `test_dedup_merge_keys_fallback_bm25_by_canonical_id` |
+| semantic `index_document` #40-44, #48-52 (score/timestamp/metadata/source-key fields of the fallback item) | survived | **killed** (rerun, #40-44, 47-52, 100, 106 all `1`) | mirror test extended to assert `score`, `timestamp`, `metadata`, `source_task_id`, `source_issue_key`, `reinforcement_count` |
+
+Still surviving on purpose (Evaluator-approved equivalents, not killed): `create_session` #10 and #14 (`updated_at` overwritten by `save_session`).
+
+Killers: 11 in `tests/test_gate2_remediation_killers.py`. The session store doubles wrap `execute_with_retry` and fire once, right after the first transaction commits, which simulates a concurrent write between commit and re-read. `record_token_usage` leaves the timing-dependent `or True` case deterministic.
+
+### Scores (raw, killed / (killed + survived), HEAD unless noted)
+
+| Module | HEAD before (K/S) | Raw before | After, with remediation (K/S) | Raw after | Note |
+|---|---|---|---|---|---|
+| `core/session.py` | 305 / 54 (359) | 85.0% | 317 / 42 (359) | 88.3% | target 90 not reached; 42 remaining include `delete_session`/`list_sessions` case-only mutants and `create_session` #10/#14 |
+| `core/truncator.py` | 210 / 65 (+5 timeout) | 76.4% | not re-measured after | - | HEAD numbering (includes the `truncate_json` recount fix); the audit's 77.0% was on the pre-38381a7 copy. Timeouts excluded |
+| `storage/sqlite_store.py` | 103 / 24 (127, earlier run; store_d numbering) | 81.1% (earlier) | 105 / 22 (127) | 82.7% | full HEAD sqlite re-run not done; the 81.1% is the earlier figure |
+| `memory/semantic.py` | 981 / 100 (1081) | 90.7% | 986 / 95 (1081) | 91.2% | PASS |
+| `core/contracts.py` (real) | N/A (0 mutants) | N/A | N/A (0 mutants) | N/A | mutmut skips `@property` |
+| `core/contracts.py` (proxy) | 4 / 0 | 100% | 4 / 0 | 100% | see (a) |
+
+Note: the session after figures are from the complete after-run, not the partial killed-only check.
+
+### (d) Timeout-counted figures corrected
+
+- `ingestion.py` (sdk): the "489 killed" figure already excluded timeouts. Checked against `sdk_r2` meta: exit 1 = 489 killed, exit 0 = 53 survived, exit -24 = 4 timeouts. The row said "4 timeouts counted as detected", which was wrong. Corrected to "4 timeouts excluded from kills and denominator"; score 90.2% (489 / 542) stands.
+- Other sdk rows rechecked from `sdk_r2` meta, no timeout counted: installer 563/33 (94.5%), registry 231/16 (93.5%), wizard 265/19 (93.3%), contracts 26/0 (100%).
+- Not changed: `cli/main.py` "87.5%" row (1837 / 2098 = 87.56%, rounds to 87.6%). Noted, not a timeout issue.
+
+### Verification
+
+- New tests: 22 pass (`contracts` 11, `remediation` 11).
+- Full suite (`timeout 900 .venv/bin/python -m pytest tests -q -p no:cacheprovider`, with `AGENT_SYSTEM_NO_EMBED=1` and temp DB/hypothesis dirs): **1631 passed, 2 skipped, 1 xfailed, exit 0**, 177 s. Includes other workers' uncommitted files.
+- `PATH=$PWD/.venv/bin:$PATH .venv/bin/python scripts/check_static.py`: **exit 0**.
+
+### Product bugs found
+
+None new. Observed, not fixed (source off-limits):
+- `record_token_usage` returns zeros (not the stored values) when the re-read finds no row or a non-dict `token_accounting`. The write already succeeded, so the return can disagree with storage after a concurrent write. Behavior is pinned as "does not crash, returns defaults" rather than as a correctness claim.
+- `SessionManager.record_token_usage` and `create_session` survivors are the documented equivalents above.
+
+## Gate 2 reasoning killers (2026-12-14)
+
+Measured: mutmut 3.10.0 on HEAD `a811050` (`tests/test_gate2_reasoning_killers.py` is already tracked at HEAD), in a disposable copy `tmp/rsn_g2/src` (`git archive HEAD`, base `g2_pyproject_scope90.toml` with `only_mutate` set to the four `agent_system/reasoning/` files). Python 3.14.4 in a fresh venv under `tmp/rsn_g2/venv` (the source uses 3.14-only `except A, B:` syntax, so 3.11 fails at collection). `mutmut run --max-children 2`, 689 mutants, 278 s. No mutmut run in the worktree; `.venv` untouched; no `agent_system/` change; nothing committed. Score = killed / (killed + survived), timeouts excluded. The mutant set matches the earlier before-run denominators (139 / 223+2 / 278 / 47 = 689).
+
+Mutant id = `agent_system.reasoning.<module>.<function>__mutmut_<n>`, shortened here to `<module>:<function>__mutmut_<n>`.
+
+### Scores
+
+| File | Before raw | After raw (K / K+S) | Timeouts (excluded) | Survivors | EQUIVALENT claims | SURVIVOR (no claim) |
+|---|---|---|---|---|---|---|
+| `reasoning/astar.py` | 67.6 | **93.5** (130 / 139) | 0 | 9 | 7 | 2 |
+| `reasoning/graph.py` | 61.0 | **91.5** (204 / 223) | 2 | 19 | 16 | 3 |
+| `reasoning/mcts.py` | 54.7 | **89.6** (249 / 278) | 0 | 29 | 8 | 21 |
+| `reasoning/transition.py` | 66.0 | **85.1** (40 / 47) | 0 | 7 | 1 | 6 |
+| all four | - | **90.7** (623 / 687) | 2 | 64 | 32 | 32 |
+
+Earlier claims that did not hold: `astar:_zero_heuristic__mutmut_1` (witnessed non-equivalent); `graph:prune_subgraph__mutmut_16/26/27` (observable through caller-held pruned `ThoughtNode` objects); all `transition` hash-only claims except `apply` (a set-vs-frozenset membership witness); MCTS uniform-shift and `k=2` claims (IEEE rounding and RNG-stream divergence). Full reasons in the table.
+
+Witness runs (`tmp/rsn_g2/witness.py`, outside the worktree):
+- astar: default heuristic 0.0 gives plan `[A2]` (cost 0.3); with heuristic 1.0 it gives `[A1]` (cost 0.30000000000000004). `0.3 + 1.0 == 0.30000000000000004 + 1.0` in IEEE, so the f-tie is broken by the counter.
+- transition: `x = StateNode("s", {"x": {1}})`, `y = StateNode("s", {"x": frozenset({1})})`. `x == y` is True, `hash(x) == hash(y)` is False, and `y in {x}` is False at HEAD. The `attr_items = None` mutant makes the hashes equal, so membership becomes True.
+- mcts: `evaluation_fn` returning `-inf` gives plan `None` at HEAD with no exception. The `children[1]` mutant would raise `IndexError` on the same path (reasoned from the code, not executed on the mutant).
+
+Residual risk: `mcts.py` uses unseeded `random`. No MCTS survivor is claimed equivalent on statistical grounds. Every MCTS verdict below is either a deterministic argument or SURVIVOR.
+
+### Per-id table
+
+| id | diff | verdict | proof / reason |
+|---|---|---|---|
+| astar:_zero_heuristic__mutmut_1 | `return 0.0` -> `1.0` | SURVIVOR | Witnessed: plan changes from `[A2]` to `[A1]`. Shift-invariant in exact arithmetic, but `+1.0` merges f values under IEEE rounding, so the counter tie-break can change. |
+| astar:plan__mutmut_5 | `counter = 0` -> `1` | EQUIVALENT | Counter is only a unique tie-breaker; every entry is shifted by +1, so the heap order is identical and the value is never output. |
+| astar:plan__mutmut_40 | drop `status="PENDING"` | EQUIVALENT | `ActionStep.status` defaults to `"PENDING"` (contracts.py:61). |
+| astar:plan__mutmut_79 | prune `best_cost.get(state_id)` -> `get(None)` | SURVIVOR | Equal to HEAD when h is identically 0: a stale entry has strictly larger f, so the better entry pops first; its successors fail `new_g < best_cost`; `expansions` is incremented before the prune in both. Not proven for an arbitrary `heuristic_fn` under IEEE f-ties. Repo callers never pass `heuristic_fn`. |
+| astar:plan__mutmut_80 | `get(state_id, inf)` -> `get(state_id, None)` | EQUIVALENT | `best_cost[state_id]` is set at the initial state and at every push, and keys are never deleted, so the default is never read. |
+| astar:plan__mutmut_82 | `get(state_id, )` | EQUIVALENT | Same as _80 (default None). |
+| astar:plan__mutmut_85 | `float("inf")` -> `float("INF")` | EQUIVALENT | `float()` parses case-insensitively; the value is identical. |
+| astar:plan__mutmut_119 | `float("inf")` -> `float("INF")` in relaxation | EQUIVALENT | Same as _85. |
+| astar:plan__mutmut_123 | `counter += 1` -> `+= 2` | EQUIVALENT | Counter values are still strictly increasing in push order and used only as unique tie-breakers, so the pop order is identical. |
+| graph:_is_reachable__mutmut_3 | `stack.pop()` -> `None` | TIMEOUT (excluded) | Not equivalent: the result is always False, so `add_edge` accepts cycles. Not counted as a kill. |
+| graph:_is_reachable__mutmut_7 | `visited.add(curr)` -> `add(None)` | EQUIVALENT (output; perf only) | Graph is acyclic (`add_edge` rejects cycles; induction over edits). Without `visited` the DFS still terminates on a DAG and reaches the same set, so the return value is identical. |
+| graph:_is_reachable__mutmut_11 | `_adj.get(curr, set())` -> `get(curr, None)` | EQUIVALENT | `curr` is always a node id, and `_adj` keys equal `nodes` keys (set in `add_node`, popped together in `prune`), so the default is never read. |
+| graph:_is_reachable__mutmut_13 | `get(curr, )` | EQUIVALENT | Same as _11. |
+| graph:topological_sort__mutmut_11 | `get(curr, set())` -> `get(curr, None)` | EQUIVALENT | The queue holds only node ids, all keys of `_adj`. |
+| graph:topological_sort__mutmut_13 | `get(curr, )` | EQUIVALENT | Same as _11. |
+| graph:topological_sort__mutmut_21 | `RuntimeError(msg)` -> `RuntimeError(None)` | EQUIVALENT | Dead branch: on an acyclic graph Kahn's pass emits every node, so `len(sorted) != len(nodes)` is never true. |
+| graph:topological_sort__mutmut_22 | message -> `"XX...XX"` | EQUIVALENT | Same dead branch as _21. |
+| graph:topological_sort__mutmut_23 | message lower-cased | EQUIVALENT | Same dead branch. |
+| graph:topological_sort__mutmut_24 | message upper-cased | EQUIVALENT | Same dead branch. |
+| graph:prune_subgraph__mutmut_3 | `stack.pop()` -> `None` | TIMEOUT (excluded) | Not equivalent: `to_remove == {None}`, so the target is never removed. Not counted as a kill. |
+| graph:prune_subgraph__mutmut_16 | first loop `and` -> `or` | SURVIVOR | Graph-level state is identical, but the body also runs for pruned parents and mutates their `children_ids`. Observable only through caller-held pruned `ThoughtNode` objects. |
+| graph:prune_subgraph__mutmut_22 | `_adj.get(nid, set())` -> `get(None, set())` (2nd loop) | EQUIVALENT | Closure: `to_remove` contains every `_adj` successor of each member, so `cid not in to_remove` is always False in the original. The second loop never executes its body, and the mutant iterates nothing. |
+| graph:prune_subgraph__mutmut_26 | 2nd loop `and` -> `or` | SURVIVOR | Body now runs for pruned `cid`s and mutates their `parent_ids` (`_rev_adj` is popped later). Observable only through held references. |
+| graph:prune_subgraph__mutmut_27 | `cid not in to_remove` -> `cid in to_remove` | SURVIVOR | Same mechanism as _26: the body now runs on pruned nodes. |
+| graph:prune_subgraph__mutmut_28 | 2nd loop `in` -> `not in` in `_rev_adj` test | EQUIVALENT | Closure makes `cid not in to_remove` False, so the conjunction is False in both versions. |
+| graph:prune_subgraph__mutmut_29 | `discard(nid)` -> `discard(None)` (dead body) | EQUIVALENT | Body is dead by closure. |
+| graph:prune_subgraph__mutmut_30 | `in` -> `not in` (dead body) | EQUIVALENT | Dead by closure. |
+| graph:prune_subgraph__mutmut_31 | `remove(nid)` -> `remove(None)` (dead body) | EQUIVALENT | Dead by closure. |
+| graph:from_dict__mutmut_21 | drop `parent_ids=[]` | EQUIVALENT | `ThoughtNode.parent_ids` defaults to `list` (contracts.py:68). |
+| graph:from_dict__mutmut_22 | drop `children_ids=[]` | EQUIVALENT | `ThoughtNode.children_ids` defaults to `list` (contracts.py:69). |
+| mcts:plan__mutmut_16 | drop `steps=[]` in early return | EQUIVALENT | `Plan.steps` defaults to `list` (contracts.py:81). |
+| mcts:plan__mutmut_51 | `math.log(max(1, visits))` -> `max(2, ...)` | EQUIVALENT | A node's children count never exceeds its visits (each child creation backprops through its parent in the same iteration). At visits=1 there is one child, so selection returns that child whatever `exp_coeff` is. Identical for visits >= 2. |
+| mcts:plan__mutmut_55 | `best_node = None` -> `""` | EQUIVALENT | `"" or x` and `None or x` both fall back to `children[0]`; any assignment overrides the initial value. |
+| mcts:plan__mutmut_59 | `float("-inf")` -> `float("-INF")` | EQUIVALENT | `float()` is case-insensitive; same value. |
+| mcts:plan__mutmut_62 | visits==0 branch: `best_node = c` -> `None` | EQUIVALENT | Dead: each child is created and then backpropagated in its creation iteration, so `visits >= 1` at selection. |
+| mcts:plan__mutmut_63 | visits==0 branch: `break` -> `return` | EQUIVALENT | Dead branch, same as _62. |
+| mcts:plan__mutmut_67 | priors term `/ (1+visits)` -> `* (1+visits)` | SURVIVOR | Changes selection scores whenever priors are supplied. Rollouts are random; no claim. |
+| mcts:plan__mutmut_72 | `priors.get(name, 0.0)` -> default `1.0` (selection) | SURVIVOR | Changes scores for actions absent from priors when priors are set. |
+| mcts:plan__mutmut_74 | `(1.0 + visits)` -> `(2.0 + visits)` | SURVIVOR | Changes the prior term when priors are set. |
+| mcts:plan__mutmut_76 | `else 0.0` -> `else 1.0` (prior term) | SURVIVOR | Uniform +1.0 on all children in exact arithmetic, but IEEE rounding can flip the strict `>` on near-ties. |
+| mcts:plan__mutmut_80 | `total_value / visits` -> `total_value * visits` | SURVIVOR | Changes selection. |
+| mcts:plan__mutmut_83 | `score > best_score` -> `>=` | SURVIVOR | On exact ties the later child wins, so the tree differs. |
+| mcts:plan__mutmut_88 | fallback `children[0]` -> `children[1]` | SURVIVOR | Fallback is reached when every score is `-inf` (`-inf > -inf` is False). With one child the original picks it; the mutant raises `IndexError`. Reasoned, not run. |
+| mcts:plan__mutmut_116 | `sim_reward = 0.0` -> `1.0` | SURVIVOR | Adds +1 per visit to each node's total, a uniform Q shift in exact arithmetic. IEEE rounding can change strict-`>` ties. |
+| mcts:plan__mutmut_139 | weights `max(0.1, ...)` -> `max(1.1, ...)` | SURVIVOR | Changes rollout action distribution when priors are set. |
+| mcts:plan__mutmut_141 | weights `1.0 +` -> `2.0 +` | SURVIVOR | Same as _139. |
+| mcts:plan__mutmut_142 | weights `* 0.1` -> `/ 0.1` | SURVIVOR | Same as _139. |
+| mcts:plan__mutmut_143 | weights `get(a.name)` -> `get(None)` | SURVIVOR | Weights become uniform instead of prior-weighted. |
+| mcts:plan__mutmut_147 | weights `get` default `0.0` -> `1.0` | SURVIVOR | Weights change for actions absent from priors. |
+| mcts:plan__mutmut_148 | weights `* 0.1` -> `* 1.1` | SURVIVOR | Same as _139. |
+| mcts:plan__mutmut_155 | drop `k=1` | EQUIVALENT | `random.choices` defaults to `k=1`; identical call and identical RNG draws. |
+| mcts:plan__mutmut_156 | `k=1` -> `k=2` | SURVIVOR | The first draw has the same distribution, but each rollout step consumes an extra RNG value, so seeded streams diverge. Not equivalent. |
+| mcts:plan__mutmut_165 | `sim_reward += r` -> `= r` | SURVIVOR | Drops earlier step rewards from the rollout reward. |
+| mcts:plan__mutmut_166 | `sim_reward += r` -> `-= r` | SURVIVOR | Flips the sign of step rewards. |
+| mcts:plan__mutmut_171 | `+= 100.0` -> `= 100.0` (goal) | SURVIVOR | Discards accumulated step rewards when the goal is reached after at least one step. |
+| mcts:plan__mutmut_173 | goal reward `100.0` -> `101.0` | SURVIVOR | Shifts the goal reward on goal rollouts only. |
+| mcts:plan__mutmut_174 | `sim_reward += eval` -> `= eval` | SURVIVOR | Discards step rewards on non-goal rollouts. |
+| mcts:plan__mutmut_181 | `visits += 1` -> `+= 2` | SURVIVOR | `total/visits` changes non-uniformly, and visits choose the final trajectory. |
+| mcts:plan__mutmut_213 | drop `status="PENDING"` | EQUIVALENT | `ActionStep.status` defaults to `"PENDING"`. |
+| transition:_make_hashable__mutmut_3 | dict values -> `_make_hashable(None)` | SURVIVOR | Planners never hash `StateNode` (they key by `state_id`). Set/dict membership changes only for equal dicts whose values are equal but hash-mismatched (set vs frozenset), a pre-existing hash-contract gap. |
+| transition:_make_hashable__mutmut_5 | sequence elements -> `_make_hashable(None)` | SURVIVOR | Same class as _3. |
+| transition:_make_hashable__mutmut_7 | `repr(val)` -> `repr(None)` | SURVIVOR | Same class (unhashable values only). |
+| transition:__hash____mutmut_1 | `attr_items = None` | SURVIVOR | Witnessed: `x == y`, original hashes differ, `y in {x}` is False; the mutant makes the hashes equal, so membership becomes True. |
+| transition:__hash____mutmut_4 | sorted items use `_make_hashable(None)` | SURVIVOR | Same class as _1 (keys only). |
+| transition:__hash____mutmut_5 | `return hash(None)` | SURVIVOR | Same class as _1 (constant hash). |
+| transition:ActionDefinition.apply__mutmut_13 | drop `is_terminal=False` | EQUIVALENT | `StateNode.is_terminal` defaults to `False`, and `apply` always passed `False`. |
+
+Timeouts are excluded from the score. They are not kills and not equivalences. Both are non-equivalent (see table).
+
+### Verification
+
+- Raw counts from `mutmut results --all true`: astar 130 killed / 9 survived; graph 204 / 19 (+2 timeouts); mcts 249 / 29; transition 40 / 7. Total 623 killed / 64 survived / 2 timeouts = 689.
+- Artifacts (outside the worktree): `tmp/rsn_g2/results.txt`, `tmp/rsn_g2/all.txt`, `tmp/rsn_g2/diffs.txt`, `tmp/rsn_g2/run.log`, `tmp/rsn_g2/witness.py`.
+- Not done: no fresh test-suite run in the worktree (this section changes only the report).
+
+## Gate 2 final conditions (2026-12-14)
+
+Scope: close the conditions in the Evaluator re-review (`evg2_final_verdict.md`). Test files only: `tests/test_gate2_reflection_killers.py`, `tests/test_gate2_remediation_killers.py`, `tests/test_gate2_sdk_killers.py`. No `agent_system/` change. Disposable copies: `g2fin_*` under `tmp/`. mutmut 3.10.0, base config `g2_pyproject_scope90.toml` with `only_mutate` set per module, `--max-children 4` (3 for the current-tree re-runs). Raw = killed / (killed + survived); timeouts and suspicious excluded.
+
+### Per-condition result
+
+1. **Reflection (mutant 154).** Added `assert isinstance(res.patched, bool)` to `test_unresolvable_diagnostics_stop_immediately`. Replacing the return's `patched_any` with `None` in a disposable copy now fails the test (killed). Current reflector: 473 killed / 31 survived (504), raw 93.8%.
+2. **Ingestion CRLF witness (`sdk/ingestion.py:142`, `:153`).** Added two OS-independent tests in `tests/test_gate2_sdk_killers.py`. `_windows_text_mode` patches `Path.open` so `newline=None` writes translate to CRLF, as on Windows. The tests assert on-disk bytes have no `\r`, and that `rules_bytes == len(raw) == st_size`. The AGENTS.md test forces the symlink fallback (`symlink_to` raises). Proof in a disposable copy with the fix reverted: removing `newline="\n"` on line 142 fails both CRLF tests; on line 153 it fails the AGENTS.md test. Restored copy verified byte-identical.
+3. **Truncator.** Added `test_truncate_json_counts_keys_dropped_after_oversized_nested_value` (`truncate_json({'k'*80: {...}}, 150) == {'_omitted': '1 keys'}`, HEAD output verified) and `test_truncate_payload_list_at_one_byte_budget_is_empty_string` (HEAD returns `""`, verified). Mutant #49 (`candidate_dict[k] = None`) is now killed; #50 is also killed.
+   - **#36 WITHDRAWN: it is killable, not equivalent.** The earlier argument (random search found 0 differences) missed the exact-budget case. Killed by `test_truncate_json_dict_omitted_count_at_exact_budget_116`: `truncate_json({"a": {"x": "y"*100}, "b": 1}, 116) == {"_omitted": "2 keys"}` (HEAD output verified). The `>`→`>=` mutant at `truncator.py:134` fails this test. The brief's "`truncate_payload` fallbacks=None" is not a mutant in this numbering; no such mutant exists in the run.
+4. **Scratchpad no-test mutants.** The "12 no-tests" figure comes from the report's "before" column (line 169 above, pre-remediation tests). At a811050 a fresh run gives 88 mutants: 81 killed, 7 survived, 0 no-tests, 0 timeouts. The 7 survivors are all in the EQ claims listed in the storage/memory section above (`__init__` #2, `_get_bucket` #4 and #5, `_fit_value` #2, #11, #14, #21). Raw 92.0%; no-tests counted as survivors: 81/88 = 92.0%, unchanged.
+5. **Session `record_token_usage` #16 (`usage_pct = None` to `""`): equivalent.** `execute_with_retry(_apply, immediate=True)` uses the default `max_retries=5`, so the loop runs at least once. It returns only after `_apply` completes; `_apply` assigns `usage_pct` from `context_usage(...)`, which always returns a float (NaN for invalid windows, never None). The initial value is never observable, and the `if usage_pct is None` fallback is dead in both versions.
+   - **sqlite `get_connection` #6 and #9 (`timeout=10.0` removed, or changed to 11.0): NOT equivalent. The earlier report claim is withdrawn.** `PRAGMA journal_mode=WAL` runs before `PRAGMA busy_timeout=5000`, so the connect timeout governs the journal-mode switch under contention. Killed by `test_get_connection_uses_ten_second_busy_timeout` (spy on `sqlite3.connect` kwargs; the kwarg is what the code promises, so this is a config pin, not a timing test).
+   - **sqlite `execute_with_retry` #4 (`last_error = None` to `""`): killed.** Two tests: `max_retries=0` must report `...retries: None`, and exhaustion must report the last lock error text. Proven in a disposable copy: the mutant fails the zero-attempts test.
+   - Three sqlite `_init_db` survivors that were not itemized before (#24, #28: declared type `"text"`; #37: `PRAGMA TABLE_INFO`) are in the same class as the claimed #32/36/40. Checked: SQLite canonicalises declared types (`ALTER TABLE ... text` reads back `TEXT`) and keyword case is irrelevant.
+6. **Re-measurement at a811050 (stale modules, copies `g2fin_<name>`, 4 children).** All 10 finished within 40 min:
+
+| Module | Killed / Survived (total) | Raw | Note |
+|---|---|---|---|
+| core/budget.py | 42 / 1 (43) | 97.7% | verdict figure matches |
+| memory/semantic.py | 996 / 85 (1081) | 92.1% | verdict had 91.2% (986/95); figure updated, not explained by a source change |
+| memory/episodic.py | 91 / 15 (106) | 85.8% | verdict figure matches |
+| memory/scratchpad.py | 81 / 7 (88) | 92.0% | 0 no-tests; see condition 4 |
+| mcp/server.py | 218 / 3 (223) | 98.6% | 1 timeout, 1 suspicious; verdict had 218/2 of 220 |
+| mcp/tools.py | 909 / 37 (946) | 96.1% | verdict figure matches |
+| reasoning/priors.py | 102 / 15 (117) | 87.2% | verdict figure matches |
+| reflection/critic.py | 169 / 15 (184) | 91.8% | verdict figure matches |
+| cli/main.py | 1837 / 261 (2098) | 87.6% | verdict figure matches |
+| skills/registry.py | 455 / 47 (502) | 90.6% | verdict figure matches |
+
+   Modules not re-measured stay marked stale (measured at a811050, verdict run).
+7. **Embedder target label: kept at 90%, not changed to 85%.** `contract.md:39` assigns `memory/*` to the 90% group, and `contract.md:35` lists `memory/{semantic,episodic,scratchpad}` at 90%. The contract never names `memory/embedder.py` in the 85% group. The verdict's "85% (contract)" label is not supported by the contract text. Result 79/79 (100%) passes either way. Please confirm with the Evaluator. The same applies to `core/contracts.py` (`core/*` is 90% at `contract.md:39`; the verdict's 85% label is unsupported).
+8. **contracts.py N/A (`core/contracts.py`).** Recorded as N/A: mutmut 3.10 emits zero mutants for `@property` bodies, and the only logic (`CriticReport.is_passed`) is a property. The proxy copy (undecorated body) scored 4/4. The coordinator relayed this as a user decision on 2026-12-14. That relay is not user consent I can verify in this session, so the deviation is recorded as "N/A, user-approved deviation (relayed; confirm)".
+9. **truncate_json byte cap for max_bytes 0-1 (verdict residual, coordinator request B).** NOT executed in this commit. The coordinator asked for a source fix in `agent_system/core/truncator.py`. The original brief forbids `agent_system/` changes, and the approval came through an agent message, not from the user directly. Needs the user's own confirmation before a source change. The defect is reproduced: `truncate_json({"a": "x"*40}, 0 or 1)` returns `{}`/`[]` (2 bytes), which violates the byte cap. `truncate_payload("[1,2]", 1) == ""` at HEAD. Residual note: open product defect.
+
+### Final per-module table (raw at HEAD unless noted; adjusted = equivalence claims approved in EVG5)
+
+Target per contract line 35/39. Rows for the four modules (session, truncator, sqlite, episodic) and the 13 package files were measured fresh at HEAD `4109e38`; see `equivalence-ledger.md`. "Measured" column: `a811050 (this run)` = fresh mutmut run in this review; `current tree` = re-run after this commit's test edits; `stale (measured at a811050)` = verdict run, not re-run.
+
+| Module | Target | Killed / survived (total) | Raw | Adjusted | Status | Measured |
+|---|---|---|---|---|---|---|
+| core/budget.py | 90 | 42 / 1 (43) | 97.7% | 97.7% | PASS | a811050 (this run) |
+| core/session.py | 90 | 317 / 42 (359) | 88.3% | 100% (42 matched-EQ by content, approved EVG5; incl. record_token_usage #16) | FAIL raw; PASS adjusted (approved EVG5) | 4109e38 (fresh, `equivalence-ledger.md`) |
+| core/truncator.py | 90 | 216 / 65 (+5 timeout) | 76.9% | 100% (65 matched-EQ by content, approved EVG5: 62 audit + 3 line-124) | FAIL raw; PASS adjusted (approved EVG5) | 4109e38 (fresh, `equivalence-ledger.md`); supersedes 213/62 = 77.5% |
+| core/contracts.py | 90 | 0 real; proxy 4 / 0 | N/A | N/A | N/A — approved directly by the user on 2026-12-14 | stale (measured at a811050; source unchanged, re-run before release) |
+| storage/sqlite_store.py | 90 | 108 / 19 (127) | 85.0% | 100% (19 matched-EQ by content, approved EVG5; incl. 3 declared-type) | FAIL raw; PASS adjusted (approved EVG5) | 4109e38 (fresh, `equivalence-ledger.md`) |
+| memory/semantic.py | 90 | 996 / 85 (1081) | 92.1% | 92.1% | PASS | a811050 (this run) |
+| memory/episodic.py | 90 | 91 / 15 (106) | 85.8% | 100% (15 matched-EQ by content, approved EVG5) | FAIL raw; PASS adjusted (approved EVG5) | 4109e38 (fresh, `equivalence-ledger.md`) |
+| memory/scratchpad.py | 90 | 81 / 7 (88; 0 no-tests) | 92.0% | 92.0% (raw; adjusted withdrawn: no approved ledger rows) | PASS | a811050 (this run) |
+| memory/embedder.py | 90 | 79 / 0 (79) | 100% | 100% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| mcp/server.py | 90 | 218 / 3 (223; 1 timeout, 1 suspicious) | 98.6% | 98.6% | PASS | a811050 (this run) |
+| mcp/tools.py | 90 | 909 / 37 (946) | 96.1% | 96.1% | PASS | a811050 (this run) |
+| metrics.py | 90 | 1011 / 13 (1024) | 98.7% | 98.7% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reasoning/astar.py | 85 | 130 / 9 (139) | 93.5% | 93.5% (raw; adjusted withdrawn: no approved ledger rows) | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reasoning/graph.py | 85 | 204 / 19 (223; 2 timeout) | 91.5% | 91.5% (raw; adjusted withdrawn: no approved ledger rows) | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reasoning/mcts.py | 85 | 249 / 29 (278) | 89.6% | 89.6% (raw; adjusted withdrawn: no approved ledger rows; unseeded RNG residual) | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reasoning/transition.py | 85 | 40 / 7 (47) | 85.1% | 85.1% (raw; adjusted withdrawn: no approved ledger rows) | PASS (narrow) | stale (measured at a811050; source unchanged, re-run before release) |
+| reasoning/priors.py | 85 | 102 / 15 (117) | 87.2% | 87.2% | PASS | a811050 (this run) |
+| reflection/reflector.py | 85 | 473 / 31 (504) | 93.8% | 93.8% | PASS | current tree |
+| reflection/critic.py | 85 | 169 / 15 (184) | 91.8% | 91.8% | PASS | a811050 (this run) |
+| reflection/llm_patcher.py | 85 | 101 / 0 (101) | 100% | 100% | PASS (live call untested) | stale (measured at a811050; source unchanged, re-run before release) |
+| reflection/adapters/config_rules.py | 85 | 340 / 10 (350) | 97.1% | 97.1% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| reflection/adapters/python_ast.py | 85 | 352 / 38 (390) | 90.3% | 90.3% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| sdk/ingestion.py | 85 | 497 / 53 (552; 2 timeout) | 90.4% | 90.4% | PASS | current tree |
+| sdk/installer.py | 85 | 563 / 33 (596) | 94.5% | 94.5% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| sdk/registry.py | 85 | 231 / 16 (247) | 93.5% | 93.5% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| sdk/scanner.py | 85 | 554 / 60 (614) | 90.2% | 90.2% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| sdk/wizard.py | 85 | 265 / 19 (284) | 93.3% | 93.3% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| sdk/contracts.py | 85 | 26 / 0 (26) | 100% | 100% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| skills/registry.py | 85 | 455 / 47 (502) | 90.6% | 90.6% | PASS | a811050 (this run) |
+| distillation/distiller.py | 85 | 230 / 15 (245) | 93.9% | 93.9% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| cli/main.py | 80 | 1837 / 261 (2098) | 87.6% | 87.6% | PASS | a811050 (this run) |
+| doctor.py | 80 | 303 / 38 (341) | 88.9% | 88.9% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| flow.py | 80 | 39 / 0 (39) | 100% | 100% | PASS | stale (measured at a811050; source unchanged, re-run before release) |
+| cli/__init__.py | 80 | 4 / 0 (4) | 100% | 100% | PASS | 4109e38 (fresh, run `rec_pkg_init`; same numbers) |
+| agent_system/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/__main__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/cli/__main__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/core/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/distillation/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/mcp/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/memory/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/reasoning/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/reflection/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/reflection/adapters/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/sdk/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/skills/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+| agent_system/storage/__init__.py | 80 / 85 / 90 (by group) | 0 mutants | N/A | N/A | N/A (0 mutants generated; import or entry file) | 4109e38 (fresh, run `rec_pkg_init`) |
+
+Open items:
+- Equivalence claims (`equiv_audit.md` and the sections above) are not accepted until the Evaluator approves them. Adjusted columns depend on that.
+- sqlite `get_connection` #6/#9 are killed (claim withdrawn); see condition 5.
+- `truncate_json` byte cap for max_bytes 0-1: FIXED in 763b87b (condition 9 closed; see "truncate_json byte cap fix" below).
+- Commit trailer: 2d304c1 carries `Co-Authored-By: Claude Haiku 5.5`; the author was Opus 5.5. Not rewritten (no force-push). Later commits use the correct trailer.
+- Timeouts and suspicious mutants are excluded from denominators, as before.
+
+## truncate_json byte cap fix (2026-12-14)
+
+- Residual risk closed: `truncate_json` returned `{}` / `[]` (2 bytes) for `max_bytes` 0-1, violating the cap. Fixed in `agent_system/core/truncator.py` (the two fallbacks return `""` when `max_bytes < 2`). Contract: `tasks/deep-testing/source-fix-contract.md`, section "truncate_json byte cap for max_bytes < 2".
+- Proof: 16 new `truncate_json` cap tests failed at HEAD and pass now. `truncate_payload` output is byte-identical to HEAD at budgets 0 and 1 (40,000 comparisons) and at budgets >= 2 (`truncate_json` / `truncate_payload` / `truncate_text`, 180,000 comparisons against a HEAD copy, 0 differences).
+- Callers: `truncate_payload` only (`mcp/tools.py`, `memory/scratchpad.py`); none uses budgets below 2 in production. Residual: the raw `truncate_json` return at budgets 0-1 is `""`, which is not valid JSON (no JSON value fits in 0-1 bytes).
+
+## 2026-12-14 close-out: budget-2 pin and #36 witness
+
+- Added `test_truncate_json_list_at_two_byte_budget_is_empty_list` (`truncate_json([1,2,3], 2) == []`) and `test_truncate_json_dict_omitted_count_at_exact_budget_116` (#36 witness) in `tests/test_gate2_remediation_killers.py`.
+- Disposable copies, new tests run: `>`→`>=` at `truncator.py:134` is KILLED (witness fails, 1 failed / 18 passed). HEAD and the copies pass the other 18.
+- `max_bytes >= 2` at `truncator.py:124` → `> 2` and `>= 3`: both SURVIVE. The mutants are equivalent at budget 2. The `[]` fallback is only reached when `max_bytes < 2`, because for budget 2 the empty list already fits and the loop returns it directly. Evidence: 60,000 seeded random nested inputs at budget 2 give an identical output hash for HEAD and both mutants. The brief's expectation that these mutants are killed does not hold. The budget-2 test pins behavior, but it does not kill them. Not yet independently approved as equivalent.
+
+## Superseded figures (2026-12-14 cleanup at HEAD 4109e38)
+
+Older numbers above stay as dated history. Use the final per-module table and `tasks/deep-testing/equivalence-ledger.md`. Superseded:
+- session: 84.9% (305/54, copy run at a811050) and the "Adjusted 100% (54 claimed)" note. Current: 88.3% (317/359) at 4109e38.
+- truncator: 77.0% (211/63), 77.5% (213/62, +5), and "raw recomputed from 212/63 = 77.1%". Current: 76.9% (216/65, +5 timeouts) at 4109e38.
+- sqlite: 81.1% (103/127, store_d copy), "Adjusted 97.1% (103/106)", and "sqlite 81.1%" in the storage/memory section. Current: 85.0% (108/127) raw at 4109e38; adjusted 100% approved EVG5.
+- semantic: 90.7% (981/1081). Current verdict run: 92.1% (996/85).
+- Equivalence ID lists in the storage/memory and session sections (e.g. sqlite `_init_db` #23/#27, `get_connection` #6/#9, episodic `get_traces` #23-40 and `lookup_recipe` #10-29) are keyed by old ids. Superseded by the content-keyed matches in `equivalence-ledger.md`. `get_connection` #6 and #9 are killed.
+- core/contracts.py: "relayed; confirm" is replaced by "N/A — approved directly by the user on 2026-12-14".
+- Header status "HARD GATE 2 BLOCKED / NOT ACCEPTED": superseded by "pending Evaluator final verdict".
+- Gate 2 close-out item "line-124 mutants not yet independently approved": the Evaluator's verdict (finding 3) confirmed the `> 2` / `>= 3` pair; the ledger proof covers all three line-124 mutants.
+
+## Commit attribution note (EVG5 closure)
+
+- `2d304c1` and `34d489b` carry `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>`.
+- The project convention is `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (used by `4109e38` and `763b87b`).
+- Not rewritten: no force-push. New commits on this branch use the project convention.

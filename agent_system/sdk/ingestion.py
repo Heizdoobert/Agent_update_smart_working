@@ -36,7 +36,7 @@ from pathlib import Path
 
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_of
 from agent_system.sdk.scanner import MAX_DOC_FILES, MAX_DOC_READ_BYTES, ProjectManifest
 from agent_system.storage.sqlite_store import SQLiteStore
 
@@ -139,7 +139,7 @@ class KnowledgeIngester:
             rules_content = self._synthesize_rules(manifest)
             truncated_rules = StructuralTruncator.truncate_text(rules_content, max_bytes=self.max_rules_bytes)
             rules_bytes = len(truncated_rules.encode("utf-8"))
-            rules_path.write_text(truncated_rules, encoding="utf-8")
+            rules_path.write_text(truncated_rules, encoding="utf-8", newline="\n")
 
             # Create symlink or companion AGENTS.md in repo root
             agents_link = self.root_path / "AGENTS.md"
@@ -150,7 +150,7 @@ class KnowledgeIngester:
                     agents_link.symlink_to(rel_target)
                 except OSError, NotImplementedError:
                     # Fallback on filesystems that disallow symlinks
-                    agents_link.write_text(truncated_rules, encoding="utf-8")
+                    agents_link.write_text(truncated_rules, encoding="utf-8", newline="\n")
 
             # Create agent_plugin.json if absent
             plugin_path = self.root_path / "agent_plugin.json"
@@ -259,7 +259,7 @@ class KnowledgeIngester:
     def _ingest_documentation_to_memory(self, manifest: ProjectManifest) -> tuple[int, int]:
         store = SQLiteStore(db_path=self.db_path)
         memory = SemanticMemory(store=store)
-        checkout = os.path.normcase(str(self.root_path))
+        checkout = checkout_of(self.root_path)  # git checkout of the root: subdir ingests match repo-root searches
         # Keep parent links already used by readers of checkout-private databases.
         private = store.db_path.resolve() == self.root_path / ".agent" / "memory.db"
         prefix = "" if private else hashlib.sha256(os.fsencode(checkout)).hexdigest() + ":"
