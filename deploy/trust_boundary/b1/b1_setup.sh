@@ -112,14 +112,19 @@ step_redis_acl() { local pf=${PASSF:-/home/agent/.redis_agent_pass}
   if [[ $MODE == apply ]]; then bash "$B1/redis_acl_apply.sh" --apply | { grep -v '^mode:' || true; }; CHANGES=$((CHANGES+1))   # N1: one `mode:` line; pipefail keeps the child's failure
   else echo "would: ACL SETUSER agent reset on >*** resetkeys resetchannels -@all"; STEPW=$((STEPW+1)); fi; }
 
-render_nft() { cat <<EOF
+render_nft() { cat <<EOF   # DEC-3: flowexec rejects all local TCP except the 127.0.0.53:53 stub resolver (accept first); F1 (UDP): same reject-all-local, 127.0.0.53 udp/53 accepted first
 table inet agent_bridge
 delete table inet agent_bridge
 table inet agent_bridge {
   chain output {
     type filter hook output priority -150; policy accept;
     meta skuid "agent" ct state new fib daddr type local meta l4proto tcp reject with tcp reset
-    meta skuid "flowexec" ct state new fib daddr type local meta l4proto tcp tcp dport { $1 } reject with tcp reset
+    meta skuid "agent" ct state new ip daddr 127.0.0.53 udp dport 53 accept
+    meta skuid "agent" ct state new fib daddr type local meta l4proto udp reject
+    meta skuid "flowexec" ct state new ip daddr 127.0.0.53 tcp dport 53 accept
+    meta skuid "flowexec" ct state new fib daddr type local meta l4proto tcp reject with tcp reset
+    meta skuid "flowexec" ct state new ip daddr 127.0.0.53 udp dport 53 accept
+    meta skuid "flowexec" ct state new fib daddr type local meta l4proto udp reject
   }
 }
 EOF
@@ -140,16 +145,16 @@ WantedBy=multi-user.target nftables.service
 EOF
 }
 step_nft() {   # GAP-2, GAP-12: -150 runs before docker dstnat (-100)
-  local pf="$B1/nft_ports.txt" ports conf=/etc/agent-bridge/nft.conf unit=/etc/systemd/system/agent-bridge-nft.service c0 t u
+  local pf="$B1/nft_ports.txt" conf=/etc/agent-bridge/nft.conf unit=/etc/systemd/system/agent-bridge-nft.service c0 t u
   [[ -s $pf ]] || die "$pf missing or empty (run inventory.sh first)"
   ! grep -Evq '^[0-9]{1,5}$' "$pf" || die "$pf: one port per line"   # L6b
-  ports=$(sort -nu "$pf" | paste -sd, - | sed 's/,/, /g'); c0=$((CHANGES+STEPW)); t=$(tmpf); u=$(tmpf)
-  render_nft "$ports" > "$t"; render_unit > "$u"
+  c0=$((CHANGES+STEPW)); t=$(tmpf); u=$(tmpf)
+  render_nft > "$t"; render_unit > "$u"
   mkd 755 root:root /etc/agent-bridge
   { [[ -f $conf ]] && cmp -s "$t" "$conf"; } || run nft -c -f "$t"   # L6a: check the new rules before they replace the live conf
   putf 644 root:root "$t" "$conf"; putf 644 root:root "$u" "$unit"
   if (( CHANGES+STEPW > c0 )); then
-    render_nft "$ports" | sed -n 's/^ *\(type filter.*\|meta skuid.*\)/info: rule: \1/p'; render_unit | grep -E '^(After|PartOf|ReloadPropagatedFrom|ExecReload|WantedBy)=' | sed 's/^/info: unit: /'; fi
+    render_nft | sed -n 's/^ *\(type filter.*\|meta skuid.*\)/info: rule: \1/p'; render_unit | grep -E '^(After|PartOf|ReloadPropagatedFrom|ExecReload|WantedBy)=' | sed 's/^/info: unit: /'; fi
   rm -f "$t" "$u"
   if (( CHANGES+STEPW == c0 )) && systemctl is-active -q agent-bridge-nft.service 2>/dev/null && nft list table inet agent_bridge >/dev/null 2>&1; then ok "agent-bridge-nft active"; return 0; fi
   run systemctl daemon-reload; run nft -c -f "$conf"; run systemctl enable agent-bridge-nft.service; run systemctl restart agent-bridge-nft.service; }

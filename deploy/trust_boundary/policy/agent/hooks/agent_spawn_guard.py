@@ -17,7 +17,7 @@ def decide(raw: str) -> str | None:
     if name not in AGENT_NAMES:
       return None if name in BUILTIN_OK else f"tool not allowed: {name!r:.80}"
     ti = d["tool_input"]
-    st, model, bg, iso = ti.get("subagent_type"), ti.get("model"), ti.get("run_in_background"), ti.get("isolation")
+    st, model, iso = ti.get("subagent_type"), ti.get("model"), ti.get("isolation")
   except Exception:
     return "malformed hook input"
   if not (isinstance(st, str) and st in TYPES):
@@ -26,7 +26,7 @@ def decide(raw: str) -> str | None:
     return f"model missing or not haiku/sonnet: {model!r:.60}"
   if iso is not None:   # "remote" leaves the bind and uid boundary; "worktree" is a write
     return f"isolation denied: {iso!r:.40}"
-  return None if bg is None or bg is False else "run_in_background denied"
+  return None   # DEC-4: run_in_background is allowed (lookup-haiku/sonnet only, still no isolation)
 def main() -> int:
   try:
     reason = decide(sys.stdin.read())
