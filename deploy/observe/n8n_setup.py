@@ -36,7 +36,7 @@ TABLES: dict[str, list[tuple[str, str]]] = {
         ("agent_id", "string"), ("parent_id", "string"), ("session_id", "string"), ("pool", "string"),
         ("host", "string"), ("user", "string"), ("role", "string"), ("agent_type", "string"),
         ("model_tier", "string"), ("status", "string"), ("started_at", "date"), ("ended_at", "date"),
-        ("last_action", "string"), ("tool_calls", "number"), ("updated_at", "date"),
+        ("last_action", "string"), ("tool_calls", "number"), ("updated_at", "date"), ("uid", "number"),
     ],
 }
 

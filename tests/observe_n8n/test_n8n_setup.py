@@ -348,3 +348,21 @@ def test_rotate_secret_without_known_credential_exits_1(n8n: tuple[Fake, str], t
     fake, url = n8n
     assert _run(url, tmp_path, "--rotate-secret") == 1
     assert fake.patched == [] and fake.creds == []
+
+
+def test_ensure_table_adds_uid_to_existing_roster() -> None:
+    added: list[dict[str, str]] = []
+
+    class StubApi:
+        def list_all(self, path: str) -> list[dict[str, str]]:
+            return [{"id": "9", "name": "agent_roster"}]
+
+        def ok(self, method: str, path: str, body: object = None) -> dict[str, object]:
+            return {"columns": [{"name": n} for n, _ in n8n_setup.TABLES["agent_roster"] if n != "uid"]}
+
+        def call(self, method: str, path: str, body: dict[str, str]) -> tuple[int, None]:
+            added.append(body)
+            return 200, None
+
+    n8n_setup.ensure_table(StubApi(), "agent_roster", n8n_setup.TABLES["agent_roster"])  # type: ignore[arg-type]
+    assert added == [{"name": "uid", "type": "number"}]
