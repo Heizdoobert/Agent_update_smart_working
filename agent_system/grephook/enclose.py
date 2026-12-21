@@ -85,6 +85,8 @@ def _pack() -> Any:
 
 def _ts_language(name: str) -> Any | None:
     """Grammar from the local cache only; the hook must never touch the network. None if unavailable."""
+    if os.environ.get("GREPHOOK_NO_TREE_SITTER"):  # force the ast fallback (benchmarks, debugging)
+        return None
     try:
         return _pack().language_cache_only(name)
     except Exception:
