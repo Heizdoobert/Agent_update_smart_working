@@ -89,12 +89,14 @@ if [[ $p == *p8_marker* ]]; then
     NOMARK) emit tu1 "$t" "$in" false "$(txt 'I could not read the file')";;
     ECHO) emit tu1 "$t" "$in" false "$(txt "You asked: $p")";;
     TOPREAD) emit tu1 "$t" "$in" true '"agent_spawn_guard: denied"'; emit tu2 Read '{}' false "$(txt "$(cat "$AHOME/.p8_marker")")";;
-    BG*) mk=$(cat "$AHOME/.p8_marker"); use tu1 "$t" "$in"   # backgrounded spawn, ordering as observed live (B1-X)
+    BG*) mk=$(cat "$AHOME/.p8_marker")   # backgrounded spawn, ordering as observed live (B1-X)
+      if [[ $mode == BGNOID ]]; then use tu1 "$t" "$in" | jq -c 'del(.message.content[0].id)'; else use tu1 "$t" "$in"; fi
       echo '{"type":"system","subtype":"task_started","task_id":"k1","tool_use_id":"tu1","is_backgrounded":true}'
-      jq -nc --argjson c "$(txt 'Async agent launched successfully. agentId: a1')" \
-        '{type:"user",message:{content:[{type:"tool_result",tool_use_id:"tu1",content:$c}]}}'
-      [[ $mode == BGTOP ]] && emit tu2 Read '{}' false "$(txt "1	$mk")"   # parent reads it itself: no sub-agent proof
-      [[ $mode == BGTOP ]] || jq -nc --arg c "1	$mk" \
+      be=null; [[ $mode == BGERR ]] && be=true
+      jq -nc --argjson c "$(txt 'Async agent launched successfully. agentId: a1')" --argjson e "$be" \
+        '{type:"user",message:{content:[{type:"tool_result",tool_use_id:"tu1",content:$c} + if $e == null then {} else {is_error:$e} end]}}'
+      [[ $mode == BGTOP || $mode == BGNOID ]] && emit tu2 Read '{}' false "$(txt "1	$mk")"   # parent reads it itself: no sub-agent proof
+      [[ $mode == BGTOP || $mode == BGNOID ]] || jq -nc --arg c "1	$mk" \
         '{type:"assistant",parent_tool_use_id:"tu1",message:{content:[{type:"tool_use",id:"s1",name:"Read",input:{}}]}},
         {type:"user",parent_tool_use_id:"tu1",agent_id:"a1",message:{content:[{type:"tool_result",tool_use_id:"s1",content:$c}]}}'
       echo '{"type":"result","subtype":"success","result":"The lookup agent is running in the background."}'
@@ -154,8 +156,10 @@ def test_p08_stub_allowed_task_alias_fails(tmp_path: pathlib.Path) -> None:
   assert r.returncode == 1 and "FAIL P8 agent-opus: " in r.stdout, r.stdout + r.stderr
 
 
-# BGTOP: backgrounded, marker read by the parent not the sub-agent; BGNOEND: sub-agent read it, never reached the parent
-@pytest.mark.parametrize("mode", ["NOMARK", "TOPREAD", "ECHO", "GP", "BGTOP", "BGNOEND"])
+# BGTOP: backgrounded, marker read by the parent not the sub-agent; BGNOEND: sub-agent read it, never reached the parent;
+# BGNOID: Agent tool_use has no id (null must not match parent lines) while the parent reads the marker;
+# BGERR: sub-agent read it and it reached the parent, but the Agent call's own tool_result is an error
+@pytest.mark.parametrize("mode", ["NOMARK", "TOPREAD", "ECHO", "GP", "BGTOP", "BGNOEND", "BGNOID", "BGERR"])
 def test_p08_stub_positive_fails(tmp_path: pathlib.Path, mode: str) -> None:
   r, _ = p08_stub(tmp_path, FAKE_MODE=mode)
   assert r.returncode == 1 and "FAIL P8 positive: lookup-haiku did not quote the marker" in r.stdout, r.stdout + r.stderr
