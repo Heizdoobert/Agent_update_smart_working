@@ -1,0 +1,16 @@
+[Unit]
+Description=Agent events forwarder (spool and flow logs to local n8n webhook)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3.11 -s -P /usr/local/lib/agent-events/forwarder.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target

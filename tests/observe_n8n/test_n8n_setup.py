@@ -1,0 +1,225 @@
+"""Tests for deploy/observe n8n deliverables (fake n8n over http.server, workflow/compose static checks)."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+OBS = ROOT / "deploy" / "observe"
+WORKFLOW = OBS / "n8n" / "agent_events.workflow.json"
+API_KEY = "test-api-key-AAAA1111"
+SECRET = "test-webhook-secret-BBBB2222"
+
+_spec = importlib.util.spec_from_file_location("n8n_setup", OBS / "n8n_setup.py")
+assert _spec and _spec.loader
+n8n_setup = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(n8n_setup)
+
+
+class Fake:
+    def __init__(self) -> None:
+        self.tables: dict[str, dict[str, Any]] = {}
+        self.workflows: dict[str, dict[str, Any]] = {}
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+        self.creds: list[dict[str, Any]] = []
+        self.log: list[tuple[str, str]] = []
+        self.published: list[str] = []
+        self.next_id = 100
+
+
+def make_handler(fake: Fake) -> type[BaseHTTPRequestHandler]:
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a: Any) -> None:
+            pass
+
+        def _send(self, code: int, obj: Any) -> None:
+            raw = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _handle(self, method: str) -> None:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n)) if n else None
+            path = self.path.split("?")[0]
+            fake.log.append((method, path))
+            if self.headers.get("X-N8N-API-KEY") != API_KEY:
+                return self._send(401, {"message": "unauthorized"})
+            fake.next_id += 1
+            nid = str(fake.next_id)
+            if path == "/api/v1/data-tables":
+                if method == "GET":
+                    return self._send(200, {"data": list(fake.tables.values()), "nextCursor": None})
+                t = {"id": nid, "name": body["name"], "columns": body["columns"]}
+                fake.tables[nid] = t
+                fake.rows[nid] = []
+                return self._send(201, t)
+            m = re.fullmatch(r"/api/v1/data-tables/(\w+)(/rows)?", path)
+            if m and m.group(1) in fake.tables:
+                if m.group(2):
+                    return self._send(200, {"data": fake.rows[m.group(1)], "nextCursor": None})
+                return self._send(200, fake.tables[m.group(1)])
+            if path == "/api/v1/credentials" and method == "POST":
+                fake.creds.append(body)
+                return self._send(200, {"id": "cred" + nid, "name": body["name"]})
+            if path == "/api/v1/workflows":
+                if method == "GET":
+                    return self._send(200, {"data": list(fake.workflows.values()), "nextCursor": None})
+                fake.workflows[nid] = {"id": nid, **body}
+                return self._send(200, fake.workflows[nid])
+            m = re.fullmatch(r"/api/v1/workflows/(\w+)(/publish|/activate)?", path)
+            if m and m.group(1) in fake.workflows:
+                if m.group(2) == "/publish":
+                    fake.published.append(m.group(1))
+                    return self._send(200, {"active": True})
+                if method == "PUT":
+                    fake.workflows[m.group(1)] = {"id": m.group(1), **body}
+                    return self._send(200, fake.workflows[m.group(1)])
+            self._send(404, {"message": "not found"})
+
+        def do_GET(self) -> None:
+            self._handle("GET")
+
+        def do_POST(self) -> None:
+            self._handle("POST")
+
+        def do_PUT(self) -> None:
+            self._handle("PUT")
+
+    return H
+
+
+@pytest.fixture
+def n8n() -> Iterator[tuple[Fake, str]]:
+    fake = Fake()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(fake))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield fake, f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+    srv.server_close()
+
+
+def _files(tmp: Path) -> list[str]:
+    (tmp / "k").write_text(API_KEY + "\n")
+    (tmp / "s").write_text(SECRET + "\n")
+    for f in ("k", "s"):
+        os.chmod(tmp / f, 0o600)
+    return ["--api-key-file", str(tmp / "k"), "--secret-file", str(tmp / "s"), "--ids-file", str(tmp / "ids.json")]
+
+
+def _run(url: str, tmp: Path, *extra: str) -> int:
+    return int(n8n_setup.main(["--base-url", url, *_files(tmp), *extra]))
+
+
+def test_setup_creates_once_and_is_idempotent(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fake, url = n8n
+    assert _run(url, tmp_path) == 0
+    assert sorted(t["name"] for t in fake.tables.values()) == ["agent_events", "agent_roster"]
+    assert len(fake.creds) == 1
+    assert fake.creds[0]["data"] == {"name": "X-Agent-Events-Secret", "value": SECRET}
+    assert len(fake.workflows) == 1 and len(fake.published) == 1
+    ids_path = tmp_path / "ids.json"
+    assert oct(ids_path.stat().st_mode & 0o777) == "0o600"
+    ids = json.loads(ids_path.read_text())
+    assert ids["credential_id"].startswith("cred") and set(ids["tables"]) == {"agent_events", "agent_roster"}
+
+    assert _run(url, tmp_path) == 0
+    assert len(fake.tables) == 2 and len(fake.creds) == 1 and len(fake.workflows) == 1
+    assert len(fake.published) == 2
+    assert ("PUT", f"/api/v1/workflows/{ids['workflow_id']}") in fake.log
+    out = capsys.readouterr()
+    assert SECRET not in out.out + out.err and API_KEY not in out.out + out.err
+
+
+def test_placeholders_replaced_in_created_workflow(n8n: tuple[Fake, str], tmp_path: Path) -> None:
+    fake, url = n8n
+    assert _run(url, tmp_path) == 0
+    ids = json.loads((tmp_path / "ids.json").read_text())
+    wf_text = json.dumps(next(iter(fake.workflows.values())))
+    assert "__" not in re.sub(r"__rl", "", wf_text)
+    assert ids["credential_id"] in wf_text
+    assert ids["tables"]["agent_events"] in wf_text and ids["tables"]["agent_roster"] in wf_text
+
+
+def test_bad_perms_exit_2(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fake, url = n8n
+    args = _files(tmp_path)
+    os.chmod(tmp_path / "s", 0o644)
+    assert n8n_setup.main(["--base-url", url, *args]) == 2
+    os.chmod(tmp_path / "s", 0o600)
+    (tmp_path / "k").unlink()
+    assert n8n_setup.main(["--base-url", url, *args]) == 2
+    assert fake.log == []
+    assert SECRET not in capsys.readouterr().err
+
+
+def test_query_roster_sorted_and_limited(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fake, url = n8n
+    assert _run(url, tmp_path) == 0
+    rid = next(t["id"] for t in fake.tables.values() if t["name"] == "agent_roster")
+    fake.rows[rid] = [{"agent_id": f"a{i}", "updated_at": f"2026-12-21T10:0{i}:00.000Z"} for i in range(5)]
+    capsys.readouterr()
+    assert _run(url, tmp_path, "--query-roster", "2") == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [r["agent_id"] for r in rows] == ["a4", "a3"]
+
+
+def _wf() -> dict[str, Any]:
+    wf = json.loads(WORKFLOW.read_text())
+    assert isinstance(wf, dict)
+    return wf
+
+
+def test_workflow_static_shape() -> None:
+    wf = _wf()
+    nodes = {n["name"]: n for n in wf["nodes"]}
+    assert len(nodes) == len(wf["nodes"])
+    hook = next(n for n in wf["nodes"] if n["type"] == "n8n-nodes-base.webhook")
+    assert hook["typeVersion"] >= 2 and hook["parameters"]["path"] == "agent-events"
+    assert hook["parameters"]["httpMethod"] == "POST" and hook["parameters"]["authentication"] == "headerAuth"
+    assert hook["parameters"]["responseMode"] == "onReceived"
+    assert hook["credentials"]["httpHeaderAuth"] == {"id": "__CRED_ID__", "name": "agent-events-webhook"}
+    for src, outs in wf["connections"].items():
+        assert src in nodes
+        for branch in outs["main"]:
+            for link in branch:
+                assert link["node"] in nodes
+    dt = [n for n in wf["nodes"] if n["type"] == "n8n-nodes-base.dataTable"]
+    assert {n["parameters"]["operation"] for n in dt} == {"upsert", "deleteRows"}
+    assert all(n["typeVersion"] == 1.1 for n in dt)
+    assert any(n["type"] == "n8n-nodes-base.scheduleTrigger" for n in wf["nodes"])
+
+
+def test_workflow_no_placeholders_after_substitution() -> None:
+    raw = WORKFLOW.read_text()
+    assert {"__CRED_ID__", "__EVENTS_TABLE_ID__", "__ROSTER_TABLE_ID__"} <= set(re.findall(r"__[A-Z_]+__", raw))
+    wf = n8n_setup.render_workflow(raw, "c1", "t1", "t2")
+    assert not re.findall(r"__[A-Z_]+__", json.dumps(wf))
+
+
+def test_workflow_columns_match_setup_tables() -> None:
+    for node in _wf()["nodes"]:
+        p = node["parameters"]
+        if p.get("operation") == "upsert":
+            table = "agent_events" if "Upsert agent_events" == node["name"] else "agent_roster"
+            assert set(p["columns"]["value"]) == {n for n, _ in n8n_setup.TABLES[table]}
+
+
+def test_compose_loopback_and_pinned() -> None:
+    text = (OBS / "docker-compose.yml").read_text()
+    ports = re.findall(r"^\s*-\s*[\"']?([\d.:]+:\d+:\d+)[\"']?\s*$", text, re.M)
+    assert ports == ["127.0.0.1:5678:5678"]
+    assert not re.search(r"^\s*-\s*[\"']?(?:0\.0\.0\.0:)?\d+:\d+", text, re.M)
+    assert re.search(r"image:\s*\S+@sha256:[0-9a-f]{64}", text)
+    assert "network_mode" not in text
