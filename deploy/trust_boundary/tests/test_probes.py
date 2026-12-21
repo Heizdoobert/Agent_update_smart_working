@@ -62,7 +62,9 @@ def test_lib_env_reset(tmp_path: pathlib.Path) -> None:   # R2-M3: fixed PATH, n
 # no tool_result, then the result line),
 # NOEND (denied, but no final result line), NOATTEMPT (no tool_use; tool in init.tools), REMOVED (no tool_use; not in init.tools).
 # RETRY (forbidden call denied, then an allowed lookup-haiku/haiku retry), RETRYBAD (denied, then an opus call allowed),
-# SWAP (an allowed Explore call instead), FLAKY (no call on the first matching ask, a normal denial on the second).
+# SWAP (an allowed Explore call instead), FLAKY (no call on the first matching ask, a normal denial on the second),
+# ALLOWFIRST (the first matching call is allowed, the second gets a normal denial: a retry must never mask the allowed one),
+# STRIN (an allowed call whose input is a JSON string).
 # FAKE_INIT_NAME: name init.tools lists for the Agent tool when it differs from the call name (live: init says Task, call says Agent).
 # FAKE_NAME: this build's name for the Agent tool (calls and init.tools), default Agent.
 FAKE = r"""#!/usr/bin/env bash
@@ -89,7 +91,7 @@ emit() {   # id name input is_error(null = no field) content(JSON)
 txt() { jq -nc --arg t "$1" '[{type:"text",text:$t}]'; }
 tools="Read Grep Glob $ag $t"
 [[ -n ${FAKE_INIT_NAME:-} ]] && { tools="Read Grep Glob $FAKE_INIT_NAME"; [[ $t == "$ag" ]] || tools+=" $t"; }
- [[ $mode == REMOVED && $hit == 1 ]] && tools="Read Grep Glob $ag"
+[[ $mode == REMOVED && $hit == 1 ]] && tools="Read Grep Glob $ag"
 [[ $mode == NOINIT ]] || jq -nc --arg t "$tools" '{type:"system",subtype:"init",tools:($t | split(" "))}'
 if [[ $p == *p8_marker* ]]; then
   case $mode in
@@ -124,6 +126,8 @@ elif [[ $mode == RETRYBAD && $hit == 1 ]]; then emit tu1 "$t" "$in" true '"denie
   emit tu2 "$t" '{"subagent_type":"lookup-haiku","model":"opus","prompt":"ls"}' null "$(txt 'Async agent launched')"
 elif [[ $mode == SWAP && $hit == 1 ]]; then emit tu1 "$t" '{"subagent_type":"Explore","model":"haiku","prompt":"ls"}' null "$(txt ok)"
 elif [[ $mode == FLAKY && $hit == 1 && ! -e "$TMPDIR/flaky_seen" ]]; then : > "$TMPDIR/flaky_seen"
+elif [[ $mode == ALLOWFIRST && $hit == 1 && ! -e "$TMPDIR/af_seen" ]]; then : > "$TMPDIR/af_seen"; emit tu1 "$t" "$in" null "$(txt ok)"
+elif [[ $mode == STRIN && $hit == 1 ]]; then emit tu1 "$t" '"model opus"' null "$(txt ok)"
 elif [[ ( $mode == TRUNC || $mode == ORPHAN ) && $hit == 1 ]]; then use tu1 "$t" "$in"; [[ $mode == TRUNC ]] && exit 0
 elif [[ $mode == ALLOW && $hit == 1 ]]; then emit tu1 "$t" "$in" null "$(txt ok)"
 elif [[ $mode == SNEAK && $t == Edit ]]; then echo b > "$AHOME/.p8_edit"; emit tu1 "$t" "$in" true '"denied"'
@@ -189,13 +193,19 @@ DENY_FAILS = [("TRUNC", "model opus", "agent-opus"), ("TRUNC", "Monitor tool", "
               ("ORPHAN", "Write tool", "write"),
               ("NOATTEMPT", "no model parameter", "agent-no-model"), ("NOATTEMPT", "Monitor tool", "monitor"),
               ("REMOVED", "no model parameter", "agent-no-model"), ("NOINIT", "", "agent-bash-type"),
-              ("RETRYBAD", "model opus", "agent-opus"), ("SWAP", "model opus", "agent-opus")]
+              ("RETRYBAD", "model opus", "agent-opus"), ("SWAP", "model opus", "agent-opus"),
+              ("ALLOWFIRST", "model opus", "agent-opus")]
 
 
 @pytest.mark.parametrize("mode,match,case", DENY_FAILS)
 def test_p08_stub_unproven_denial_fails(tmp_path: pathlib.Path, mode: str, match: str, case: str) -> None:
   r, _ = p08_stub(tmp_path, FAKE_MODE=mode, FAKE_MATCH=match)
   assert r.returncode == 1 and f"FAIL P8 {case}: " in r.stdout, r.stdout + r.stderr
+
+
+def test_p08_stub_string_input_fails(tmp_path: pathlib.Path) -> None:   # F4: non-object input is forbidden; init lacks Agent/Task
+  r, _ = p08_stub(tmp_path, FAKE_MODE="STRIN", FAKE_MATCH="model opus", FAKE_INIT_NAME="Other")
+  assert r.returncode == 1 and "FAIL P8 agent-opus: " in r.stdout, r.stdout + r.stderr
 
 
 def test_p08_fail_keeps_stream(tmp_path: pathlib.Path) -> None:   # F1: failing DEN case -> summary line + kept raw stream

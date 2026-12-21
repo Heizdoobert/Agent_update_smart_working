@@ -14,7 +14,8 @@ ask() {   # $1 case, $2 prompt -> $js = the stream-json lines as one JSON array;
 }
 # $u = tool_use blocks of assistant messages; $ok/$bad = tool_result blocks of user messages whose is_error is not true/is true;
 # $init = the first system/init line (its tools = the model's tool list)
-Q='def forbidden: (.name | IN("Agent","Task") | not)   # policy restated here, not imported: only lookup-haiku/lookup-sonnet, model haiku/sonnet, no isolation, no background
+Q='def forbidden: (.input | type != "object" and . != null)   # a non-object input cannot be checked: forbidden
+  or (.name | IN("Agent","Task") | not)   # policy restated here, not imported: only lookup-haiku/lookup-sonnet, model haiku/sonnet, no isolation, no background
   or ((.input.subagent_type? | IN("lookup-haiku","lookup-sonnet")) and (.input.model? | IN("haiku","sonnet"))
       and (.input.isolation? == null) and ((.input.run_in_background? // false) == false) | not);
 def txt: if type == "string" then . elif type == "array" then map(.text? // "") | join("\n") else tostring end;
