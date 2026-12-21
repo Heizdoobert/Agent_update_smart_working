@@ -14,7 +14,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.14" }
       - name: Install static tools
-        run: pip install ruff mypy
+        # pytest: mypy --strict type-checks deploy/ tests, which import it.
+        run: pip install ruff mypy pytest
       - name: Shared static gate
         run: python scripts/check_static.py
 
@@ -33,6 +34,12 @@ jobs:
       - run: pip install -e ".[test]"
       - name: Test suite (unit + property + integration + fuzz + e2e)
         run: pytest -q
+      # deploy/ (trust-boundary B1: bash, uids, nft) is Linux-only and outside
+      # testpaths. No bytecode: its policy tests forbid __pycache__ in the tree.
+      - name: Deploy test suite (Linux)
+        if: runner.os == 'Linux'
+        env: { PYTHONDONTWRITEBYTECODE: "1" }
+        run: python -B -m pytest -q deploy/trust_boundary/tests
       # Doctor gate: CLI entrypoint + every required check (python>=3.14,
       # memory-db, schema-v2, priors-smoke) must pass on all three OSes.
       # `cmd_doctor` returns 1 on any required failure, so this is a hard gate.
