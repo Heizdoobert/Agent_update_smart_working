@@ -40,7 +40,8 @@ def bench(payload: str, env_extra: dict[str, str]) -> tuple[list[float], str]:
     out = ""
     for _ in range(RUNS + 1):  # first run warms the page cache, not counted
         t0 = time.perf_counter()
-        out = subprocess.run([sys.executable, "-m", "agent_system.grephook.claude"], input=payload, capture_output=True, text=True, env=env).stdout
+        cmd = [sys.executable, "-m", "agent_system.grephook.claude"]
+        out = subprocess.run(cmd, input=payload, capture_output=True, text=True, env=env).stdout
         times.append((time.perf_counter() - t0) * 1000)
     return times[1:], out
 
