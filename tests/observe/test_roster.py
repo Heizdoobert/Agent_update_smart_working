@@ -96,7 +96,7 @@ def test_ambiguous_candidates_no_provisional_then_definitive() -> None:
     pending: dict[str, Any] = {}
     for e in (pre("t1", "one"), pre("t2", "two"), ev("SubagentStart", agent_id="c2", agent_type="worker-sonnet")):
         roster.apply(rows, e, pending)
-    assert rows["c2"]["parent_id"] == "main:S" and rows["c2"]["role"] == ""  # default, two candidates
+    assert rows["c2"]["parent_id"] is None and rows["c2"]["role"] == ""  # two candidates: unlinked until PostToolUse
     roster.apply(rows, ev("SubagentStart", agent_id="c1", agent_type="worker-sonnet"), pending)
     roster.apply(rows, post("t2", "two", "c2"), pending)
     roster.apply(rows, post("t1", "one", "c1"), pending)
@@ -192,7 +192,109 @@ def test_prune_old_finished_rows_and_stale_pending() -> None:
     def row(status: str, upd: str) -> dict[str, Any]:
         return {"status": status, "updated_at": upd}
 
-    rows = {"a": row("done", old), "b": row("failed", old), "c": row("running", old), "d": row("done", new), "e": row("idle", old)}
+    rows = {"a": row("done", old), "b": row("failed", old), "c": row("running", old), "d": row("done", new), "e": row("idle", old),
+            "f": row("running", new)}  # fmt: skip
     pending = {"x": {"ts": "2026-12-19T00:00:00.000Z"}, "y": {"ts": "2026-12-20T23:00:00.000Z"}}
     roster.prune(rows, pending, now)
-    assert set(rows) == {"c", "d", "e"} and set(pending) == {"y"}
+    assert set(rows) == {"d", "f"} and set(pending) == {"y"}  # F15: any status older than 14 days goes
+
+
+# ---- review fixes ----------------------------------------------------------
+
+
+def cev(event: str, uid: int = 1000, sid: str = "S", ts: str = "2026-12-21T10:00:00.000Z", **kw: Any) -> dict[str, Any]:
+    e = hook.build_event({"hook_event_name": event, "session_id": sid, "model": "claude-opus-5-5", **kw}, T0)
+    return {**e, "uid": uid, "ts": ts}
+
+
+def agent_pre(tid: str, desc: str = "d", stype: str | None = "worker-sonnet", **kw: Any) -> dict[str, Any]:
+    ti = {"description": desc, "prompt": "p", **({"subagent_type": stype} if stype else {})}
+    return cev("PreToolUse", tool_name="Agent", tool_use_id=tid, tool_input=ti, **kw)
+
+
+def agent_post(tid: str, child: str, desc: str = "d", **kw: Any) -> dict[str, Any]:
+    ti = {"description": desc, "prompt": "p", "subagent_type": "worker-sonnet"}
+    return cev("PostToolUse", tool_name="Agent", tool_use_id=tid, tool_input=ti,
+               tool_response={"agentId": child, "status": "async_launched", "resolvedModel": "claude-sonnet-5-5"}, **kw)  # fmt: skip
+
+
+def run(evs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    rows: dict[str, dict[str, Any]] = {}
+    pending: dict[str, Any] = {}
+    for e in evs:
+        roster.apply(rows, e, pending)
+    return rows, pending
+
+
+def test_f4_rows_record_owner_uid_and_foreign_uid_cannot_modify() -> None:
+    rows, pending = run([cev("SessionStart", uid=1000), agent_pre("t1", uid=1000)])
+    assert rows["main:S"]["uid"] == 1000
+    before = json.dumps(rows, sort_keys=True)
+    forged = [
+        cev("SessionEnd", uid=999),
+        cev("PreToolUse", uid=999, tool_name="Bash", tool_use_id="x", tool_input={"command": "ls"}),
+        cev("SubagentStart", uid=999, agent_id="a1", agent_type="worker-sonnet"),
+        agent_post("t1", "c1", uid=999),
+    ]
+    for e in forged:
+        assert roster.apply(rows, e, pending) == set()
+    assert json.dumps(rows, sort_keys=True) == before and "t1" in pending and set(rows) == {"main:S"}
+    # same uid may continue
+    roster.apply(rows, cev("SessionEnd", uid=1000), pending)
+    assert rows["main:S"]["status"] == "done"
+
+
+def test_f4_foreign_uid_cannot_hijack_subagent_or_flow_ids() -> None:
+    rows, pending = run([cev("SubagentStart", uid=1000, agent_id="a1", agent_type="worker-sonnet")])
+    assert rows["a1"]["uid"] == 1000
+    assert roster.apply(rows, cev("SubagentStop", uid=999, sid="Z", agent_id="a1", agent_type="x"), pending) == set()
+    assert rows["a1"]["status"] == "running"
+    # an agent uid cannot squat a flow row id
+    assert roster.apply(rows, cev("PreToolUse", uid=999, agent_id="flow:flow_skill:task:1", tool_name="Bash"), pending) == set()
+    assert "flow:flow_skill:task:1" not in rows
+    roster.apply(rows, flow_ev("task_submitted", uid=1000, input="x", meta={"task_id": "1"}), pending)
+    assert rows["flow:flow_skill:task:1"]["uid"] == 1000
+    assert roster.apply(rows, flow_ev("exec", uid=999, meta={"task_id": "1", "status": "failed"}), pending) == set()
+    assert rows["flow:flow_skill:task:1"]["status"] == "queued"
+
+
+def test_f16_new_subagent_parent_none_until_linked() -> None:
+    rows, _ = run([cev("SubagentStart", agent_id="a1", agent_type="worker-sonnet")])
+    assert rows["a1"]["parent_id"] is None
+    rows, _ = run([cev("PreToolUse", agent_id="a1", agent_type="worker-sonnet", tool_name="Bash", tool_input={"command": "x"})])
+    assert rows["a1"]["parent_id"] is None
+
+
+def test_f17_provisional_match_normalises_missing_subagent_type() -> None:
+    rows, pending = run([agent_pre("t1", "desc", stype=None), cev("SubagentStart", agent_id="a1", agent_type="general-purpose")])
+    assert rows["a1"]["parent_id"] == "main:S" and rows["a1"]["role"] == "desc" and pending["t1"]["child"] == "a1"
+    rows, _ = run([agent_pre("t1", "desc", stype="general-purpose"), cev("SubagentStart", agent_id="a1")])
+    assert rows["a1"]["parent_id"] == "main:S"
+
+
+def test_f18_failure_marks_provisional_child_failed_no_spawn_row() -> None:
+    evs = [agent_pre("t1", "doomed"), cev("SubagentStart", agent_id="a1", agent_type="worker-sonnet"),
+           cev("PostToolUseFailure", tool_name="Agent", tool_use_id="t1", error="x",
+               tool_input={"description": "doomed", "prompt": "p", "subagent_type": "worker-sonnet"})]  # fmt: skip
+    rows, pending = run(evs)
+    assert rows["a1"]["status"] == "failed" and "spawn:t1" not in rows and pending == {}
+
+
+def test_f18_post_with_different_agent_id_unlinks_wrong_provisional_child() -> None:
+    evs = [agent_pre("t1", "one"), cev("SubagentStart", agent_id="wrong", agent_type="worker-sonnet")]
+    rows, pending = run(evs)
+    assert rows["wrong"]["parent_id"] == "main:S" and rows["wrong"]["role"] == "one"
+    roster.apply(rows, agent_post("t1", "right", "one"), pending)
+    assert rows["wrong"]["parent_id"] is None and rows["wrong"]["role"] == ""
+    assert rows["right"]["parent_id"] == "main:S" and rows["right"]["role"] == "one"
+
+
+def test_f19_flow_exec_unknown_status_is_failed_raw_kept() -> None:
+    for raw in ("error", "timeout", "cancelled"):
+        rows: dict[str, dict[str, Any]] = {}
+        roster.apply(rows, flow_ev("exec", meta={"task_id": "1", "status": raw, "backend": "claude:haiku"}))
+        r = rows["flow:flow_skill:task:1"]
+        assert r["status"] == "failed" and raw in r["last_action"], raw
+    rows = {}
+    roster.apply(rows, flow_ev("exec", meta={"task_id": "1", "status": "done"}))
+    assert rows["flow:flow_skill:task:1"]["status"] == "done"

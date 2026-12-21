@@ -113,9 +113,12 @@ def test_read_new_caps_and_missing(tmp_path: Path) -> None:
     lines, st = forwarder.read_new(str(f), None, 2, 1 << 20)
     assert [x[1] for x in lines] == [b"a", b"b"] and st is not None and st["offset"] == 4
     assert forwarder.read_new(str(tmp_path / "nope"), None, 2, 100) == ([], None)
-    f.write_bytes(b"x" * 50)  # one oversized line without newline: skipped, not stuck
+    f.write_bytes(b"x" * (forwarder.READ_CAP + 50))  # one oversized line without newline: skipped, not stuck
+    lines, st = forwarder.read_new(str(f), None, 5, 1 << 20)
+    assert lines == [] and st is not None and st["offset"] == forwarder.READ_CAP
+    f.write_bytes(b"x" * 50)  # a short unterminated line is just a partial line: wait for the newline
     lines, st = forwarder.read_new(str(f), None, 5, 10)
-    assert lines == [] and st is not None and st["offset"] == 10
+    assert lines == [] and st is not None and st["offset"] == 0
 
 
 def test_read_new_inode_change_and_truncation_restart(tmp_path: Path) -> None:
@@ -186,6 +189,18 @@ def test_flow_event_id_stable_and_distinct() -> None:
     assert flow(line, 5)["event_id"] != a["event_id"]
     assert flow(line, 0, path="/other")["event_id"] != a["event_id"]
     assert forwarder.flow_event("flow_skill", "/x/logs/flow_engine.log", 8, 0, line.encode(), WHO, {})["event_id"] != a["event_id"]
+
+
+def test_f13_plan_id_regex_rejects_dotdot_and_leading_dot(tmp_path: Path) -> None:
+    (tmp_path / "logs").mkdir()
+    path = str(tmp_path / "logs" / "flow_engine.log")
+    for pid, ok in (("-lead-dash", True), ("a.b-c_9", True), ("a..b", False), ("..", False), (".hidden", False), ("a/b", False)):
+        d = tmp_path / "plans" / pid
+        if ok or "/" not in pid:
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "plan.json").write_text(json.dumps({"goal": "G"}))
+        ev = flow(json.dumps({"ts": "2026-11-09T10:58:08Z", "event": "plan", "plan": pid}), path=path)
+        assert ("goal" in ev["meta"]) is ok, pid
 
 
 def test_flow_plan_events_read_plan_json_best_effort(tmp_path: Path) -> None:
@@ -450,3 +465,190 @@ def test_standalone_install_under_system_python(env: dict[str, Path], rx: Receiv
     assert dry.returncode == 0 and len(json.loads(dry.stdout)["events"]) == len(CAPTURE) and dry.stderr == ""
     once = subprocess.run([*base, "--once"], capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin"})
     assert once.returncode == 0 and SECRET not in once.stdout + once.stderr and len(rx.requests) == 1
+
+
+# ---- review fixes: B1 budget, B2 hostile spool files, F4, F11, F12, F14, F24 ----
+
+
+def big_event(i: int, pad: int) -> bytes:
+    ev = json.loads(spool_lines(1)[0])
+    ev["event_id"] = f"big{i:04d}"
+    ev["input"], ev["meta"] = "i" * 1900, {"note": "n" * pad}
+    return json.dumps(ev, separators=(",", ":")).encode() + b"\n"
+
+
+def sent_ids(rx: Receiver) -> list[str]:
+    return [e["event_id"] for r in rx.requests for e in r["body"]["events"]]
+
+
+def test_b1_budget_smaller_than_next_line_never_loses_an_event(env: dict[str, Path], rx: Receiver) -> None:
+    pad = (forwarder.MAX_BYTES - 1000 - 70 * len(big_event(0, 0))) // 70
+    a = b"".join(big_event(i, pad) for i in range(70))  # leaves ~1 KB of the 512 KB batch budget
+    assert forwarder.MAX_BYTES - 2000 < len(a) <= forwarder.MAX_BYTES - 500 and len(big_event(0, pad)) < 8192
+    (env["spool"] / "events-20261220.jsonl").write_bytes(a)
+    (env["spool"] / "events-20261221.jsonl").write_bytes(big_event(999, 800))  # ~3 KB
+    for _ in range(3):
+        assert forwarder.main(argv(env, rx, "--once")) == 0
+    ids = sent_ids(rx)
+    assert sorted(ids) == sorted([f"big{i:04d}" for i in range(70)] + ["big0999"]), len(ids)
+    assert "big0999" not in {e["event_id"] for e in rx.requests[0]["body"]["events"]}  # F12: order kept
+
+
+def test_b1_read_new_leaves_offset_when_budget_exhausted(tmp_path: Path) -> None:
+    f = tmp_path / "a"
+    f.write_bytes(b"aaaa\n" + b"b" * 3000 + b"\n")
+    lines, st = forwarder.read_new(str(f), None, 10, 100)
+    assert lines == [(0, b"aaaa")] and st is not None and st["offset"] == 5
+    lines, st2 = forwarder.read_new(str(f), st, 10, 100)  # budget < next line: nothing moves
+    assert lines == [] and st2 is not None and st2["offset"] == 5
+    lines, st3 = forwarder.read_new(str(f), st, 10, 5000)
+    assert [len(x[1]) for x in lines] == [3000] and st3 is not None and st3["offset"] == f.stat().st_size
+
+
+def in_thread(fn: Any, timeout: float = 5.0) -> Any:
+    out: list[Any] = []
+    t = threading.Thread(target=lambda: out.append(fn()), daemon=True)
+    t.start()
+    t.join(timeout)
+    assert not t.is_alive(), "hung"
+    return out[0]
+
+
+def test_b2_fifo_does_not_hang(env: dict[str, Path], rx: Receiver) -> None:
+    fifo = env["spool"] / "events-20261221.jsonl"
+    os.mkfifo(fifo)
+    (env["spool"] / "events-20261222.jsonl").write_bytes(b"".join(spool_lines(2)))
+    assert in_thread(lambda: forwarder.main(argv(env, rx, "--once"))) == 0
+    assert len(rx.requests[0]["body"]["events"]) == 2  # the regular file is still served
+    # swapped in after the listing (race): read_new itself refuses it
+    assert in_thread(lambda: forwarder.read_new(str(fifo), None, 5, 100, owner=os.getuid())) == ([], None)
+
+
+def test_b2_symlink_hardlink_and_foreign_owner_skipped(env: dict[str, Path], rx: Receiver, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    target = tmp_path / "bashrc"
+    target.write_bytes(b"".join(spool_lines(2)))
+    (env["spool"] / "events-20261220.jsonl").symlink_to(target)
+    other = tmp_path / "other_spool_file"
+    other.write_bytes(b"".join(spool_lines(3)))
+    os.link(other, env["spool"] / "events-20261221.jsonl")  # nlink 2
+    (env["spool"] / "events-20261222.jsonl").write_bytes(b"".join(spool_lines(1)))
+    assert forwarder.main(argv(env, rx, "--once")) == 0
+    assert len(rx.requests[0]["body"]["events"]) == 1
+    err = capsys.readouterr().err
+    assert str(env["spool"] / "events-20261220.jsonl") in err and "events-20261221" in err
+    assert "event_id" not in err and "session" not in err  # paths only, no content
+    uid = os.getuid()
+    mine = env["spool"] / "events-20261222.jsonl"
+    assert forwarder.read_new(str(mine), None, 5, 1 << 20, owner=uid)[1] is not None
+    assert forwarder.read_new(str(mine), None, 5, 1 << 20, owner=uid + 1) == ([], None)  # foreign owner
+    assert forwarder.read_new(str(env["spool"] / "events-20261220.jsonl"), None, 5, 1 << 20, owner=uid) == ([], None)
+
+
+def test_f4_spool_event_rebuilt_from_allowlist_with_trusted_uid_user() -> None:
+    forged = json.loads(spool_lines(1)[0])
+    forged.update(uid=0, user="root", host="h" * 500, pool="flow_skill", evil="x", sha256={"input": "a" * 500, "zz": 1},
+                  session_id="s" * 1000, agent_id=["not", "a", "str"], v=9, truncated="yes")  # fmt: skip
+    forged["meta"] = {"api_key": "k", "ok": "v"}
+    ev = forwarder.spool_event(json.dumps(forged).encode(), 4242)
+    assert ev is not None and "evil" not in ev and "zz" not in ev["sha256"]
+    assert ev["uid"] == 4242 and ev["user"] == "4242" and ev["pool"] == "claude" and ev["v"] == 1
+    assert len(ev["host"]) <= 128 and len(ev["session_id"]) <= 256 and ev["agent_id"] is None and ev["truncated"] is False
+    assert len(ev["sha256"].get("input", "")) <= 64 and ev["meta"] == {"api_key": "[REDACTED]", "ok": "v"}
+    mine = forwarder.spool_event(json.dumps(forged).encode(), os.getuid())
+    assert mine is not None and mine["user"] == forwarder._user()
+    assert set(mine) <= {"v", "event_id", "ts", "host", "uid", "user", "pool", "session_id", "agent_id", "agent_type", "event", "tool_name",
+                         "tool_use_id", "prompt_id", "model", "cwd", "transcript_path", "input", "output", "meta", "truncated", "orig_len", "sha256"}  # fmt: skip
+
+
+def test_f4_spool_event_repacks_text_and_fits() -> None:
+    forged = json.loads(spool_lines(1)[0])
+    forged["input"] = "k" * 5000
+    forged["output"] = "API_TOKEN=abc123 " + "o" * 3000
+    forged["meta"] = {"a": "m" * 3000, "b": "m" * 3000, "c": "m" * 3000}
+    forged["meta"] = {"a": "m" * 2500, "b": "m" * 2500}
+    ev = forwarder.spool_event(json.dumps(forged).encode(), 1)
+    assert ev is not None and "abc123" not in json.dumps(ev) and len(ev["input"].encode()) <= 2048 and ev["truncated"] is True
+    assert len(json.dumps(ev, ensure_ascii=False).encode()) <= 8192
+
+
+def test_f4_forged_uid_in_file_is_replaced_end_to_end(env: dict[str, Path], rx: Receiver) -> None:
+    f = json.loads(spool_lines(1)[0])
+    f.update(uid=0, user="root")
+    (env["spool"] / "events-20261221.jsonl").write_bytes(json.dumps(f).encode() + b"\n")
+    assert forwarder.main(argv(env, rx, "--once")) == 0
+    (e,) = rx.requests[0]["body"]["events"]
+    assert e["uid"] == os.getuid() and e["user"] == forwarder._user()
+    assert all(r["uid"] == os.getuid() for r in rx.requests[0]["body"]["roster"])
+
+
+def flow_log_file(env: dict[str, Path], text: str) -> Path:
+    log = env["root"] / "logs" / "flow_engine.log"
+    log.parent.mkdir(exist_ok=True)
+    log.write_text(text)
+    return log
+
+
+def flow_ids(env: dict[str, Path], log: Path, state: dict[str, Any]) -> list[str]:
+    args = forwarder.parse_args(argv(env, None, flow=f"flow_skill={log}"))
+    return [e["event_id"] for e in forwarder.collect(args, state)[0]]
+
+
+def test_f11_event_ids_stable_across_restarts_and_distinct_for_replaced_content(env: dict[str, Path]) -> None:
+    line = '{"ts":"2026-12-21T07:01:00+00:00","event":"exec","task_id":"1","status":"done"}\n'
+    log = flow_log_file(env, line * 2)
+    fresh = lambda: {"files": {}, "roster": {}, "pending": {}}  # noqa: E731
+    a, b = flow_ids(env, log, fresh()), flow_ids(env, log, fresh())
+    assert a == b and len(set(a)) == 2
+    log.write_text(line.replace('"1"', '"2"') * 2)  # same inode, same size, other content
+    assert not set(flow_ids(env, log, fresh())) & set(a)
+
+
+def test_f11_same_inode_rewrite_restarts_at_zero(env: dict[str, Path]) -> None:
+    f = env["root"] / "x.log"
+    f.write_bytes(b"AAAA\nBBBB\n")
+    _, st = forwarder.read_new(str(f), None, 10, 1000)
+    with open(f, "r+b") as fh:  # same inode, not shorter, different head
+        fh.write(b"ZZZZ\nYYYY\nWWWW\n")
+    lines, _ = forwarder.read_new(str(f), st, 10, 1000)
+    assert [x[1] for x in lines] == [b"ZZZZ", b"YYYY", b"WWWW"]
+    _, st = forwarder.read_new(str(f), None, 10, 1000)
+    with open(f, "ab") as fh:  # plain append keeps the offset
+        fh.write(b"NEW\n")
+    assert [x[1] for x in forwarder.read_new(str(f), st, 10, 1000)[0]] == [b"NEW"]
+
+
+def test_f11_old_state_without_fingerprint_still_loads(tmp_path: Path) -> None:
+    f = tmp_path / "a"
+    f.write_bytes(b"one\ntwo\n")
+    lines, _ = forwarder.read_new(str(f), {"inode": f.stat().st_ino, "offset": 4}, 10, 1000)
+    assert [x[1] for x in lines] == [b"two"]
+
+
+def test_f14_state_saved_only_when_changed_and_dir_fsynced(env: dict[str, Path], rx: Receiver, monkeypatch: pytest.MonkeyPatch) -> None:
+    (env["spool"] / "events-20261221.jsonl").write_bytes(b"".join(spool_lines(3)))
+    saves: list[str] = []
+    real = forwarder.save_state
+    monkeypatch.setattr(forwarder, "save_state", lambda p, s: (saves.append(p), real(p, s))[1])
+    assert forwarder.main(argv(env, rx, "--once")) == 0 and len(saves) == 1
+    assert forwarder.main(argv(env, rx, "--once")) == 0 and len(saves) == 1  # nothing changed
+    with open(env["spool"] / "events-20261221.jsonl", "ab") as f:
+        f.write(b"garbage\n")  # offset moves, no event: state still changes
+    assert forwarder.main(argv(env, rx, "--once")) == 0 and len(saves) == 2
+
+
+def test_f14_directory_fsynced_after_replace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    kinds: list[str] = []
+    real = os.fsync
+
+    def spy(fd: int) -> None:
+        kinds.append("dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+        real(fd)
+
+    monkeypatch.setattr(forwarder.os, "fsync", spy)
+    forwarder.save_state(str(tmp_path / "d" / "s.json"), {"files": {}, "roster": {}, "pending": {}})
+    assert kinds == ["file", "dir"]
+
+
+def test_f24_standalone_sibling_import_appends_to_sys_path() -> None:
+    src = Path(forwarder.__file__).read_text()
+    assert "sys.path.append(" in src and "sys.path.insert(" not in src

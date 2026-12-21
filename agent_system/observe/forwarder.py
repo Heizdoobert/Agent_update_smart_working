@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import copy
+import dataclasses
 import datetime as dt
+import errno
 import glob
 import hashlib
 import importlib
@@ -31,7 +33,7 @@ else:
         redact = importlib.import_module(f"{__package__}.redact")
         roster = importlib.import_module(f"{__package__}.roster")
     else:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        sys.path.append(os.path.dirname(os.path.abspath(__file__)))
         redact = importlib.import_module("redact")
         roster = importlib.import_module("roster")
 
@@ -42,10 +44,13 @@ DEFAULT_FLOW_LOGS = {
 }
 MAX_EVENTS = 200
 MAX_BYTES = 512 * 1024
+READ_CAP = MAX_BYTES  # fixed per-file read, independent of the remaining batch budget (no line is that long)
 MAX_SPOOL_LINE = 16 * 1024
+FP_LEN = 256
+HOST_CAP, STR_CAP, PATH_CAP = 128, 256, 1024
 SECRET_HEADER = "X-Agent-Events-Secret"
 _TEXT_LINE = re.compile(r"\[([^\]]+)\] \[TASK:(\d+)\] (.*)", re.S)
-_ID = re.compile(r"[\w.-]+")
+_ID = re.compile(r"[\w-][\w.-]*")
 _FLOW_META = ("task_id", "plan", "step", "status", "backend", "attempts", "duration_ms", "cost_usd", "level", "role")
 
 
@@ -96,6 +101,11 @@ def save_state(path: str, state: dict[str, Any]) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -105,29 +115,95 @@ def save_state(path: str, state: dict[str, Any]) -> None:
 # ---- tailing ---------------------------------------------------------------
 
 
-def read_new(
-    path: str, fstate: dict[str, int] | None, max_lines: int, max_bytes: int
-) -> tuple[list[tuple[int, bytes]], dict[str, int] | None]:
-    """Complete new lines as (start_offset, line); new {inode, offset} state or None if unreadable."""
+_warned: set[tuple[str, str]] = set()
+
+
+def _skip(path: str, why: str) -> None:
+    if (path, why) not in _warned:  # once per path: paths only, never content
+        _warned.add((path, why))
+        log(f"skipping {path}: {why}")
+
+
+def _open_regular(path: str, owner: int | None) -> tuple[int, os.stat_result] | None:
+    """Open without following symlinks or blocking. With `owner` (spool files written by less-trusted uids):
+    only a regular, unlinked-elsewhere file owned by that uid is accepted."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | (os.O_NOFOLLOW if owner is not None else 0)
     try:
-        with open(path, "rb") as f:
-            st = os.fstat(f.fileno())
-            off = fstate["offset"] if fstate and fstate["inode"] == st.st_ino and st.st_size >= fstate["offset"] else 0
-            f.seek(off)
-            chunk = f.read(max_bytes)
+        fd = os.open(path, flags)
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+            _skip(path, "symlink" if e.errno == errno.ELOOP else str(e.strerror))
+        return None
+    st = os.fstat(fd)
+    why = None
+    if not stat.S_ISREG(st.st_mode):
+        why = "not a regular file"
+    elif owner is not None and st.st_nlink != 1:
+        why = "hard-linked file"
+    elif owner is not None and st.st_uid != owner:
+        why = "owner differs from spool dir owner"
+    if why:
+        os.close(fd)
+        _skip(path, why)
+        return None
+    return fd, st
+
+
+def _fp(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@dataclasses.dataclass
+class Tail:
+    lines: list[tuple[int, bytes]]
+    st: dict[str, Any]  # persisted: inode, offset, fp (sha256 of the first fpn bytes), fpn
+    more: bool  # complete data is left unread (batch limits): later files must wait
+    head: bytes  # first FP_LEN bytes of the file
+    uid: int  # owner of the file
+
+
+def tail(path: str, fstate: dict[str, Any] | None, max_lines: int, max_bytes: int, owner: int | None = None) -> Tail | None:
+    """Complete new lines of at most `max_lines` / `max_bytes` bytes; None if the file is missing or not acceptable."""
+    opened = _open_regular(path, owner)
+    if opened is None:
+        return None
+    fd, st = opened
+    try:
+        off = 0
+        if fstate and fstate.get("inode") == st.st_ino and st.st_size >= fstate["offset"]:
+            n = int(fstate.get("fpn") or 0)
+            if "fp" not in fstate or _fp(os.pread(fd, n, 0)) == fstate["fp"]:
+                off = fstate["offset"]
+        head = os.pread(fd, FP_LEN, 0)
+        chunk = os.pread(fd, READ_CAP, off)
     except OSError:
-        return [], None
+        return None
+    finally:
+        os.close(fd)
     lines: list[tuple[int, bytes]] = []
-    pos = 0
-    while len(lines) < max_lines:
-        nl = chunk.find(b"\n", pos)
-        if nl < 0:
+    pos, used, more = 0, 0, False
+    while (nl := chunk.find(b"\n", pos)) >= 0:
+        if len(lines) >= max_lines or used + nl - pos + 1 > max_bytes:
+            more = True  # leave the offset at this line; it goes in the next batch
             break
         lines.append((off + pos, chunk[pos:nl]))
+        used += nl - pos + 1
         pos = nl + 1
-    if not lines and len(chunk) == max_bytes:
-        pos = len(chunk)  # one oversized unterminated line: skip it
-    return lines, {"inode": st.st_ino, "offset": off + pos}
+    if not more and len(chunk) == READ_CAP:
+        more = True
+        if pos == 0:
+            pos = len(chunk)  # a full-size read without any newline: one oversized line, skip it
+    n = min(FP_LEN, off + pos)
+    fstate_new = {"inode": st.st_ino, "offset": off + pos, "fp": _fp(head[:n]), "fpn": n}
+    return Tail(lines, fstate_new, more, head, st.st_uid)
+
+
+def read_new(
+    path: str, fstate: dict[str, Any] | None, max_lines: int, max_bytes: int, owner: int | None = None
+) -> tuple[list[tuple[int, bytes]], dict[str, Any] | None]:
+    """Complete new lines as (start_offset, line); new file state or None if unreadable."""
+    t = tail(path, fstate, max_lines, max_bytes, owner)
+    return ([], None) if t is None else (t.lines, t.st)
 
 
 # ---- event construction ----------------------------------------------------
@@ -176,7 +252,7 @@ def plan_info(log_path: str, pid: str, cache: dict[str, dict[str, Any]]) -> dict
     """Best-effort read of <log_dir>/../plans/<pid>/plan.json: goal and step titles."""
     if pid not in cache:
         info: dict[str, Any] = {}
-        if _ID.fullmatch(pid):
+        if _ID.fullmatch(pid) and ".." not in pid:
             p = os.path.join(os.path.dirname(os.path.abspath(log_path)), "..", "plans", pid, "plan.json")
             try:
                 with open(p, "rb") as f:
@@ -192,10 +268,10 @@ def plan_info(log_path: str, pid: str, cache: dict[str, dict[str, Any]]) -> dict
 
 
 def flow_event(
-    pool: str, path: str, inode: int, offset: int, line: bytes, who: dict[str, Any], cache: dict[str, dict[str, Any]]
+    pool: str, path: str, inode: int, offset: int, line: bytes, who: dict[str, Any], cache: dict[str, dict[str, Any]], fp: str = ""
 ) -> dict[str, Any] | None:
     text = line.decode("utf-8", "replace").strip()
-    eid = hashlib.sha256(f"{path}:{inode}:{offset}".encode()).hexdigest()[:32]
+    eid = hashlib.sha256(f"{path}:{inode}:{fp}:{offset}".encode()).hexdigest()[:32]
     if text.startswith("{"):
         try:
             obj = json.loads(text)
@@ -220,21 +296,54 @@ def flow_event(
     return _flow_base(pool, eid, iso(m.group(1)), "task_submitted", who, meta={"task_id": m.group(2)}, input=msg)
 
 
-def spool_event(line: bytes) -> dict[str, Any] | None:
-    """Parse a hook spool line; defence in depth: re-mask free text and meta."""
+_SPOOL_STR = ("event_id", "session_id", "agent_id", "agent_type", "event", "tool_name", "tool_use_id", "prompt_id", "model")
+
+
+def _user_of(uid: int) -> str:
+    try:
+        import pwd
+
+        return pwd.getpwuid(uid).pw_name
+    except Exception:
+        return str(uid)
+
+
+def _cap(v: Any, n: int) -> str | None:
+    return v[:n] if isinstance(v, str) else None
+
+
+def spool_event(line: bytes, uid: int | None = None) -> dict[str, Any] | None:
+    """Rebuild a hook spool line from the SPEC allowlist. The file is writable by a less-trusted uid, so
+    uid/user come from the file owner, pool is fixed, free text is re-redacted and the event re-fitted."""
     if len(line) > MAX_SPOOL_LINE:
         return None
     try:
-        ev = json.loads(line)
+        raw = json.loads(line)
     except ValueError:
         return None
-    if not isinstance(ev, dict) or not all(isinstance(ev.get(k), str) for k in ("event_id", "ts", "event")):
+    if not isinstance(raw, dict) or not all(isinstance(raw.get(k), str) for k in ("event_id", "ts", "event")):
         return None
+    owner = os.getuid() if uid is None else uid
+    ev: dict[str, Any] = {
+        "v": 1, "event_id": raw["event_id"][:64], "ts": iso(raw["ts"]), "host": _cap(raw.get("host"), HOST_CAP), "uid": owner,
+        "user": _user_of(owner), "pool": "claude",
+        **{k: _cap(raw.get(k), STR_CAP) for k in _SPOOL_STR if k not in ("event_id", "event")}, "event": raw["event"][:STR_CAP],
+        "cwd": _cap(raw.get("cwd"), PATH_CAP), "transcript_path": _cap(raw.get("transcript_path"), PATH_CAP),
+        "meta": redact.mask(raw["meta"]) if isinstance(raw.get("meta"), dict) else {},
+    }  # fmt: skip
+    trunc = raw.get("truncated") is True
+    orig: dict[str, Any] = raw["orig_len"] if isinstance(raw.get("orig_len"), dict) else {}
+    sha: dict[str, Any] = raw["sha256"] if isinstance(raw.get("sha256"), dict) else {}
+    ev["orig_len"] = {k: orig[k] for k in ("input", "output") if type(orig.get(k)) is int}
+    ev["sha256"] = {k: sha[k][:64] for k in ("input", "output") if isinstance(sha.get(k), str)}
     for k in ("input", "output"):
-        if isinstance(ev.get(k), str):
-            ev[k] = redact.mask_text(ev[k])
-    ev["meta"] = redact.mask(ev["meta"]) if isinstance(ev.get("meta"), dict) else {}
-    return ev
+        ev[k], info = redact.pack_text(raw.get(k))
+        if info and info["truncated"]:
+            trunc = True
+            ev["orig_len"][k] = max(info["orig_len"], ev["orig_len"].get(k, 0))
+            ev["sha256"][k] = info["sha256"]
+    ev["truncated"] = trunc
+    return dict(redact.fit(ev))
 
 
 # ---- one cycle -------------------------------------------------------------
@@ -246,26 +355,48 @@ def default_spools(home: str, var_events: str = VAR_EVENTS) -> list[str]:
     return dirs
 
 
-def collect(args: argparse.Namespace, state: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, dict[str, int]]]:
-    """New events (<= MAX_EVENTS, <= MAX_BYTES raw) and the file offsets they would advance to."""
+def collect(args: argparse.Namespace, state: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """New events (<= MAX_EVENTS, <= MAX_BYTES raw) and the file states they would advance to.
+
+    Files are read in order and the cycle stops at the first one not fully read, so events keep their order.
+    """
     who, cache = ident(), dict[str, dict[str, Any]]()
-    sources: list[tuple[str, str | None]] = [(p, None) for d in args.spool for p in sorted(glob.glob(os.path.join(d, "events-*.jsonl")))]
-    sources += [(path, pool) for pool, path in args.flow_logs.items()]
+    sources: list[tuple[str, str | None, int | None]] = []
+    for d in args.spool:
+        try:
+            dir_uid = os.stat(d).st_uid
+        except OSError:
+            continue
+        for p in sorted(glob.glob(os.path.join(d, "events-*.jsonl"))):
+            try:
+                if not stat.S_ISLNK(os.lstat(p).st_mode):
+                    sources.append((p, None, dir_uid))
+                else:
+                    _skip(p, "symlink")
+            except OSError:
+                continue
+    sources += [(path, pool, None) for pool, path in args.flow_logs.items()]
     events: list[dict[str, Any]] = []
-    new: dict[str, dict[str, int]] = {}
+    new: dict[str, dict[str, Any]] = {}
     budget = MAX_BYTES
-    for path, pool in sources:
+    for path, pool, owner in sources:
         if len(events) >= MAX_EVENTS or budget <= 0:
             break
-        lines, fst = read_new(path, state["files"].get(path), MAX_EVENTS - len(events), budget)
-        if fst is None:
+        t = tail(path, state["files"].get(path), MAX_EVENTS - len(events), budget, owner)
+        if t is None:
             continue
-        new[path] = fst
-        budget -= sum(len(line) + 1 for _, line in lines)
-        for off, line in lines:
-            ev = spool_event(line) if pool is None else flow_event(pool, path, fst["inode"], off, line, who, cache)
+        new[path] = t.st
+        budget -= sum(len(line) + 1 for _, line in t.lines)
+        for off, line in t.lines:
+            if pool is None:
+                ev = spool_event(line, t.uid)
+            else:
+                fp = _fp(t.head[: min(FP_LEN, off + len(line) + 1)])[:16]
+                ev = flow_event(pool, path, t.st["inode"], off, line, who, cache, fp)
             if ev:
                 events.append(ev)
+        if t.more:
+            break
     return events, new
 
 
@@ -307,9 +438,10 @@ def cycle(args: argparse.Namespace, state: dict[str, Any], secret: str | None) -
     if (events or body["roster"]) and not (secret and post(args.url, secret, body)):
         return False, len(events)
     roster.prune(rows, pend, iso(dt.datetime.now(dt.UTC).isoformat()))
-    state["files"] = {p: s for p, s in {**state["files"], **new_files}.items() if os.path.exists(p)}
-    state["roster"], state["pending"] = rows, pend
-    save_state(args.state, state)
+    files = {p: s for p, s in {**state["files"], **new_files}.items() if os.path.exists(p)}
+    if (files, rows, pend) != (state["files"], state["roster"], state["pending"]):
+        state["files"], state["roster"], state["pending"] = files, rows, pend
+        save_state(args.state, state)
     if events:
         log(f"sent {len(events)} events, {len(body['roster'])} roster rows")
     return True, len(events)

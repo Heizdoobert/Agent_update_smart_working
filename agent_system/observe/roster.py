@@ -16,6 +16,11 @@ TIERS = ("opus", "sonnet", "haiku", "fable")
 TERMINAL = ("done", "failed", "partial", "skipped")
 PRUNE_DAYS = 14
 PENDING_HOURS = 24
+FLOW_OK = ("done", "failed")
+
+
+class _Foreign(Exception):
+    """The row exists and belongs to another uid: the event is ignored."""
 
 
 def tier(cands: list[str | None], raw: str | None = None) -> str:
@@ -35,7 +40,7 @@ def _head(v: Any, n: int) -> str:
 def _new(aid: str, ev: dict[str, Any], agent_type: str, parent: str | None) -> Row:
     return {
         "agent_id": aid, "parent_id": parent, "session_id": ev.get("session_id"), "pool": ev.get("pool", "claude"),
-        "host": ev.get("host"), "user": ev.get("user"), "role": "", "agent_type": agent_type, "model_tier": "unknown",
+        "host": ev.get("host"), "user": ev.get("user"), "uid": ev.get("uid"), "role": "", "agent_type": agent_type, "model_tier": "unknown",
         "status": "running", "started_at": ev["ts"], "ended_at": None, "last_action": "", "tool_calls": 0, "updated_at": ev["ts"],
     }  # fmt: skip
 
@@ -44,6 +49,8 @@ def _ensure(rows: dict[str, Row], aid: str, ev: dict[str, Any], agent_type: str,
     created = aid not in rows
     if created:
         rows[aid] = _new(aid, ev, agent_type, parent)
+    elif rows[aid].get("uid") not in (None, ev.get("uid")):
+        raise _Foreign(aid)
     changed.add(aid)
     return rows[aid], created
 
@@ -67,17 +74,34 @@ def _input_head(ev: dict[str, Any]) -> str:
 
 
 def apply(rows: dict[str, Row], ev: dict[str, Any], pending: dict[str, Any] | None = None) -> set[str]:
+    """Fold one event into rows; events touching a row owned by another uid (ev["uid"]) are ignored."""
     pending = {} if pending is None else pending
-    if ev.get("pool", "claude") != "claude":
-        return _flow(rows, ev)
     changed: set[str] = set()
+    try:
+        if ev.get("pool", "claude") != "claude":
+            _flow(rows, ev, changed)
+        elif not str(ev.get("agent_id") or "").startswith(("flow:", "spawn:", "main:")):
+            _claude(rows, ev, pending, changed)
+    except _Foreign:
+        pass
+    return changed
+
+
+def _owned(pd: dict[str, Any], ev: dict[str, Any]) -> bool:
+    return pd.get("uid") in (None, ev.get("uid"))
+
+
+def _claude(rows: dict[str, Row], ev: dict[str, Any], pending: dict[str, Any], changed: set[str]) -> None:
     name, tool, meta, ts = ev.get("event"), ev.get("tool_name"), ev.get("meta") or {}, ev["ts"]
     sid = ev.get("session_id") or ""
     main, aid = f"main:{sid}", ev.get("agent_id")
     me = aid or main
+    for i in (main, aid):  # preflight: never mutate anything for a foreign event
+        if i in rows and rows[i].get("uid") not in (None, ev.get("uid")):
+            raise _Foreign(i)
     _ensure(rows, main, ev, "main", None, changed)
     if aid:
-        mine, created = _ensure(rows, aid, ev, ev.get("agent_type") or "subagent", main, changed)
+        mine, created = _ensure(rows, aid, ev, ev.get("agent_type") or "subagent", None, changed)
         if created:
             mine["model_tier"] = tier([ev.get("agent_type"), ev.get("model")], ev.get("model"))
             _provisional(mine, aid, ev, pending, sid)
@@ -96,16 +120,16 @@ def apply(rows: dict[str, Row], ev: dict[str, Any], pending: dict[str, Any] | No
         mine["last_action"] = f"{tool} {_input_head(ev)}".strip()
         if tool == "Agent" and ev.get("tool_use_id"):
             pending[ev["tool_use_id"]] = {
-                "session": sid, "parent": me, "ts": ts, "child": None,
+                "session": sid, "parent": me, "ts": ts, "child": None, "uid": ev.get("uid"),
                 "role": meta.get("description") or meta.get("prompt_head") or "", "agent_type": meta.get("subagent_type"),
             }  # fmt: skip
     elif name == "PostToolUse" and tool == "Agent":
-        pd = pending.pop(str(ev.get("tool_use_id")), {})
+        pd = _pop(pending, ev)
         if meta.get("child_agent_id"):
             _link(rows, meta, pd, me, ev, changed)
     elif name == "PostToolUseFailure" and tool == "Agent":
-        pd = pending.pop(str(ev.get("tool_use_id")), {})
-        if pd.get("child") in rows:
+        pd = _pop(pending, ev)
+        if pd.get("child") in rows and rows[pd["child"]].get("uid") in (None, ev.get("uid")):
             r = rows[pd["child"]]
             changed.add(pd["child"])
         else:
@@ -122,16 +146,23 @@ def apply(rows: dict[str, Row], ev: dict[str, Any], pending: dict[str, Any] | No
             mine["status"] = "idle"
     elif name == "SessionEnd":
         _finish(rows[main], "done", ev)
-    return changed
+
+
+def _pop(pending: dict[str, Any], ev: dict[str, Any]) -> dict[str, Any]:
+    tid = str(ev.get("tool_use_id"))
+    if tid in pending and _owned(pending[tid], ev):
+        return pending.pop(tid)  # type: ignore[no-any-return]
+    return {}
 
 
 def _provisional(row: Row, aid: str, ev: dict[str, Any], pending: dict[str, Any], sid: str) -> None:
     """New subagent row: link to the single unlinked pending spawn of the same type in this session."""
     if ev.get("event") != "SubagentStart":
         return
+    atype = ev.get("agent_type") or "general-purpose"
     cands = [
-        pd for pd in pending.values()
-        if pd["session"] == sid and pd["agent_type"] == ev.get("agent_type") and not pd["child"] and pd["parent"] != aid
+        pd for pd in pending.values() if _owned(pd, ev)
+        and pd["session"] == sid and (pd["agent_type"] or "general-purpose") == atype and not pd["child"] and pd["parent"] != aid
     ]  # fmt: skip
     if len(cands) == 1:
         cands[0]["child"] = aid
@@ -141,6 +172,11 @@ def _provisional(row: Row, aid: str, ev: dict[str, Any], pending: dict[str, Any]
 def _link(rows: dict[str, Row], meta: dict[str, Any], pd: dict[str, Any], me: str, ev: dict[str, Any], changed: set[str]) -> None:
     """PostToolUse(Agent): the only definitive parent/child link."""
     child = meta["child_agent_id"]
+    wrong = pd.get("child")
+    if wrong and wrong != child and wrong in rows and rows[wrong].get("uid") in (None, ev.get("uid")):
+        w = rows[wrong]  # provisional guess was wrong: unlink it
+        w["parent_id"], w["role"] = None, "" if w["role"] == pd.get("role") else w["role"]
+        changed.add(wrong)
     atype = meta.get("subagent_type") or pd.get("agent_type") or "subagent"
     r, _ = _ensure(rows, child, ev, atype, me, changed)
     r["parent_id"] = me
@@ -163,10 +199,9 @@ def _strip_task(msg: str) -> str:
     return (m.group(1) if m else msg)[:200]
 
 
-def _flow(rows: dict[str, Row], ev: dict[str, Any]) -> set[str]:
+def _flow(rows: dict[str, Row], ev: dict[str, Any], changed: set[str]) -> None:
     pool, name, meta = ev["pool"], ev.get("event"), ev.get("meta") or {}
     tid, pid, step, status = meta.get("task_id"), meta.get("plan"), meta.get("step"), meta.get("status")
-    changed: set[str] = set()
     if name in ("task_submitted", "exec") and tid:
         r, _ = _ensure(rows, f"flow:{pool}:task:{tid}", ev, "task", None, changed)
         if name == "task_submitted":
@@ -175,8 +210,10 @@ def _flow(rows: dict[str, Row], ev: dict[str, Any]) -> set[str]:
             backend = ev.get("agent_type") or meta.get("backend")
             r["agent_type"] = backend or r["agent_type"]
             r["model_tier"] = tier([ev.get("model")], ev.get("model"))
-            _finish(r, status if status in ("done", "failed") else "done", ev)
+            _finish(r, status if status in FLOW_OK else ("done" if status is None else "failed"), ev)
             r["last_action"] = f"exec {backend or ''}".strip()
+            if status not in (*FLOW_OK, None):
+                r["last_action"] += f" status={str(status)[:40]}"
     elif name in ("plan", "plan_step") and pid:
         plan, _ = _ensure(rows, f"flow:{pool}:plan:{pid}", ev, "plan", None, changed)
         plan["role"] = plan["role"] or _head(meta.get("goal"), 200)
@@ -192,18 +229,17 @@ def _flow(rows: dict[str, Row], ev: dict[str, Any]) -> set[str]:
         if r["status"] in TERMINAL:
             r["ended_at"] = ev["ts"]
     else:
-        return changed
+        return
     for i in changed:
         rows[i]["updated_at"] = ev["ts"]
-    return changed
 
 
 def prune(rows: dict[str, Row], pending: dict[str, Any], now: str) -> None:
-    """Drop finished rows older than 14 days and spawn records older than 24 h (now: ISO-8601 Z)."""
+    """Drop rows (any status) not updated for 14 days and spawn records older than 24 h (now: ISO-8601 Z)."""
     t = dt.datetime.fromisoformat(now.replace("Z", "+00:00"))
     old_row = (t - dt.timedelta(days=PRUNE_DAYS)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     old_pend = (t - dt.timedelta(hours=PENDING_HOURS)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    for k in [k for k, r in rows.items() if r["status"] in ("done", "failed") and r["updated_at"] < old_row]:
+    for k in [k for k, r in rows.items() if r["updated_at"] < old_row]:
         del rows[k]
     for k in [k for k, p in pending.items() if p["ts"] < old_pend]:
         del pending[k]
