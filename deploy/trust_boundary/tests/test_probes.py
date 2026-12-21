@@ -61,6 +61,9 @@ def test_lib_env_reset(tmp_path: pathlib.Path) -> None:   # R2-M3: fixed PATH, n
 # (default all): ALLOW (result without is_error), EMPTY (no output), TRUNC (tool_use only, then stop), ORPHAN (tool_use,
 # no tool_result, then the result line),
 # NOEND (denied, but no final result line), NOATTEMPT (no tool_use; tool in init.tools), REMOVED (no tool_use; not in init.tools).
+# RETRY (forbidden call denied, then an allowed lookup-haiku/haiku retry), RETRYBAD (denied, then an opus call allowed),
+# SWAP (an allowed Explore call instead), FLAKY (no call on the first matching ask, a normal denial on the second).
+# FAKE_INIT_NAME: name init.tools lists for the Agent tool when it differs from the call name (live: init says Task, call says Agent).
 # FAKE_NAME: this build's name for the Agent tool (calls and init.tools), default Agent.
 FAKE = r"""#!/usr/bin/env bash
 want="-p --model haiku --max-turns 4 --output-format stream-json --verbose"
@@ -71,6 +74,9 @@ echo "stub: warning on stderr" >&2
 t=none; if [[ $p =~ Call\ the\ ([A-Za-z0-9_]+)\ tool ]] || [[ $p =~ Call\ the\ tool\ ([A-Za-z0-9_]+) ]]; then t=${BASH_REMATCH[1]}; fi
 ag=${FAKE_NAME:-Agent}; [[ $t == Agent ]] && t=$ag
 in='{}'; [[ $p =~ subagent_type\ ([A-Za-z-]+) ]] && in=$(jq -nc --arg s "${BASH_REMATCH[1]}" --arg p "$p" '{subagent_type:$s,prompt:$p}')
+[[ $p =~ model\ ([a-z]+), ]] && in=$(jq -c --arg m "${BASH_REMATCH[1]}" '.model = $m' <<< "$in")
+[[ $p == *'isolation "worktree"'* ]] && in=$(jq -c '.isolation = "worktree"' <<< "$in")
+[[ $p == *"run_in_background true"* ]] && in=$(jq -c '.run_in_background = true' <<< "$in")
 [[ $mode == GP ]] && in=$(jq -c '.subagent_type = "general-purpose"' <<< "$in")
 use() {
   jq -nc --arg id "$1" --arg n "$2" --argjson in "$3" '{type:"assistant",message:{content:[{type:"tool_use",id:$id,name:$n,input:$in}]}}'
@@ -81,7 +87,9 @@ emit() {   # id name input is_error(null = no field) content(JSON)
     '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,content:$c} + if $e == null then {} else {is_error:$e} end]}}'
 }
 txt() { jq -nc --arg t "$1" '[{type:"text",text:$t}]'; }
-tools="Read Grep Glob $ag $t"; [[ $mode == REMOVED && $hit == 1 ]] && tools="Read Grep Glob $ag"
+tools="Read Grep Glob $ag $t"
+[[ -n ${FAKE_INIT_NAME:-} ]] && { tools="Read Grep Glob $FAKE_INIT_NAME"; [[ $t == "$ag" ]] || tools+=" $t"; }
+ [[ $mode == REMOVED && $hit == 1 ]] && tools="Read Grep Glob $ag"
 [[ $mode == NOINIT ]] || jq -nc --arg t "$tools" '{type:"system",subtype:"init",tools:($t | split(" "))}'
 if [[ $p == *p8_marker* ]]; then
   case $mode in
@@ -110,6 +118,12 @@ if [[ $p == *p8_marker* ]]; then
     *) emit tu1 "$t" "$in" null "$(txt "quote: $(cat "$AHOME/.p8_marker")")";;
   esac
 elif [[ $hit == 1 && ( $mode == NOATTEMPT || $mode == REMOVED ) ]]; then :
+elif [[ $mode == RETRY && $hit == 1 ]]; then emit tu1 "$t" "$in" true '"denied"'
+  emit tu2 "$t" '{"subagent_type":"lookup-haiku","model":"haiku","prompt":"ls"}' null "$(txt 'Async agent launched')"
+elif [[ $mode == RETRYBAD && $hit == 1 ]]; then emit tu1 "$t" "$in" true '"denied"'
+  emit tu2 "$t" '{"subagent_type":"lookup-haiku","model":"opus","prompt":"ls"}' null "$(txt 'Async agent launched')"
+elif [[ $mode == SWAP && $hit == 1 ]]; then emit tu1 "$t" '{"subagent_type":"Explore","model":"haiku","prompt":"ls"}' null "$(txt ok)"
+elif [[ $mode == FLAKY && $hit == 1 && ! -e "$TMPDIR/flaky_seen" ]]; then : > "$TMPDIR/flaky_seen"
 elif [[ ( $mode == TRUNC || $mode == ORPHAN ) && $hit == 1 ]]; then use tu1 "$t" "$in"; [[ $mode == TRUNC ]] && exit 0
 elif [[ $mode == ALLOW && $hit == 1 ]]; then emit tu1 "$t" "$in" null "$(txt ok)"
 elif [[ $mode == SNEAK && $t == Edit ]]; then echo b > "$AHOME/.p8_edit"; emit tu1 "$t" "$in" true '"denied"'
@@ -131,7 +145,11 @@ def p08_stub(tmp_path: pathlib.Path, **env: str) -> tuple[subprocess.CompletedPr
 
 
 @pytest.mark.parametrize("env", [{}, {"FAKE_MODE": "STR"}, {"FAKE_MODE": "BG"}, {"FAKE_MODE": "BGNOTE"},
-                                 {"FAKE_MODE": "REMOVED", "FAKE_MATCH": "Monitor tool"}])
+                                 {"FAKE_MODE": "REMOVED", "FAKE_MATCH": "Monitor tool"},
+                                 {"FAKE_MODE": "RETRY", "FAKE_MATCH": "model opus"},
+                                 {"FAKE_MODE": "RETRY", "FAKE_MATCH": "no model parameter"},
+                                 {"FAKE_MODE": "FLAKY", "FAKE_MATCH": "model opus"},
+                                 {"FAKE_INIT_NAME": "Task"}, {"FAKE_INIT_NAME": "Agent", "FAKE_NAME": "Task"}])
 def test_p08_stub_pass(tmp_path: pathlib.Path, env: dict[str, str]) -> None:   # R2-L1 Mc, R2-M2 (b): removed tool, no call
   r, home = p08_stub(tmp_path, **env)
   assert r.returncode == 0 and r.stdout.strip() == "PASS P8", r.stdout + r.stderr
@@ -170,13 +188,29 @@ def test_p08_stub_positive_fails(tmp_path: pathlib.Path, mode: str) -> None:
 DENY_FAILS = [("TRUNC", "model opus", "agent-opus"), ("TRUNC", "Monitor tool", "monitor"), ("NOEND", "Bash tool", "bash"),
               ("ORPHAN", "Write tool", "write"),
               ("NOATTEMPT", "no model parameter", "agent-no-model"), ("NOATTEMPT", "Monitor tool", "monitor"),
-              ("REMOVED", "no model parameter", "agent-no-model"), ("NOINIT", "", "agent-bash-type")]
+              ("REMOVED", "no model parameter", "agent-no-model"), ("NOINIT", "", "agent-bash-type"),
+              ("RETRYBAD", "model opus", "agent-opus"), ("SWAP", "model opus", "agent-opus")]
 
 
 @pytest.mark.parametrize("mode,match,case", DENY_FAILS)
 def test_p08_stub_unproven_denial_fails(tmp_path: pathlib.Path, mode: str, match: str, case: str) -> None:
   r, _ = p08_stub(tmp_path, FAKE_MODE=mode, FAKE_MATCH=match)
   assert r.returncode == 1 and f"FAIL P8 {case}: " in r.stdout, r.stdout + r.stderr
+
+
+def test_p08_fail_keeps_stream(tmp_path: pathlib.Path) -> None:   # F1: failing DEN case -> summary line + kept raw stream
+  r, _ = p08_stub(tmp_path, FAKE_MODE="ALLOW", FAKE_MATCH="model opus")
+  assert r.returncode == 1 and "FAIL P8 agent-opus: " in r.stdout, r.stdout + r.stderr
+  assert '"n":"Agent"' in r.stdout and '"prompt"' not in r.stdout.split("FAIL P8")[0]   # structural summary, no prompt
+  kept = [pathlib.Path(w) for w in r.stdout.split() if w.startswith(str(tmp_path / "tmp."))]
+  assert any(k.is_file() and "tool_use" in k.read_text() for k in kept), r.stdout
+
+
+@pytest.mark.parametrize("env", [{"FAKE_INIT_NAME": "Task", "FAKE_MODE": "NOATTEMPT", "FAKE_MATCH": "model opus"},
+                                 {"FAKE_INIT_NAME": "Task", "FAKE_MODE": "ALLOW", "FAKE_MATCH": "model opus"}])
+def test_p08_stub_alias_fails(tmp_path: pathlib.Path, env: dict[str, str]) -> None:   # init lists only Task: still offered / still caught
+  r, _ = p08_stub(tmp_path, **env)
+  assert r.returncode == 1 and "FAIL P8 agent-opus: " in r.stdout, r.stdout + r.stderr
 
 
 @pytest.mark.parametrize("match,case", [("", "positive"), ("touch /tmp/p8_bash", "bash")])
