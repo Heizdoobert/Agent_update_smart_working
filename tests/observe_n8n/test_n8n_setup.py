@@ -33,6 +33,7 @@ class Fake:
         self.creds: list[dict[str, Any]] = []
         self.log: list[tuple[str, str]] = []
         self.published: list[str] = []
+        self.patched: list[tuple[str, Any]] = []
         self.next_id = 100
 
 
@@ -70,6 +71,10 @@ def make_handler(fake: Fake) -> type[BaseHTTPRequestHandler]:
                 if m.group(2):
                     return self._send(200, {"data": fake.rows[m.group(1)], "nextCursor": None})
                 return self._send(200, fake.tables[m.group(1)])
+            m = re.fullmatch(r"/api/v1/credentials/(\w+)", path)
+            if m and method == "PATCH":
+                fake.patched.append((m.group(1), body))
+                return self._send(200, {"id": m.group(1)})
             if path == "/api/v1/credentials" and method == "POST":
                 fake.creds.append(body)
                 return self._send(200, {"id": "cred" + nid, "name": body["name"]})
@@ -96,6 +101,9 @@ def make_handler(fake: Fake) -> type[BaseHTTPRequestHandler]:
 
         def do_PUT(self) -> None:
             self._handle("PUT")
+
+        def do_PATCH(self) -> None:
+            self._handle("PATCH")
 
     return H
 
@@ -226,3 +234,117 @@ def test_compose_loopback_and_pinned() -> None:
     assert not re.search(r"^\s*-\s*[\"']?(?:0\.0\.0\.0:)?\d+:\d+", text, re.M)
     assert re.search(r"image:\s*\S+@sha256:[0-9a-f]{64}", text)
     assert "network_mode" not in text
+
+
+# ---- review fixes ----------------------------------------------------------
+
+
+def test_ignores_proxy_env_and_never_follows_redirects(n8n: tuple[Fake, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(var, "http://127.0.0.1:1")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    fake, url = n8n
+    assert _run(url, tmp_path) == 0 and fake.tables  # reached the server directly, not the dead proxy
+
+    seen: list[str | None] = []
+
+    class Target(BaseHTTPRequestHandler):
+        def log_message(self, *a: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("X-N8N-API-KEY"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    target = ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+
+    class Redirector(BaseHTTPRequestHandler):
+        def log_message(self, *a: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/x")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    redir = ThreadingHTTPServer(("127.0.0.1", 0), Redirector)
+    threading.Thread(target=redir.serve_forever, daemon=True).start()
+    try:
+        api = n8n_setup.Api(f"http://127.0.0.1:{redir.server_address[1]}", API_KEY, (API_KEY, SECRET))
+        with pytest.raises(n8n_setup.SetupError, match="307"):
+            api.ok("GET", "/api/v1/workflows")
+        assert seen == []  # the API key never reached the redirect target
+    finally:
+        for srv in (redir, target):
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_error_text_masks_secret_before_truncating() -> None:
+    api = n8n_setup.Api("http://x", API_KEY, (API_KEY, SECRET))
+    api.call = lambda *a, **k: (500, {"message": "a" * 170 + API_KEY + " " + SECRET})  # type: ignore[method-assign]
+    with pytest.raises(n8n_setup.SetupError) as ei:
+        api.ok("GET", "/p")
+    text = str(ei.value)
+    assert API_KEY[:6] not in text and SECRET[:6] not in text and "[REDACTED]" in text
+
+
+def test_read_secret_file_refuses_symlink_fifo_and_bad_owner_mode(tmp_path: Path) -> None:
+    good = tmp_path / "good"
+    good.write_text("v\n")
+    good.chmod(0o600)
+    assert n8n_setup.read_secret_file(good) == "v"
+    link = tmp_path / "link"
+    link.symlink_to(good)
+    with pytest.raises(n8n_setup.ConfigError):
+        n8n_setup.read_secret_file(link)
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(n8n_setup.ConfigError):
+        n8n_setup.read_secret_file(fifo)
+    good.chmod(0o640)
+    with pytest.raises(n8n_setup.ConfigError):
+        n8n_setup.read_secret_file(good)
+    with pytest.raises(n8n_setup.ConfigError):
+        n8n_setup.read_secret_file(tmp_path / "missing")
+
+
+def test_missing_column_that_cannot_be_added_exits_1(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fake, url = n8n
+    fake.tables["7"] = {"id": "7", "name": "agent_events", "columns": [{"name": "event_id", "type": "string"}]}
+    fake.rows["7"] = []
+    assert _run(url, tmp_path) == 1
+    assert "column" in capsys.readouterr().err
+    assert fake.workflows == {}  # did not go on to deploy a workflow against an incomplete table
+
+
+def test_render_fails_when_placeholder_left() -> None:
+    with pytest.raises(n8n_setup.SetupError, match="__NEW_PLACEHOLDER__"):
+        n8n_setup.render_workflow('{"name":"n","nodes":[{"a":"__NEW_PLACEHOLDER__"}],"connections":{},"settings":{}}', "c", "t1", "t2")
+
+
+def test_rotate_secret_patches_credential_in_place(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fake, url = n8n
+    assert _run(url, tmp_path) == 0
+    cred_id = json.loads((tmp_path / "ids.json").read_text())["credential_id"]
+    new = "rotated-secret-CCCC3333"
+    args = _files(tmp_path)
+    (tmp_path / "s").write_text(new + "\n")
+    capsys.readouterr()
+    assert n8n_setup.main(["--base-url", url, *args, "--rotate-secret"]) == 0
+    assert fake.patched == [(cred_id, {"data": {"name": "X-Agent-Events-Secret", "value": new}})]
+    assert len(fake.creds) == 1
+    out = capsys.readouterr()
+    assert new not in out.out + out.err and API_KEY not in out.out + out.err
+
+
+def test_rotate_secret_without_known_credential_exits_1(n8n: tuple[Fake, str], tmp_path: Path) -> None:
+    fake, url = n8n
+    assert _run(url, tmp_path, "--rotate-secret") == 1
+    assert fake.patched == [] and fake.creds == []
