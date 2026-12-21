@@ -8,6 +8,7 @@ dependencies = []
 [project.optional-dependencies]
 embed = ["fastembed>=0.3"]  # semantic memory; without it search falls back to BM25
 test = ["pytest", "hypothesis>=6.100", "mypy", "ruff"]  # property tests + static-gate hook tests need mypy/ruff in the test env
+symbols = ["tree-sitter>=0.23", "tree-sitter-language-pack>=2.2"]  # grep symbol hook: ts/js/go/cs; without it only .py works (stdlib ast)
 mutation = ["mutmut>=3.1"]  # mutation testing (test-only, run locally)
 
 [project.scripts]
@@ -64,7 +65,7 @@ warn_unused_ignores = true
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["numpy", "numpy.*", "fastembed", "fastembed.*"]
+module = ["numpy", "numpy.*", "fastembed", "fastembed.*", "tree_sitter", "tree_sitter_language_pack"]
 ignore_missing_imports = true
 
 # ── Mutation testing (test-only signal, not a CI gate) ──

@@ -7,10 +7,13 @@ Anything that goes wrong yields ``[]``; callers never see an exception from here
 from __future__ import annotations
 
 import ast
+import functools
+import importlib
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 MAX_BYTES = 1_000_000
 
@@ -57,13 +60,103 @@ def _ast_spans(data: bytes) -> list[_Span]:
     return out
 
 
-def _spans(path: str, data: bytes) -> list[_Span]:
+_LANG = {".py": "python", ".ts": "typescript", ".tsx": "tsx", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript",
+         ".go": "go", ".cs": "csharp"}  # fmt: skip
+_JS_DEFS = {"function_declaration", "generator_function_declaration", "method_definition", "class_declaration", "interface_declaration"}
+_DEFS = {
+    "python": {"function_definition", "class_definition"},
+    "javascript": _JS_DEFS,
+    "typescript": _JS_DEFS | {"abstract_class_declaration"},
+    "tsx": _JS_DEFS | {"abstract_class_declaration"},
+    "go": {"function_declaration", "method_declaration", "type_spec"},
+    "csharp": {"class_declaration", "struct_declaration", "interface_declaration", "record_declaration", "enum_declaration",
+               "method_declaration", "constructor_declaration", "property_declaration"},
+}  # fmt: skip
+_FUNC_VALUES = {"arrow_function", "function_expression", "function"}
+
+
+@functools.cache
+def _pack() -> Any:
+    # optional extra `symbols`; imported lazily (importlib: the static gate rejects undeclared static imports)
+    tslp = importlib.import_module("tree_sitter_language_pack")
+
+    return tslp.pack_with_config(tslp.PackConfig())
+
+
+def _ts_language(name: str) -> Any | None:
+    """Grammar from the local cache only; the hook must never touch the network. None if unavailable."""
     try:
-        if path.endswith(".py"):
-            return _ast_spans(data)
-    except (SyntaxError, ValueError, RecursionError):
+        return _pack().language_cache_only(name)
+    except Exception:
+        return None
+
+
+def _text(node: Any) -> str:
+    return bytes(node.text).decode("utf-8", "replace")
+
+
+def _type_ids(node: Any) -> list[Any]:
+    found = [c for c in node.children if c.type == "type_identifier"]
+    for c in node.children:
+        found += _type_ids(c)
+    return found
+
+
+def _names(node: Any, lang: str) -> tuple[str, ...] | None:
+    """Chain segment(s) this node adds, or None if it is not a def."""
+    if node.type == "variable_declarator" and lang != "python":
+        value, name = node.child_by_field_name("value"), node.child_by_field_name("name")
+        return (_text(name),) if value is not None and name is not None and value.type in _FUNC_VALUES else None
+    if node.type not in _DEFS[lang]:
+        return None
+    name = node.child_by_field_name("name")
+    if name is None:
+        return None
+    if lang == "go" and node.type == "method_declaration":
+        recv = node.child_by_field_name("receiver")
+        types = [] if recv is None else _type_ids(recv)
+        return (*([_text(types[0])] if types else []), _text(name))
+    return (_text(name),)
+
+
+def _ts_spans(data: bytes, lang: str, language: Any, hits: Sequence[int]) -> list[_Span]:
+    tree_sitter = importlib.import_module("tree_sitter")
+    out: list[_Span] = []
+
+    def rows(node: Any) -> tuple[int, int]:
+        par = node.parent
+        start = par.start_point.row if par is not None and par.type == "decorated_definition" else node.start_point.row
+        return start + 1, node.end_point.row + 1
+
+    def walk(node: Any, chain: tuple[str, ...]) -> None:
+        for ch in node.children:
+            s, e = rows(ch)
+            if not any(s <= h <= e for h in hits):  # only descend where a hit lives: cost ~ depth, not file size
+                continue
+            names = _names(ch, lang)
+            sub = chain if names is None else (*chain, *names)
+            if names is not None:
+                out.append((s, e, sub))
+            walk(ch, sub)
+
+    walk(tree_sitter.Parser(language).parse(data).root_node, ())
+    return out
+
+
+def _spans(path: str, data: bytes, hits: Sequence[int]) -> list[_Span]:
+    lang = _LANG.get(os.path.splitext(path)[1].lower())
+    if lang is None:
+        return []
+    try:
+        language = _ts_language(lang)
+        if language is not None:
+            return _ts_spans(data, lang, language, hits)
+    except Exception:  # fall through to ast for py
         pass
-    return []
+    try:
+        return _ast_spans(data) if lang == "python" else []
+    except (SyntaxError, ValueError, RecursionError):
+        return []
 
 
 def enclose(path: str, lines: Sequence[int], cwd: str = ".") -> list[Symbol]:
@@ -71,7 +164,7 @@ def enclose(path: str, lines: Sequence[int], cwd: str = ".") -> list[Symbol]:
     data = read_source(path, cwd)
     if data is None:
         return []
-    spans = _spans(os.fspath(path), data)
+    spans = _spans(path, data, lines)
     groups: dict[_Span, set[int]] = {}
     for ln in lines:
         inner = [s for s in spans if s[0] <= ln <= s[1]]

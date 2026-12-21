@@ -1,18 +1,16 @@
-"""Point the tree-sitter grammar cache at the real home (the root conftest pins HOME to a tmp dir)."""
+"""The tree-sitter grammar cache is verified against the real HOME (a different HOME makes it discard cached grammars)."""
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 
-_REAL_CACHE = str(Path.home() / ".cache")
-FIXTURES = Path(__file__).parent / "fixtures"
+_REAL_HOME = os.environ.get("HOME", "")
 
 
 @pytest.fixture(autouse=True)
-def _real_grammar_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("GREPHOOK_TS_CACHE", os.environ.get("GREPHOOK_TS_CACHE", _REAL_CACHE))
+def _real_home_for_grammar_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("HOME", _REAL_HOME)
     yield
