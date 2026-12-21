@@ -40,7 +40,20 @@ CASES = [
     ("sample.cs", [25], [(23, 26, "Outer.Inner.M", (25,))]),
     ("sample.cs", [7], [(5, 28, "Outer", (7,))]),
     ("sample.cs", [1], []),
+    ("deco.ts", [2], [(1, 12, "Cmp", (2,))]),  # decorator before `export class`
+    ("deco.ts", [6], [(1, 12, "Cmp", (6,))]),
+    ("deco.ts", [8], [(8, 11, "Cmp.onClick", (8,))]),  # decorator line belongs to the method
+    ("deco.ts", [10], [(8, 11, "Cmp.onClick", (10,))]),
 ]
+
+_LANGS = {".ts": "typescript", ".js": "javascript", ".go": "go", ".cs": "csharp"}
+
+
+def _need(name: str) -> None:
+    lang = _LANGS.get(Path(name).suffix)
+    if lang and enc._ts_language(lang) is None:
+        pytest.skip(f"tree-sitter grammar {lang} not available (extra `symbols` + cached grammars)")
+
 
 
 def sig(syms: list[Symbol]) -> list[tuple[int, int, str, tuple[int, ...]]]:
@@ -49,12 +62,17 @@ def sig(syms: list[Symbol]) -> list[tuple[int, int, str, tuple[int, ...]]]:
 
 @pytest.mark.parametrize(("name", "lines", "want"), CASES)
 def test_enclose(name: str, lines: list[int], want: list[tuple[int, int, str, tuple[int, ...]]]) -> None:
+    _need(name)
     syms = enclose(name, lines, cwd=FX)
     assert sig(syms) == want
     assert all(s.path == name for s in syms)
 
 
 def test_tree_sitter_is_active() -> None:
+    _need("x.ts")
+    _need("x.go")
+    _need("x.cs")
+    _need("x.js")
     for lang in ("python", "typescript", "javascript", "go", "csharp"):
         assert enc._ts_language(lang) is not None, lang
 

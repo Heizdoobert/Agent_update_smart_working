@@ -126,8 +126,16 @@ def _ts_spans(data: bytes, lang: str, language: Any, hits: Sequence[int]) -> lis
     out: list[_Span] = []
 
     def rows(node: Any) -> tuple[int, int]:
+        start = node.start_point.row
         par = node.parent
-        start = par.start_point.row if par is not None and par.type == "decorated_definition" else node.start_point.row
+        if par is not None and par.type == "decorated_definition":  # python
+            start = par.start_point.row
+        elif par is not None and par.type == "export_statement":  # ts: `@Component(...) export class X`
+            start = min([start, *(c.start_point.row for c in par.children if c.type == "decorator")])
+        prev = node.prev_sibling
+        while prev is not None and prev.type == "decorator":  # ts/js: decorators are preceding siblings
+            start = min(start, prev.start_point.row)
+            prev = prev.prev_sibling
         return start + 1, node.end_point.row + 1
 
     def walk(node: Any, chain: tuple[str, ...]) -> None:

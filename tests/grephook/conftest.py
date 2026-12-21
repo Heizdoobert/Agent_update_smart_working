@@ -7,10 +7,12 @@ from collections.abc import Iterator
 
 import pytest
 
-_REAL_HOME = os.environ.get("HOME", "")
+_REAL = {k: os.environ[k] for k in ("HOME", "USERPROFILE") if os.environ.get(k)}
 
 
 @pytest.fixture(autouse=True)
 def _real_home_for_grammar_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("HOME", _REAL_HOME)
+    for k, v in _REAL.items():
+        monkeypatch.setenv(k, v)
     yield
+

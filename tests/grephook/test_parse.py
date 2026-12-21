@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -89,3 +90,27 @@ def test_default_path_from_command(tree: str) -> None:
     assert f("grep -rn x .", tree) is None
     assert f("sed -n 1,5p a.py | grep -n x", tree) is None  # numbers refer to the pipe, not the file
     assert f("grep -n 'unbalanced a.py", tree) is None
+
+
+def test_default_path_requires_line_numbers(tree: str) -> None:
+    f = default_path_from_command
+    assert f("rg def a.py", tree) is None  # no -n: output lines are raw text, `10:30 meeting` is not a hit
+    assert f("grep -in def a.py", tree) == "a.py"
+    assert f("rg --line-number def a.py", tree) == "a.py"
+    assert f("rg --no-heading def a.py", tree) is None
+
+
+def test_relocation_is_not_fooled_by_form_feed(tree: str) -> None:
+    Path(tree, "ff.py").write_text("a\n\x0c\nb\nneedle\n")  # \x0c is not a line break for grep
+    assert parse_hits("ff.py:needle\n", tree) == {"ff.py": [4]}
+
+
+def test_huge_lines_are_bounded(tree: str) -> None:
+    t0 = time.monotonic()
+    out = parse_hits("x" * 100 + ":" * 100_000 + "\n" + "a.py" + ":" * 100_000 + "\n" + "b.py:1:y = 2\n", tree)
+    assert time.monotonic() - t0 < 2
+    assert out == {"b.py": [1]}
+
+
+def test_deadline_stops_parsing(tree: str) -> None:
+    assert parse_hits("a.py:2:def foo():\n", tree, deadline=time.monotonic() - 1) == {}

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from agent_system.grephook import claude
+from agent_system.grephook import enclose as enc
 from agent_system.grephook.enclose import Symbol
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -68,6 +69,9 @@ def test_bash_rg(tree: Path) -> None:
 
 
 def test_bash_rg_multi_file(tree: Path) -> None:
+    for lang in ("typescript", "go"):
+        if enc._ts_language(lang) is None:
+            pytest.skip("tree-sitter grammars not available")
     out = "sample.py:5:    return x + 1\nsample.py:13:            return 1\nsample.ts:8:    return a + this.inner;\nsample.go:12:\treturn x + 1\n"
     ctx = context(run(bash("rg -n return .", out, tree), tree))
     assert "sample.py:4-5 top <- 5" in ctx
@@ -109,6 +113,8 @@ def test_grep_files_with_matches_is_silent(tree: Path) -> None:
 
 
 def test_grep_content_mode(tree: Path) -> None:
+    if enc._ts_language("typescript") is None:
+        pytest.skip("tree-sitter grammars not available")
     resp = {"mode": "content", "content": "sample.py:5:    return x + 1\nsample.ts:13:  return x * 2;\n", "numLines": 2}
     ctx = context(run(payload("Grep", {"pattern": "return", "output_mode": "content", "-n": True}, resp, tree), tree))
     assert "sample.py:4-5 top <- 5" in ctx and "sample.ts:12-14 topFn <- 13" in ctx
@@ -168,3 +174,9 @@ def test_deadline_stops_work(tree: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(claude, "DEADLINE_S", -1.0)
     data = json.loads(bash("rg -n return .", "sample.py:5:x\n", tree))
     assert claude.build_context(data) == ""
+
+
+def test_grep_tool_single_file_needs_line_numbers(tree: Path) -> None:
+    ti = {"pattern": "return", "output_mode": "content", "path": "sample.py", "-n": False}
+    p = run(payload("Grep", ti, "10:30 meeting\n", tree), tree)
+    assert (p.returncode, p.stdout) == (0, "")

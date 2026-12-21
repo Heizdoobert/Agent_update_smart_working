@@ -10,9 +10,10 @@ import json
 import os
 import sys
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from agent_system.grephook.enclose import Symbol
+if TYPE_CHECKING:
+    from agent_system.grephook.enclose import Symbol
 
 HEADER = "enclosing defs (path:start-end symbol <- hit lines):"
 MAX_SYMBOLS = 30
@@ -61,7 +62,7 @@ def _grep_text(data: dict[str, Any], cwd: str) -> tuple[str, str | None] | None:
     if tool == "Grep" and ti.get("output_mode") == "content":
         text = resp.get("content") if isinstance(resp, dict) else resp
         path = ti.get("path")
-        single = path if isinstance(path, str) and os.path.isfile(os.path.join(cwd, path)) else None
+        single = path if isinstance(path, str) and ti.get("-n", True) and os.path.isfile(os.path.join(cwd, path)) else None
         return (text, single) if isinstance(text, str) else None
     return None
 
@@ -77,7 +78,7 @@ def build_context(data: dict[str, Any]) -> str:
 
     deadline = time.monotonic() + DEADLINE_S
     symbols: list[Symbol] = []
-    for n, (path, lines) in enumerate(parse_hits(got[0], cwd, got[1]).items()):
+    for n, (path, lines) in enumerate(parse_hits(got[0], cwd, got[1], deadline).items()):
         if n >= MAX_FILES or time.monotonic() > deadline:
             break
         symbols += enclose(path, lines, cwd)
