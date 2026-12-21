@@ -350,6 +350,19 @@ def test_rotate_secret_without_known_credential_exits_1(n8n: tuple[Fake, str], t
     assert fake.patched == [] and fake.creds == []
 
 
+def test_source_tool_in_both_tables_and_workflow() -> None:
+    for t in ("agent_events", "agent_roster"):
+        assert ("source_tool", "string") in n8n_setup.TABLES[t]
+    wf = json.loads(WORKFLOW.read_text())
+    code = next(n for n in wf["nodes"] if n["type"] == "n8n-nodes-base.code")["parameters"]["jsCode"]
+    assert code.count("source_tool:") == 2 and "'unknown'" in code and "'claude-code'" in code
+    for t in ("agent_events", "agent_roster"):
+        cols = next(n for n in wf["nodes"] if n["name"] == f"Upsert {t}")["parameters"]["columns"]
+        assert cols["value"]["source_tool"] == "={{ $json.source_tool }}"
+        col = next(c for c in cols["schema"] if c["id"] == "source_tool")
+        assert col["type"] == "string" and col["displayName"] == "source_tool"
+
+
 def test_ensure_table_adds_uid_to_existing_roster() -> None:
     added: list[dict[str, str]] = []
 

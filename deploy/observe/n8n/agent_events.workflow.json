@@ -38,7 +38,7 @@
       "parameters": {
         "mode": "runOnceForAllItems",
         "language": "javaScript",
-        "jsCode": "// Split POST body {events:[...], roster:[...]} into one item per row, tagged with kind.\nconst body = $input.first().json.body || {};\nconst S = (v) => (v === undefined || v === null) ? null : (typeof v === 'string' ? v : String(v));\nconst D = (v) => (v === undefined || v === null || v === '') ? null : v;\nconst out = [];\nfor (const e of (Array.isArray(body.events) ? body.events : [])) {\n  if (!e || !e.event_id) continue;\n  const m = (e.meta === undefined || e.meta === null) ? null : (typeof e.meta === 'string' ? e.meta : JSON.stringify(e.meta));\n  out.push({ json: {\n    kind: 'event', event_id: S(e.event_id), ts: D(e.ts), pool: S(e.pool), host: S(e.host), user: S(e.user),\n    uid: (e.uid === undefined || e.uid === null) ? null : Number(e.uid),\n    session_id: S(e.session_id), agent_id: S(e.agent_id), agent_type: S(e.agent_type), event: S(e.event),\n    tool_name: S(e.tool_name), tool_use_id: S(e.tool_use_id), model: S(e.model), cwd: S(e.cwd),\n    input: S(e.input), output: S(e.output), meta: m, truncated: e.truncated === true,\n  } });\n}\nfor (const r of (Array.isArray(body.roster) ? body.roster : [])) {\n  if (!r || !r.agent_id) continue;\n  out.push({ json: {\n    kind: 'roster', agent_id: S(r.agent_id), parent_id: S(r.parent_id), session_id: S(r.session_id), pool: S(r.pool),\n    host: S(r.host), user: S(r.user), role: S(r.role), agent_type: S(r.agent_type), model_tier: S(r.model_tier),\n    status: S(r.status), started_at: D(r.started_at), ended_at: D(r.ended_at), last_action: S(r.last_action),\n    tool_calls: (r.tool_calls === undefined || r.tool_calls === null) ? 0 : Number(r.tool_calls), updated_at: D(r.updated_at),\n    uid: (r.uid === undefined || r.uid === null) ? null : Number(r.uid),\n  } });\n}\nreturn out;\n"
+        "jsCode": "// Split POST body {events:[...], roster:[...]} into one item per row, tagged with kind.\nconst body = $input.first().json.body || {};\nconst S = (v) => (v === undefined || v === null) ? null : (typeof v === 'string' ? v : String(v));\nconst D = (v) => (v === undefined || v === null || v === '') ? null : v;\nconst T = (v, pool) => (pool && pool !== 'claude') ? null : (v === undefined || v === null) ? 'claude-code' : (['claude-code', 'codex', 'opencode'].includes(v) ? v : 'unknown');\nconst out = [];\nfor (const e of (Array.isArray(body.events) ? body.events : [])) {\n  if (!e || !e.event_id) continue;\n  const m = (e.meta === undefined || e.meta === null) ? null : (typeof e.meta === 'string' ? e.meta : JSON.stringify(e.meta));\n  out.push({ json: {\n    kind: 'event', event_id: S(e.event_id), ts: D(e.ts), pool: S(e.pool), host: S(e.host), user: S(e.user),\n    uid: (e.uid === undefined || e.uid === null) ? null : Number(e.uid),\n    source_tool: T(e.source_tool, e.pool),\n    session_id: S(e.session_id), agent_id: S(e.agent_id), agent_type: S(e.agent_type), event: S(e.event),\n    tool_name: S(e.tool_name), tool_use_id: S(e.tool_use_id), model: S(e.model), cwd: S(e.cwd),\n    input: S(e.input), output: S(e.output), meta: m, truncated: e.truncated === true,\n  } });\n}\nfor (const r of (Array.isArray(body.roster) ? body.roster : [])) {\n  if (!r || !r.agent_id) continue;\n  out.push({ json: {\n    kind: 'roster', agent_id: S(r.agent_id), parent_id: S(r.parent_id), session_id: S(r.session_id), pool: S(r.pool),\n    host: S(r.host), user: S(r.user), role: S(r.role), agent_type: S(r.agent_type), model_tier: S(r.model_tier),\n    status: S(r.status), started_at: D(r.started_at), ended_at: D(r.ended_at), last_action: S(r.last_action),\n    tool_calls: (r.tool_calls === undefined || r.tool_calls === null) ? 0 : Number(r.tool_calls), updated_at: D(r.updated_at),\n    uid: (r.uid === undefined || r.uid === null) ? null : Number(r.uid),\n    source_tool: T(r.source_tool, r.pool),\n  } });\n}\nreturn out;\n"
       }
     },
     {
@@ -121,7 +121,8 @@
             "input": "={{ $json.input }}",
             "output": "={{ $json.output }}",
             "meta": "={{ $json.meta }}",
-            "truncated": "={{ $json.truncated }}"
+            "truncated": "={{ $json.truncated }}",
+            "source_tool": "={{ $json.source_tool }}"
           },
           "matchingColumns": [
             "event_id"
@@ -306,6 +307,16 @@
               "type": "boolean",
               "canBeUsedToMatch": true,
               "removed": false
+            },
+            {
+              "id": "source_tool",
+              "displayName": "source_tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
             }
           ],
           "attemptToConvertTypes": false,
@@ -359,7 +370,8 @@
             "last_action": "={{ $json.last_action }}",
             "tool_calls": "={{ $json.tool_calls }}",
             "updated_at": "={{ $json.updated_at }}",
-            "uid": "={{ $json.uid }}"
+            "uid": "={{ $json.uid }}",
+            "source_tool": "={{ $json.source_tool }}"
           },
           "matchingColumns": [
             "agent_id"
@@ -522,6 +534,16 @@
               "defaultMatch": false,
               "display": true,
               "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "source_tool",
+              "displayName": "source_tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
               "canBeUsedToMatch": true,
               "removed": false
             }
