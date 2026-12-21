@@ -22,8 +22,13 @@ def tb(tmp_path: pathlib.Path) -> pathlib.Path:
   return tmp_path
 
 
+def hermetic(tb: pathlib.Path) -> dict[str, str]:   # every host path the scripts read from the env; real ones exist since UA-4
+  return {"BR": str(tb / "nobr"), "FXH": str(tb / "nofxh"), "PASSF": str(tb / "nopass")}
+
+
 def run(tb: pathlib.Path, script: str, *a: str, **env: str) -> subprocess.CompletedProcess[str]:
-  return subprocess.run(["bash", str(tb / "b1" / script), *a], capture_output=True, text=True, env={**os.environ, **env})
+  return subprocess.run(["bash", str(tb / "b1" / script), *a], capture_output=True, text=True,
+                        env={**os.environ, **hermetic(tb), **env})
 
 
 def test_dry_run_and_steps(tb: pathlib.Path) -> None:
@@ -168,7 +173,7 @@ def test_only_needs_value(tb: pathlib.Path) -> None:    # L7: bad usage exits 2
 def test_cdpath_ignored(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # L8: a relative $0 resolves to the script's own dir
   (tmp_path / "decoy" / "b1").mkdir(parents=True)
   r = subprocess.run(["bash", "b1/b1_setup.sh", "--only", "etcdirs"], cwd=tb, capture_output=True, text=True,
-                     env={**os.environ, "CDPATH": str(tmp_path / "decoy")})
+                     env={**os.environ, **hermetic(tb), "CDPATH": str(tmp_path / "decoy")})
   assert r.returncode == 0 and f"{tb.resolve()}/b1/claude " in r.stdout, r.stderr
 
 
