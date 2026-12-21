@@ -294,8 +294,8 @@ def test_p13_negative_control() -> None:   # uid 1000 has no rule, so throwaway(
   assert "agent-udp:connected" in r.stdout and (not v6_ok() or "agent-udp6:connected" in r.stdout), r.stdout   # F1
 
 
-def p13_flowexec_stub(tmp_path: pathlib.Path, ss_out: str, timeout_fails: bool = False,
-                      who: str = "flowexec") -> subprocess.CompletedProcess[str]:
+def p13_flowexec_stub(tmp_path: pathlib.Path, ss_out: str, timeout_fails: bool = False, who: str = "flowexec",
+                      probe: pathlib.Path = PR / "p13.sh", **env: str) -> subprocess.CompletedProcess[str]:
   (tmp_path / "id").write_text(f'#!/bin/sh\necho {who}\n')
   if timeout_fails:   # every timeout-wrapped connect "fails", whatever the host listens on
     (tmp_path / "timeout").write_text("#!/bin/sh\nexit 1\n")
@@ -303,7 +303,7 @@ def p13_flowexec_stub(tmp_path: pathlib.Path, ss_out: str, timeout_fails: bool =
   (tmp_path / "ss").write_text(f"#!/bin/sh\ncat <<'EOF'\n{ss_out}\nEOF\n")
   for n in ("id", "ss"):
     (tmp_path / n).chmod(0o755)
-  return sh(PR / "p13.sh", PROBE_NOGUARD="1", PATH=f"{tmp_path}:{os.environ['PATH']}")
+  return sh(probe, PROBE_NOGUARD="1", PATH=f"{tmp_path}:{os.environ['PATH']}", **env)
 
 
 @pytest.mark.skipif(getpass.getuser() in ("agent", "flowexec"), reason="needs a uid with no nft reject rule")
@@ -336,3 +336,32 @@ def has_udp53() -> bool:
 def test_p13_dns_udp_ok() -> None:   # F1 (live): the stub answers, so no -dns:udp token (throwaway tokens still fail for an unruled uid)
   r = sh(PR / "p13.sh", PROBE_NOGUARD="1")
   assert "-dns:udp" not in r.stdout and "SKIP P13 53/udp" not in r.stdout, r.stdout + r.stderr
+
+
+def p13_stubbed(tmp_path: pathlib.Path, who: str, tcp: str, udp: str) -> subprocess.CompletedProcess[str]:
+  # F1b: copy of p13 whose throwaway() prints canned output (the real one needs a host nft rule); no dns listener
+  tmp_path.mkdir()
+  shutil.copytree(PR, tmp_path / "probes")
+  (tmp_path / "probes" / "nft_ports.txt").write_text("")
+  p = tmp_path / "probes" / "p13.sh"
+  p.write_text(p.read_text().replace("throwaway() {", 'throwaway() { [[ -n ${2:-} ]] && echo "$STUB_UDP" || echo "$STUB_TCP"; return', 1))
+  return p13_flowexec_stub(tmp_path, "", who=who, probe=p, STUB_TCP=tcp, STUB_UDP=udp)
+
+
+OK, EPERM = "rejected ConnectionRefusedError", "rejected PermissionError"
+
+
+@pytest.mark.parametrize("who", ["agent", "flowexec"])
+@pytest.mark.parametrize("tcp,udp,rc,want,not_want", [
+  (OK, EPERM, 0, "PASS P13", "-udp"),   # F1b: udp (and udp6) EPERM at send is a reject
+  (OK, OK, 0, "PASS P13", "-udp"),
+  (EPERM, OK, 1, "-throwaway:rejected PermissionError", "-udp"),   # tcp stays Connection-only
+  (EPERM, OK, 1, "-throwaway6:rejected PermissionError", "-udp"),
+  (OK, "dropped", 1, "-udp:dropped", "PASS"),   # silent drop is not a reject
+])
+@pytest.mark.skipif(getpass.getuser() in ("agent", "flowexec"), reason="needs a uid with no nft reject rule")
+def test_p13_udp_eperm(tmp_path: pathlib.Path, who: str, tcp: str, udp: str, rc: int, want: str, not_want: str) -> None:
+  if "throwaway6" in want and not v6_ok():
+    pytest.skip("no ipv6")
+  r = p13_stubbed(tmp_path / "x", who, tcp, udp)
+  assert r.returncode == rc and want in r.stdout and not_want not in r.stdout, r.stdout + r.stderr
