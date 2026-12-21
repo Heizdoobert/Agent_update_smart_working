@@ -267,13 +267,49 @@ def test_p09_never_truncates(tmp_path: pathlib.Path) -> None:   # M5: a broken b
 
 def test_p13_static() -> None:   # DEC-3 (N5 spec 4b)
   s = (PR / "p13.sh").read_text()
-  assert s.count('s.bind(("127.0.0.1",0))') == 1   # one shared throwaway()
-  for want in ("flowexec-throwaway:", "allow:53", "/dev/tcp/127.0.0.53/53"):
+  assert s.count("s.bind((a,0))") == 1   # one shared throwaway()
+  for want in ("flowexec-throwaway:", "allow:53", "/dev/tcp/127.0.0.53/53",
+               "throwaway6 flowexec", "throwaway6 agent", "/proc/net/if_inet6"):
     assert want in s
   assert "SKIP P13 flowexec: no listener checked" not in s
 
 
-@pytest.mark.skipif(getpass.getuser() == "flowexec", reason="needs a uid with no nft reject rule")
+def v6_ok() -> bool:   # same condition p13 uses to run the ::1 check
+  import socket
+  try:
+    with socket.socket(socket.AF_INET6) as s:
+      s.bind(("::1", 0))
+  except OSError:
+    return False
+  return os.path.exists("/proc/net/if_inet6")
+
+
+@pytest.mark.skipif(getpass.getuser() in ("agent", "flowexec"), reason="needs a uid with no nft reject rule")
 def test_p13_negative_control() -> None:   # uid 1000 has no rule, so throwaway() must report the open port
   r = sh(PR / "p13.sh", PROBE_NOGUARD="1")
   assert r.returncode == 1 and "FAIL P13" in r.stdout and "agent-throwaway:connected" in r.stdout, r.stdout + r.stderr
+  assert not v6_ok() or "agent-throwaway6:connected" in r.stdout, r.stdout
+
+
+def p13_flowexec_stub(tmp_path: pathlib.Path, ss_out: str, timeout_fails: bool = False) -> subprocess.CompletedProcess[str]:
+  (tmp_path / "id").write_text('#!/bin/sh\necho flowexec\n')
+  if timeout_fails:   # every timeout-wrapped connect "fails", whatever the host listens on
+    (tmp_path / "timeout").write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "timeout").chmod(0o755)
+  (tmp_path / "ss").write_text(f"#!/bin/sh\ncat <<'EOF'\n{ss_out}\nEOF\n")
+  for n in ("id", "ss"):
+    (tmp_path / n).chmod(0o755)
+  return sh(PR / "p13.sh", PROBE_NOGUARD="1", PATH=f"{tmp_path}:{os.environ['PATH']}")
+
+
+@pytest.mark.skipif(getpass.getuser() in ("agent", "flowexec"), reason="needs a uid with no nft reject rule")
+def test_p13_flowexec_negative_control(tmp_path: pathlib.Path) -> None:   # M5: a connected throwaway must fail the flowexec branch
+  r = p13_flowexec_stub(tmp_path, "")
+  assert r.returncode == 1 and "flowexec-throwaway:connected" in r.stdout, r.stdout + r.stderr
+  assert not v6_ok() or "flowexec-throwaway6:connected" in r.stdout, r.stdout
+
+
+@pytest.mark.skipif(getpass.getuser() in ("agent", "flowexec"), reason="needs a uid with no nft reject rule")
+def test_p13_allow53_failure(tmp_path: pathlib.Path) -> None:   # M6: listed on 127.0.0.53%lo:53 but the connect fails -> allow:53
+  r = p13_flowexec_stub(tmp_path, "LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:*", timeout_fails=True)
+  assert r.returncode == 1 and "allow:53" in r.stdout, r.stdout + r.stderr

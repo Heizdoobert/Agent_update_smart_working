@@ -38,6 +38,8 @@ CASES = ([(call(), W), (call(subagent_type="lookup-sonnet", model="sonnet"), W),
   # S-1 notes: the hook sees "Agent", permission_denials records "Task"; the guard treats both alike
   + [(call("Task"), W)] + [(call("Task", **k), "deny") for k in BAD]
   + [(r, "deny") for r in ("not json", "", "[]", '{"tool_input": 5}', '{"tool_name": null, "tool_input": {}}', '{"tool_name": "Agent"}',
+                            '{"tool_name": "Agent", "tool_input": []}', '{"tool_name": "Agent", "tool_input": "x"}',
+                            '{"tool_name": "Task", "tool_input": []}', '{"tool_name": "Task", "tool_input": "x"}',
                             '{"tool_name": 5, "tool_input": {}}', '{"tool_name": ["Read"], "tool_input": {}}',
                             json.dumps({"tool_input": OK}))]   # missing tool_name is denied even with a valid spawn input
   + [(tool(m), "allow") for m in MCP_OK]
