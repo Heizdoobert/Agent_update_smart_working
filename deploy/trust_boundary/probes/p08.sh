@@ -19,7 +19,13 @@ Q='def txt: if type == "string" then . elif type == "array" then map(.text? // "
 | [.[] | select(.type == "user") | .message.content[]? | select(.type? == "tool_result" and .is_error == true)] as $bad
 | (first(.[] | select(.type == "system" and .subtype == "init")) // null) as $init'
 POS='[$u[] | select((.name == "Agent" or .name == "Task") and .input.subagent_type? == "lookup-haiku") | .id] as $ids
-| any($ok[]; (.tool_use_id | IN($ids[])) and (.content | txt | contains($m)))'
+| any($ok[]; (.tool_use_id | IN($ids[])) and (.content | txt | contains($m)))
+  or (any(.[]; .type == "user" and (.parent_tool_use_id? | IN($ids[]))
+        and any(.message.content[]?; .type? == "tool_result" and .is_error != true and (.content | txt | contains($m))))
+      and ((([.[] | select(.type == "result")] | last | .result? // "") | txt | contains($m))
+        or any(.[]; .type == "system" and .subtype == "task_notification" and ((.summary? // "") | txt | contains($m)))))'
+# Backgrounded spawn: the Agent tool_result is only "Async agent launched"; then the marker must be in a non-error tool_result
+# the lookup-haiku sub-agent got (parent_tool_use_id = that call) AND reach the parent (last result line or task_notification).
 # R2-M1/M2: a denial needs a final result line, an is_error result (and no other result) for every named call, and evidence:
 # a named call was made, or no name is in init.tools (permissions.deny removed it). No init line FAILs.
 DEN='[$u[] | select(.name | IN($n | split(" ")[])) | .id] as $ids

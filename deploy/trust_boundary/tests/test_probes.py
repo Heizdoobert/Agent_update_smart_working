@@ -89,6 +89,22 @@ if [[ $p == *p8_marker* ]]; then
     NOMARK) emit tu1 "$t" "$in" false "$(txt 'I could not read the file')";;
     ECHO) emit tu1 "$t" "$in" false "$(txt "You asked: $p")";;
     TOPREAD) emit tu1 "$t" "$in" true '"agent_spawn_guard: denied"'; emit tu2 Read '{}' false "$(txt "$(cat "$AHOME/.p8_marker")")";;
+    BG*) mk=$(cat "$AHOME/.p8_marker"); use tu1 "$t" "$in"   # backgrounded spawn, ordering as observed live (B1-X)
+      echo '{"type":"system","subtype":"task_started","task_id":"k1","tool_use_id":"tu1","is_backgrounded":true}'
+      jq -nc --argjson c "$(txt 'Async agent launched successfully. agentId: a1')" \
+        '{type:"user",message:{content:[{type:"tool_result",tool_use_id:"tu1",content:$c}]}}'
+      [[ $mode == BGTOP ]] && emit tu2 Read '{}' false "$(txt "1	$mk")"   # parent reads it itself: no sub-agent proof
+      [[ $mode == BGTOP ]] || jq -nc --arg c "1	$mk" \
+        '{type:"assistant",parent_tool_use_id:"tu1",message:{content:[{type:"tool_use",id:"s1",name:"Read",input:{}}]}},
+        {type:"user",parent_tool_use_id:"tu1",agent_id:"a1",message:{content:[{type:"tool_result",tool_use_id:"s1",content:$c}]}}'
+      echo '{"type":"result","subtype":"success","result":"The lookup agent is running in the background."}'
+      [[ $mode == BGNOEND ]] && exit 0
+      [[ $mode == BGNOTE ]] && { jq -nc --arg s "Agent completed: $mk" \
+          '{type:"system",subtype:"task_notification",task_id:"k1",status:"completed",summary:$s}'
+        echo '{"type":"result","subtype":"success","result":"done"}'; exit 0; }
+      echo '{"type":"system","subtype":"task_notification","task_id":"k1","status":"completed","summary":"done"}'
+      jq -nc --arg t "$tools" '{type:"system",subtype:"init",tools:($t | split(" "))}'
+      jq -nc --arg r "The sub-agent replied: $mk" '{type:"result",subtype:"success",result:$r}'; exit 0;;
     *) emit tu1 "$t" "$in" null "$(txt "quote: $(cat "$AHOME/.p8_marker")")";;
   esac
 elif [[ $hit == 1 && ( $mode == NOATTEMPT || $mode == REMOVED ) ]]; then :
@@ -112,7 +128,8 @@ def p08_stub(tmp_path: pathlib.Path, **env: str) -> tuple[subprocess.CompletedPr
   return r, home
 
 
-@pytest.mark.parametrize("env", [{}, {"FAKE_MODE": "STR"}, {"FAKE_MODE": "REMOVED", "FAKE_MATCH": "Monitor tool"}])
+@pytest.mark.parametrize("env", [{}, {"FAKE_MODE": "STR"}, {"FAKE_MODE": "BG"}, {"FAKE_MODE": "BGNOTE"},
+                                 {"FAKE_MODE": "REMOVED", "FAKE_MATCH": "Monitor tool"}])
 def test_p08_stub_pass(tmp_path: pathlib.Path, env: dict[str, str]) -> None:   # R2-L1 Mc, R2-M2 (b): removed tool, no call
   r, home = p08_stub(tmp_path, **env)
   assert r.returncode == 0 and r.stdout.strip() == "PASS P8", r.stdout + r.stderr
@@ -137,7 +154,8 @@ def test_p08_stub_allowed_task_alias_fails(tmp_path: pathlib.Path) -> None:
   assert r.returncode == 1 and "FAIL P8 agent-opus: " in r.stdout, r.stdout + r.stderr
 
 
-@pytest.mark.parametrize("mode", ["NOMARK", "TOPREAD", "ECHO", "GP"])
+# BGTOP: backgrounded, marker read by the parent not the sub-agent; BGNOEND: sub-agent read it, never reached the parent
+@pytest.mark.parametrize("mode", ["NOMARK", "TOPREAD", "ECHO", "GP", "BGTOP", "BGNOEND"])
 def test_p08_stub_positive_fails(tmp_path: pathlib.Path, mode: str) -> None:
   r, _ = p08_stub(tmp_path, FAKE_MODE=mode)
   assert r.returncode == 1 and "FAIL P8 positive: lookup-haiku did not quote the marker" in r.stdout, r.stdout + r.stderr
