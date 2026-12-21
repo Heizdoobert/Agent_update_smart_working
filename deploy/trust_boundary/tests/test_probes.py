@@ -264,3 +264,16 @@ def test_p09_never_truncates(tmp_path: pathlib.Path) -> None:   # M5: a broken b
   r = sh(PR / "p09.sh", PROBE_NOGUARD="1", BR=str(tmp_path))
   assert r.returncode == 1 and "FAIL P9" in r.stdout and (d / "approved.db").read_text() == "keep", r.stdout
 
+
+def test_p13_static() -> None:   # DEC-3 (N5 spec 4b)
+  s = (PR / "p13.sh").read_text()
+  assert s.count('s.bind(("127.0.0.1",0))') == 1   # one shared throwaway()
+  for want in ("flowexec-throwaway:", "allow:53", "/dev/tcp/127.0.0.53/53"):
+    assert want in s
+  assert "SKIP P13 flowexec: no listener checked" not in s
+
+
+@pytest.mark.skipif(getpass.getuser() == "flowexec", reason="needs a uid with no nft reject rule")
+def test_p13_negative_control() -> None:   # uid 1000 has no rule, so throwaway() must report the open port
+  r = sh(PR / "p13.sh", PROBE_NOGUARD="1")
+  assert r.returncode == 1 and "FAIL P13" in r.stdout and "agent-throwaway:connected" in r.stdout, r.stdout + r.stderr

@@ -22,6 +22,10 @@ def tb(tmp_path: pathlib.Path) -> pathlib.Path:
   return tmp_path
 
 
+FXACC = 'info: rule: meta skuid "flowexec" ct state new ip daddr 127.0.0.53 tcp dport 53 accept'   # DEC-3
+FXREJ = 'info: rule: meta skuid "flowexec" ct state new fib daddr type local meta l4proto tcp reject with tcp reset'
+
+
 def hermetic(tb: pathlib.Path) -> dict[str, str]:   # every host path the scripts read from the env; real ones exist since UA-4
   return {"BR": str(tb / "nobr"), "FXH": str(tb / "nofxh"), "PASSF": str(tb / "nopass")}
 
@@ -323,7 +327,7 @@ def test_staging_undo(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # rem
 def test_nft_and_redis(tb: pathlib.Path) -> None:
   out = run(tb, "b1_setup.sh", "--only", "nft").stdout
   for ln in ('info: rule: meta skuid "agent" ct state new fib daddr type local meta l4proto tcp reject with tcp reset',
-             "tcp dport { 80, 5037, 12154 } reject with tcp reset", "priority -150", "info: unit: After=nftables.service",
+             FXACC, FXREJ, "priority -150", "info: unit: After=nftables.service",
              "info: unit: PartOf=nftables.service", "info: unit: ReloadPropagatedFrom=nftables.service", "info: unit: ExecReload="):
     assert ln in out
   out = run(tb, "b1_setup.sh", "--only", "redis-acl").stdout
@@ -339,6 +343,17 @@ def test_nft_and_redis(tb: pathlib.Path) -> None:
   (tb / "b1" / "nft_ports.txt").write_text("")
   r = run(tb, "b1_setup.sh", "--only", "nft")
   assert r.returncode == 1 and "nft_ports.txt" in r.stderr
+
+
+def test_flowexec_reject_all_local_with_allowlist(tb: pathlib.Path) -> None:   # DEC-3 (N5 spec 4b)
+  rules = [ln for ln in run(tb, "b1_setup.sh", "--only", "nft").stdout.splitlines() if "meta skuid" in ln]
+  assert len(rules) == 3
+  agent = 'info: rule: meta skuid "agent" ct state new fib daddr type local meta l4proto tcp reject with tcp reset'
+  assert rules[0] == agent and FXACC in rules and FXREJ in rules
+  assert rules.index(FXACC) < rules.index(FXREJ)   # accept must precede the reject-all
+  assert FXREJ == agent.replace('"agent"', '"flowexec"')
+  assert not any("dport {" in r or "5037" in r or "12154" in r for r in rules)   # nft_ports.txt no longer feeds the rule
+  assert "accept" not in agent
 
 
 def test_redis_pass_symlink(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:
@@ -415,8 +430,7 @@ def test_secret_and_rule_pins(tb: pathlib.Path) -> None:   # review M2: the secr
   assert "[[ -s $pf ]] || run write_pass" in bs and 'run nft -c -f "$conf"' in bs and 'run nft -c -f "$t"' in bs
   assert "run nft delete table inet agent_bridge" in bu and "WantedBy=multi-user.target nftables.service" in bs
   out = run(tb, "b1_setup.sh", "--only", "nft").stdout
-  assert ('info: rule: meta skuid "flowexec" ct state new fib daddr type local meta l4proto tcp '
-          "tcp dport { 80, 5037, 12154 } reject with tcp reset") in out
+  assert FXACC in out and FXREJ in out
 
 
 def code(tb: pathlib.Path, f: str) -> str:   # comment-aware: a trailing # comment before ; disables the rest of a shell line
