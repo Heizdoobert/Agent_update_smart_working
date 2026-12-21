@@ -15,7 +15,8 @@
         "httpMethod": "POST",
         "path": "agent-events",
         "authentication": "headerAuth",
-        "responseMode": "onReceived",
+        "responseMode": "lastNode",
+        "responseData": "noData",
         "options": {}
       },
       "credentials": {

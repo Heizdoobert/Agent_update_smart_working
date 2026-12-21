@@ -188,7 +188,10 @@ def test_workflow_static_shape() -> None:
     hook = next(n for n in wf["nodes"] if n["type"] == "n8n-nodes-base.webhook")
     assert hook["typeVersion"] >= 2 and hook["parameters"]["path"] == "agent-events"
     assert hook["parameters"]["httpMethod"] == "POST" and hook["parameters"]["authentication"] == "headerAuth"
-    assert hook["parameters"]["responseMode"] == "onReceived"
+    # a failed Data Table write must surface as non-2xx so the forwarder retries
+    assert hook["parameters"]["responseMode"] == "lastNode" and hook["parameters"]["responseData"] == "noData"
+    assert not any(n["type"] == "n8n-nodes-base.respondToWebhook" for n in wf["nodes"])
+    assert all(not n.get("continueOnFail") and n.get("onError", "stopWorkflow") == "stopWorkflow" for n in wf["nodes"])
     assert hook["credentials"]["httpHeaderAuth"] == {"id": "__CRED_ID__", "name": "agent-events-webhook"}
     for src, outs in wf["connections"].items():
         assert src in nodes
