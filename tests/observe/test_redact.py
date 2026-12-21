@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 
 import pytest
 
@@ -165,3 +166,108 @@ def test_fit_shrinks_output_then_input_then_meta() -> None:
     ev = _event(input="i" * 100, output="o" * 100, meta={"a": "x"}, cwd="c" * 9000)
     out = redact.fit(ev)  # last resort drops input and output
     assert out["input"] is None and out["output"] is None
+
+
+# ---- F6: redaction gaps ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("X-Api-Key: abc123secret", "abc123secret"),
+        ("curl -H 'Authorization: Basic dXNlcjpwYXNz' x", "dXNlcjpwYXNz"),
+        ("Authorization: Digest username=bob", "bob"),
+        ("Authorization: Bearer abc.def-123", "abc.def-123"),
+        ("Cookie: a=b; sid=zzz", "zzz"),
+        ("Set-Cookie: sid=qqq; Path=/", "qqq"),
+        ("GET /x?token=abc123&a=1 HTTP", "abc123"),
+        ("GET /x?a=1&access_token=tok999 HTTP", "tok999"),
+        ('{"access_token": "abc123", "client_secret":"zz"}', "abc123"),
+        ('{"access_token": "abc123", "client_secret":"zz"}', "zz"),
+        (json.dumps({"stdout": json.dumps({"api_key": "LEAKME"})}), "LEAKME"),
+        ("DB_PASS=hunter2", "hunter2"),
+        ("OPENAI_KEY=xval", "xval"),
+        ("PRIVATE_KEY=xval", "xval"),
+        ("export github_token=abcval", "abcval"),
+        ("password: hunter2", "hunter2"),
+        ("mysql -u root -pHunt3r2 db", "Hunt3r2"),
+        ("curl -u user:pass http://x", "user:pass"),
+        ("tool --password 'my secret' go", "secret"),
+        ("tool --password \"my secret\" go", "secret"),
+    ],
+)
+def test_gap_cases_masked(text: str, secret: str) -> None:
+    out = redact.mask_text(text)
+    assert secret not in out and R in out, out
+
+
+def test_gap_cases_keep_structure() -> None:
+    assert redact.mask_text("export github_token=abc") == f"export github_token={R}"
+    assert redact.mask_text("password: hunter2") == f"password: {R}"
+    assert redact.mask_text("mysql -pHunt3r2") == f"mysql -p{R}"
+    assert redact.mask_text("tool --password 'my secret' go") == f"tool --password {R} go"
+    assert redact.mask_text("a?token=abc123&a=1") == f"a?token={R}&a=1"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The author said that passing tests is nice",
+        "authentic authors pass the compass; bypass is fine",
+        "3 passed, max_tokens=100 input_tokens: 55",
+        "mysql -h host -P 3306 db and mysql -p",
+        "curl -s -o /dev/null http://x",
+        "just some normal key press",
+    ],
+)
+def test_ordinary_text_unchanged(text: str) -> None:
+    assert redact.mask_text(text) == text
+
+
+def test_structural_keys_never_masked() -> None:
+    obj = {k: f"v-{k}" for k in redact.SAFE_KEYS}
+    assert redact.mask(obj) == obj
+
+
+# ---- F3: bounded patterns / performance -----------------------------------
+
+
+def _adversarial() -> str:
+    parts = ["redis-cli " * 20, "A" * 300 + " ", "TOKEN" * 100, "Bearer " + "x" * 100 + " ",
+             "://" * 30, "pass" * 50, "mysql " * 20, "curl " * 20, "api_key " * 20, "a=b;" * 50, "\n"]
+    unit = "".join(parts)
+    return (unit * (1_048_576 // len(unit) + 1))[:1_048_576]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _adversarial(),
+        "redis-cli " * 100_000,
+        "redis-cli -h " + "a" * 1_000_000,
+        "x" * 1_000_000,
+        "pass" * 250_000,
+        "TOKEN" * 200_000,
+        ("a" * 5000 + "\n") * 200,
+        "Authorization:" + " " * 1_000_000,
+        "-----BEGIN PRIVATE KEY----- " * 30_000,
+        "://" * 300_000,
+    ],
+    ids=["mixed", "redis-many", "redis-long-line", "plain", "pass-run", "token-run", "long-lines", "auth-spaces", "pem", "scheme"],
+)
+def test_mask_and_pack_are_fast_on_adversarial_input(text: str) -> None:
+    for fn in (redact.mask_text, redact.pack_text):
+        t = time.perf_counter()
+        fn(text)
+        assert time.perf_counter() - t < 0.5, (fn.__name__, time.perf_counter() - t)
+
+
+def test_pack_text_caps_before_masking() -> None:
+    big = "a" * 300_000 + " Bearer tailsecret"
+    out, info = redact.pack_text(big)
+    assert out is not None and info is not None
+    assert info["truncated"] is True and info["orig_len"] == len(big.encode())
+    capped_masked = redact.mask_text(redact.cut(big, 64 * 1024)).encode()
+    assert info["sha256"] == hashlib.sha256(capped_masked).hexdigest()
+    obj_out, obj_info = redact.pack_text({"stdout": big, "api_key": "k"})
+    assert obj_out is not None and obj_info is not None and "tailsecret" not in obj_out
