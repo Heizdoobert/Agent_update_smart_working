@@ -24,6 +24,11 @@ def tb(tmp_path: pathlib.Path) -> pathlib.Path:
 
 FXACC = 'info: rule: meta skuid "flowexec" ct state new ip daddr 127.0.0.53 tcp dport 53 accept'   # DEC-3
 FXREJ = 'info: rule: meta skuid "flowexec" ct state new fib daddr type local meta l4proto tcp reject with tcp reset'
+AGU = 'info: rule: meta skuid "agent" ct state new ip daddr 127.0.0.53 udp dport 53 accept'   # F1
+AGUR = 'info: rule: meta skuid "agent" ct state new fib daddr type local meta l4proto udp reject'
+FXU = 'info: rule: meta skuid "flowexec" ct state new ip daddr 127.0.0.53 udp dport 53 accept'
+FXUR = 'info: rule: meta skuid "flowexec" ct state new fib daddr type local meta l4proto udp reject'
+AGR = 'info: rule: meta skuid "agent" ct state new fib daddr type local meta l4proto tcp reject with tcp reset'
 
 
 def hermetic(tb: pathlib.Path) -> dict[str, str]:   # every host path the scripts read from the env; real ones exist since UA-4
@@ -326,7 +331,7 @@ def test_staging_undo(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # rem
 
 def test_nft_and_redis(tb: pathlib.Path) -> None:
   out = run(tb, "b1_setup.sh", "--only", "nft").stdout
-  for ln in ('info: rule: meta skuid "agent" ct state new fib daddr type local meta l4proto tcp reject with tcp reset',
+  for ln in (AGR, AGU, AGUR, FXU, FXUR,
              FXACC, FXREJ, "priority -150", "info: unit: After=nftables.service",
              "info: unit: PartOf=nftables.service", "info: unit: ReloadPropagatedFrom=nftables.service", "info: unit: ExecReload="):
     assert ln in out
@@ -347,13 +352,20 @@ def test_nft_and_redis(tb: pathlib.Path) -> None:
 
 def test_flowexec_reject_all_local_with_allowlist(tb: pathlib.Path) -> None:   # DEC-3 (N5 spec 4b)
   rules = [ln for ln in run(tb, "b1_setup.sh", "--only", "nft").stdout.splitlines() if "meta skuid" in ln]
-  assert len(rules) == 3
-  agent = 'info: rule: meta skuid "agent" ct state new fib daddr type local meta l4proto tcp reject with tcp reset'
-  assert rules[0] == agent and FXACC in rules and FXREJ in rules
-  assert rules.index(FXACC) < rules.index(FXREJ)   # accept must precede the reject-all
+  assert len(rules) == 7
+  agent = AGR
+  assert rules == [AGR, AGU, AGUR, FXACC, FXREJ, FXU, FXUR]   # accept precedes the reject-all, per uid and protocol
   assert FXREJ == agent.replace('"agent"', '"flowexec"')
   assert not any("dport {" in r or "5037" in r or "12154" in r for r in rules)   # nft_ports.txt no longer feeds the rule
   assert "accept" not in agent
+
+
+def test_udp_reject_all_local_with_dns_allow(tb: pathlib.Path) -> None:   # F1: UDP mirrors TCP, 127.0.0.53 udp/53 accepted first
+  rules = [ln for ln in run(tb, "b1_setup.sh", "--only", "nft").stdout.splitlines() if "meta skuid" in ln]
+  for acc, rej, tcp in ((AGU, AGUR, AGR), (FXU, FXUR, FXREJ)):
+    assert acc in rules and rej in rules and rules.index(acc) < rules.index(rej)
+    assert rej == tcp.replace("tcp reject with tcp reset", "udp reject") and "ip daddr 127.0.0.53 udp dport 53 accept" in acc
+  assert not any("udp dport 53 accept" in r and "ip daddr 127.0.0.53 udp dport 53 accept" not in r for r in rules)
 
 
 def test_redis_pass_symlink(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:
@@ -430,7 +442,7 @@ def test_secret_and_rule_pins(tb: pathlib.Path) -> None:   # review M2: the secr
   assert "[[ -s $pf ]] || run write_pass" in bs and 'run nft -c -f "$conf"' in bs and 'run nft -c -f "$t"' in bs
   assert "run nft delete table inet agent_bridge" in bu and "WantedBy=multi-user.target nftables.service" in bs
   out = run(tb, "b1_setup.sh", "--only", "nft").stdout
-  assert FXACC in out and FXREJ in out
+  assert FXACC in out and FXREJ in out and AGU in out and AGUR in out and FXU in out and FXUR in out
 
 
 def code(tb: pathlib.Path, f: str) -> str:   # comment-aware: a trailing # comment before ; disables the rest of a shell line

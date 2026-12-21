@@ -112,15 +112,19 @@ step_redis_acl() { local pf=${PASSF:-/home/agent/.redis_agent_pass}
   if [[ $MODE == apply ]]; then bash "$B1/redis_acl_apply.sh" --apply | { grep -v '^mode:' || true; }; CHANGES=$((CHANGES+1))   # N1: one `mode:` line; pipefail keeps the child's failure
   else echo "would: ACL SETUSER agent reset on >*** resetkeys resetchannels -@all"; STEPW=$((STEPW+1)); fi; }
 
-render_nft() { cat <<EOF   # DEC-3: flowexec rejects all local TCP except the 127.0.0.53:53 stub resolver (accept first)
+render_nft() { cat <<EOF   # DEC-3: flowexec rejects all local TCP except the 127.0.0.53:53 stub resolver (accept first); F1 (UDP): same reject-all-local, 127.0.0.53 udp/53 accepted first
 table inet agent_bridge
 delete table inet agent_bridge
 table inet agent_bridge {
   chain output {
     type filter hook output priority -150; policy accept;
     meta skuid "agent" ct state new fib daddr type local meta l4proto tcp reject with tcp reset
+    meta skuid "agent" ct state new ip daddr 127.0.0.53 udp dport 53 accept
+    meta skuid "agent" ct state new fib daddr type local meta l4proto udp reject
     meta skuid "flowexec" ct state new ip daddr 127.0.0.53 tcp dport 53 accept
     meta skuid "flowexec" ct state new fib daddr type local meta l4proto tcp reject with tcp reset
+    meta skuid "flowexec" ct state new ip daddr 127.0.0.53 udp dport 53 accept
+    meta skuid "flowexec" ct state new fib daddr type local meta l4proto udp reject
   }
 }
 EOF

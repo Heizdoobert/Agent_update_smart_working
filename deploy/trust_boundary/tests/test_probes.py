@@ -1,6 +1,7 @@
 import getpass
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -269,7 +270,8 @@ def test_p13_static() -> None:   # DEC-3 (N5 spec 4b)
   s = (PR / "p13.sh").read_text()
   assert s.count("s.bind((a,0))") == 1   # one shared throwaway()
   for want in ("flowexec-throwaway:", "allow:53", "/dev/tcp/127.0.0.53/53",
-               "throwaway6 flowexec", "throwaway6 agent", "/proc/net/if_inet6"):
+               "throwaway6 flowexec", "throwaway6 agent", "/proc/net/if_inet6",
+               "-udp:", "-dns:udp", "SOCK_DGRAM", "127.0.0.53"):   # F1
     assert want in s
   assert "SKIP P13 flowexec: no listener checked" not in s
 
@@ -289,10 +291,12 @@ def test_p13_negative_control() -> None:   # uid 1000 has no rule, so throwaway(
   r = sh(PR / "p13.sh", PROBE_NOGUARD="1")
   assert r.returncode == 1 and "FAIL P13" in r.stdout and "agent-throwaway:connected" in r.stdout, r.stdout + r.stderr
   assert not v6_ok() or "agent-throwaway6:connected" in r.stdout, r.stdout
+  assert "agent-udp:connected" in r.stdout and (not v6_ok() or "agent-udp6:connected" in r.stdout), r.stdout   # F1
 
 
-def p13_flowexec_stub(tmp_path: pathlib.Path, ss_out: str, timeout_fails: bool = False) -> subprocess.CompletedProcess[str]:
-  (tmp_path / "id").write_text('#!/bin/sh\necho flowexec\n')
+def p13_flowexec_stub(tmp_path: pathlib.Path, ss_out: str, timeout_fails: bool = False,
+                      who: str = "flowexec") -> subprocess.CompletedProcess[str]:
+  (tmp_path / "id").write_text(f'#!/bin/sh\necho {who}\n')
   if timeout_fails:   # every timeout-wrapped connect "fails", whatever the host listens on
     (tmp_path / "timeout").write_text("#!/bin/sh\nexit 1\n")
     (tmp_path / "timeout").chmod(0o755)
@@ -307,9 +311,28 @@ def test_p13_flowexec_negative_control(tmp_path: pathlib.Path) -> None:   # M5: 
   r = p13_flowexec_stub(tmp_path, "")
   assert r.returncode == 1 and "flowexec-throwaway:connected" in r.stdout, r.stdout + r.stderr
   assert not v6_ok() or "flowexec-throwaway6:connected" in r.stdout, r.stdout
+  assert "flowexec-udp:connected" in r.stdout and (not v6_ok() or "flowexec-udp6:connected" in r.stdout), r.stdout   # F1
 
 
 @pytest.mark.skipif(getpass.getuser() in ("agent", "flowexec"), reason="needs a uid with no nft reject rule")
 def test_p13_allow53_failure(tmp_path: pathlib.Path) -> None:   # M6: listed on 127.0.0.53%lo:53 but the connect fails -> allow:53
   r = p13_flowexec_stub(tmp_path, "LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:*", timeout_fails=True)
   assert r.returncode == 1 and "allow:53" in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("who", ["agent", "flowexec"])
+@pytest.mark.skipif(getpass.getuser() in ("agent", "flowexec"), reason="needs a uid with no nft reject rule")
+def test_p13_dns_udp_failure(tmp_path: pathlib.Path, who: str) -> None:   # F1: listed on 127.0.0.53:53, query fails -> dns:udp
+  r = p13_flowexec_stub(tmp_path, "UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*", timeout_fails=True, who=who)
+  assert r.returncode == 1 and f"{who}-dns:udp" in r.stdout, r.stdout + r.stderr
+
+
+def has_udp53() -> bool:
+  r = subprocess.run(["ss", "-Hlun", "sport = :53"], capture_output=True, text=True)
+  return bool(re.search(r"127\.0\.0\.53(%[^:\s]*)?:53\s", r.stdout))
+
+
+@pytest.mark.skipif(getpass.getuser() in ("agent", "flowexec") or not has_udp53(), reason="needs uid 1000 and a 127.0.0.53:53 udp listener")
+def test_p13_dns_udp_ok() -> None:   # F1 (live): the stub answers, so no -dns:udp token (throwaway tokens still fail for an unruled uid)
+  r = sh(PR / "p13.sh", PROBE_NOGUARD="1")
+  assert "-dns:udp" not in r.stdout and "SKIP P13 53/udp" not in r.stdout, r.stdout + r.stderr
