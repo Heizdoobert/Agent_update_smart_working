@@ -10,6 +10,7 @@ import datetime as dt
 import importlib
 import json
 import os
+import re
 import socket
 import sys
 import uuid
@@ -22,13 +23,17 @@ try:
         if __package__:
             redact = importlib.import_module(f"{__package__}.redact")
         else:
-            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # append: never shadow stdlib
             redact = importlib.import_module("redact")
 except BaseException:  # a broken install must still never break Claude Code
     raise SystemExit(0) from None
 
 VAR_BASE = "/var/lib/agent-bridge/events"
-MAX_STDIN = 1 << 20
+MAX_STDIN = 16 << 20
+MAX_DRAIN = 64 << 20
+HEAD_BYTES = 64 << 10
+_HEAD_KEYS = ("hook_event_name", "session_id", "agent_id", "tool_name", "tool_use_id")
+_HEAD_RE = {k: re.compile(rb'"' + k.encode() + rb'"\s{0,8}:\s{0,8}"([^"\\]{1,256})"') for k in _HEAD_KEYS}
 MAX_FILE_BYTES = 50 << 20
 MAX_DIR_BYTES = 50 << 20
 KEEP_DAYS = 3
@@ -40,14 +45,19 @@ def _s(v: Any, n: int = 512) -> str | None:
     return v[:n] if isinstance(v, str) else None
 
 
+def _m(v: Any, n: int) -> str | None:
+    """Mask a free-text field in full (bounded), then truncate, so a secret cannot straddle the cut."""
+    return redact.mask_text(v[: redact.PRE_MASK_LIMIT])[:n] if isinstance(v, str) else None
+
+
 def _meta(p: dict[str, Any]) -> dict[str, Any]:
     name, ti, tr = p.get("hook_event_name"), p.get("tool_input"), p.get("tool_response")
     meta: dict[str, Any] = {}
     if p.get("tool_name") == "Agent" and isinstance(ti, dict):
-        meta["description"] = _s(ti.get("description"), 200)
-        meta["subagent_type"] = _s(ti.get("subagent_type"), 100)
+        meta["description"] = _m(ti.get("description"), 200)
+        meta["subagent_type"] = _m(ti.get("subagent_type"), 100)
         meta["run_in_background"] = ti.get("run_in_background")
-        meta["prompt_head"] = _s(ti.get("prompt"), 200)
+        meta["prompt_head"] = _m(ti.get("prompt"), 200)
         if name == "PostToolUse" and isinstance(tr, dict):
             meta["child_agent_id"] = _s(tr.get("agentId"), 100)
             meta["child_status"] = _s(tr.get("status"), 50)
@@ -171,18 +181,52 @@ def append(d: str, line: bytes, now: dt.datetime) -> bool:
         _rotate(d, now.date())
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
     try:
+        try:
+            os.fchmod(fd, 0o640)  # umask may have stripped group read; the forwarder needs it
+        except OSError:
+            pass
         os.write(fd, line)
     finally:
         os.close(fd)
     return True
 
 
+def read_payload(stream: Any, cap: int | None = None) -> tuple[bytes, bool]:
+    """Read at most cap bytes; if the cap was hit, drain (bounded) the rest so the writer is not blocked."""
+    cap = MAX_STDIN if cap is None else cap
+    data = stream.read(cap)
+    if len(data) < cap:
+        return data, False
+    drained = 0
+    while drained < MAX_DRAIN:
+        chunk = stream.read(1 << 20)
+        if not chunk:
+            return data, drained > 0
+        drained += len(chunk)
+    return data, True
+
+
+def head_payload(head: bytes) -> dict[str, Any] | None:
+    """Metadata-only payload from the head of an oversize document (bounded regexes, no JSON parse)."""
+    head = head[:HEAD_BYTES]
+    p: dict[str, Any] = {}
+    for key, rx in _HEAD_RE.items():
+        m = rx.search(head)
+        if m:
+            p[key] = m.group(1).decode("utf-8", "replace")
+    return p if p.get("hook_event_name") else None
+
+
 def main() -> int:
     try:
-        p = parse(sys.stdin.buffer.read(MAX_STDIN))
+        raw, over = read_payload(sys.stdin.buffer)
+        p = head_payload(raw) if over else parse(raw)
         if p:
             now = dt.datetime.now(dt.UTC)
-            append(spool_dir(os.environ, _user(), os.path.expanduser("~")), encode(build_event(p, now)), now)
+            ev = build_event(p, now)
+            if over:
+                ev["truncated"] = True
+            append(spool_dir(os.environ, _user(), os.path.expanduser("~")), encode(ev), now)
     except BaseException:  # fail-open
         pass
     return 0
