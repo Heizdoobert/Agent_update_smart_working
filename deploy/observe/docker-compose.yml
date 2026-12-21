@@ -1,0 +1,20 @@
+# Local n8n for agent observability. Loopback only; observe-only, never in the control path.
+# Up: docker compose -f deploy/observe/docker-compose.yml up -d   (~/.n8n must exist, owned by uid 1000)
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n@sha256:e58f2e66fe8f22ddc13445a3eb7bdbb9417e68fb24565fd680b1db87767ede04  # 3.6.8
+    container_name: agent-n8n
+    user: "1000:1000"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    volumes:
+      - ${HOME}/.n8n:/home/node/.n8n
+    environment:
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: "none"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "336"
+      GENERIC_TIMEZONE: Asia/Ho_Chi_Minh
