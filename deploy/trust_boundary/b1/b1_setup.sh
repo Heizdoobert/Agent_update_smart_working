@@ -47,12 +47,15 @@ step_bridge() {
 }
 
 TOP="HEAD config hooks objects refs"      # the exact top-level set; P22 asserts the same
+CFG="core.sharedRepository=group core.hooksPath=/dev/null receive.autogc=false gc.auto=0 receive.denyDeletes=true core.alternateRefsCommand=true"
+build_config() { local kv; : > "$1"; for kv in core.repositoryformatversion=0 core.filemode=true core.bare=true receive.denyNonFastforwards=true $CFG; do git config --file "$1" "${kv%%=*}" "${kv#*=}"; done; }   # L2: git-init defaults + the pinned keys, nothing else
+rebuild_config() { local t; t=$(tmpf); build_config "$t"; install -m 644 -o root -g root "$t" "$1/config"; rm -f -- "$t"; }   # L2: replaces the old config whole, so an extra key (fsmonitor, include.path) cannot ride into the sha pin
 staging_ok() { local r=$BR/staging/$1.git kv fm d   # ok when the whole lock holds (G14, E-58, E-65)
   [[ "$(meta "$r")" == "755 root:root" && "$(ls -A "$r" | LC_ALL=C sort | paste -sd' ')" == "$TOP" && -z "$(ls -A "$r/hooks" 2>/dev/null)" ]] || return 1
   for d in objects refs; do [[ "$(meta "$r/$d")" == "2770 root:bridgew" ]] || return 1; done
   for fm in config:644 HEAD:644 hooks:755; do [[ "$(meta "$r/${fm%:*}")" == "${fm#*:} root:root" ]] || return 1; done
   [[ "$(cat "$r/HEAD")" == "ref: refs/heads/staging-head-unused" ]] || return 1
-  for kv in core.sharedRepository=group core.hooksPath=/dev/null receive.autogc=false gc.auto=0 receive.denyDeletes=true core.alternateRefsCommand=true; do
+  for kv in $CFG; do
     [[ "$(git config --file "$r/config" "${kv%%=*}")" == "${kv#*=}" ]] || return 1; done
   [[ "$(wc -l < "$SHAF" 2>/dev/null)" == "${#REPOS[@]}" ]] || return 1   # exact: one line per repo, no extras (P22 asserts the same)
   (cd "$BR/staging" && grep -qxF "$(sha256sum "$1.git/config")" "$SHAF") 2>/dev/null
@@ -64,16 +67,16 @@ staging_ok() { local r=$BR/staging/$1.git kv fm d   # ok when the whole lock hol
 # the second lock). receive.denyDeletes and core.alternateRefsCommand=true are in the sha-pinned config; HEAD names
 # a ref nobody pushes (a push to the branch HEAD names would need HEAD.lock in the root-owned top dir).
 # No git safe-directory wildcard here: UA-5 adds one exact entry per repo; P22 checks it.
-step_staging() { local n r kv fix=0 t new
+step_staging() { local n r fix=0 t new
   for n in "${REPOS[@]}"; do r=$BR/staging/$n.git
     if staging_ok "$n"; then ok "$r locked"; continue; fi
     new=0; [[ -d $r ]] || { run git init -q --bare --initial-branch=staging-head-unused --shared=group --template= "$r"; new=1; }
     [[ ! -L $r ]] || die "$r is a symlink (L1): remove it, then rerun"
     run chown root:root "$r"; run chmod 00755 "$r"   # lock the top first; 00755: a plain 755 keeps git init's setgid (2755)
+    run find "$r" -mindepth 1 -maxdepth 1 -type l -exec rm -f -- {} +   # L1: a planted link at a kept name (HEAD, config, hooks, objects, refs) would be followed by the chown/chmod/git below
     run find "$r" -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs -exec rm -rf --one-file-system -- {} +   # a stray entry (L1: rm does not follow a planted link)
     run install -d -m 755 -o root -g root "$r/hooks"; run find "$r/hooks" -mindepth 1 -delete
-    for kv in core.sharedRepository=group core.hooksPath=/dev/null receive.autogc=false gc.auto=0 receive.denyDeletes=true core.alternateRefsCommand=true; do
-      run git config --file "$r/config" "${kv%%=*}" "${kv#*=}"; done
+    run rebuild_config "$r"   # L2: before the sha is pinned
     run sh -c 'printf '\''ref: refs/heads/staging-head-unused\n'\'' > "$1"' sh "$r/HEAD"
     run chown root:root "$r/config" "$r/HEAD"; run chmod 644 "$r/config" "$r/HEAD"
     if (( new )); then   # M3: recurse only while the whole tree is still root-only, chown to bridgew last (a bridgew member could swap a link under a root recursion)
@@ -106,7 +109,7 @@ write_pass() { local t; t=$(mktemp -p /root); ( umask 077; openssl rand -hex 32 
 step_redis_acl() { local pf=${PASSF:-/home/agent/.redis_agent_pass}
   [[ ! -L $pf ]] || die "$pf is a symlink (H-4): remove it, then rerun"
   [[ -s $pf ]] || run write_pass
-  if [[ $MODE == apply ]]; then bash "$B1/redis_acl_apply.sh" --apply
+  if [[ $MODE == apply ]]; then bash "$B1/redis_acl_apply.sh" --apply | { grep -v '^mode:' || true; }; CHANGES=$((CHANGES+1))   # N1: one `mode:` line; pipefail keeps the child's failure
   else echo "would: ACL SETUSER agent reset on >*** resetkeys resetchannels -@all"; STEPW=$((STEPW+1)); fi; }
 
 render_nft() { cat <<EOF

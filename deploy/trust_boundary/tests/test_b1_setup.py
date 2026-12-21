@@ -3,6 +3,7 @@ import os
 import pathlib
 import pwd
 import re
+import shlex
 import shutil
 import subprocess
 
@@ -244,10 +245,11 @@ def test_staging_dry_run_fix(tb: pathlib.Path, tmp_path: pathlib.Path) -> None: 
     p = f"{br}/staging/{n}.git"
     want = [f"git init -q --bare --initial-branch=staging-head-unused --shared=group --template= {p}",
             f"chown root:root {p}", f"chmod 00755 {p}",   # 00755: a plain 755 keeps the setgid bit git init sets (2755)
+            f"find {p} -mindepth 1 -maxdepth 1 -type l -exec rm -f -- {{}} +",   # L1: a link at HEAD/config/hooks/objects/refs
             f"find {p} -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs"
             " -exec rm -rf --one-file-system -- {} +",
             f"install -d -m 755 -o root -g root {p}/hooks", f"find {p}/hooks -mindepth 1 -delete",
-            *(f"git config --file {p}/config {k.split('=')[0]} {k.split('=')[1]}" for k in KEYS),
+            f"rebuild_config {p}",   # L2: a fresh config replaces the old one, then the sha is pinned
             f"sh -c printf 'ref: refs/heads/staging-head-unused\\n' > \"$1\" sh {p}/HEAD",
             f"chown root:root {p}/config {p}/HEAD", f"chmod 644 {p}/config {p}/HEAD",
             f"chmod -R g+rwX,o-rwx {p}/objects {p}/refs", f"find {p}/objects {p}/refs -type d -exec chmod 2770 {{}} +",
@@ -292,12 +294,12 @@ def test_staging_ok_logic(tb: pathlib.Path, tmp_path: pathlib.Path, case: str) -
   if case == "sha-extra":   # T5c gap: an extra line must fail the exact check
     shaf.write_text(shaf.read_text() + "0" * 64 + "  B.git/config\n")
   s = (tb / "b1" / "b1_setup.sh").read_text()
-  m = re.search(r"^TOP=.*$", s, re.M)
+  m = re.findall(r"^(?:TOP|CFG)=.*$", s, re.M)
   f = re.search(r"^staging_ok\(\) \{.*?^\}$", s, re.M | re.S)
   assert m and f
   meta = 'meta() { local k=${1##*/}; [[ $1 == "$BR/staging/A.git" ]] && k=top; local v=M_$k; echo "${!v}"; }'
   env = {**os.environ, **{f"M_{k}": v for k, v in {**M, **DEFECTS[case]}.items()}}
-  o = subprocess.run(["bash", "-c", f'set -u; BR=$1; SHAF=$2; REPOS=(A); {m.group(0)}\n{meta}\n{f.group(0)}\nstaging_ok A',
+  o = subprocess.run(["bash", "-c", f'set -u; BR=$1; SHAF=$2; REPOS=(A); {chr(10).join(m)}\n{meta}\n{f.group(0)}\nstaging_ok A',
                       "_", str(tmp_path), str(shaf)], capture_output=True, text=True, env=env)
   assert (o.returncode == 0) == (case == "clean"), (o.returncode, o.stdout, o.stderr)
 
@@ -410,3 +412,54 @@ def test_secret_and_rule_pins(tb: pathlib.Path) -> None:   # review M2: the secr
   out = run(tb, "b1_setup.sh", "--only", "nft").stdout
   assert ('info: rule: meta skuid "flowexec" ct state new fib daddr type local meta l4proto tcp '
           "tcp dport { 80, 5037, 12154 } reject with tcp reset") in out
+
+
+def code(tb: pathlib.Path, f: str) -> str:   # comment-aware: a trailing # comment before ; disables the rest of a shell line
+  return "\n".join(re.sub(r"(^|\s)#.*$", "", ln) for ln in (tb / "b1" / f).read_text().splitlines())
+
+
+def test_staging_planted_links_removed(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # L1: links at the five kept names
+  br = tmp_path / "br"
+  p = br / "staging" / "Agent_system.git"
+  p.mkdir(parents=True)
+  v = tmp_path / "victim"
+  v.mkdir()
+  for n in ("HEAD", "config", "hooks", "objects", "refs"):
+    (p / n).symlink_to(v)
+  out = run(tb, "b1_setup.sh", "--only", "staging", BR=str(br)).stdout.splitlines()
+  want = f"would: find {p} -mindepth 1 -maxdepth 1 -type l -exec rm -f -- {{}} +"
+  assert want in out
+  assert out.index(f"would: chmod 00755 {p}") < out.index(want) < out.index(f"would: install -d -m 755 -o root -g root {p}/hooks")
+  assert out.index(want) < next(i for i, ln in enumerate(out) if ln.startswith(f"would: chown root:bridgew {p}/objects"))
+  subprocess.run(shlex.split(want[len("would: "):]), check=True)   # the printed command itself removes every link, leaves the target
+  assert not any((p / n).is_symlink() for n in ("HEAD", "config", "hooks", "objects", "refs")) and v.is_dir()
+
+
+def test_staging_config_rebuilt(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # L2: no old key survives into the sha pin
+  bs = code(tb, "b1_setup.sh")
+  assert 'run rebuild_config "$r"' in bs and "run git config --file" not in bs
+  assert bs.index('run rebuild_config "$r"') < bs.index('sha256sum "${REPOS[@]/%/.git/config}"')
+  assert 'install -m 644 -o root -g root "$t" "$1/config"' in bs and 't=$(tmpf)' in bs
+  m = re.findall(r"^(?:CFG=|build_config\(\)).*$", bs, re.M)
+  assert len(m) == 2
+  f = tmp_path / "cfg"
+  f.write_text("[core]\n\tfsmonitor = /evil\n[include]\n\tpath = /evil\n")
+  subprocess.run(["bash", "-c", "\n".join(m) + '\nbuild_config "$1"', "_", str(f)], check=True)
+  got = subprocess.run(["git", "config", "--file", str(f), "--list"], capture_output=True, text=True, check=True).stdout.split()
+  assert sorted(got) == sorted(["core.repositoryformatversion=0", "core.filemode=true", "core.bare=true",
+                                "receive.denynonfastforwards=true", *(k.lower() for k in KEYS)])   # git lowercases key names
+
+
+def test_redis_acl_child_output_and_count(tb: pathlib.Path) -> None:   # N1: no second `mode:` line, the child's change is counted
+  bs = code(tb, "b1_setup.sh")
+  assert "redis_acl_apply.sh\" --apply | { grep -v '^mode:' || true; }" in bs
+  assert re.search(r"--apply \| \{ grep -v '\^mode:' \|\| true; \}; CHANGES=\$\(\(CHANGES\+1\)\)", bs)
+
+
+def test_undo_redis_acl_dry_run_ok(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # N1: ok: when the pass file is already gone
+  pf = tmp_path / "pass"
+  out = run(tb, "b1_undo.sh", "--only", "redis-acl", PASSF=str(pf)).stdout.splitlines()
+  assert f"ok: absent {pf}" in out and "would: ACL DELUSER agent" in out
+  pf.write_text("x")
+  txt = run(tb, "b1_undo.sh", "--only", "redis-acl", PASSF=str(pf)).stdout
+  assert f"rm -f -- {pf}" in txt and "ok: absent" not in txt
