@@ -439,12 +439,16 @@ def test_staging_config_rebuilt(tb: pathlib.Path, tmp_path: pathlib.Path) -> Non
   bs = code(tb, "b1_setup.sh")
   assert 'run rebuild_config "$r"' in bs and "run git config --file" not in bs
   assert bs.index('run rebuild_config "$r"') < bs.index('sha256sum "${REPOS[@]/%/.git/config}"')
-  assert 'install -m 644 -o root -g root "$t" "$1/config"' in bs and 't=$(tmpf)' in bs
-  m = re.findall(r"^(?:CFG=|build_config\(\)).*$", bs, re.M)
-  assert len(m) == 2
-  f = tmp_path / "cfg"
+  assert re.search(r'^rebuild_config\(\) \{ local t; t=\$\(tmpf\); build_config "\$t"; '
+                   r'install -m 644 -o root -g root "\$t" "\$1/config";', bs, re.M)
+  m = re.findall(r"^(?:CFG=|build_config\(\)|rebuild_config\(\)).*$", bs, re.M)
+  assert len(m) == 3
+  d = tmp_path / "repo"
+  d.mkdir()
+  f = d / "config"
   f.write_text("[core]\n\tfsmonitor = /evil\n[include]\n\tpath = /evil\n")
-  subprocess.run(["bash", "-c", "\n".join(m) + '\nbuild_config "$1"', "_", str(f)], check=True)
+  stubs = 'tmpf() { mktemp; }\ninstall() { cp -- "${@: -2:1}" "${@: -1}"; }'   # non-root: install -o root cannot run
+  subprocess.run(["bash", "-c", stubs + "\n" + "\n".join(m) + '\nrebuild_config "$1"', "_", str(d)], check=True)
   got = subprocess.run(["git", "config", "--file", str(f), "--list"], capture_output=True, text=True, check=True).stdout.split()
   assert sorted(got) == sorted(["core.repositoryformatversion=0", "core.filemode=true", "core.bare=true",
                                 "receive.denynonfastforwards=true", *(k.lower() for k in KEYS)])   # git lowercases key names
@@ -463,3 +467,14 @@ def test_undo_redis_acl_dry_run_ok(tb: pathlib.Path, tmp_path: pathlib.Path) -> 
   pf.write_text("x")
   txt = run(tb, "b1_undo.sh", "--only", "redis-acl", PASSF=str(pf)).stdout
   assert f"rm -f -- {pf}" in txt and "ok: absent" not in txt
+
+
+def test_pipefail_and_top_link(tb: pathlib.Path, tmp_path: pathlib.Path) -> None:   # review r1: N1 pipe needs pipefail; L1 top-dir link
+  assert "set -euo pipefail" in code(tb, "lib.sh")
+  r = subprocess.run(["bash", "-c", f'. {tb}/b1/lib.sh; false | {{ grep -v x || true; }}; echo alive'], capture_output=True, text=True)
+  assert r.returncode != 0 and "alive" not in r.stdout
+  br = tmp_path / "br"
+  (br / "staging").mkdir(parents=True)
+  (br / "staging" / "Agent_system.git").symlink_to(tmp_path)
+  r = run(tb, "b1_setup.sh", "--only", "staging", BR=str(br))
+  assert r.returncode == 1 and "is a symlink (L1)" in r.stderr

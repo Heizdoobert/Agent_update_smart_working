@@ -70,8 +70,8 @@ staging_ok() { local r=$BR/staging/$1.git kv fm d   # ok when the whole lock hol
 step_staging() { local n r fix=0 t new
   for n in "${REPOS[@]}"; do r=$BR/staging/$n.git
     if staging_ok "$n"; then ok "$r locked"; continue; fi
+    [[ ! -L $r ]] || die "$r is a symlink (L1): remove it, then rerun"   # before -d: a link to a dir must not pass as a repo
     new=0; [[ -d $r ]] || { run git init -q --bare --initial-branch=staging-head-unused --shared=group --template= "$r"; new=1; }
-    [[ ! -L $r ]] || die "$r is a symlink (L1): remove it, then rerun"
     run chown root:root "$r"; run chmod 00755 "$r"   # lock the top first; 00755: a plain 755 keeps git init's setgid (2755)
     run find "$r" -mindepth 1 -maxdepth 1 -type l -exec rm -f -- {} +   # L1: a planted link at a kept name (HEAD, config, hooks, objects, refs) would be followed by the chown/chmod/git below
     run find "$r" -mindepth 1 -maxdepth 1 ! -name HEAD ! -name config ! -name hooks ! -name objects ! -name refs -exec rm -rf --one-file-system -- {} +   # a stray entry (L1: rm does not follow a planted link)
