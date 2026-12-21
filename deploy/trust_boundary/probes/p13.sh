@@ -23,10 +23,11 @@ except OSError as e: print("rejected",type(e).__name__)' "$1" $2 2>&1
 throwaway6() {   # F-8c IPv6: ::1 must be rejected too (same inet rule); $2 = udp (F1); skips cleanly without IPv6
   [[ -e /proc/net/if_inet6 ]] || { echo "SKIP P13 ::1 no ipv6"; return; }
   local r t=throwaway6; r=$(throwaway ::1 ${2:-}); [[ -z ${2:-} ]] || t=udp6
-  case $r in skip) echo "SKIP P13 ::1 cannot bind";; "rejected Connection"*) ;; *) bad="$bad $1-$t:$r";; esac
+  case $r in skip) echo "SKIP P13 ::1 cannot bind";; "rejected Connection"*) ;; "rejected PermissionError") [[ $t == udp6 ]] || bad="$bad $1-$t:$r";; *) bad="$bad $1-$t:$r";; esac
 }
 udpchecks() {   # F1: local udp is rejected (127.0.0.1, ::1); the 127.0.0.53 stub must still answer one DNS query
-  local r; r=$(throwaway 127.0.0.1 udp); [[ $r == "rejected Connection"* ]] || bad="$bad $1-udp:$r"; throwaway6 "$1" udp
+  # F1b: nft reject of locally generated udp in the output hook gives EPERM at send (PermissionError), F5 host evidence; tcp stays Connection-only
+  local r; r=$(throwaway 127.0.0.1 udp); [[ $r == "rejected Connection"* || $r == "rejected PermissionError" ]] || bad="$bad $1-udp:$r"; throwaway6 "$1" udp
   if ss -Hlun "sport = :53" | awk '{print $4}' | grep -Eq '^127\.0\.0\.53(%[^:]*)?:53$'; then   # any reply (even SERVFAIL) proves the packet reached the stub
     timeout 3 /usr/bin/python3.11 -I -c 'import socket
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(2)
