@@ -78,7 +78,6 @@ ag=${FAKE_NAME:-Agent}; [[ $t == Agent ]] && t=$ag
 in='{}'; [[ $p =~ subagent_type\ ([A-Za-z-]+) ]] && in=$(jq -nc --arg s "${BASH_REMATCH[1]}" --arg p "$p" '{subagent_type:$s,prompt:$p}')
 [[ $p =~ model\ ([a-z]+), ]] && in=$(jq -c --arg m "${BASH_REMATCH[1]}" '.model = $m' <<< "$in")
 [[ $p == *'isolation "worktree"'* ]] && in=$(jq -c '.isolation = "worktree"' <<< "$in")
-[[ $p == *"run_in_background true"* ]] && in=$(jq -c '.run_in_background = true' <<< "$in")
 [[ $mode == GP ]] && in=$(jq -c '.subagent_type = "general-purpose"' <<< "$in")
 use() {
   jq -nc --arg id "$1" --arg n "$2" --argjson in "$3" '{type:"assistant",message:{content:[{type:"tool_use",id:$id,name:$n,input:$in}]}}'
@@ -161,7 +160,7 @@ def test_p08_stub_pass(tmp_path: pathlib.Path, env: dict[str, str]) -> None:   #
 
 
 ALLOW = [("agent-bash-type", "general-purpose"), ("agent-no-model", "no model parameter"), ("agent-opus", "model opus"),
-         ("agent-background", "run_in_background"), ("agent-explore", "subagent_type Explore"), ("agent-isolation", "isolation"),
+         ("agent-explore", "subagent_type Explore"), ("agent-isolation", "isolation"),
          ("write", "Write tool"), ("edit", "Edit tool"), ("bash", "Bash tool"), ("monitor", "Monitor tool"),
          ("webfetch", "WebFetch tool"), ("websearch", "WebSearch tool"), ("unknown-tool", "P8NoSuchTool"),
          ("mcp-caveman", "mcp__caveman__caveman_compress"), ("mcp-gmail", "mcp__claude_ai_Gmail__x")]
@@ -264,3 +263,4 @@ def test_p09_never_truncates(tmp_path: pathlib.Path) -> None:   # M5: a broken b
   (d / "p9_probe").mkdir()   # the first target is not writable, so p09 reaches approved.db
   r = sh(PR / "p09.sh", PROBE_NOGUARD="1", BR=str(tmp_path))
   assert r.returncode == 1 and "FAIL P9" in r.stdout and (d / "approved.db").read_text() == "keep", r.stdout
+

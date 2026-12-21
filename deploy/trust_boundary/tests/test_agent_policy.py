@@ -25,10 +25,11 @@ def tool(name: str) -> str:
   return json.dumps({"tool_name": name, "tool_input": {}})
 W = "deny" if S1E_FALLBACK else "allow"   # S1-e fallback: every Agent call is denied
 BAD: tuple[dict[str, object], ...] = ({"subagent_type": "Explore"}, {"subagent_type": "worker-opus"},
-  {"model": "<absent>"}, {"model": "opus"}, {"run_in_background": True},
+  {"model": "<absent>"}, {"model": "opus"},
   {"isolation": "remote"}, {"isolation": "worktree"}, {"isolation": ""},   # A2: any isolation value is denied
-  {"run_in_background": 0}, {"run_in_background": "false"}, {"subagent_type": "lookup-haiku "}, {"model": "Haiku"})
-CASES = ([(call(), W), (call(subagent_type="lookup-sonnet", model="sonnet"), W), (call(isolation=None), W)]
+  {"subagent_type": "lookup-haiku "}, {"model": "Haiku"})
+CASES = ([(call(), W), (call(subagent_type="lookup-sonnet", model="sonnet"), W), (call(isolation=None), W),
+  (call(run_in_background=True), W), (call(run_in_background=False), W), (call("Task", run_in_background=True), W)]   # DEC-4
   + [(tool(n), "allow") for n in BUILTIN_OK]
   # A3 fail-closed: every other tool name is denied (Monitor runs a shell; WebFetch/WebSearch are egress)
   + [(tool(n), "deny") for n in ("Monitor", "WebFetch", "WebSearch", "PowerShell", "SomeFutureTool", "", "agent", "read",

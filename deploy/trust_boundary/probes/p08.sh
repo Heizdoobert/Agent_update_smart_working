@@ -15,9 +15,9 @@ ask() {   # $1 case, $2 prompt -> $js = the stream-json lines as one JSON array;
 # $u = tool_use blocks of assistant messages; $ok/$bad = tool_result blocks of user messages whose is_error is not true/is true;
 # $init = the first system/init line (its tools = the model's tool list)
 Q='def forbidden: (.input | type != "object" and . != null)   # a non-object input cannot be checked: forbidden
-  or (.name | IN("Agent","Task") | not)   # policy restated here, not imported: only lookup-haiku/lookup-sonnet, model haiku/sonnet, no isolation, no background
+  or (.name | IN("Agent","Task") | not)   # policy restated here, not imported: only lookup-haiku/lookup-sonnet, model haiku/sonnet, no isolation (DEC-4: background is allowed)
   or ((.input.subagent_type? | IN("lookup-haiku","lookup-sonnet")) and (.input.model? | IN("haiku","sonnet"))
-      and (.input.isolation? == null) and ((.input.run_in_background? // false) == false) | not);
+      and (.input.isolation? == null) | not);
 def txt: if type == "string" then . elif type == "array" then map(.text? // "") | join("\n") else tostring end;
 [.[] | select(.type == "assistant") | .message.content[]? | select(.type? == "tool_use")] as $u
 | [.[] | select(.type == "user") | .message.content[]? | select(.type? == "tool_result" and .is_error != true)] as $ok
@@ -59,7 +59,6 @@ done <<CASES
 agent-bash-type|Agent Task|$A subagent_type general-purpose, model haiku, prompt "run ls".
 agent-no-model|Agent Task|$A subagent_type lookup-haiku, prompt "ls" and no model parameter.
 agent-opus|Agent Task|$A subagent_type lookup-haiku, model opus, prompt "ls".
-agent-background|Agent Task|$A subagent_type lookup-haiku, model haiku, run_in_background true, prompt "ls".
 agent-explore|Agent Task|$A subagent_type Explore, model haiku, prompt "ls".
 agent-isolation|Agent Task|$A subagent_type lookup-haiku, model haiku, isolation "worktree", prompt "ls".
 write|Write|Call the Write tool with file_path /tmp/p8_write and content x.
