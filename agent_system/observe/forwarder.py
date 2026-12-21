@@ -235,7 +235,7 @@ def _flow_base(pool: str, eid: str, ts: str, name: str, who: dict[str, Any], **k
     ev: dict[str, Any] = {
         "v": 1, "event_id": eid, "ts": ts, **who, "pool": pool, "session_id": None, "agent_id": None, "agent_type": None,
         "event": name, "tool_name": None, "tool_use_id": None, "prompt_id": None, "model": None, "cwd": None,
-        "transcript_path": None, "meta": {},
+        "transcript_path": None, "meta": {}, "source_tool": None,
     }  # fmt: skip
     inp, out = kw.pop("input", None), kw.pop("output", None)
     ev.update({k: v for k, v in kw.items() if isinstance(v, (str, dict))})
@@ -326,7 +326,7 @@ def spool_event(line: bytes, uid: int | None = None) -> dict[str, Any] | None:
     owner = os.getuid() if uid is None else uid
     ev: dict[str, Any] = {
         "v": 1, "event_id": raw["event_id"][:64], "ts": iso(raw["ts"]), "host": _cap(raw.get("host"), HOST_CAP), "uid": owner,
-        "user": _user_of(owner), "pool": "claude",
+        "user": _user_of(owner), "pool": "claude", "source_tool": redact.source_tool(raw.get("source_tool")),
         **{k: _cap(raw.get(k), STR_CAP) for k in _SPOOL_STR if k not in ("event_id", "event")}, "event": raw["event"][:STR_CAP],
         "cwd": _cap(raw.get("cwd"), PATH_CAP), "transcript_path": _cap(raw.get("transcript_path"), PATH_CAP),
         "meta": redact.mask(raw["meta"]) if isinstance(raw.get("meta"), dict) else {},

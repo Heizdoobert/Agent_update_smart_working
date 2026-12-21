@@ -237,6 +237,21 @@ def test_spool_event_validation_and_remask() -> None:
     assert forwarder.spool_event(b'{"event_id":"a","ts":"t","event":"e","pad":"' + b"x" * 20000 + b'"}') is None
 
 
+def test_spool_event_source_tool_is_allowlisted() -> None:
+    base = json.loads(spool_lines(1)[0])
+    base.pop("source_tool", None)
+
+    def get(**kw: object) -> object:
+        ev = forwarder.spool_event(json.dumps({**base, **kw}).encode())
+        assert ev is not None
+        return ev["source_tool"]
+
+    assert get() == "claude-code"  # old spool line without the field
+    assert get(source_tool=None) == "claude-code"
+    assert get(source_tool="codex") == "codex" and get(source_tool="opencode") == "opencode"
+    assert get(source_tool="rm -rf") == "unknown" and get(source_tool={"a": 1}) == "unknown" and get(source_tool=7) == "unknown"
+
+
 def test_default_spools(tmp_path: Path) -> None:
     var = tmp_path / "var"
     (var / "agent").mkdir(parents=True)
@@ -556,7 +571,7 @@ def test_f4_spool_event_rebuilt_from_allowlist_with_trusted_uid_user() -> None:
     assert len(ev["sha256"].get("input", "")) <= 64 and ev["meta"] == {"api_key": "[REDACTED]", "ok": "v"}
     mine = forwarder.spool_event(json.dumps(forged).encode(), os.getuid())
     assert mine is not None and mine["user"] == forwarder._user()
-    assert set(mine) <= {"v", "event_id", "ts", "host", "uid", "user", "pool", "session_id", "agent_id", "agent_type", "event", "tool_name",
+    assert set(mine) <= {"v", "event_id", "ts", "host", "uid", "user", "pool", "source_tool", "session_id", "agent_id", "agent_type", "event", "tool_name",
                          "tool_use_id", "prompt_id", "model", "cwd", "transcript_path", "input", "output", "meta", "truncated", "orig_len", "sha256"}  # fmt: skip
 
 

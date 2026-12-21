@@ -226,6 +226,13 @@ def run(evs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str,
     return rows, pending
 
 
+def test_rows_carry_source_tool() -> None:
+    rows, _ = run([cev("SessionStart")])
+    assert rows["main:S"]["source_tool"] == "claude-code"
+    rows, _ = run([{**cev("SessionStart"), "source_tool": "codex"}])
+    assert rows["main:S"]["source_tool"] == "codex"
+
+
 def test_f4_rows_record_owner_uid_and_foreign_uid_cannot_modify() -> None:
     rows, pending = run([cev("SessionStart", uid=1000), agent_pre("t1", uid=1000)])
     assert rows["main:S"]["uid"] == 1000

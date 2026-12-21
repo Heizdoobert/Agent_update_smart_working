@@ -8,6 +8,14 @@ import re
 from itertools import islice
 from typing import Any
 
+SOURCE_TOOLS = ("claude-code", "codex", "opencode")
+
+
+def source_tool(v: Any) -> str:
+    """Allowlisted agent CLI name: missing -> claude-code, anything not in SOURCE_TOOLS -> unknown."""
+    return "claude-code" if v is None else (v if isinstance(v, str) and v in SOURCE_TOOLS else "unknown")
+
+
 REDACTED = "[REDACTED]"
 MARKER = "…[truncated]"
 TEXT_LIMIT = 2048

@@ -46,6 +46,30 @@ def test_common_fields_and_ts_format() -> None:
     assert hook.build_event(by("SessionStart"), NOW)["event_id"] != ev["event_id"]
 
 
+def test_source_tool_default_and_override() -> None:
+    p = by("SessionStart")
+    assert hook.build_event(p, NOW)["source_tool"] == "claude-code"
+    assert hook.build_event(p, NOW, "codex")["source_tool"] == "codex"
+    assert hook.build_event(p, NOW, "opencode")["source_tool"] == "opencode"
+    assert hook.build_event(p, NOW, "evil\ntool")["source_tool"] == "unknown"
+    assert hook.build_event(p, NOW, "")["source_tool"] == "unknown"
+
+
+def test_source_tool_cli_arg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    monkeypatch.setenv("AGENT_EVENTS_DIR", str(tmp_path))
+    line = json.dumps(by("SessionStart")).encode()
+    for argv, want in (([], "claude-code"), (["--source-tool", "codex"], "codex"), (["--source-tool=opencode"], "opencode"),
+                       (["--source-tool", "bogus"], "unknown"), (["--source-tool"], "claude-code"), (["--other", "x"], "claude-code")):
+        monkeypatch.setattr(sys, "stdin", type("S", (), {"buffer": io.BytesIO(line)})())
+        for f in tmp_path.glob("events-*.jsonl"):
+            f.unlink()
+        assert hook.main(argv) == 0
+        got = [json.loads(x) for f in tmp_path.glob("events-*.jsonl") for x in f.read_text().splitlines()]
+        assert [e["source_tool"] for e in got] == [want], argv
+
+
 def test_main_vs_subagent_fields() -> None:
     main = hook.build_event(by("PreToolUse", tool_name="Agent", agent_id=None), NOW)
     assert main["agent_id"] is None and main["agent_type"] is None and main["model"] == "claude-haiku-5-5"

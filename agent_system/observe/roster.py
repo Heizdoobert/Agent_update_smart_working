@@ -40,7 +40,8 @@ def _head(v: Any, n: int) -> str:
 def _new(aid: str, ev: dict[str, Any], agent_type: str, parent: str | None) -> Row:
     return {
         "agent_id": aid, "parent_id": parent, "session_id": ev.get("session_id"), "pool": ev.get("pool", "claude"),
-        "host": ev.get("host"), "user": ev.get("user"), "uid": ev.get("uid"), "role": "", "agent_type": agent_type, "model_tier": "unknown",
+        "host": ev.get("host"), "user": ev.get("user"), "uid": ev.get("uid"),
+        "source_tool": ev.get("source_tool"), "role": "", "agent_type": agent_type, "model_tier": "unknown",
         "status": "running", "started_at": ev["ts"], "ended_at": None, "last_action": "", "tool_calls": 0, "updated_at": ev["ts"],
     }  # fmt: skip
 

@@ -80,7 +80,7 @@ def _user() -> str:
         return os.environ.get("USER") or str(os.getuid())
 
 
-def build_event(p: dict[str, Any], now: dt.datetime | None = None) -> dict[str, Any]:
+def build_event(p: dict[str, Any], now: dt.datetime | None = None, source_tool: str | None = None) -> dict[str, Any]:
     now = now or dt.datetime.now(dt.UTC)
     name = p.get("hook_event_name", "")
     if name == "UserPromptSubmit":
@@ -100,6 +100,7 @@ def build_event(p: dict[str, Any], now: dt.datetime | None = None) -> dict[str, 
         "uid": os.getuid(),
         "user": _user(),
         "pool": "claude",
+        "source_tool": redact.source_tool(source_tool),
         "session_id": _s(p.get("session_id")),
         "agent_id": _s(p.get("agent_id")),
         "agent_type": _s(p.get("agent_type")),
@@ -217,13 +218,23 @@ def head_payload(head: bytes) -> dict[str, Any] | None:
     return p if p.get("hook_event_name") else None
 
 
-def main() -> int:
+def _source_tool_arg(argv: list[str]) -> str | None:
+    for i, a in enumerate(argv):
+        if a.startswith("--source-tool="):
+            return a[14:]
+        if a == "--source-tool":
+            return argv[i + 1] if i + 1 < len(argv) else None
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
     try:
+        tool = _source_tool_arg(sys.argv[1:] if argv is None else argv)
         raw, over = read_payload(sys.stdin.buffer)
         p = head_payload(raw) if over else parse(raw)
         if p:
             now = dt.datetime.now(dt.UTC)
-            ev = build_event(p, now)
+            ev = build_event(p, now, tool)
             if over:
                 ev["truncated"] = True
             append(spool_dir(os.environ, _user(), os.path.expanduser("~")), encode(ev), now)
