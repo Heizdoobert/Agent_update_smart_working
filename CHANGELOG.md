@@ -9,13 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
-- **Agent observability in local n8n (#18):** every Claude Code session, subagent and nested child appears in an n8n roster, so all agent activity can be checked in one local GUI. Nothing runs until installed with the host runbook; this release only adds the code and deploy files.
+- **Agent observability in local n8n (#18):** every Claude Code session, subagent and nested child appears in an n8n roster, so all agent activity can be checked in one local GUI. Nothing runs until it is installed on the host; this release only adds the code and deploy files.
     - `agent_system/observe/hook.py`: Claude Code hook that appends one redacted JSON line per event to a per-uid spool. It never opens a network connection, so it works for uids that the nft fence keeps off localhost, and the webhook secret never reaches the hook or the spool.
     - `agent_system/observe/redact.py`: secret masking with bounded patterns, applied before truncation.
     - `agent_system/observe/roster.py`: derives the parent/child tree. `SubagentStart` carries no parent id, so a new subagent is first linked provisionally, and only when exactly one pending spawn of the same type exists in that session. The definitive link comes from the parent's `PostToolUse(Agent).tool_response.agentId`, which also corrects a wrong provisional guess.
     - `agent_system/observe/forwarder.py`: tails the spools and the FLOW_SKILL and Close_workflow `flow_engine.log` files, then POSTs batches to the n8n webhook. Resends are idempotent; spool files written by other uids are treated as hostile input. Flags: `--once`, `--dry-run`, `--spool`, `--flow-log`.
     - `deploy/observe/`: docker-compose for n8n bound to `127.0.0.1:5678` only, the "Agent events ingest" workflow (tables `agent_events` and `agent_roster`), `n8n_setup.py` (creates tables, publishes the workflow, `--rotate-secret`, `--query-roster N`) and the systemd `--user` unit `agent-events-forwarder.service`.
-    - `source_tool` field on events and roster rows. Allowed values are `claude-code`, `codex` and `opencode`; a missing value means `claude-code` and anything else is stored as `unknown`. Adapters set it with `hook.py --source-tool`. Codex and OpenCode adapters are documented but not shipped.
+    - `source_tool` field on events and roster rows. Allowed values are `claude-code`, `codex` and `opencode`; on Claude hook events a missing value means `claude-code` and anything else is stored as `unknown`; flow-log rows carry none. Adapters set it with `hook.py --source-tool`. Codex and OpenCode adapters are not shipped yet.
 - **Trust boundary B1 network fence (#16):** an nft table `inet agent_bridge` (output hook) for the sandbox uids `agent` and `flowexec`, installed by `deploy/trust_boundary/b1/b1_setup.sh`.
     - `agent`: TCP to any local address is rejected with a reset. UDP is rejected except DNS to `127.0.0.53:53`. DNS over TCP is not available to `agent`; this is an accepted limitation.
     - `flowexec`: TCP and UDP to any local address are rejected, except DNS to `127.0.0.53:53` over both protocols (DEC-3).
@@ -23,10 +23,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 - **`agent_spawn_guard` allows `run_in_background` (#16, DEC-4):** background spawns of the lookup agents (`lookup-haiku`, `lookup-sonnet`) are no longer denied. Other subagent types and `isolation` are still refused.
+- **Probe P13 covers the full B1 fence (#16):** it now also checks local UDP and IPv6 `::1` rejects for both uids, that the `127.0.0.53` DNS stub still answers, and, as `flowexec`, that an unlisted local TCP port is rejected while `127.0.0.53:53` stays reachable.
 
 ### Fixed
 - **Probe P13 accepts EPERM for rejected local UDP (#16):** when nft rejects locally generated UDP in the output hook, the kernel fails the send with EPERM (Python `PermissionError`), not `ECONNREFUSED`. P13 now accepts both for UDP. TCP still requires a refused connection, and a silently dropped packet still fails.
-- **Probe P8 (#16):** accepts a backgrounded `lookup-haiku` spawn in the positive case, checks denied calls against the guard policy, retries once, and keeps the output stream when it fails.
+- **Probe P8 (#16):** accepts a backgrounded `lookup-haiku` spawn in the positive case, checks denied calls against the guard policy, retries once when the model made no policy-breaking call, and keeps the output stream when it fails.
 
 ### Known issues
 - CI is red on `main` for reasons that predate #16 and #18: Windows cannot import `fcntl` or use `os.geteuid`, and one llm-patcher test on Linux and macOS expects an older error message. Tracked in #17.
