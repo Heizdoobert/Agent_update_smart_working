@@ -30,7 +30,11 @@ out(type="stream_event", event=dict(type="content_block_start", content_block=di
 for part in ("got ", prompt, " resumed" if "--resume" in sys.argv else " new", " events=" + os.environ["AGENT_EVENTS_DIR"]):
     out(type="stream_event", event=dict(type="content_block_delta", delta=dict(type="text_delta", text=part)))
 if prompt == "hang":
-    time.sleep(60)
+    try:
+        time.sleep(60)
+    except KeyboardInterrupt:
+        out(type="result", is_error=True, errors=["diagnostic"])
+        sys.exit(1)
 if prompt == "stubborn":
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     out(type="stream_event", event=dict(type="content_block_delta", delta=dict(type="text_delta", text=" ready")))
@@ -180,6 +184,9 @@ def test_stop_only_the_selected_conversation(app: Any) -> None:
     app.feed(["\x03"])  # b is selected; it ignores SIGINT and gets SIGTERM 3 s later
     until(app, lambda: b.state == "stopped")
     assert a.state == "running" and "STOPPED" in shown(b)
+    a.stop()
+    until(app, lambda: a.state != "running")
+    assert a.state == "stopped" and "diagnostic" not in shown(a)  # the real CLI calls an interrupt an error
     app.feed(["x", "\r"])
     until(app, lambda: b.state == "done")  # a stopped conversation can go on
 
@@ -192,14 +199,19 @@ def test_crash_shows_the_error(app: Any) -> None:
 
 
 @posix
-def test_missing_and_broken_backends(app: Any) -> None:
+def test_missing_and_broken_backends(app: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app.feed(["\t"])
     assert app.v.target == "opencode" and app.m.backends["opencode"].why == "not on PATH"
     app.feed([*"hi", "\r"])
     assert not app.m.convs and "not on PATH" in app.v.msg and app.v.buf == "hi"  # the text is not lost
     broken = Path(os.environ["PATH"]) / "opencode"
-    broken.write_text("#!/bin/sh\necho 'Error: postinstall script was not run.' >&2\nexit 1\n")
+    broken.write_text("echo 'Error: postinstall script was not run.' >&2\nexit 1\n")
     broken.chmod(0o755)
+    later = tmp_path / "later"
+    later.mkdir()
+    (later / "opencode").write_text("#!/bin/sh\nexit 0\n")
+    (later / "opencode").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{broken.parent}:{later}")  # a working one further down PATH must not be used silently
     app.m.backends["opencode"].probe()
     app.feed(["\x15"])
     assert "unavailable: Error: postinstall script was not run." in top.plain(top.frame(app.m, 30, 100, app.v), 30, 100)

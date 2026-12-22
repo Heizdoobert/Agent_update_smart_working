@@ -7,6 +7,7 @@ keeps the observe hook from spooling these conversations; every other hook of th
 from __future__ import annotations
 
 import dataclasses
+import errno
 import json
 import os
 import re
@@ -205,7 +206,7 @@ class Conv:
         self.state, self.error, self.started, self.stop_at, self.kills, self.denied = "running", "", time.monotonic(), 0.0, 0, False
         self.out, self.err = b"", b""
         try:
-            pipe, argv = subprocess.PIPE, [*self.backend.argv(self.sid), *self.extra]
+            pipe, argv = subprocess.PIPE, [*resolve(self.backend.argv(self.sid)), *self.extra]
             self.proc = subprocess.Popen(
                 argv, cwd=self.cwd, env=private_env(), start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe
             )
@@ -255,8 +256,6 @@ class Conv:
             self.proc = None
             if self.state != "running":
                 pass  # the CLI reported its own result before it exited
-            elif self.stop_at:
-                self.finish("stopped")
             else:
                 err = clean(self.err.decode("utf-8", "replace").strip())
                 self.finish("failed" if rc else "permission" if self.denied else "done", (err or f"exit code {rc}") if rc else "")
@@ -328,6 +327,8 @@ class Conv:
             self.emit(self, "PostToolUse" if status == "ok" else "PostToolUseFailure", it.name)
 
     def finish(self, state: str, error: str = "") -> None:
+        if self.stop_at:  # the CLI reports an interrupt as an error of its own
+            state, error = "stopped", ""
         self.state, self.error, self.secs = state, error[:2000], time.monotonic() - self.started
         for i in self.items:
             if i.kind == "tool" and i.status == "run":
@@ -422,11 +423,19 @@ class Backend:
     why: str | None = "checking"  # reason it is unavailable; None = usable
 
     def probe(self) -> None:
-        if not shutil.which(self.name):
+        path = shutil.which(self.name)
+        if not path:
             self.why = "not on PATH"
             return
         try:
-            p = subprocess.run([self.name, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+            try:
+                p = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+            except OSError as e:
+                if e.errno != errno.ENOEXEC:
+                    raise
+                # no shebang: ask as a shell would, for the reason it prints
+                p = subprocess.run(["/bin/sh", path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+                p.returncode = p.returncode or 1  # headless runs start it without a shell, so it stays unusable
             msg = (p.stderr or p.stdout).decode("utf-8", "replace").strip().split("\n")[0]
             self.why = clean(msg)[:200] or f"exit code {p.returncode}" if p.returncode else None
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -447,6 +456,11 @@ def backends() -> dict[str, Backend]:
         ),
     )
     return {b.name: b for b in table}
+
+
+def resolve(argv: list[str]) -> list[str]:
+    """argv with the first match on PATH: Popen alone would skip a broken one and quietly run another version further down."""
+    return [shutil.which(argv[0]) or argv[0], *argv[1:]]
 
 
 def private_env() -> dict[str, str]:

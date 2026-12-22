@@ -852,9 +852,14 @@ def run_tui(app: App) -> None:
             "base_bar": pair(white, bar),
         }
 
-    def setup(scr: Any) -> None:
+    def cursor(on: int) -> None:
+        try:
+            curses.curs_set(on)
+        except curses.error:
+            pass  # e.g. vt100: always visible
+
+    def setup() -> None:
         curses.raw()  # ^C, ^Q, ^S, ^Z are keys
-        curses.curs_set(1)
         curses.mousemask(curses.BUTTON4_PRESSED | wheel_down)  # Shift-drag still selects text
         curses.mouseinterval(0)
         sys.stdout.write("\x1b[?2004h")
@@ -892,7 +897,7 @@ def run_tui(app: App) -> None:
         curses.endwin()
         old = signal.signal(signal.SIGINT, lambda *_: None)  # ^C belongs to the CLI; a handler, unlike SIG_IGN, is not inherited
         try:
-            p = subprocess.Popen(argv, cwd=cwd, env=env)
+            p = subprocess.Popen(chat.resolve(argv), cwd=cwd, env=env)
             while p.poll() is None:  # other conversations go on meanwhile
                 app.pump()
                 time.sleep(0.1)
@@ -902,13 +907,13 @@ def run_tui(app: App) -> None:
         finally:
             signal.signal(signal.SIGINT, old)
             scr.clear()
-            setup(scr)
+            setup()
 
     def loop(scr: Any) -> None:
         curses.set_escdelay(25)
         st = palette()
         scr.bkgd(" ", st[""])
-        setup(scr)
+        setup()
         start, polled, dirty = time.monotonic(), 0.0, True
         while not app.quit:
             now = time.monotonic()
@@ -931,7 +936,9 @@ def run_tui(app: App) -> None:
                         pass  # bottom-right cell
                 if h > 2:
                     scr.move(*v.cursor)
+                cursor(0)  # else it is seen jumping over the screen while the frame is written
                 scr.refresh()
+                cursor(1)
             got = keys(scr, max(1, 100 - int((time.monotonic() - now) * 1000)))
             dirty = bool(got)
             app.feed(got)
