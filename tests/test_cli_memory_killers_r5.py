@@ -22,7 +22,7 @@ from agent_system.cli.commands.memory import cmd_memory, cmd_skill
 from agent_system.cli.main import main
 from agent_system.core.contracts import TraceRecord
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_of
 
 
 @pytest.fixture(autouse=True)
@@ -215,7 +215,7 @@ def test_recipe_get_prints_stored_fields_as_indented_json(capsys: pytest.Capture
     assert payload["tags"] == []
     assert payload["success_count"] == 1
     assert isinstance(payload["last_used"], float)
-    expected = EpisodicMemory().lookup_recipe("k1")
+    expected = EpisodicMemory(checkout=checkout_of(".")).lookup_recipe("k1")
     assert expected is not None
     assert out == json.dumps(dict(expected), indent=2, ensure_ascii=False) + "\n"
 

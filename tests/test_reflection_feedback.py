@@ -7,7 +7,7 @@ import pytest
 
 from agent_system.mcp.tools import CognitiveToolsDispatcher
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_of
 from agent_system.reasoning.priors import MemoryPriorEstimator
 from agent_system.reasoning.transition import ActionDefinition
 from agent_system.reflection.adapters.python_ast import PythonAstCritic
@@ -213,7 +213,7 @@ def test_mcp_tool_agent_reflect_without_task_or_issue_key(store, tmp_path):
     # D4: with no explicit issue_key, the recipe key is DERIVED from the top
     # ERROR diagnostic (FORBIDDEN_IMPORT) and a real recovery_recipes row must
     # exist with the auto_reflect linkage tag.
-    episodic = EpisodicMemory(store=store)
+    episodic = EpisodicMemory(store=store, checkout=checkout_of(tmp_path))
     recipe = episodic.lookup_recipe("FORBIDDEN_IMPORT")
     assert recipe is not None
     assert recipe["success_count"] >= 1
@@ -238,7 +238,7 @@ def test_mcp_tool_agent_reflect_with_task_and_issue_key(store, tmp_path):
     assert payload["recipe_recorded"] is True
     assert "pdb" not in payload["artifact"] or "[Self-Reflection" in payload["artifact"]
 
-    episodic = EpisodicMemory(store=store)
+    episodic = EpisodicMemory(store=store, checkout=checkout_of(tmp_path))
     recipe = episodic.lookup_recipe("mcp_pdb_case")
     assert recipe is not None and recipe["success_count"] >= 1
 

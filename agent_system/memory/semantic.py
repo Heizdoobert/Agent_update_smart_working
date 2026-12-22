@@ -507,7 +507,7 @@ class SemanticMemory:
             len(parent.encode("utf-8")) if parent else 0,
         )
 
-    def _lookup_recipe(self, issue_key: str, checkout: str) -> str | None:
+    def _lookup_recipe(self, issue_key: str, checkout: str = "") -> str | None:
         def _get(cur: sqlite3.Cursor) -> str | None:
             row = lookup_recipe_row(cur, issue_key, checkout)
             return row["recipe"] if row else None
@@ -517,7 +517,7 @@ class SemanticMemory:
         except sqlite3.OperationalError:
             return None  # table absent (pre-migration DB)
 
-    def _fetch_trace_text(self, task_id: str, checkout: str) -> str | None:
+    def _fetch_trace_text(self, task_id: str, checkout: str = "") -> str | None:
         def _get(cur: sqlite3.Cursor) -> str | None:
             rows = trace_rows(cur, task_id, checkout)
             if not rows:
