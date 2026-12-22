@@ -19,7 +19,7 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, cast
 
-from agent_system.observe import _winboard, _wrole, chat, roster, top
+from agent_system.observe import _winboard, _wrole, chat, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -33,6 +33,8 @@ KEY_NAMES = {**top.NAMES, "\n": "NEWLINE", "\x04": "DENY", "\x0b": "PICK"}  # En
 _SHELL = ("bash", "shell", "powershell", "command", "exec_command")
 _SID = re.compile(r"S-1-[\d-]+")
 _SESSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]{35}")
+_TELLING = ("command", "file_path", "pattern", "path", "url", "query", "description")
+_FIELD = re.compile(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)')
 _WORDS = {"new": "idle", "queued": "idle", "permission": "done", "partial": "failed", "skipped": "stopped"}
 _UNREAD = chat.Item("note", "no transcript of this agent can be read: only its events are known")
 
@@ -60,13 +62,18 @@ def account(uid: str) -> str:
     return name if name != uid else f"user-{uid.rsplit('-', 1)[-1]}"
 
 
+def _unescape(text: str) -> str:
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]), text)
+
+
 def _detail(inp: str) -> str:
     try:
         d = json.loads(inp)
-    except ValueError:
-        return inp[:200]
+    except ValueError:  # events carry only the start of a long input
+        cut = dict(_FIELD.findall(inp)) if inp.lstrip().startswith("{") else {}
+        return next((_unescape(cut[k])[:200] for k in _TELLING if k in cut), "") if cut else inp[:200]
     if isinstance(d, dict):
-        for k in ("command", "file_path", "pattern", "path", "url", "query", "description"):
+        for k in _TELLING:
             if isinstance(d.get(k), str):
                 return str(d[k])[:200]
     return ""
@@ -199,7 +206,7 @@ class Model(top.Model):
         if ev.get("pool", "claude") == "claude":  # before the line of this event is written: it names the role
             name, tool = ev.get("event"), str(ev.get("tool_name") or "")[:60]
             if name == "PreToolUse":
-                head = roster._input_head(ev) if isinstance(ev.get("input"), str | None) else ""
+                head = _detail(ev["input"]) if isinstance(ev.get("input"), str) else ""
                 self.recent.setdefault(key, deque(maxlen=20)).append((tool, head))
                 if tool.lower() in _SHELL:
                     self.busy.add(key)

@@ -104,7 +104,7 @@ class App(Protocol):
 
 
 def folded(jobs: Sequence[Job], sel: str | None, show_done: bool = False) -> set[str]:
-    """Finished jobs that were looked at and have nothing visible below them; the selected one stays."""
+    """Finished jobs from elsewhere that were looked at and have nothing visible below them; the selected one stays."""
     out: set[str] = set()
     if show_done:
         return out
@@ -114,7 +114,7 @@ def folded(jobs: Sequence[Job], sel: str | None, show_done: bool = False) -> set
         while shown and shown[-1] > j.depth:
             shown.pop()
             parent = True
-        if j.state in FINISHED and not (j.new or j.needs_you or parent or j.id == sel):
+        if j.state in FINISHED and not (j.conv or j.new or j.needs_you or parent or j.id == sel):
             out.add(j.id)
         else:
             shown.append(j.depth)
@@ -230,6 +230,12 @@ def _header(c: _Canvas, app: App, jobs: Sequence[Job]) -> None:
         x += len(text) + 3
 
 
+def _tier(model: str) -> str:
+    """claude-haiku-4-5 is haiku in a narrow column."""
+    m = re.search(r"opus|sonnet|haiku|fable", model)
+    return m[0] if m else model
+
+
 def _job_lines(c: _Canvas, y: int, x: int, width: int, rows: int, j: Job, me: bool, now: dt.datetime) -> None:
     sign, colour, word = _sign(j)
     bg = "_row" if me else ""
@@ -248,18 +254,19 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, rows: int, j: Job, me: bo
         tail.append((f" {clip(step, 16)}", "purple" + bg))
     if width >= 60:
         tail.append((f" {word:>9}", colour + bg))
+    if width >= 80:
         tools = getattr(j, "tools", None)
         count = f" {tools:>4} tool{'s' if tools != 1 else ' '}" if isinstance(tools, int) else " " * 11
         tail.append((count, "comment" + bg))
     if j.model:
-        tail.append((f"  {clip(clean(j.model), 10)}", "cyan" + bg))
+        tail.append((f"  {clip(_tier(clean(j.model)), 10)}", "cyan" + bg))
     tail.append((f" {_ago(secs) if secs is not None else '':>5}", "comment" + bg))
     tx = end - _width(tail)
     c.put(y, tx, tail, end)
     mark = [("> " if me else "  ", "pinkb" + bg), (" " * indent, bg), (f"{sign} ", ("hi" if colour == "yel" else colour + "b") + bg)]
     left = c.put(y, x, mark, tx)
     title = clean(j.description or j.role)
-    if j.role and j.depth:
+    if j.role:
         title = f"{clean(j.role)}: {title}" if j.description else title
     new = " NEW" if j.new and j.state in FINISHED else ""
     left = c.put(y, left, [(title, ("bold" if me or j.state not in FINISHED or j.new else "comment") + bg)], tx - len(new))
@@ -498,7 +505,7 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
         if not items:
             blocks.append([[("Nothing said yet. Type below and press Enter.", "comment")]])
         if conv and conv.state == "running" and conv.started:
-            spin = "◐◓◑◒"[v.tick // 2 % 4]
+            spin = "|/-\\"[v.tick // 2 % 4]  # the console fonts lack the round ones
             blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}  (^C stops)", "green")]])
     fixed = sum(map(len, blocks))
     total = fixed + len(tools)
