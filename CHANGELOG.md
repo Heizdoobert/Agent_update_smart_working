@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Docs
+- README: install, recorded data and disable steps for the observe hook; Windows notes; `python3.14` in the `agent-top` commands. `graphify-out/` is ignored by git.
+
 ### Added
 - **Memory screen gate and agent-writable inbox (F-7, GAP-10):** agents can now propose memory without writing to `agent_system.db`.
     - `agent_system/memory/learn_gate.py`: `screen(s, what)` refuses empty text, text over 4096 UTF-8 bytes, invisible or control characters (TAB, LF and CR are allowed; the hidden ranges and the categories Cc, Cf, Cs, Co, Cn, Zl, Zp are checked by `invisible(c)`) and instruction-like or delimiter patterns. It raises `LearnRejected` (a `ValueError`) as `"<what>: <reason>"` and never quotes the input (r8 6.1a1, E-1, D-17).
@@ -43,10 +46,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     - Where to read how the two repos connect: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 8.4.
 
 ### Changed
+- **Recovery recipes and parent traces are per checkout.** A new table `checkout_recipes` sits next to `recovery_recipes`, which stays as the untagged fallback: a lookup reads the checkout's own recipe first, then the untagged one. Parent traces follow the same rule and never come from another checkout. Older installs keep working on the same database, but they do not see rows in `checkout_recipes`.
+- `memory recipe-record` and `memory recipe-get` gained `--root` (default: the current directory) to pick the checkout.
 - **`agent_spawn_guard` allows `run_in_background` (#16, DEC-4):** background spawns of the lookup agents (`lookup-haiku`, `lookup-sonnet`) are no longer denied. Other subagent types and `isolation` are still refused.
 - **Probe P13 covers the full B1 fence (#16):** it now also checks local UDP and IPv6 `::1` rejects for both uids, that the `127.0.0.53` DNS stub still answers, and, as `flowexec`, that an unlisted local TCP port is rejected while `127.0.0.53:53` stays reachable.
 
 ### Fixed
+- **A crashing critic no longer fails `CriticEngine`:** it adds a `CRITIC_CRASHED` error diagnostic, scores 0 for that critic, and the aggregate result is REJECT. The other critics still run.
 - **Probe P13 accepts EPERM for rejected local UDP (#16):** when nft rejects locally generated UDP in the output hook, the kernel fails the send with EPERM (Python `PermissionError`), not `ECONNREFUSED`. P13 now accepts both for UDP. TCP still requires a refused connection, and a silently dropped packet still fails.
 - **Probe P8 (#16):** accepts a backgrounded `lookup-haiku` spawn in the positive case, checks denied calls against the guard policy, retries once when the model made no policy-breaking call, and keeps the output stream when it fails.
 - **Two bugs found only on the real host, fixed in Close_workflow (#28, #29):** the unit tests were green and did not catch either. `agent-bridge approve` crashed because `/dev/tty` was opened in text read-write mode, which an unseekable tty refuses (#28, now binary mode). Pushing to the root-owned staging repo failed with "dubious ownership" because the receive-pack child had no `safe.directory` (#29). The host copies were patched by hand with the same two one-file changes before the PRs merged.

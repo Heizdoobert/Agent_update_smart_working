@@ -28,7 +28,7 @@ Plan (A*/MCTS), Critic score, Reflect (<=5 rounds), Output. Every output passes 
 Three-tier memory with hybrid retrieval (FTS5 BM25 + optional vectors, RRF fusion):
 
 - **Semantic** — `semantic_memories` + `memory_vectors` + `semantic_fts`. Parent-Child ingestion: docs split by heading into short "child" insights, each linked to a `doc_parent:<file>` parent for trace expansion.
-- **Episodic** — recovery recipes (`recovery_recipes`), keyed lookup.
+- **Episodic** — recovery recipes, keyed lookup, scoped per checkout (`checkout_recipes`, with untagged `recovery_recipes` as fallback).
 - **Scratchpad** — per-step observation, clamped at `SCRATCHPAD_STEP_BYTES`.
 
 **`ContextBudget`** (`core/truncator.py`) — byte ceilings every egress path enforces:
@@ -78,8 +78,8 @@ its own. It reads the observe spools (`~/.local/state/agent-events`, `/var/lib/a
 the flow_engine logs and the agent-bridge ledgers; unreadable sources are shown as `unavailable`.
 
 ```bash
-/usr/bin/python3.11 -m agent_system.observe.top          # or: agent-top
-/usr/bin/python3.11 -m agent_system.observe.top --once   # one plain-text frame to stdout
+python3.14 -m agent_system.observe.top          # or: agent-top
+python3.14 -m agent_system.observe.top --once   # one plain-text frame to stdout
 ```
 
 Options: `--cwd DIR` (where new conversations run, default: here), `--model claude=haiku`, `--running`.
@@ -104,6 +104,57 @@ The mouse wheel is captured, so hold **Shift** while dragging to select and copy
 - **Permissions:** headless runs cannot ask. A denied tool is marked and ^O goes on in the real CLI. No bypass flag is ever passed.
 - **STALE:** the agent's session ended or restarted without it, or it sent nothing for 30 minutes and has no live child. Its next
   event turns it back to RUN.
+
+### Install the event hook
+
+`agent-top` sees other Claude Code sessions through the events that `agent_system/observe/hook.py` writes. Merge the
+entries below into your Claude Code `settings.json` and keep the hooks you already have. Replace `<python>` with a
+Python 3.14 interpreter and `<repo>` with the absolute path of this checkout (forward slashes also work on Windows).
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "\"<python>\" -s -P \"<repo>/agent_system/observe/hook.py\"", "async": true, "timeout": 10 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "\"<python>\" -s -P \"<repo>/agent_system/observe/hook.py\"", "async": true, "timeout": 10 }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "\"<python>\" -s -P \"<repo>/agent_system/observe/hook.py\"", "async": true, "timeout": 10 }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "\"<python>\" -s -P \"<repo>/agent_system/observe/hook.py\"", "async": true, "timeout": 10 }] }],
+    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "\"<python>\" -s -P \"<repo>/agent_system/observe/hook.py\"", "async": true, "timeout": 10 }] }],
+    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "\"<python>\" -s -P \"<repo>/agent_system/observe/hook.py\"", "async": true, "timeout": 10 }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "\"<python>\" -s -P \"<repo>/agent_system/observe/hook.py\"", "async": true, "timeout": 10 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "\"<python>\" -s -P \"<repo>/agent_system/observe/hook.py\"", "async": true, "timeout": 10 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "\"<python>\" -s -P \"<repo>/agent_system/observe/hook.py\"", "async": true, "timeout": 10 }] }]
+  }
+}
+```
+
+To run a copy from another folder, keep `hook.py` and `redact.py` side by side (plus `_win.py` on Windows).
+
+**What it records:** one JSON line per event with time, host, uid and user name (the SID and `USERNAME` on Windows),
+session, agent, tool and prompt ids, event and tool name, agent type, model, cwd and transcript path. `input` holds the
+prompt or the tool input; `output` holds the tool response, the error, or the last assistant message. Metadata covers
+`Agent` calls (description, subagent type, background flag, first 200 characters of the prompt, child id, status,
+model), session source or end reason, and tool duration. **So prompts and tool text are on disk.** Known secret patterns
+are masked first, which is best effort only. `input` and `output` are cut at 2 048 bytes each and a whole event at
+8 192 bytes. The hook opens no network connection, prints nothing and always exits 0.
+
+**Where:** `events-YYYYMMDD.jsonl` in `AGENT_EVENTS_DIR` if set. Otherwise `%LOCALAPPDATA%\agent-system\events` on
+Windows; elsewhere `/var/lib/agent-bridge/events/<user>` if writable, else `~/.local/state/agent-events`. A day file
+stops growing after it passes 50 MiB. When a new day file starts, your files older than 3 days are removed, then your
+oldest ones while the folder exceeds 50 MiB.
+
+**Disable:** remove these entries from `settings.json`. To keep them but write nothing, set `AGENT_EVENTS_DIR` to the
+null device (`/dev/null`, or `NUL` on Windows) in the environment Claude Code runs in. Neither removes files already
+written; delete the spool folder for that.
+
+## Windows notes
+
+- `agent-system memory search` can crash with `UnicodeEncodeError` (cp1252) when its output is piped or redirected.
+  Set `PYTHONUTF8=1` first (PowerShell: `$env:PYTHONUTF8 = "1"`).
+- `agent-system memory review` is unsupported: it prints `error: memory review is unsupported on Windows` and exits 3.
+  `--approve` and `--approve-all` are refused too (exit 4 `APPROVAL_REQUIRED` without a human terminal, else 3).
+- The observe hook and `agent-top` run on Windows (`windows-curses` is installed with the package there). Posting to
+  n8n does not: the forwarder cannot read the webhook secret, so only `--dry-run` works.
+- Use absolute Windows paths for `AGENT_SYSTEM_DB_DIR` (e.g. `D:\tmp\db`) to avoid POSIX path issues in Git Bash.
 
 ## Test
 
@@ -134,5 +185,3 @@ Restore the recorded value, or unset it only when there was no prior hook path.
 - `docs/PROJECT_MAP.md` · `docs/specs/` · `docs/failure-taxonomy.md`
 - `CAPABILITY_MAP.md` — 7-module map + specs
 - `Archive/bigdata-v04/` — archived, not part of runtime
-
-**Windows Note:** Use absolute Windows paths for `AGENT_SYSTEM_DB_DIR` (e.g., `D:\tmp\db`) to avoid POSIX path issues in Git Bash.
