@@ -30,6 +30,7 @@ from agent_system.memory.inbox import APPROVED_DB, APPROVED_DDL, INBOX_DB, row_s
 __all__ = ["ApprovedRow", "InboxRow", "cmd_review", "esc", "load_pending", "read_approved_rows", "review_publish", "snapshot_inbox"]
 
 MAX_INBOX = 16 * 1024 * 1024  # bytes; the inbox belongs to uid agent, so a review must not copy an unbounded file
+_NO_WINDOWS = "memory review is unsupported on Windows"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -68,6 +69,8 @@ def esc(s: str) -> str:
 
 def snapshot_inbox(src: Path, tmp_dir: Path) -> Path:
     """Copy the inbox to ``tmp_dir`` (0600). Refuses a symlink, anything but a regular file, or more than ``MAX_INBOX``."""
+    if sys.platform == "win32":
+        raise OSError(_NO_WINDOWS)
     dest = tmp_dir / "inbox.db"
     # O_NONBLOCK: a planted FIFO must not hang the open
     with open(os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as fin:
@@ -140,6 +143,8 @@ def _fsync(path: Path) -> None:
 
 def review_publish(rows: list[ApprovedRow], dest: Path) -> None:
     """Atomically replace ``dest`` with a read-only (0444) database holding exactly ``rows``."""
+    if sys.platform == "win32":
+        raise OSError(_NO_WINDOWS)
     tmp = dest.parent / f".approved.{os.getpid()}.tmp"
     os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     try:
@@ -191,6 +196,8 @@ def cmd_review(args: argparse.Namespace, *, read_tty: Callable[[str], str] | Non
     if (args.approve or args.approve_all) and not learn_gate.human_tty():
         sys.stderr.write("APPROVAL_REQUIRED: memory review needs a human terminal\n")
         return 4
+    if sys.platform == "win32":
+        return _refuse(f"error: {_NO_WINDOWS}")
     try:
         return _review(args, shas[0] if shas else None, read_tty or learn_gate.read_tty)
     except (OSError, sqlite3.Error) as exc:
