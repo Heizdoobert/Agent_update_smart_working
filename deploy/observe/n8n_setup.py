@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Idempotent n8n bring-up for agent observability (stdlib only, py3.11+).
 
-Creates data tables agent_events / agent_roster, the httpHeaderAuth credential, the
-"Agent events ingest" workflow (placeholders substituted) and publishes it.
+Creates data tables agent_events / agent_roster, the httpHeaderAuth credential and three workflows
+(placeholders substituted): "Agent ledger pipeline" (sub-workflow, never published), "Agent roster page"
+(GET /webhook/agents) and "Agent events ingest". The last two are published.
 Prints only ids, names and status; never the API key or the webhook secret.
 """
 from __future__ import annotations
@@ -11,6 +12,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 import urllib.error
@@ -20,9 +22,14 @@ from pathlib import Path
 from typing import Any
 
 CRED_NAME = "agent-events-webhook"
+PAGE_CRED_NAME = "agent-roster-page"
+PAGE_USER = "viewer"
 HEADER_NAME = "X-Agent-Events-Secret"
 WF_NAME = "Agent events ingest"
-WORKFLOW_FILE = Path(__file__).resolve().parent / "n8n" / "agent_events.workflow.json"
+WF_DIR = Path(__file__).resolve().parent / "n8n"
+WORKFLOW_FILE = WF_DIR / "agent_events.workflow.json"
+PIPELINE_FILE = WF_DIR / "agent_ledger_pipeline.workflow.json"
+ROSTER_PAGE_FILE = WF_DIR / "agent_roster_page.workflow.json"
 CFG_DIR = Path.home() / ".config" / "agent-events"
 
 TABLES: dict[str, list[tuple[str, str]]] = {
@@ -169,6 +176,33 @@ def ensure_credential(api: Api, secret: str, ids: dict[str, Any]) -> str:
     return str(created["id"])
 
 
+def ensure_page_password(path: Path) -> bool:
+    """Create the roster page password file (0600, O_EXCL, random) if absent. True when newly created. Never prints the value."""
+    if os.path.lexists(path):
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(secrets.token_urlsafe(24) + "\n")
+    return True
+
+
+def ensure_page_credential(api: Api, password: str, ids: dict[str, Any], fresh: bool) -> str:
+    """httpBasicAuth credential for the roster page. A freshly generated password is pushed into an already known credential."""
+    data = {"user": PAGE_USER, "password": password}
+    cid = ids.get("page_credential_id")
+    if cid:
+        if fresh:
+            api.ok("PATCH", f"/api/v1/credentials/{urllib.parse.quote(str(cid), safe='')}", {"data": data})
+            print(f"credential {PAGE_CRED_NAME} id={cid} password updated")
+        else:
+            print(f"credential {PAGE_CRED_NAME} id={cid} exists (from n8n_ids.json)")
+        return str(cid)
+    created = api.ok("POST", "/api/v1/credentials", {"name": PAGE_CRED_NAME, "type": "httpBasicAuth", "data": data})
+    print(f"credential {PAGE_CRED_NAME} id={created['id']} created")
+    return str(created["id"])
+
+
 def rotate_secret(api: Api, secret: str, ids: dict[str, Any]) -> None:
     cid = ids.get("credential_id")
     if not cid:
@@ -177,8 +211,15 @@ def rotate_secret(api: Api, secret: str, ids: dict[str, Any]) -> None:
     print(f"credential {CRED_NAME} id={cid} secret rotated")
 
 
-def render_workflow(template: str, cred_id: str, events_id: str, roster_id: str) -> dict[str, Any]:
-    for ph, val in (("__CRED_ID__", cred_id), ("__EVENTS_TABLE_ID__", events_id), ("__ROSTER_TABLE_ID__", roster_id)):
+def render_workflow(
+    template: str, cred_id: str, events_id: str, roster_id: str, pipeline_id: str | None = None, page_cred_id: str | None = None
+) -> dict[str, Any]:
+    subs = [("__CRED_ID__", cred_id), ("__EVENTS_TABLE_ID__", events_id), ("__ROSTER_TABLE_ID__", roster_id)]
+    if pipeline_id is not None:
+        subs.append(("__PIPELINE_WF_ID__", pipeline_id))
+    if page_cred_id is not None:
+        subs.append(("__PAGE_CRED_ID__", page_cred_id))
+    for ph, val in subs:
         template = template.replace(ph, json.dumps(val)[1:-1])
     left = sorted(set(re.findall(r"__[A-Z][A-Z_]*__", template)))
     if left:
@@ -187,15 +228,18 @@ def render_workflow(template: str, cred_id: str, events_id: str, roster_id: str)
     return {k: wf[k] for k in ("name", "nodes", "connections", "settings")}
 
 
-def ensure_workflow(api: Api, wf: dict[str, Any]) -> str:
-    found = next((w for w in api.list_all("/api/v1/workflows") if w.get("name") == WF_NAME), None)
+def ensure_workflow(api: Api, wf: dict[str, Any], publish: bool = True) -> str:
+    name = str(wf["name"])
+    found = next((w for w in api.list_all("/api/v1/workflows") if w.get("name") == name), None)
     if found is None:
         wid = str(api.ok("POST", "/api/v1/workflows", wf)["id"])
-        print(f"workflow {WF_NAME} id={wid} created")
+        print(f"workflow {name} id={wid} created")
     else:
         wid = str(found["id"])
         api.ok("PUT", f"/api/v1/workflows/{wid}", wf)
-        print(f"workflow {WF_NAME} id={wid} updated")
+        print(f"workflow {name} id={wid} updated")
+    if not publish:  # a sub-workflow (Execute Workflow Trigger only) has nothing to activate; callers run it by id
+        return wid
     status, _ = api.call("POST", f"/api/v1/workflows/{wid}/publish", {})
     if status in (404, 405):
         status, _ = api.call("POST", f"/api/v1/workflows/{wid}/activate", {})
@@ -219,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base-url", default="http://127.0.0.1:5678")
     ap.add_argument("--api-key-file", type=Path, default=CFG_DIR / "n8n_api_key")
     ap.add_argument("--secret-file", type=Path, default=CFG_DIR / "webhook_secret")
+    ap.add_argument("--page-password-file", type=Path, default=CFG_DIR / "roster_page_password")
     ap.add_argument("--ids-file", type=Path, default=CFG_DIR / "n8n_ids.json")
     ap.add_argument("--rotate-secret", action="store_true", help="push the current secret file into the existing credential and exit")
     ap.add_argument("--query-roster", type=int, metavar="N", help="print latest N roster rows as JSON and exit")
@@ -237,8 +282,24 @@ def main(argv: list[str] | None = None) -> int:
         tids = {name: ensure_table(api, name, cols) for name, cols in TABLES.items()}
         ids["credential_id"] = ensure_credential(api, secret, ids)
         ids["tables"] = tids
+        fresh = ensure_page_password(args.page_password_file)
+        page_pw = read_secret_file(args.page_password_file)  # refuses a symlink, wrong owner or mode before anything is sent
+        api.redact = (*api.redact, page_pw)
+        pst = args.page_password_file.stat()
+        mode = f"{stat.S_IMODE(pst.st_mode):04o}"
+        print(f"roster page password file {args.page_password_file} mode {mode} uid {pst.st_uid} size {pst.st_size}")
+        print(f"roster page password {'created' if fresh else 'reused'}; user {PAGE_USER}")
+        ids["page_credential_id"] = ensure_page_credential(api, page_pw, ids, fresh)
         save_ids(args.ids_file, ids)
-        wf = render_workflow(WORKFLOW_FILE.read_text(encoding="utf-8"), ids["credential_id"], tids["agent_events"], tids["agent_roster"])
+        # Order matters: ingest calls the pipeline by id, so the pipeline workflow must exist first.
+        ev, ro = tids["agent_events"], tids["agent_roster"]
+        pipe = render_workflow(PIPELINE_FILE.read_text(encoding="utf-8"), ids["credential_id"], ev, ro)
+        ids["pipeline_workflow_id"] = ensure_workflow(api, pipe, publish=False)
+        page_tpl = ROSTER_PAGE_FILE.read_text(encoding="utf-8")
+        page = render_workflow(page_tpl, ids["credential_id"], ev, ro, page_cred_id=ids["page_credential_id"])
+        ids["roster_page_workflow_id"] = ensure_workflow(api, page)
+        save_ids(args.ids_file, ids)
+        wf = render_workflow(WORKFLOW_FILE.read_text(encoding="utf-8"), ids["credential_id"], ev, ro, ids["pipeline_workflow_id"])
         ids["workflow_id"] = ensure_workflow(api, wf)
         save_ids(args.ids_file, ids)
     except SetupError as exc:

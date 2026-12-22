@@ -555,85 +555,61 @@
       }
     },
     {
-      "id": "n-sched",
-      "name": "Daily 03:00",
-      "type": "n8n-nodes-base.scheduleTrigger",
+      "id": "n-if-ledger",
+      "name": "Is ledger event",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        -300
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c2",
+              "leftValue": "={{ $json.pool === 'flowexec' && ($json.event === 'plan' || $json.event === 'plan_step') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n-feed",
+      "name": "Feed pipeline",
+      "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [
-        0,
-        360
+        960,
+        -300
       ],
+      "onError": "continueRegularOutput",
       "parameters": {
-        "rule": {
-          "interval": [
-            {
-              "field": "days",
-              "daysInterval": 1,
-              "triggerAtHour": 3,
-              "triggerAtMinute": 0
-            }
-          ]
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "__PIPELINE_WF_ID__"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
         }
-      }
-    },
-    {
-      "id": "n-del-events",
-      "name": "Delete old agent_events",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "position": [
-        240,
-        300
-      ],
-      "parameters": {
-        "resource": "row",
-        "operation": "deleteRows",
-        "dataTableId": {
-          "__rl": true,
-          "mode": "id",
-          "value": "__EVENTS_TABLE_ID__"
-        },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "ts",
-              "condition": "lt",
-              "keyValue": "={{ $now.minus({ days: 14 }).toISO() }}"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "n-del-roster",
-      "name": "Delete old agent_roster",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "position": [
-        240,
-        420
-      ],
-      "parameters": {
-        "resource": "row",
-        "operation": "deleteRows",
-        "dataTableId": {
-          "__rl": true,
-          "mode": "id",
-          "value": "__ROSTER_TABLE_ID__"
-        },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "updated_at",
-              "condition": "lt",
-              "keyValue": "={{ $now.minus({ days: 14 }).toISO() }}"
-            }
-          ]
-        },
-        "options": {}
       }
     }
   ],
@@ -667,6 +643,11 @@
             "node": "Upsert agent_events",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Is ledger event",
+            "type": "main",
+            "index": 0
           }
         ],
         [
@@ -678,16 +659,11 @@
         ]
       ]
     },
-    "Daily 03:00": {
+    "Is ledger event": {
       "main": [
         [
           {
-            "node": "Delete old agent_events",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Delete old agent_roster",
+            "node": "Feed pipeline",
             "type": "main",
             "index": 0
           }
@@ -696,6 +672,8 @@
     }
   },
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all"
   }
 }
