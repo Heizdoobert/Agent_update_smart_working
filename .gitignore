@@ -79,3 +79,9 @@ uv.lock
 # mutmut generated artifacts
 mutants/
 mutmut-stats.json
+
+# local tooling output
+graphify-out/
+.claude/
+.codex/
+/g.py
