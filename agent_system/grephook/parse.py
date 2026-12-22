@@ -6,6 +6,7 @@ import itertools
 import os
 import re
 import shlex
+import sys
 import time
 
 from agent_system.grephook.enclose import read_source
@@ -19,13 +20,26 @@ _TOOLS = {"rg", "grep", "egrep", "fgrep", "ag", "ack"}
 _SEPARATORS = {"|", "||", "&&", ";", "&", "|&", ";;"}
 _NUM = re.compile(r":(\d+):")
 _BARE_NUM = re.compile(r"(\d+):")
+# Git Bash: an unquoted drive path (D:\src\a.py) whose backslashes must survive POSIX lexing
+_DRIVE_PATH = re.compile(r"""(?<![^\s=<>])[A-Za-z]:\\[^\s'"|;&<>()]*""")
+_PS_SINGLE = re.compile(r"'[^']*'")
+_PS_DOUBLE = re.compile(r'"[^"`$]*"')
+_PS_UNSAFE = re.compile(r"[`$@;(){}\r\n\"']")  # a quote left over is unbalanced or an unsafe double-quoted string
 
 
-def _segments(cmd: str) -> list[list[str]] | None:
+def _segments(cmd: str, powershell: bool = False) -> list[list[str]] | None:
     """Command split into pipeline/list segments of shell tokens; None if it cannot be tokenised."""
+    if powershell:
+        rest = _PS_DOUBLE.sub(" ", _PS_SINGLE.sub(" ", cmd.strip()))
+        if _PS_UNSAFE.search(rest):
+            return None
+    elif sys.platform == "win32":
+        cmd = _DRIVE_PATH.sub(lambda m: m.group().replace("\\", "\\\\"), cmd)
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
+        if powershell:  # backslash is literal in PowerShell
+            lex.escape = ""
         tokens = list(lex)
     except ValueError:
         return None
@@ -40,11 +54,17 @@ def _segments(cmd: str) -> list[list[str]] | None:
 
 def _is_grep_segment(seg: list[str]) -> bool:
     # a grep tool within the first few tokens covers `sudo rg`, `FOO=1 rg`, `xargs -0 grep`, `git grep`
-    return any(os.path.basename(t) in _TOOLS for t in seg[:4])
+    return any(_tool_name(t) in _TOOLS for t in seg[:4])
 
 
-def is_grep_command(cmd: str) -> bool:
-    segs = _segments(cmd)
+def _tool_name(token: str) -> str:
+    if sys.platform == "win32":  # `C:\\bin\\RG.EXE` is rg
+        return token.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    return os.path.basename(token)
+
+
+def is_grep_command(cmd: str, powershell: bool = False) -> bool:
+    segs = _segments(cmd, powershell)
     return bool(segs) and any(_is_grep_segment(s) for s in segs or [])
 
 
@@ -52,9 +72,9 @@ def _has_line_numbers(seg: list[str]) -> bool:
     return any(t == "--line-number" or (t.startswith("-") and not t.startswith("--") and "n" in t[1:]) for t in seg)
 
 
-def default_path_from_command(cmd: str, cwd: str) -> str | None:
+def default_path_from_command(cmd: str, cwd: str, powershell: bool = False) -> str | None:
     """The one file a single-file grep (run with -n) searched; its output then carries no path. Else None."""
-    segs = _segments(cmd)
+    segs = _segments(cmd, powershell)
     if not segs or not _is_grep_segment(segs[0]) or not _has_line_numbers(segs[0]):  # a pipe-fed grep numbers the pipe
         return None
     files: list[str] = []

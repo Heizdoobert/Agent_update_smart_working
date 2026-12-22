@@ -11,6 +11,7 @@ import ctypes
 import functools
 import importlib
 import os
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -107,6 +108,8 @@ _CAPSULE = b"tree_sitter.Language"  # module constant: the capsule keeps a point
 
 def _ctypes_language(name: str) -> Any | None:
     """Grammar loaded straight from the pack's cache dir by exact filename; no download, no input-derived path."""
+    if sys.platform == "win32":  # fail closed: owner and DACL of the library are not checked here
+        return None
     tslp = importlib.import_module("tree_sitter_language_pack")
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     libs = Path(cache, "tree-sitter-language-pack", f"v{tslp.__version__}", "libs")

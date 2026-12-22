@@ -51,14 +51,15 @@ def _grep_text(data: dict[str, Any], cwd: str) -> tuple[str, str | None] | None:
     tool, ti, resp = data.get("tool_name"), data.get("tool_input"), data.get("tool_response")
     if not isinstance(ti, dict):
         return None
-    if tool == "Bash":
+    powershell = tool == "PowerShell" and sys.platform == "win32"
+    if tool == "Bash" or powershell:
         from agent_system.grephook.parse import default_path_from_command, is_grep_command  # lazy: keep the non-grep path cheap
 
         cmd = ti.get("command")
-        if not isinstance(cmd, str) or not is_grep_command(cmd):
+        if not isinstance(cmd, str) or not is_grep_command(cmd, powershell):
             return None
         text = resp.get("stdout") if isinstance(resp, dict) else resp
-        return (text, default_path_from_command(cmd, cwd)) if isinstance(text, str) else None
+        return (text, default_path_from_command(cmd, cwd, powershell)) if isinstance(text, str) else None
     if tool == "Grep" and ti.get("output_mode") == "content":
         text = resp.get("content") if isinstance(resp, dict) else resp
         path = ti.get("path")
@@ -87,7 +88,10 @@ def build_context(data: dict[str, Any]) -> str:
 
 def main() -> int:
     try:
-        data = json.load(sys.stdin)
+        if sys.platform == "win32":  # stdin defaults to the ANSI code page there; hook JSON is UTF-8
+            data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        else:
+            data = json.load(sys.stdin)
         ctx = build_context(data) if isinstance(data, dict) else ""
         if ctx:
             out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": ctx}}
