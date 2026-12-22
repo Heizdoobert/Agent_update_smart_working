@@ -64,10 +64,8 @@ _TOKENS = re.compile(
 
 _ARG = r"(?:'[^'\r\n]{0,4096}'|\"[^\"\r\n]{0,4096}\"|[^\s;&|\"']{1,4096})"
 # (literal that must be present in the lowercased text, pattern, replacement). The literal check keeps the hook
-# fast: a pattern only runs on text that can match it.
-_EXTRA = tuple(
-    (needle, re.compile(pattern), repl)
-    for needle, pattern, repl in (
+# fast: the hook is a new process per event, so a pattern is compiled and run only on text that can match it.
+_EXTRA = (
         ("aiza", r"AIza[0-9A-Za-z_-]{30,4096}", REDACTED),
         ("eyj", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,4096}\.eyJ[A-Za-z0-9_-]{2,8192}\.[A-Za-z0-9_-]{0,4096}", REDACTED),
         ("xapp-", r"xapp-[A-Za-z0-9-]{8,4096}", REDACTED),
@@ -76,7 +74,7 @@ _EXTRA = tuple(
         ("_live_", r"(?:sk|rk)_live_[A-Za-z0-9]{8,4096}", REDACTED),
         (":aa", r"(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,64}", REDACTED),
         ("hooks.slack.com", r"(?i)(hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/)[A-Za-z0-9_/-]{8,4096}", rf"\1{REDACTED}"),
-        ("/api/webhooks/", r"(?i)(discord(?:app)?\.com/api/webhooks/)[A-Za-z0-9_/-]{8,4096}", rf"\1{REDACTED}"),
+        ("/webhooks/", r"(?i)(discord(?:app)?\.com/api/(?:v\d{1,3}/)?webhooks/)[A-Za-z0-9_/-]{8,4096}", rf"\1{REDACTED}"),
         ("://", r"(?i)(https?://)[^/\s:@?#\"']{8,4096}@", rf"\1{REDACTED}@"),
         ("sig=", r"(?i)([?&]sig=)[^&#\s\"']{1,4096}", rf"\1{REDACTED}"),
         ("sshpass", r"(\bsshpass(?:\s{1,8}-[A-Za-oq-z]{1,8}){0,4}\s{1,8}-p\s{0,8})" + _ARG, rf"\1{REDACTED}"),
@@ -97,12 +95,11 @@ _EXTRA = tuple(
             r"PuTTY-User-Key-File-\d:(?:[\s\S]{0,16384}?Private-(?:MAC|Hash):[^\r\n]{0,256}|[\s\S]*)",
             REDACTED,
         ),
-    )
 )
 
 # Files whose content is a secret as a whole.
 _PATH_KEYS = ("file_path", "path", "notebook_path", "filename", "glob")
-_PATH_SPLIT = re.compile(r"[^\s\"'`=<>;|&(),]+")
+_PATH_SPLIT = re.compile(r"[^\s\"'`=<>;|&(),:@{}\[\]]+")
 _PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^\r\n]{1,4096})", re.M)
 
 
@@ -122,10 +119,10 @@ def sensitive_input(tool: Any, tool_input: Any) -> bool:
         text = " ".join(x for x in v if isinstance(x, str)) if isinstance(v, list) else v
         if not isinstance(text, str):
             continue
-        if "*** Begin Patch" in text:
-            if any(sensitive_path(m.group(1)) for m in _PATCH_FILE.finditer(text)):
-                return True
-        elif key in ("command", "cmd") and any(sensitive_path(m.group(0)) for m in _PATH_SPLIT.finditer(text)):
+        shell, marker, patch = text.partition("*** Begin Patch")
+        if marker and any(sensitive_path(m.group(1)) for m in _PATCH_FILE.finditer(patch)):
+            return True
+        if key in ("command", "cmd") and any(sensitive_path(m.group(0)) for m in _PATH_SPLIT.finditer(shell)):
             return True
     return False
 
@@ -139,9 +136,9 @@ def mask_text(s: str) -> str:
         return f"[REDACTED env dump len={len(s)}]"
     s = _PEM.sub(REDACTED, s)
     low = s.lower()
-    for needle, rx, repl in _EXTRA:
+    for needle, pattern, repl in _EXTRA:
         if needle in low:
-            s = rx.sub(repl, s)
+            s = re.sub(pattern, repl, s)  # re caches the compiled pattern
     s = _TOKENS.sub(REDACTED, s)
     s = _COOKIE_LINE.sub(rf"\1{REDACTED}", s)
     s = _NAME_VALUE.sub(rf"\1{REDACTED}", s)
