@@ -305,3 +305,50 @@ def test_f19_flow_exec_unknown_status_is_failed_raw_kept() -> None:
     rows = {}
     roster.apply(rows, flow_ev("exec", meta={"task_id": "1", "status": "done"}))
     assert rows["flow:flow_skill:task:1"]["status"] == "done"
+
+
+# ---- stale agents ----------------------------------------------------------
+
+
+def at(minute: int) -> str:
+    return f"2026-12-21T10:{minute:02d}:00.000Z"
+
+
+def test_killed_subagents_go_stale_when_their_session_ends_or_restarts() -> None:
+    def spawned() -> tuple[dict[str, Any], dict[str, Any]]:
+        return run([cev("UserPromptSubmit", ts=at(0)), cev("SubagentStart", agent_id="a1", ts=at(1)),
+                    cev("PreToolUse", agent_id="a1", tool_name="Bash", ts=at(2))])  # fmt: skip
+
+    for last in (cev("SessionEnd", ts=at(5)), cev("SessionStart", source="resume", ts=at(5))):
+        rows, pending = spawned()
+        assert "a1" in roster.apply(rows, last, pending)
+        assert (rows["a1"]["status"], rows["a1"]["ended_at"]) == ("stale", at(2))
+        roster.apply(rows, cev("SubagentStart", agent_id="a1", ts=at(9)), pending)  # the CLI resumes it under the same id
+        assert (rows["a1"]["status"], rows["a1"]["ended_at"]) == ("running", None)
+    rows, pending = spawned()
+    roster.apply(rows, cev("SessionStart", source="compact", ts=at(5)), pending)  # same process goes on
+    assert rows["a1"]["status"] == rows["main:S"]["status"] == "running"
+    roster.apply(rows, cev("SessionEnd", uid=999, ts=at(6)), pending)
+    assert rows["a1"]["status"] == "running"
+
+
+def test_started_session_without_prompt_is_idle_and_finished_agent_can_be_resumed() -> None:
+    rows, pending = run([cev("SessionStart", source="startup", ts=at(0))])
+    assert rows["main:S"]["status"] == "idle"
+    for e in (cev("SubagentStart", agent_id="a1", ts=at(1)), cev("SubagentStop", agent_id="a1", ts=at(2))):
+        roster.apply(rows, e, pending)
+    assert rows["a1"]["status"] == "done"
+    roster.apply(rows, cev("SubagentStart", agent_id="a1", ts=at(4)), pending)
+    assert rows["a1"]["status"] == "running"
+
+
+def test_sweep_marks_only_silent_rows_and_the_next_event_revives_them() -> None:
+    rows, pending = run([cev("UserPromptSubmit", ts=at(0)), agent_pre("t1", ts=at(0)), cev("SubagentStart", agent_id="a1", ts=at(0)),
+                         agent_post("t1", "a1", ts=at(0)), cev("UserPromptSubmit", sid="Q", ts=at(0))])  # fmt: skip
+    roster.apply(rows, cev("PostToolUse", agent_id="a1", tool_name="Bash", ts=at(29)), pending)
+    rows["a1"]["status"] = "running"
+    assert roster.sweep(rows, at(20)) == set()  # quiet for 20 minutes is still running
+    assert roster.sweep(rows, at(45)) == {"main:Q"}  # main:S waits for its live child a1
+    assert roster.sweep(rows, "2026-12-21T11:30:00.000Z") == {"main:S", "a1"}
+    roster.apply(rows, cev("PostToolUse", agent_id="a1", tool_name="Bash", ts="2026-12-21T11:31:00.000Z"), pending)
+    assert (rows["a1"]["status"], rows["a1"]["ended_at"]) == ("running", None)

@@ -1,7 +1,8 @@
-"""agent-top: live terminal dashboard of every agent (stdlib curses only, no network).
+"""agent-top: live terminal dashboard of every agent, with a prompt line to talk to agent CLIs (stdlib curses, no network).
 
-Reuses the forwarder's readers (spools, flow_engine logs, agent-bridge ledgers) and roster.apply.
-Metadata only: prompt text, tool input/output bodies, task text and plan goals are never rendered.
+Reuses the forwarder's readers (spools, flow_engine logs, agent-bridge ledgers) and roster.apply. Other agents are shown by
+metadata only: prompt text, tool input/output bodies, task text and plan goals are never rendered. Only conversations started
+here (chat.py) show their text, from memory.
 
     python3.11 -m agent_system.observe.top            # live TUI
     python3.11 -m agent_system.observe.top --once     # one plain-text frame to stdout
@@ -10,27 +11,49 @@ Metadata only: prompt text, tool input/output bodies, task text and plan goals a
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import os
+import re
 import shutil
+import subprocess
 import sys
+import threading
 import time
 from collections import defaultdict, deque
+from collections.abc import Mapping
 from typing import Any
 
-from agent_system.observe import forwarder, roster
+from agent_system.observe import chat, forwarder, roster
+from agent_system.observe.chat import Line, clean, clip, wid
 
 ALT_EVENTS = "/var/lib/agent-events"  # per-uid spools as installed on this host (e.g. agent/)
-EV_CAP = 200  # log lines kept per agent
-STATE = {"running": "RUN", "done": "DONE", "failed": "FAIL", "idle": "IDLE"}
-LOG_META = ("subagent_type", "child_status", "resolved_model", "duration_ms", "source", "reason")  # never prompt_head
-_G = {  # 3-row glyphs for the banner
-    "A": ("┌─┐", "├─┤", "┴ ┴"), "G": ("┌─┐", "│ ┬", "└─┘"), "E": ("┌─┐", "├┤ ", "└─┘"), "N": ("┌┐┌", "│││", "┘└┘"),
-    "T": ("┌┬┐", " │ ", " ┴ "), "S": ("┌─┐", "└─┐", "└─┘"), "Y": ("┬ ┬", "└┬┘", " ┴ "), "M": ("┌┬┐", "│││", "┴ ┴"), " ": ("  ",) * 3,
+STREAM_CAP = 3000  # shell lines kept, all agents together
+STATE = {"running": "RUN", "done": "DONE", "failed": "FAIL", "idle": "WAIT", "stale": "STALE"}
+CONV_STATE = {"running": "RUN", "done": "DONE", "failed": "FAIL", "permission": "PERM", "stopped": "STOP", "new": "WAIT"}
+RANK = {"RUN": 0, "WAIT": 1, "STALE": 2}  # job list order; finished ones follow, newest first
+FLOW_KINDS = ("task", "plan", "plan_step")
+_BIG = {
+    "A": (" █████╗ ", "██╔══██╗", "███████║", "██╔══██║", "██║  ██║", "╚═╝  ╚═╝"),
+    "G": (" ██████╗ ", "██╔════╝ ", "██║  ███╗", "██║   ██║", "╚██████╔╝", " ╚═════╝ "),
+    "E": ("███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "███████╗", "╚══════╝"),
+    "N": ("███╗   ██╗", "████╗  ██║", "██╔██╗ ██║", "██║╚██╗██║", "██║ ╚████║", "╚═╝  ╚═══╝"),
+    "T": ("████████╗", "╚══██╔══╝", "   ██║   ", "   ██║   ", "   ██║   ", "   ╚═╝   "),
+    "S": ("███████╗", "██╔════╝", "███████╗", "╚════██║", "███████║", "╚══════╝"),
+    "Y": ("██╗   ██╗", "╚██╗ ██╔╝", " ╚████╔╝ ", "  ╚██╔╝  ", "   ██║   ", "   ╚═╝   "),
+    "M": ("███╗   ███╗", "████╗ ████║", "██╔████╔██║", "██║╚██╔╝██║", "██║ ╚═╝ ██║", "╚═╝     ╚═╝"),
+    " ": ("  ",) * 6,
+}
+_SMALL = {
+    "A": ("▄▀█", "█▀█"), "G": ("█▀▀", "█▄█"), "E": ("█▀▀", "██▄"), "N": ("█▄ █", "█ ▀█"), "T": ("▀█▀", " █ "),
+    "S": ("█▀", "▄█"), "Y": ("█▄█", " █ "), "M": ("█▀▄▀█", "█ ▀ █"), " ": (" ", " "),
 }  # fmt: skip
-BANNER = ["".join(_G[c][i] for c in "AGENT SYSTEM") for i in range(3)]
-PANELS = ("agents", "tasks", "log")
+KEYS = "Enter send  Tab target  ^T view  ^N/^P select  ^O open CLI  ^C stop  ^Q quit"
 Op = tuple[int, int, str, str]  # y, x, text, style
+
+
+def banner(text: str, font: Mapping[str, tuple[str, ...]], sep: str = "") -> list[str]:
+    return [sep.join(font[c][i] for c in text) for i in range(len(font["A"]))]
 
 
 def _ts(s: str | None) -> dt.datetime | None:
@@ -46,17 +69,45 @@ def _dur(sec: float) -> str:
     return f"{h}h{rem // 60:02d}m" if h else f"{rem // 60}m{rem % 60:02d}s"
 
 
-def event_line(ev: dict[str, Any]) -> str:
-    """One log line from allowlisted metadata only (never input/output/prompt_head)."""
-    meta = ev.get("meta") or {}
-    t = _ts(ev.get("ts"))
-    parts = [t.astimezone().strftime("%H:%M:%S") if t else "--:--:--", f"{ev.get('event') or '?':<18}", ev.get("tool_name") or ""]
-    if ev.get("tool_name") == "Agent" and isinstance(meta.get("description"), str):
-        parts.append(f'"{meta["description"][:60]}"')
-    parts += [f"{k}={str(meta[k])[:40]}" for k in LOG_META if meta.get(k) not in (None, "")]
-    if ev.get("model"):
-        parts.append(f"model={str(ev['model'])[:40]}")
-    return " ".join(p for p in parts if p)
+def _ms(v: Any) -> str:
+    return "" if not isinstance(v, (int, float)) else f" {v:.0f}ms" if v < 1000 else f" {v / 1000:.1f}s"
+
+
+def _short(aid: str) -> str:
+    return aid.removeprefix("main:")[:8]
+
+
+def _tilde(p: str) -> str:
+    home = os.path.expanduser("~")
+    return "~" + p[len(home) :] if p == home or p.startswith(home + os.sep) else p
+
+
+def event_segs(name: str, tool: str, meta: dict[str, Any], who: str, sid: str, label: str = "") -> Line:
+    """One shell line from allowlisted metadata only (never input, output or prompt_head)."""
+    tag = (f"  · {who}:{sid}", "dim")
+    if name == "PreToolUse":
+        return [(who, "pink"), (f":{sid}$ ", "yel"), (tool or "?", "bold")]
+    if name == "PostToolUse":
+        return [("+ done", "yel"), (_ms(meta.get("duration_ms")), ""), (f"  {tool}", "dim"), tag]
+    if name == "PostToolUseFailure":
+        return [("- failed", "fail"), (_ms(meta.get("duration_ms")), ""), (f"  {tool}", "dim"), tag]
+    if name in ("SubagentStart", "SessionStart", "Start"):
+        src = str(meta.get("source") or "")
+        return [(f"> {'session' if name == 'SessionStart' else label or 'conversation'}  /  start {src}".rstrip(), "yel"), tag]
+    text = {
+        "UserPromptSubmit": "prompt received", "Stop": "turn finished", "SubagentStop": "agent finished", "SessionEnd": "session ended",
+    }.get(name, name)  # fmt: skip
+    return [(text, "fail" if name.endswith("Failure") else "pink"), tag]
+
+
+@dataclasses.dataclass
+class Entry:
+    ts: str  # ISO-8601 Z
+    key: str
+    segs: Line
+
+    def __len__(self) -> int:
+        return sum(len(t) for t, _ in self.segs)
 
 
 class Model:
@@ -65,13 +116,16 @@ class Model:
         self.state: dict[str, Any] = {"files": {}}
         self.rows: dict[str, dict[str, Any]] = {}
         self.pending: dict[str, Any] = {}
-        self.log: dict[str, deque[str]] = {}
+        self.stream: deque[Entry] = deque(maxlen=STREAM_CAP)
+        self.new: list[Entry] = []  # read but not in `stream` yet: sources are merged by time once all are read
+        self.info: dict[str, dict[str, str]] = {}  # row id -> cwd, last (event or tool name)
+        self.steps: dict[str, int] = {}  # plan row id -> known number of steps
         self.descs: set[str] = set()  # Agent-tool descriptions: the only free text a row label may show
-        self.skipped: dict[str, str] = {}
-        forwarder.log = self._note  # forwarder warnings must not hit stderr under curses
-
-    def _note(self, msg: str) -> None:
-        self.skipped[msg[:120]] = msg
+        self.convs: list[chat.Conv] = []
+        self.backends: dict[str, chat.Backend] = {}
+        self.src: list[tuple[str, bool]] = []
+        self.loaded = False
+        self.untyped = 0  # characters appended live; the TUI takes them over into its typing effect
 
     def sources(self) -> list[tuple[str, bool]]:
         out = [
@@ -82,7 +136,8 @@ class Model:
             out.append(("bridge", os.access(os.path.join(self.args.bridge, "reports"), os.R_OK | os.X_OK)))
         return out
 
-    def poll(self, max_batches: int = 50) -> None:
+    def poll(self, max_batches: int = 50) -> bool:
+        """Read new events. False if the batch limit was hit: call again soon, there may be more."""
         for _ in range(max_batches):
             evs, new = forwarder.collect(self.args, self.state)
             self.state["files"].update(new)
@@ -90,30 +145,67 @@ class Model:
                 self.ingest(ev)
             if not evs:
                 break
-        roster.prune(self.rows, self.pending, forwarder.iso(dt.datetime.now(dt.UTC).isoformat()))
-        for k in [k for k in self.log if k not in self.rows]:
-            del self.log[k]
+        else:
+            return False
+        self.stream.extend(sorted(self.new, key=lambda e: e.ts))
+        self.untyped += sum(map(len, self.new)) if self.loaded else 0
+        self.new.clear()
+        now = forwarder.iso(dt.datetime.now(dt.UTC).isoformat())
+        roster.prune(self.rows, self.pending, now)
+        roster.sweep(self.rows, now)
+        both: tuple[dict[str, Any], ...] = (self.info, self.steps)
+        for d in both:
+            for k in [k for k in d if k not in self.rows]:
+                del d[k]
         for p in [p for p in self.state["files"] if not os.path.exists(p)]:  # day rollover: old spool files deleted
             del self.state["files"][p]
         if len(self.descs) > 5000:  # ponytail: crude cap; labels fall back to agent_type until re-seen
             self.descs.clear()
+        self.src, self.loaded = self.sources(), True
+        return True
 
     def ingest(self, ev: dict[str, Any]) -> None:
         try:
-            roster.apply(self.rows, ev, self.pending)
+            changed = roster.apply(self.rows, ev, self.pending)
         except Exception:  # one odd event must never kill the dashboard
             return
+        meta, name, tool = ev.get("meta") or {}, str(ev.get("event") or "?")[:40], str(ev.get("tool_name") or "")[:60]
         if ev.get("pool", "claude") != "claude":
+            pid = f"flow:{ev['pool']}:plan:{meta.get('plan')}"
+            if type(meta.get("step_count")) is int:
+                self.steps[pid] = meta["step_count"]
+            for i in sorted(changed)[-1:]:  # a step event changes its plan row too: "step" sorts after "plan"
+                r = self.rows[i]
+                what = [(f"> {r['agent_type'] if r['agent_type'] in FLOW_KINDS else 'task'} ", "yel"), (i.split(":", 3)[-1], "bold")]
+                self._add(ev["ts"], i, [*what, (f"  {r['status']}", "pink"), (f"  · {ev['pool']}", "dim")])
             return
-        meta = ev.get("meta") or {}
-        if ev.get("tool_name") == "Agent" and isinstance(meta.get("description"), str) and meta["description"]:
+        if tool == "Agent" and isinstance(meta.get("description"), str) and meta["description"]:
             self.descs.add(meta["description"])
         key = ev.get("agent_id") or f"main:{ev.get('session_id') or ''}"
-        self.log.setdefault(key, deque(maxlen=EV_CAP)).append(event_line(ev))
+        row = self.rows.get(key)
+        if not row or key not in changed:
+            return
+        info = self.info.setdefault(key, {})
+        info["last"] = tool or name
+        if ev.get("cwd"):
+            info["cwd"] = str(ev["cwd"])
+        self._add(ev["ts"], key, event_segs(name, tool, meta, f"{row['model_tier'][:12]}@{row.get('uid')}", _short(key), self.label(row)))
+
+    def _add(self, ts: str, key: str, segs: Line) -> None:
+        self.new.append(Entry(ts, key, [(clean(t)[:120], s) for t, s in segs]))
+
+    def conv_event(self, conv: chat.Conv, name: str, tool: str) -> None:
+        """A conversation started here in the shell stream: metadata only, like every other agent."""
+        ts = forwarder.iso(dt.datetime.now(dt.UTC).isoformat())
+        self._add(
+            ts,
+            conv.id,
+            event_segs(name, tool[:60], {}, f"{conv.backend.name}@{os.getuid()}", f"#{conv.n}", f"{conv.backend.name} #{conv.n}"),
+        )
 
     def label(self, r: dict[str, Any]) -> str:
         if r["agent_id"].startswith("main:"):
-            return f"session {r['agent_id'][5:13]}"
+            return f"session {_short(r['agent_id'])}"
         role = r.get("role") or ""
         return f"{r['agent_type']}: {role}" if role in self.descs else f"{r['agent_type']} {r['agent_id'][:10]}"
 
@@ -138,157 +230,732 @@ class Model:
         return [(d, r) for d, r in out if r["status"] == "running"] if only_run else out
 
     def tasks(self) -> list[dict[str, Any]]:
-        return sorted((r for r in self.rows.values() if r["agent_id"].startswith("flow:")), key=lambda r: r["updated_at"], reverse=True)
+        """Tasks and plans, newest first (plan steps are counted in their plan)."""
+        rows = [r for r in self.rows.values() if r["agent_id"].startswith("flow:") and r["agent_type"] != "plan_step"]
+        return sorted(rows, key=lambda r: r["updated_at"], reverse=True)
+
+    def progress(self, plan: str) -> tuple[int, int | None]:
+        """(finished steps, all steps); the total is None while the plan is open and never told its size."""
+        steps = [r for r in self.rows.values() if r["parent_id"] == plan]
+        done = sum(r["status"] in roster.TERMINAL for r in steps)
+        total = self.steps.get(plan) or (len(steps) if self.rows[plan]["status"] in roster.TERMINAL else None)
+        return done, max(total, len(steps)) if total else None
 
     def counts(self) -> dict[str, int]:
         c = dict.fromkeys(STATE.values(), 0)
-        for _, r in self.agents():
-            s = STATE.get(r["status"])
-            if s:
-                c[s] += 1
+        for j in self.jobs():
+            c[j.state] = c.get(j.state, 0) + 1
         return c
 
+    def jobs(self, only_run: bool = False) -> list[Job]:
+        """Own conversations, then agents and running plan steps: running first, finished last."""
+        convs = [Job(c.id, CONV_STATE[c.state], f"{c.backend.name} #{c.n}: {c.title}", conv=c) for c in reversed(self.convs)]
+        rows = [
+            r
+            for r in self.rows.values()
+            if not r["agent_id"].startswith("flow:") or (r["agent_type"], r["status"]) == ("plan_step", "running")
+        ]
+        rows.sort(key=lambda r: r["started_at"] if r["status"] == "running" else r["updated_at"], reverse=True)
+        jobs = [Job(r["agent_id"], STATE.get(r["status"], r["status"][:5].upper()), self._job_label(r), row=r) for r in rows]
+        jobs.sort(key=lambda j: RANK.get(j.state, 3))
+        return [j for j in convs + jobs if j.state == "RUN" or not only_run]
 
-def _elapsed(r: dict[str, Any], now: dt.datetime) -> str:
-    a, b = _ts(r["started_at"]), _ts(r.get("ended_at")) or now
-    return _dur((b - a).total_seconds()) if a else "?"
+    def _job_label(self, r: dict[str, Any]) -> str:
+        if r["agent_id"].startswith("flow:"):
+            return f"step {r['agent_id'].split(':', 3)[-1]}"
+        role = r.get("role") or ""
+        return role if role in self.descs and not r["agent_id"].startswith("main:") else self.label(r)
 
 
-def _box(ops: list[Op], y: int, x: int, h: int, w: int, title: str, focus: bool) -> None:
-    ops.append((y, x, "┌" + "─" * (w - 2) + "┐", "box"))
-    for i in range(1, h - 1):
-        ops += [(y + i, x, "│", "box"), (y + i, x + w - 1, "│", "box")]
-    ops.append((y + h - 1, x, "└" + "─" * (w - 2) + "┘", "box"))
-    ops.append((y, x + 2, f" {title} "[: w - 4], "hi" if focus else "title"))
+@dataclasses.dataclass
+class Job:
+    id: str
+    state: str
+    label: str
+    row: dict[str, Any] | None = None
+    conv: chat.Conv | None = None
+
+    def secs(self, now: dt.datetime) -> float:
+        if self.conv:
+            return time.monotonic() - self.conv.started if self.conv.state == "running" else self.conv.secs
+        assert self.row
+        a, b = _ts(self.row["started_at"]), _ts(self.row.get("ended_at")) or now
+        return (b - a).total_seconds() if a else 0
 
 
-def _style(status: str) -> str:
-    return {"running": "hi", "failed": "fail", "idle": "dim"}.get(status, "")
+@dataclasses.dataclass
+class View:
+    sel: str | None = None  # selected job id; None follows the most active one
+    auto: str | None = None
+    target: str = "claude"  # backend name (new conversation) or the id of a conversation started here
+    chat: bool = False  # main area: conversation view instead of the shell stream
+    only_run: bool = False
+    expand: bool = False
+    scroll: int = 0  # lines above the newest one
+    fresh: int = 0  # lines that arrived below while scrolled up
+    total: tuple[Any, int] = (None, 0)
+    tick: int = 0  # 10 per second
+    hide: int = 0  # characters at the end of the stream not typed yet
+    buf: str = ""
+    pos: int = 0
+    msg: str = ""
+    cwd: str = ""
+    cursor: tuple[int, int] = (0, 0)
 
 
-def frame(m: Model, h: int, w: int, sel: int = 0, focus: str = "agents", only_run: bool = False, scroll: int = 0,
-          now: dt.datetime | None = None) -> list[Op]:  # fmt: skip
-    """Pure layout: a list of draw ops. Text comes only from metadata (ids, states, tiers, labels, log lines)."""
-    now = now or dt.datetime.now(dt.UTC)
-    if h < 12 or w < 60:
-        return [(0, 0, f"terminal too small ({w}x{h}), need 60x12", "hi")]
-    ops: list[Op] = [(i, 1, BANNER[i][: w - 2], "title") for i in range(3)]
-    c, tasks = m.counts(), m.tasks()
-    bx = len(BANNER[0]) + 4
-    cur = next((t for t in tasks if t["status"] in ("queued", "running")), tasks[0] if tasks else None)
-    cur_s = f"{cur['agent_id'].split(':', 2)[-1]} {cur['status'].upper()} ({cur['pool']})" if cur else "none"
-    if bx + 20 < w:
-        ops.append((0, bx, f"current task: {cur_s}"[: w - bx - 1], "hi"))
-        ops.append((1, bx, "  ".join(f"{k} {v}" for k, v in c.items())[: w - bx - 1], ""))
-        src = "  ".join(f"{n}:{'ok' if ok else 'unavailable'}" for n, ok in m.sources())
-        ops.append((2, bx, f"src {src}"[: w - bx - 1], "dim"))
-    top, bot = 4, h - 1
-    lw = w * 11 // 20
-    rw = w - lw
-    th = (bot - top) // 2
-    # agents panel
-    agents = m.agents(only_run)
-    sel = min(sel, len(agents) - 1) if agents else 0
-    _box(ops, top, 0, bot - top, lw, f"AGENTS ({len(agents)}){' [running only]' if only_run else ''}", focus == "agents")
-    inner = bot - top - 2
-    first = max(0, sel - inner + 1)
-    for i, (d, r) in enumerate(agents[first : first + inner]):
-        n = first + i
-        txt = f"[{n + 1}] {STATE.get(r['status'], r['status'][:4].upper()):<4} {r.get('uid') or '-':>4} {r['model_tier'][:7]:<7} "
-        txt += f"{_elapsed(r, now):>7} {'  ' * d}{m.label(r)}"
-        ops.append((top + 1 + i, 1, txt[: lw - 2].ljust(lw - 2), "sel" if n == sel else _style(r["status"])))
-    if not agents:
-        ops.append((top + 1, 2, "no agents yet", "dim"))
-    # task queue panel
-    _box(ops, top, lw, th, rw, f"TASK QUEUE ({len(tasks)})", focus == "tasks")
-    t_off = scroll if focus == "tasks" else 0
-    for i, r in enumerate(tasks[t_off : t_off + th - 2]):
-        kind, ident = r["agent_type"] if r["agent_type"] in ("task", "plan", "plan_step") else "task", r["agent_id"].split(":", 3)[-1]
-        txt = f"{r['status'].upper()[:7]:<7} {kind:<9} {r['pool'][:14]:<14} {ident}"
-        ops.append((top + 1 + i, lw + 1, txt[: rw - 2], _style(r["status"])))
-    # event log panel
-    chosen = agents[sel][1] if agents else None
-    lines = list(m.log.get(chosen["agent_id"], ())) if chosen else []
-    lh = bot - top - th - 2
-    end = len(lines) - (scroll if focus == "log" else 0)
-    shown = lines[max(0, end - lh) : max(0, end)]
-    _box(ops, top + th, lw, bot - top - th, rw, f"EVENTS {m.label(chosen) if chosen else '-'}"[: rw - 6], focus == "log")
-    for i, line in enumerate(shown):
-        ops.append((top + th + 1 + i, lw + 1, line[: rw - 2], ""))
-    # status bar
-    clock = now.astimezone().strftime("%H:%M:%S")
-    bar = f" {clock} | RUN {c['RUN']} DONE {c['DONE']} FAIL {c['FAIL']} IDLE {c['IDLE']} | q quit  j/k select  Tab panel  f running-only"
-    ops.append((h - 1, 0, bar[:w].ljust(w - 1), "sel"))
+def pick(jobs: list[Job], v: View) -> Job | None:
+    """The selected job, else the most active one."""
+    by_id = {j.id: j for j in jobs}
+    if v.sel in by_id:
+        return by_id[v.sel]
+    if v.auto in by_id and by_id[v.auto].state == "RUN" and v.tick % 40:  # keep the automatic choice for 4 s
+        return by_id[v.auto]
+    run = [j for j in jobs if j.state == "RUN"]
+    best = max(run, key=lambda j: j.row["updated_at"] if j.row else "~") if run else jobs[0] if jobs else None
+    v.auto = best.id if best else None
+    return best
+
+
+def strip(n: int, tick: int, live: bool) -> Line:
+    """Indeterminate activity: three lit cells run through n cells while something runs, nothing is lit otherwise."""
+    if not live or n < 4:
+        return [("▯" * n, "dark")]
+    a = tick % (n - 2)
+    return [("▯" * a, "dark"), ("▮▮▮", "pink"), ("▯" * (n - 3 - a), "dark")]
+
+
+def _style(state: str) -> str:
+    return {"RUN": "pink", "FAIL": "fail", "PERM": "fail", "STALE": "yel"}.get(state, "dim")
+
+
+def _agent_view(m: Model, job: Job | None) -> list[Line]:
+    if not job or not job.row:
+        return [[("No conversation yet. Type a message below and press Enter.", "dim")]]
+    r, info = job.row, m.info.get(job.id, {})
+    out: list[Line] = [[(m.label(r), "hi")], []]
+    pairs = {
+        "state": job.state, "model": r["model_tier"], "uid": f"{r.get('uid')} {r.get('user') or ''}", "session": r.get("session_id"),
+        "parent": r.get("parent_id"), "cwd": _tilde(info.get("cwd", "")), "tools": f"{r['tool_calls']} calls", "last": info.get("last"),
+        "started": r["started_at"], "updated": r["updated_at"], "ended": r.get("ended_at"),
+    }  # fmt: skip
+    out += [[(f"{k:<9}", "pink"), (clean(str(x)), "")] for k, x in pairs.items() if x]
+    out += [[], [("This agent was not started here: only its metadata is shown, never its text.", "yel")]]
+    out += [[("Ctrl-O opens a finished Claude session in the real CLI.", "dim")], [], [("events", "hi")]]
+    return out + [[(f"{_hhmm(e.ts, 8)}  ", "dim"), *e.segs] for e in m.stream if e.key == job.id]
+
+
+def _hhmm(ts: str, n: int = 5) -> str:
+    t = _ts(ts)
+    return t.astimezone().strftime("%H:%M:%S")[:n] if t else "--:--:--"[:n]
+
+
+def _shell(m: Model, v: View, n: int) -> list[Line]:
+    """The last n + v.scroll stream lines (oldest first) with a time gutter; the newest ones still being typed are cut."""
+    out: list[Line] = []
+    hide = v.hide
+    for e in reversed(m.stream):
+        if hide >= len(e):
+            hide -= len(e)
+            continue
+        segs = e.segs
+        if hide:
+            left, segs = len(e) - hide, []
+            for t, s in e.segs:
+                segs.append((t[: max(0, left)], s))
+                left -= len(t)
+            segs.append(("█", "pink"))
+            hide = 0
+        out.append([(_hhmm(e.ts), "dim"), (" │ ", "dark"), *segs])
+        if len(out) >= n + v.scroll:
+            break
+    out.reverse()
+    last = ""
+    for ln in out:  # show a time only where it changes
+        t, ln[0] = ln[0][0], ln[0] if ln[0][0] != last else ("     ", "")
+        last = t
+    return out
+
+
+def frame(m: Model, h: int, w: int, v: View | None = None, now: dt.datetime | None = None) -> list[Op]:
+    """Layout: a list of draw ops. Updates only the scroll bookkeeping and the cursor position in `v`."""
+    v, now = v or View(), now or dt.datetime.now(dt.UTC)
+    if h < 14 or w < 60:
+        return [(0, 0, clip(f"terminal too small ({w}x{h}), need 60x14", w), "hi")]
+    ops: list[Op] = []
+
+    def put(y: int, x: int, segs: Line, end: int = w) -> int:
+        for text, style in segs:
+            text = clip(clean(text), end - x)
+            if text:
+                ops.append((y, x, text, style))
+                x += wid(text)
+        return x
+
+    def right(y: int, segs: Line, end: int = w - 1) -> int:
+        x = end - sum(wid(clean(t)) for t, _ in segs)
+        put(y, x, segs)
+        return x
+
+    all_jobs = m.jobs()
+    jobs = [j for j in all_jobs if j.state == "RUN" or not v.only_run]
+    job = pick(jobs, v)
+    conv = job.conv if job else None
+    states = [j.state for j in all_jobs]
+    n_run = states.count("RUN")
+    live = n_run > 0
+    agent_live = bool(job and job.state == "RUN")
+
+    # 1. prompt line and banner
+    right(0, [(KEYS if w >= 116 else "^Q quit  Tab target  ^T view", "dim")])
+    put(0, 1, [("agent@system", "pink"), (":~$ ", "yel"), ("agent-top", "bold")], w - 30)
+    y = 1
+    src = "  ".join(f"{n}:{'ok' if ok else 'unavailable'}" for n, ok in m.src)
+    sub: list[Line] = [
+        [(f"@agent-top  /  {n_run} of {len(all_jobs)} running", "yel")],
+        [("prompt → tool → result → review", "")],
+        [(f"src {src}" if m.loaded else "reading event history…", "dim")],
+    ]
+    if h >= 34 and w >= 101 and not (v.chat and h < 44):
+        for i, row in enumerate(banner("AGENT SYSTEM", _BIG)):
+            put(y + i, 1, [(row, "bold")])
+        put(7, 1, [*sub[0], ("     ", ""), *sub[1]], w - 1)
+        right(7, sub[2]) if w >= 150 else put(8, 1, sub[2], w - 1)
+        y = 8 if w >= 150 else 9
+    elif h >= 44 and w < 101 and not v.chat:
+        for k, word in enumerate(("AGENT", "SYSTEM")):
+            for i, row in enumerate(banner(word, _BIG)):
+                put(y + 6 * k + i, 1, [(row, "bold")])
+        for i, ln in enumerate(sub):
+            put(13 + i, 1, ln, w - 1)
+        y = 16
+    elif h >= 22 and not (v.chat and h < 30):
+        for i, row in enumerate(banner("AGENT SYSTEM", _SMALL, " ")):
+            put(y + i, 1, [(row, "bold")])
+        x = 3 + len(banner("AGENT SYSTEM", _SMALL, " ")[0])
+        put(1, x, sub[0], w - 1)
+        put(2, x, sub[1], w - 1)
+        put(3, 1, sub[2], w - 1)
+        y = 4
+
+    # 2. badge of the selected agent
+    idx = next((i for i, j in enumerate(jobs) if j is job), -1) + 1
+    if job and job.conv:
+        name, text = f"{job.conv.backend.name} #{job.conv.n}", job.conv.title
+        under = f"{_tilde(job.conv.cwd)}  ·  {job.conv.state}  ·  session {job.conv.sid[:12] or 'not known yet'}"
+    elif job and job.row:
+        name, text = ("session" if job.id.startswith("main:") else job.row["agent_type"]), job.label
+        info, ago = m.info.get(job.id, {}), _ts(job.row["updated_at"])
+        par = f"parent {_short(job.row['parent_id'])}" if job.row.get("parent_id") else f"session {_short(job.id)}"
+        under = f"{par}  ·  {job.state}  ·  last {info.get('last', '-')} {_dur((now - ago).total_seconds()) if ago else '?'} ago"
+    else:
+        name, text, under = "no agents", "nothing has been recorded yet", "waiting for events"
+    cnt = f"{idx:02d}/{len(jobs):02d}"
+    x = put(y, 1, [(f"  {clip(clean(name), 24).upper()}  ", "badge")])
+    put(y, x + 2, [(text, "bold")], w - len(cnt) - 3)
+    right(y, [(cnt, "pinkb")])
+    put(y + 1, 1, [("└─ ", "pink"), (under, "")], w - 1)
+    y += 2
+
+    # 3. queue and jobs
+    ph = 5 if h < 32 else min(12, h // 5 + 1)
+    lw = w // 2
+    put(y, 0, [("─" * lw + "┬" + "─" * (w - lw - 1), "dark")])
+    y += 1
+    for i in range(ph):
+        put(y + i, lw, [("│", "dark")])
+    tasks = m.tasks()
+    put(y, 1, [("@@ ", "yel"), ("queue/inbox.log", "bold")], lw)
+    right(y, [(f"{len(tasks)} ITEMS", "pinkb")], lw - 1)
+    for i, r in enumerate(tasks[: ph - 1]):
+        ident, st = r["agent_id"].split(":", 3)[-1], r["status"].upper()
+        kind = "plan" if r["agent_type"] == "plan" else "task"
+        segs: Line = [(st, "pink" if st in ("RUNNING", "GRANTED", "QUEUED") else _style(STATE.get(r["status"], "")))]
+        if kind == "plan":
+            done, total = m.progress(r["agent_id"])
+            if total:
+                lit = 8 * done // total
+                segs = [("▮" * lit, "pink"), ("▯" * (8 - lit), "dark"), (f" {done}/{total}  ", "")] + segs
+            elif done:
+                segs = [(f"{done} steps done  ", ""), *segs]
+        end = right(y + 1 + i, segs, lw - 1)
+        put(
+            y + 1 + i,
+            1,
+            [(f"{i + 1:02d}  ", "dim"), ("#", "bold"), (ident if kind == "plan" else ident[-6:], "yel"), (f"  {kind} {r['pool']}", "")],
+            end - 1,
+        )
+    if not tasks:
+        put(y + 1, 1, [("empty", "dim")])
+    rx = lw + 2
+    put(y, rx, [("$ jobs -l", "hi")])
+    right(y, [("RUNNING" if v.only_run else "STATE", "dim")])
+    kv = 3 if ph >= 9 else 0
+    room = ph - 1 - kv
+    first = max(0, min(idx - 1 - room // 2, len(jobs) - room))
+    for i, j in enumerate(jobs[first : first + room]):
+        yy, run, me = y + 1 + i, j.state == "RUN", j is job
+        bg = "_row" if run or me else ""
+        if bg:
+            put(yy, rx - 1, [(" " * (w - rx), "base_row")])
+        tail: Line = [(f" {_dur(j.secs(now)):>7}", "dim" + bg), (f" {j.state:>5}", _style(j.state) + bg)]
+        if run and w >= 76:
+            tail = [(t, s + "_row") for t, s in strip(8 if w < 110 else 12, v.tick + 3 * i, True)] + tail
+        end = right(yy, tail)
+        put(yy, rx, [("▶ " if me else "· ", ("pink" if me else "dim") + bg), (j.label, ("bold" if run or me else "dim") + bg)], end - 1)
+    if kv and job:
+        if job.row:
+            facts = {"uid": str(job.row.get("uid")), "model": job.row["model_tier"], "tools": f"{job.row['tool_calls']} calls"}
+        else:
+            facts = {"backend": conv.backend.name, "session": conv.sid[:12], "items": str(len(conv.items))} if conv else {}
+        for i, (fact, val) in enumerate(facts.items()):
+            put(y + ph - 3 + i, rx, [(fact, "dim")])
+            right(y + ph - 3 + i, [(val, "hi" if i == 0 else "bold")])
+    y += ph
+    if h >= 32:
+        put(y, 0, [("─" * lw + "┴" + "─" * (w - lw - 1), "dark")])
+        y += 1
+
+    # 4. section bar
+    cwd = conv.cwd if conv else m.info.get(job.id, {}).get("cwd", "") if job else ""
+    x = put(y, 1, [("[02] chat" if v.chat else "[01] shell", "hi"), ("   ", ""), (clip(clean(_tilde(cwd)), w // 3), "")])
+    mode = "live" if live else "idle"
+    if v.scroll:
+        mode = f"{v.fresh} new below · End" if v.fresh else f"scrolled {v.scroll} · End"
+    end = right(y, [(f"agents / {mode}", "pinkb")])
+    put(y, x + 3, strip(max(0, min(46, end - x - 6)), v.tick, agent_live if v.chat else live))
+    y += 1
+    if h >= 32:
+        put(y, 0, [("─" * w, "dark")])
+        y += 1
+
+    # 5. main area
+    mh = h - 2 - y
+    if v.chat:
+        lines = conv.lines(w - 3, v.expand) if conv else _agent_view(m, job)
+        if conv and conv.state == "running":
+            lines = [*lines, [(f"{'◐◓◑◒'[v.tick // 2 % 4]} running {_dur(time.monotonic() - conv.started)}  (Ctrl-C stops)", "pink")]]
+        total, body = len(lines), mh
+    else:
+        lines, total, body = [], len(m.stream), mh - 1
+    key = (v.chat, job.id if v.chat and job else "", w, v.expand)
+    if v.total[0] == key and v.scroll and total > v.total[1]:
+        v.scroll, v.fresh = v.scroll + total - v.total[1], v.fresh + total - v.total[1]
+    v.total = (key, total)
+    v.scroll = max(0, min(v.scroll, total - body))
+    v.fresh = v.fresh if v.scroll else 0
+    if v.chat:
+        shown = lines[max(0, total - v.scroll - mh) : total - v.scroll]
+    else:
+        shown = _shell(m, v, mh if v.scroll else body)
+        shown = shown[: len(shown) - v.scroll]
+        if not v.scroll:
+            blink: Line = [("█" if v.tick // 5 % 2 == 0 else " ", "pink")]
+            who: Line = [("agent-top", "pink"), (":idle$ ", "yel")]
+            if job and job.row and agent_live:
+                who = [(f"{job.row['model_tier'][:12]}@{job.row.get('uid')}", "pink"), (f":{_short(job.id)}$ ", "yel")]
+            shown.append([(now.astimezone().strftime("%H:%M"), "dim"), (" │ ", "dark"), *who, *(blink if v.hide == 0 else [])])
+    for i, ln in enumerate(shown):
+        put(y + i, 1, ln, w - 1)
+    if v.msg:
+        right(y + mh - 1, [(f" {clip(clean(v.msg), w - 6)} ", "tab")])
+    elif v.fresh:
+        right(y + mh - 1, [(f" ▼ {v.fresh} new lines below (End) ", "badge")])
+
+    # 6. input line
+    tgt = next((c for c in m.convs if c.id == v.target), None)
+    be = tgt.backend if tgt else m.backends.get(v.target)
+    head = f"{tgt.backend.name} #{tgt.n}" if tgt else f"new {v.target}"
+    x = put(h - 2, 0, [(f" {head} ", "badge"), (" ❯ ", "pinkb")])
+    before = v.buf[: v.pos].replace("\n", "⏎")
+    while wid(clean(before)) > w - x - 4:  # keep the cursor in view
+        before = before[8:]
+    cx = put(h - 2, x, [(before, "bold")])
+    v.cursor = (h - 2, min(cx, w - 1))
+    put(h - 2, cx, [(v.buf[v.pos :].replace("\n", "⏎"), "bold")])
+    if not v.buf:
+        bad = be.why if be and be.why != "checking" else None
+        hint = f"message for {head} in {_tilde(tgt.cwd if tgt else v.cwd)}  (Tab: other target)"
+        put(h - 2, x + 1, [(f"unavailable: {bad}", "fail") if bad else (hint, "dim")])
+
+    # 7. status bar
+    put(h - 1, 0, [(" " * w, "base_bar")])
+    x = put(h - 1, 0, [(f" [{clip(clean(name), 16)}] ", "tab")])
+    wins: Line = [
+        (f"  0:shell{'' if v.chat else '*'}", ("dim" if v.chat else "bold") + "_bar"),
+        (f"  1:chat{'*' if v.chat else ''}  ", ("bold" if v.chat else "dim") + "_bar"),
+    ]
+    x = put(h - 1, x, wins)
+    tail = []
+    for st in [s for s in ("RUN", "WAIT", "STALE", "FAIL", "DONE")[: 5 if w >= 90 else 3] if s == "RUN" or s in states]:
+        tail += [(f"{st} ", "dim_bar"), (f"{states.count(st)}  ", "hi_bar" if st == "RUN" else "bold_bar")]
+    tail.append((now.astimezone().strftime("%H:%M:%S"), "bold_bar"))
+    end = right(h - 1, tail)
+    put(h - 1, x, [(t, s + "_bar") for t, s in strip(max(0, min(30, end - x - 2)), v.tick, live)])
     return ops
 
 
 def plain(ops: list[Op], h: int, w: int) -> str:
     grid = [[" "] * w for _ in range(h)]
     for y, x, text, _ in ops:
-        for i, ch in enumerate(text[: max(0, w - x)]):
-            if 0 <= y < h:
-                grid[y][x + i] = ch
+        for ch in text:
+            n = wid(ch)
+            if 0 <= y < h and x + n <= w:
+                if n == 0:
+                    grid[y][max(0, x - 1)] += ch
+                else:
+                    grid[y][x : x + n] = [ch, *[""] * (n - 1)]
+            x += n
     return "\n".join("".join(r).rstrip() for r in grid).rstrip("\n") + "\n"
 
 
-def run_tui(m: Model) -> None:
+NAMES = {"\x03": "STOP", "\x05": "EXPAND", "\x06": "RUNNING", "\x0c": "REDRAW", "\x0e": "NEXT", "\x0f": "OPEN", "\x10": "PREV",
+         "\x11": "QUIT", "\x14": "VIEW", "\x15": "CLEAR", "\x17": "WORD", "\t": "TAB", "\r": "ENTER", "\n": "ENTER", "\x7f": "BACKSPACE",
+         "\b": "BACKSPACE", "\x1b": "ESC"}  # fmt: skip
+
+
+_SEQ = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|O[@-~])")
+
+
+class App:
+    """Keys and conversations; no curses in here. Keys are single characters or the names used in `feed`."""
+
+    def __init__(self, m: Model, cwd: str, extra: dict[str, list[str]] | None = None, only_run: bool = False) -> None:
+        self.m, self.extra = m, extra or {}
+        self.v = View(cwd=cwd, only_run=only_run)
+        self.hist: list[str] = []
+        self.hidx = 0
+        self.paste = False
+        self.quit = self.redraw = False
+        self.page = 10
+        self.open: tuple[list[str], str, dict[str, str]] | None = None  # argv, cwd, env of the real CLI to run now
+
+    def feed(self, keys: list[str]) -> None:
+        i = 0
+        while i < len(keys):
+            k = keys[i]
+            seq = _SEQ.match("".join(x if len(x) == 1 else "\0" for x in keys[i : i + 16])) if k == "\x1b" else None
+            if seq:  # a key sequence curses does not know, or a bracketed paste: its newlines are text, not Enter
+                i += seq.end()
+                self.paste = {"[200~": True, "[201~": False}.get(seq.group()[1:], self.paste)
+                self._key({"H": "HOME", "F": "END"}.get(seq.group()[-1], "NONE"))
+                continue
+            i += 1
+            if self.paste:
+                self._insert({"\r": "\n"}.get(k, k) if len(k) == 1 else "")
+            elif k in NAMES or len(k) > 1:
+                self.v.msg = ""
+                self._key(NAMES.get(k, k))
+            else:
+                self.v.msg = ""
+                self._insert(k)
+
+    def _insert(self, k: str) -> None:
+        v = self.v
+        if k and (k.isprintable() or k in "\n\t") and len(v.buf) < 100_000:
+            v.buf, v.pos = v.buf[: v.pos] + k + v.buf[v.pos :], v.pos + 1
+
+    def _key(self, k: str) -> None:
+        v = self.v
+        if k == "QUIT":
+            self.quit = True
+        elif k == "REDRAW":
+            self.redraw = True
+        elif k == "ENTER":
+            self.send()
+        elif k == "BACKSPACE" and v.pos:
+            v.buf, v.pos = v.buf[: v.pos - 1] + v.buf[v.pos :], v.pos - 1
+        elif k == "DELETE":
+            v.buf = v.buf[: v.pos] + v.buf[v.pos + 1 :]
+        elif k == "WORD":
+            left = v.buf[: v.pos].rstrip()
+            left = left[: max(left.rfind(" "), left.rfind("\n")) + 1]
+            v.buf, v.pos = left + v.buf[v.pos :], len(left)
+        elif k == "LEFT":
+            v.pos = max(0, v.pos - 1)
+        elif k == "RIGHT":
+            v.pos = min(len(v.buf), v.pos + 1)
+        elif k in ("UP", "DOWN"):
+            self.hidx = max(0, min(len(self.hist), self.hidx + (1 if k == "DOWN" else -1)))
+            v.buf = self.hist[self.hidx] if self.hidx < len(self.hist) else ""
+            v.pos = len(v.buf)
+        elif k in ("ESC", "CLEAR"):
+            if not v.buf and k == "ESC":
+                v.sel, v.scroll = None, 0
+            v.buf, v.pos, self.hidx = "", 0, len(self.hist)
+        elif k == "TAB":
+            ring = [*self.m.backends, *(c.id for c in self.m.convs)]
+            v.target = ring[(ring.index(v.target) + 1) % len(ring)] if v.target in ring else ring[0]
+            if v.target.startswith("conv:"):
+                v.sel = v.target
+        elif k in ("NEXT", "PREV"):
+            jobs = self.m.jobs(v.only_run)
+            cur = pick(jobs, v)
+            if cur:
+                j = jobs[max(0, min(len(jobs) - 1, jobs.index(cur) + (1 if k == "NEXT" else -1)))]
+                v.sel, v.scroll = j.id, 0
+                v.target = j.id if j.conv else v.target
+        elif k == "VIEW":
+            v.chat, v.scroll = not v.chat, 0
+            cur = pick(self.m.jobs(v.only_run), v)
+            v.sel = cur.id if v.chat and cur else v.sel
+        elif k == "EXPAND":
+            v.expand = not v.expand
+        elif k == "RUNNING":
+            v.only_run = not v.only_run
+        elif k in ("PGUP", "PGDN", "WHEELUP", "WHEELDOWN"):
+            v.scroll = max(0, v.scroll + (self.page if k.startswith("PG") else 3) * (1 if k.endswith("UP") else -1))
+        elif k == "HOME":
+            v.scroll = 1 << 30
+        elif k == "END":
+            v.scroll = 0
+        elif k == "STOP":
+            conv = self._conv()
+            if conv and conv.proc:
+                conv.stop()
+                v.msg = f"stopping {conv.backend.name} #{conv.n}…"
+            else:
+                v.msg = "nothing to stop: select a running conversation started here (^Q quits)"
+        elif k == "OPEN":
+            self.open_cli()
+
+    def _conv(self) -> chat.Conv | None:
+        job = pick(self.m.jobs(self.v.only_run), self.v)
+        return job.conv if job else None
+
+    def send(self) -> None:
+        v, text = self.v, self.v.buf.strip()
+        if not text:
+            return
+        if text == "/cd" or text.startswith("/cd "):
+            path = os.path.abspath(os.path.join(v.cwd, os.path.expanduser(text[3:].strip() or "~")))
+            if not os.path.isdir(path):
+                v.msg = f"no such directory: {path}"
+                return
+            v.cwd, v.msg = path, f"new conversations start in {path}"
+        else:
+            conv = next((c for c in self.m.convs if c.id == v.target), None)
+            be = conv.backend if conv else self.m.backends[v.target]
+            if be.why:
+                v.msg = f"{be.name} is unavailable: {be.why}"
+                return
+            if conv and (conv.state == "running" or conv.queued):
+                v.msg = "still running: wait for it, or stop it with ^C"
+                return
+            if not conv:
+                conv = chat.Conv(len(self.m.convs) + 1, be, v.cwd, self.extra.get(be.name, []), self.m.conv_event)
+                self.m.convs.append(conv)
+            conv.send(text)
+            v.target = v.sel = conv.id
+            v.chat, v.scroll, v.only_run = True, 0, False
+        self.hist.append(v.buf)
+        self.hidx = len(self.hist)
+        v.buf, v.pos = "", 0
+
+    def open_cli(self) -> None:
+        v, job = self.v, pick(self.m.jobs(self.v.only_run), self.v)
+        if job and job.conv:
+            c = job.conv
+            if c.state == "running":
+                v.msg = "still running: stop it with ^C before opening it in the real CLI"
+            elif c.proc:  # never two processes on one session
+                v.msg = "its last run is still shutting down: try again in a moment"
+            elif not c.sid:
+                v.msg = "this conversation has no session id yet"
+            else:
+                self.open = (c.backend.open(c.sid), c.cwd, chat.private_env())
+        elif job and job.row and job.id.startswith("main:") and job.state == "DONE" and job.row.get("uid") == os.getuid():
+            sid, cwd = job.id[5:], self.m.info.get(job.id, {}).get("cwd", "")
+            if len(sid) == 36 and sid.replace("-", "").isalnum() and sid[0] != "-" and os.path.isdir(cwd):
+                self.open = (self.m.backends["claude"].open(sid), cwd, dict(os.environ))
+            else:
+                v.msg = "its session id or directory is not known"
+        else:
+            v.msg = "only your own finished sessions can be opened (a running one belongs to its own terminal)"
+
+    def returned(self, argv: list[str]) -> None:
+        conv = self._conv()
+        if conv:
+            conv.state = "done"
+            conv.add(
+                chat.Item(
+                    "note", f"── back from `{' '.join(argv)}`: what was said there is not shown here, but the next message continues it"
+                )
+            )
+
+    def pump(self) -> bool:
+        return any([c.pump() for c in self.m.convs])
+
+    def close(self) -> None:
+        """Stop every process started here; nothing else."""
+        for c in self.m.convs:
+            c.stop()
+        end = time.monotonic() + 8  # SIGINT, SIGTERM and SIGKILL come 3 s apart
+        while any(c.proc for c in self.m.convs) and time.monotonic() < end:
+            self.pump()
+            time.sleep(0.05)
+
+
+def run_tui(app: App) -> None:
     import curses
     import locale
+    import signal
 
     locale.setlocale(locale.LC_ALL, "")
+    if locale.nl_langinfo(locale.CODESET).upper() != "UTF-8":
+        locale.setlocale(locale.LC_CTYPE, "C.UTF-8")
+    m, v = app.m, app.v
+    forwarder.log = lambda msg: None  # its warnings must not hit stderr under curses
+
+    def hang_up(*_: Any) -> None:
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, hang_up)
+    signal.signal(signal.SIGHUP, hang_up)
+    keymap = {
+        curses.KEY_UP: "UP", curses.KEY_DOWN: "DOWN", curses.KEY_LEFT: "LEFT", curses.KEY_RIGHT: "RIGHT", curses.KEY_PPAGE: "PGUP",
+        curses.KEY_NPAGE: "PGDN", curses.KEY_HOME: "HOME", curses.KEY_END: "END", curses.KEY_DC: "DELETE",
+        curses.KEY_BACKSPACE: "BACKSPACE", curses.KEY_ENTER: "ENTER",
+    }  # fmt: skip
+    wheel_down = getattr(curses, "BUTTON5_PRESSED", 0x200000)
+
+    def palette() -> dict[str, int]:
+        bold, dim, rev = curses.A_BOLD, curses.A_DIM, curses.A_REVERSE
+        fg = {"": 0, "dim": dim, "dark": dim, "bold": bold, "pink": 0, "pinkb": bold, "yel": 0, "hi": bold, "fail": bold, "code": 0}
+        if not curses.has_colors():
+            return {
+                **{k + b: a for k, a in fg.items() for b in ("", "_row", "_bar")},
+                "badge": rev,
+                "tab": rev,
+                "base_row": 0,
+                "base_bar": 0,
+            }
+        curses.start_color()
+        many = curses.COLORS >= 256
+        white, pink, yel, red, grey, dark = (231, 205, 221, 203, 246, 239) if many else (7, 5, 3, 1, 7, 7)
+        black, row, bar = (16, 52, 235) if many else (0, 0, 0)
+        col = {"dim": grey, "dark": dark, "pink": pink, "pinkb": pink, "yel": yel, "hi": yel, "fail": red, "code": 252 if many else 7}
+        pairs: dict[tuple[int, int], int] = {}
+
+        def pair(f: int, b: int) -> int:
+            if (f, b) not in pairs:
+                pairs[f, b] = len(pairs) + 1
+                curses.init_pair(pairs[f, b], f, b)
+            return curses.color_pair(pairs[f, b])
+
+        st = {}
+        for k, a in fg.items():
+            for suffix, b in (("", black), ("_row", row), ("_bar", bar)):
+                st[k + suffix] = pair(col.get(k, white), b) | (a if a == bold or not many else 0)
+        return {
+            **st,
+            "badge": pair(black, pink) | bold,
+            "tab": pair(black, yel) | bold,
+            "base_row": pair(white, row),
+            "base_bar": pair(white, bar),
+        }
+
+    def cursor(on: int) -> None:
+        try:
+            curses.curs_set(on)
+        except curses.error:
+            pass  # e.g. vt100: always visible
+
+    def setup() -> None:
+        curses.raw()  # ^C, ^Q, ^S, ^Z are keys
+        curses.mousemask(curses.BUTTON4_PRESSED | wheel_down)  # Shift-drag still selects text
+        curses.mouseinterval(0)
+        sys.stdout.write("\x1b[?2004h")
+        sys.stdout.flush()
+
+    def keys(scr: Any, wait: int) -> list[str]:
+        out: list[str] = []
+        scr.timeout(wait)
+        while len(out) < 20_000:
+            try:
+                k = scr.get_wch()
+            except curses.error:
+                break
+            except KeyboardInterrupt:
+                k = "\x03"
+            scr.timeout(0)
+            if isinstance(k, str):
+                out.append(k)
+            elif k == curses.KEY_MOUSE:
+                try:
+                    b = curses.getmouse()[4]
+                except curses.error:
+                    continue
+                out.append("WHEELUP" if b & curses.BUTTON4_PRESSED else "WHEELDOWN" if b & wheel_down else "")
+            else:
+                out.append(keymap.get(k, "REDRAW" if k == curses.KEY_RESIZE else "NONE"))
+        return [k for k in out if k]
+
+    def real_cli(scr: Any) -> None:
+        assert app.open
+        argv, cwd, env = app.open
+        app.open = None
+        sys.stdout.write("\x1b[?2004l")
+        sys.stdout.flush()
+        curses.endwin()
+        old = signal.signal(signal.SIGINT, lambda *_: None)  # ^C belongs to the CLI; a handler, unlike SIG_IGN, is not inherited
+        try:
+            p = subprocess.Popen(chat.resolve(argv), cwd=cwd, env=env)
+            while p.poll() is None:  # other conversations go on meanwhile
+                app.pump()
+                time.sleep(0.1)
+            app.returned(argv)
+        except OSError as e:
+            v.msg = f"cannot start {argv[0]}: {e.strerror}"
+        finally:
+            signal.signal(signal.SIGINT, old)
+            scr.clear()
+            setup()
 
     def loop(scr: Any) -> None:
-        curses.curs_set(0)
-        st = {
-            "": 0,
-            "sel": curses.A_REVERSE,
-            "dim": curses.A_DIM,
-            "title": curses.A_BOLD,
-            "hi": curses.A_BOLD,
-            "box": 0,
-            "fail": curses.A_BOLD,
-        }
-        if curses.has_colors():
-            curses.start_color()
-            for i, fg in enumerate((curses.COLOR_MAGENTA, curses.COLOR_YELLOW, curses.COLOR_RED, curses.COLOR_WHITE), 1):
-                curses.init_pair(i, fg, curses.COLOR_BLACK)
-            scr.bkgd(" ", curses.color_pair(4))
-            st.update(title=curses.color_pair(1) | curses.A_BOLD, box=curses.color_pair(1), hi=curses.color_pair(2) | curses.A_BOLD,
-                      fail=curses.color_pair(3) | curses.A_BOLD, sel=curses.color_pair(2) | curses.A_REVERSE)  # fmt: skip
-        scr.timeout(1000)
-        sel, focus, only_run, scroll, last = 0, "agents", False, 0, 0.0
-        while True:
-            if time.monotonic() - last >= 1:
-                m.poll()
-                last = time.monotonic()
-            h, w = scr.getmaxyx()
-            scr.erase()
-            for y, x, text, s in frame(m, h, w, sel, focus, only_run, scroll):
-                try:
-                    scr.addnstr(y, x, text, max(0, w - x), st.get(s, 0))
-                except curses.error:
-                    pass  # bottom-right cell
-            scr.refresh()
-            k = scr.getch()
-            n = len(m.agents(only_run))
-            if k in (ord("q"), ord("Q")):
-                return
-            if k == 9:
-                focus, scroll = PANELS[(PANELS.index(focus) + 1) % 3], 0
-            elif k == ord("f"):
-                only_run, sel = not only_run, 0
-            elif k in (curses.KEY_DOWN, ord("j")):
-                sel, scroll = (
-                    (min(sel + 1, max(0, n - 1)), scroll)
-                    if focus == "agents"
-                    else (sel, max(0, scroll - 1 if focus == "log" else scroll + 1))
-                )
-            elif k in (curses.KEY_UP, ord("k")):
-                sel, scroll = (
-                    (max(0, sel - 1), scroll) if focus == "agents" else (sel, max(0, scroll + 1 if focus == "log" else scroll - 1))
-                )
+        curses.set_escdelay(25)
+        st = palette()
+        scr.bkgd(" ", st[""])
+        setup()
+        start, polled, dirty = time.monotonic(), 0.0, True
+        while not app.quit:
+            now = time.monotonic()
+            old, v.tick = v.tick, int((now - start) * 10)
+            if now - polled >= 0.5 or not m.loaded:  # small batches: the history loads without blocking the keys
+                if m.poll(2):
+                    polled = now
+                v.hide, m.untyped = v.hide + m.untyped, 0
+            v.hide = 0 if v.scroll or v.chat else max(0, v.hide - max(24, v.hide // 4))
+            dirty |= app.pump()
+            moving = v.hide > 0 or not m.loaded or any(j.state == "RUN" for j in m.jobs(True))
+            if dirty or (moving and v.tick != old) or v.tick // 5 != old // 5:
+                h, w = scr.getmaxyx()
+                app.page = max(3, h // 3)
+                scr.erase()
+                for y, x, text, s in frame(m, h, w, v):
+                    try:
+                        scr.addstr(y, x, text, st.get(s, st[""]))
+                    except curses.error:
+                        pass  # bottom-right cell
+                if h > 2:
+                    scr.move(*v.cursor)
+                cursor(0)  # else it is seen jumping over the screen while the frame is written
+                scr.refresh()
+                cursor(1)
+            got = keys(scr, max(1, 100 - int((time.monotonic() - now) * 1000)))
+            dirty = bool(got)
+            app.feed(got)
+            if app.redraw:
+                scr.clear()
+                app.redraw = False
+            if app.open:
+                real_cli(scr)
 
-    curses.wrapper(loop)
+    try:
+        curses.wrapper(loop)
+    finally:
+        sys.stdout.write("\x1b[?2004l")
+        sys.stdout.flush()
+        app.close()
 
 
 def build_model(args: argparse.Namespace) -> Model:
@@ -299,20 +966,30 @@ def build_model(args: argparse.Namespace) -> Model:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="agent-top", description="Live terminal dashboard of every agent (metadata only).")
+    ap = argparse.ArgumentParser(
+        prog="agent-top", description="Live terminal dashboard of every agent, with a prompt line for claude and opencode."
+    )
     ap.add_argument("--once", "--dump", action="store_true", help="print one plain-text frame to stdout and exit")
     ap.add_argument("--spool", action="append", help="spool dir (repeatable; replaces the defaults)")
     ap.add_argument("--flow-log", action="append", metavar="NAME=PATH", help="flow_engine.log (repeatable; replaces the defaults)")
     ap.add_argument("--bridge", default=os.environ.get("AGENT_BRIDGE_DIR", forwarder.VAR_BRIDGE), help="agent-bridge dir; '' disables")
     ap.add_argument("--running", action="store_true", help="start with the running-only filter")
+    ap.add_argument("--cwd", default=os.getcwd(), help="working directory of new conversations (default: here; change it live with /cd)")
+    ap.add_argument(
+        "--model", action="append", default=[], metavar="CLI=MODEL", help="model for new conversations, e.g. claude=haiku (repeatable)"
+    )
     args = ap.parse_args(argv)
     m = build_model(args)
+    m.backends = chat.backends()
     if args.once:
         m.poll(max_batches=10**6)
         size = shutil.get_terminal_size((120, 40))
-        sys.stdout.write(plain(frame(m, size.lines, size.columns, only_run=args.running), size.lines, size.columns))
+        sys.stdout.write(plain(frame(m, size.lines, size.columns, View(only_run=args.running, cwd=args.cwd)), size.lines, size.columns))
         return 0
-    run_tui(m)
+    for b in m.backends.values():
+        threading.Thread(target=b.probe, daemon=True).start()
+    extra = {n: ["--model", x] for n, _, x in (s.partition("=") for s in args.model)}
+    run_tui(App(m, os.path.abspath(args.cwd), extra, args.running))
     return 0
 
 

@@ -73,16 +73,37 @@ MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_p
 
 ## agent-top (terminal dashboard)
 
-Live view of every agent on this host: agent tree (model, uid, RUN/DONE/FAIL/IDLE, elapsed), task queue
-(flow_engine.log tasks + agent-bridge plan steps) and the event log of the selected agent. Stdlib curses, no network;
-it reads the observe spools (`~/.local/state/agent-events`, `/var/lib/agent-events/*`, `/var/lib/agent-bridge/events/*`)
-with the forwarder readers and the roster logic. Unreadable sources are skipped and shown as `unavailable`.
-Metadata only: event type, tool name, Agent `description`, ids. Prompt text and tool input/output never render.
+Live view of every agent on this host, plus a prompt line to talk to `claude` and `opencode`. Stdlib curses, no network of
+its own. It reads the observe spools (`~/.local/state/agent-events`, `/var/lib/agent-events/*`, `/var/lib/agent-bridge/events/*`),
+the flow_engine logs and the agent-bridge ledgers; unreadable sources are shown as `unavailable`.
 
 ```bash
-/usr/bin/python3.11 -m agent_system.observe.top          # or: agent-top   (q quit, j/k select, Tab panel, f running-only)
+/usr/bin/python3.11 -m agent_system.observe.top          # or: agent-top
 /usr/bin/python3.11 -m agent_system.observe.top --once   # one plain-text frame to stdout
 ```
+
+Options: `--cwd DIR` (where new conversations run, default: here), `--model claude=haiku`, `--running`.
+
+| Key | Action |
+|---|---|
+| type, Enter | send to the target shown left of the prompt; Up/Down history, Esc or ^U clear, ^W delete word, `/cd DIR` change directory |
+| Tab | next target: new claude, new opencode, each conversation started here |
+| ^T | main area: `[01] shell` (live events of all agents) or `[02] chat` (the selected conversation) |
+| ^N / ^P | select the next / previous job; Esc on an empty prompt follows the most active agent again |
+| PgUp PgDn Home End, wheel | scroll; End follows the newest text |
+| ^E | expand or collapse the input and output of tool calls |
+| ^O | open the selected conversation in the real CLI, e.g. to answer a permission prompt; also your own finished Claude sessions |
+| ^C | stop the selected conversation (only processes started here) |
+| ^F, ^L, ^Q | running only, redraw, quit (stops the conversations started here) |
+
+The mouse wheel is captured, so hold **Shift** while dragging to select and copy text.
+
+- **Other agents:** metadata only (event type, tool name, Agent `description`, ids, cwd). Their text is never read or shown.
+- **Conversations started here:** full text, in memory only. They run with `AGENT_EVENTS_DIR=/dev/null`, so the observe hook does
+  not spool them and they are absent from n8n. The CLIs still keep their own session files; `--resume` needs those.
+- **Permissions:** headless runs cannot ask. A denied tool is marked and ^O goes on in the real CLI. No bypass flag is ever passed.
+- **STALE:** the agent's session ended or restarted without it, or it sent nothing for 30 minutes and has no live child. Its next
+  event turns it back to RUN.
 
 ## Test
 

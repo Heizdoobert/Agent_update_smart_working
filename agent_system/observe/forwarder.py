@@ -587,6 +587,7 @@ def cycle(args: argparse.Namespace, state: dict[str, Any], secret: str | None) -
             changed |= roster.apply(rows, ev, pend)
         except Exception as e:
             log(f"roster skipped one event: {type(e).__name__}")
+    changed |= roster.sweep(rows, iso(dt.datetime.now(dt.UTC).isoformat()))
     body = {"events": events, "roster": [rows[i] for i in sorted(changed) if i in rows]}
     if args.dry_run:
         print(json.dumps(body, ensure_ascii=False))
