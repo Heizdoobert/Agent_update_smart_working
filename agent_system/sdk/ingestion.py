@@ -346,7 +346,7 @@ class KnowledgeIngester:
         cur.execute(
             "INSERT INTO traces(task_id,step_index,action,observation,reward,done,timestamp,metadata_json) "
             "VALUES(?,0,'ingest_doc',?,1,1,?,?)",
-            (parent, observation, now, '{"kind":"brownfield_doc_parent"}'),
+            (parent, observation, now, json.dumps(dict(kind="brownfield_doc_parent", checkout=checkout))),
         )
         for idx, ((heading, _), text) in enumerate(zip(chunks, texts, strict=True)):
             item = f"doc:{prefix}{rel}:{idx}"

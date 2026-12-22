@@ -7,7 +7,7 @@ from typing import Any
 
 from agent_system.mcp.handlers.base import HandlerBase
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_of
 from agent_system.reasoning.astar import AStarPlanner
 from agent_system.reasoning.mcts import MCTSPlanner
 from agent_system.reasoning.priors import MemoryPriorEstimator, PriorEstimationResult
@@ -65,7 +65,9 @@ class ReasoningHandlers(HandlerBase):
             try:
                 priors = MemoryPriorEstimator(
                     semantic_memory=SemanticMemory(store=self.store),
-                    episodic_memory=EpisodicMemory(store=self.store),
+                    episodic_memory=EpisodicMemory(
+                        store=self.store, checkout=checkout_of(self.root_path), any_checkout=args.get("all") is True
+                    ),
                     checkout=self._memory_scope(self.root_path, args).get("checkout"),
                 ).estimate(action_defs, goal_context=goal_key)
             except Exception:

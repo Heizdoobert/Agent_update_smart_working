@@ -8,7 +8,7 @@ from typing import Any
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.mcp.handlers.base import HandlerBase
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory, checkout_of
+from agent_system.memory.semantic import SemanticMemory, checkout_of, git_toplevel
 
 
 class MemoryHandlers(HandlerBase):
@@ -53,12 +53,14 @@ class MemoryHandlers(HandlerBase):
     def _tool_agent_memory_recipe_record(self, args: dict[str, Any]) -> str:
         key = args.get("key", "")
         recipe = args.get("recipe", "")
-        memory = EpisodicMemory(store=self.store)
+        memory = EpisodicMemory(store=self.store, checkout=checkout_of(self.root_path))
         memory.record_recipe(key, recipe)
         return f"Successfully recorded recovery recipe for key '{key}'."
 
     def _tool_agent_memory_recipe_get(self, args: dict[str, Any]) -> str:
         key = args.get("key", "")
-        memory = EpisodicMemory(store=self.store)
+        memory = EpisodicMemory(
+            store=self.store, checkout=checkout_of(self.root_path), any_checkout=git_toplevel(self.root_path) is None
+        )
         found = memory.lookup_recipe(key)
         return found["recipe"] if found else f"No recipe found for key '{key}'."
