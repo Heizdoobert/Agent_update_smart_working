@@ -447,11 +447,11 @@ def test_install_real_rules_dry_run_reports_pending(tmp_path: Path, capsys: pyte
     home = tmp_path / "home"
     assert payload["mcp_installed"] == []
     assert payload["rules_installed"] == [
-        {"path": str(home / ".gemini" / "config" / "rules" / "AGENTS.md"), "bytes": 2292, "status": "PENDING"},
-        {"path": str(home / ".claude" / "CLAUDE.md"), "bytes": 2292, "status": "PENDING"},
-        {"path": str(home / ".cursorrules"), "bytes": 2292, "status": "PENDING"},
-        {"path": str(home / ".agent" / "rules.md"), "bytes": 2292, "status": "PENDING"},
-        {"path": str(home / ".config" / "opencode" / "AGENTS.md"), "bytes": 2292, "status": "PENDING"},
+        {"path": str(home / ".gemini" / "config" / "rules" / "AGENTS.md"), "bytes": 2277, "status": "PENDING"},
+        {"path": str(home / ".claude" / "CLAUDE.md"), "bytes": 2277, "status": "PENDING"},
+        {"path": str(home / ".cursorrules"), "bytes": 2277, "status": "PENDING"},
+        {"path": str(home / ".agent" / "rules.md"), "bytes": 2277, "status": "PENDING"},
+        {"path": str(home / ".config" / "opencode" / "AGENTS.md"), "bytes": 2277, "status": "PENDING"},
     ]
 
 
