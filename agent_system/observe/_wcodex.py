@@ -156,7 +156,7 @@ class Codex(Driver):
             self._thread(conv, res.get("thread") or {})
         elif what == "models":
             ids = ", ".join(str(x.get("model") or x.get("id")) for x in res.get("data") or [])
-            conv.turn_done(f"{tag[1]}\nChoose a model with: agent-top --model codex=<id>" + (f"  ({ids})" if ids else ""))
+            conv.turn_done(f"{tag[1]}\nChoose a model with ^K or: agent-top --model codex=<id>" + (f"  ({ids})" if ids else ""))
 
     def _fail(self, conv: Live, msg: str) -> None:
         conv.mem["pending"] = None

@@ -44,8 +44,9 @@ def window_size() -> tuple[int, int] | None:
 
 
 def resized(curses: Any, scr: Any) -> bool:
-    """Make curses the size of the window if it is not; True if it was not. KEY_RESIZE alone is not enough: a change
-    that happens while the screen is being written (which can take seconds) is never reported."""
+    """Make curses the size of the window if it is not; True if it was not. A safeguard beside KEY_RESIZE: if that one
+    event is lost (something else read or flushed the console's input), nothing else would ever correct the size. It
+    does not make a repaint faster, which in some consoles takes seconds."""
     size = window_size()
     if size is None or size == scr.getmaxyx():
         return False
@@ -120,10 +121,12 @@ def _numbers(curses: Any) -> dict[str, int]:
 def theme(curses: Any) -> dict[str, int]:
     """The styles of run_tui's palette() in Dracula colours, plus those the Windows board uses. Call after start_color."""
     if not curses.has_colors():
-        bold = {k: curses.A_BOLD if b else curses.A_DIM if c in ("comment", "line") else 0 for k, (c, b) in _STYLES.items()}
-        st = {k + s: a for k, a in bold.items() for s in ("", "_row", "_bar")}
+        plain = {k: curses.A_BOLD if b else curses.A_DIM if c in ("comment", "line") else 0 for k, (c, b) in _STYLES.items()}
+        st = {k + s: a for k, a in plain.items() for s in ("", "_row", "_bar")}
         return {**st, "badge": curses.A_REVERSE, "tab": curses.A_REVERSE, "base_row": 0, "base_bar": 0}
     number = _numbers(curses)
+    # PDCurses makes bold by setting bit 8 of the colour number: with 256 colours that is another colour altogether
+    bold = curses.A_BOLD if curses.COLORS < 256 else 0
     pairs: dict[tuple[int, int], int] = {}
 
     def pair(fg: str, bg: str) -> int:
@@ -137,11 +140,11 @@ def theme(curses: Any) -> dict[str, int]:
     for name, (colour, b) in _STYLES.items():
         for suffix, bg in (("", "bg"), ("_row", "line"), ("_bar", "line")):
             fg = "comment" if colour == bg else colour  # a line drawn on the current line stays visible
-            st[name + suffix] = pair(fg, bg) | (curses.A_BOLD if b else 0)
+            st[name + suffix] = pair(fg, bg) | (bold if b else 0)
     return {
         **st,
-        "badge": pair("bg", "pink") | curses.A_BOLD,
-        "tab": pair("bg", "purple") | curses.A_BOLD,
+        "badge": pair("bg", "pink") | bold,
+        "tab": pair("bg", "purple") | bold,
         "base_row": pair("fg", "line"),
         "base_bar": pair("fg", "line"),
     }

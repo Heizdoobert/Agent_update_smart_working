@@ -19,6 +19,7 @@ _WORDS = (  # in this order: the first word of the text that is found decides
 )
 _TEST = re.compile(r"\b(pytest|unittest|jest|vitest|(npm|yarn|pnpm|cargo|go|make|dotnet)\s+(run\s+)?test)\b")
 _DOC = re.compile(r"\.(md|rst|adoc)\b", re.I)
+_LEAD = re.compile(r"^(?:(?:cd|export)\s+(?:\"[^\"]*\"|'[^']*'|[^\s;&]+)\s*(?:&&|;)\s*)+")  # says nothing about the work
 _SHELL = ("bash", "shell", "powershell", "command", "exec_command")
 _EDIT = ("edit", "write", "multiedit", "notebookedit", "apply_patch", "patch", "file change")
 _LOOK = ("read", "grep", "glob", "search", "ls", "list", "view", "notebookread")
@@ -77,6 +78,7 @@ def now(tool: str, detail: str) -> str:
     if t in _SHELL:
         if _TEST.search(what):
             return "running tests"
+        what = _LEAD.sub("", what) or what
         head = " ".join(what.split()[:3])[:40]
         return f"running {head}" if head else "running a command"
     if t in _EDIT:
