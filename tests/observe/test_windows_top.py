@@ -88,7 +88,11 @@ def test_tui_draws_and_quits_on_ctrl_q(tmp_path: Path) -> None:
         time.sleep(3)
         assert p.poll() is None, err.read_text()
         probe = subprocess.run(
-            [sys.executable, "-c", PROBE, str(p.pid)], capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW
+            [sys.executable, "-c", PROBE, str(p.pid)],
+            env=environ(PYTHONUTF8="1"),
+            capture_output=True,
+            timeout=30,
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
         assert probe.returncode == 0, probe.stderr.decode(errors="replace")
         screen = probe.stdout.decode("utf-8")
