@@ -61,6 +61,7 @@ def test_roster_page_shape() -> None:
     assert conns(wf) == {("Webhook", "Get agent_roster"), ("Get agent_roster", "Get agent_events"),
                          ("Get agent_events", "Render HTML"), ("Render HTML", "Respond HTML")}
     assert nodes["Get agent_roster"]["parameters"]["dataTableId"]["value"] == "__ROSTER_TABLE_ID__"
+    assert nodes["Get agent_roster"]["parameters"]["returnAll"] is True  # ended agents are never dropped from the page
     ev = nodes["Get agent_events"]
     assert ev["parameters"]["dataTableId"]["value"] == "__EVENTS_TABLE_ID__"
     assert ev["parameters"]["limit"] == 50 and ev["parameters"]["orderByColumn"] == "ts" and ev.get("executeOnce") is True

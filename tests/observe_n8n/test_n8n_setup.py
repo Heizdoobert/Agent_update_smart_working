@@ -221,9 +221,9 @@ def test_workflow_static_shape() -> None:
             for link in branch:
                 assert link["node"] in nodes
     dt = [n for n in wf["nodes"] if n["type"] == "n8n-nodes-base.dataTable"]
-    assert {n["parameters"]["operation"] for n in dt} == {"upsert", "deleteRows"}
+    assert {n["parameters"]["operation"] for n in dt} == {"upsert"}  # history is never deleted
     assert all(n["typeVersion"] == 1.1 for n in dt)
-    assert any(n["type"] == "n8n-nodes-base.scheduleTrigger" for n in wf["nodes"])
+    assert not any(n["type"] == "n8n-nodes-base.scheduleTrigger" for n in wf["nodes"])
 
 
 def test_workflow_no_placeholders_after_substitution() -> None:

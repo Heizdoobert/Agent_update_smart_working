@@ -555,88 +555,6 @@
       }
     },
     {
-      "id": "n-sched",
-      "name": "Daily 03:00",
-      "type": "n8n-nodes-base.scheduleTrigger",
-      "typeVersion": 1.2,
-      "position": [
-        0,
-        360
-      ],
-      "parameters": {
-        "rule": {
-          "interval": [
-            {
-              "field": "days",
-              "daysInterval": 1,
-              "triggerAtHour": 3,
-              "triggerAtMinute": 0
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "n-del-events",
-      "name": "Delete old agent_events",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "position": [
-        240,
-        300
-      ],
-      "parameters": {
-        "resource": "row",
-        "operation": "deleteRows",
-        "dataTableId": {
-          "__rl": true,
-          "mode": "id",
-          "value": "__EVENTS_TABLE_ID__"
-        },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "ts",
-              "condition": "lt",
-              "keyValue": "={{ $now.minus({ days: 14 }).toISO() }}"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "n-del-roster",
-      "name": "Delete old agent_roster",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "position": [
-        240,
-        420
-      ],
-      "parameters": {
-        "resource": "row",
-        "operation": "deleteRows",
-        "dataTableId": {
-          "__rl": true,
-          "mode": "id",
-          "value": "__ROSTER_TABLE_ID__"
-        },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "updated_at",
-              "condition": "lt",
-              "keyValue": "={{ $now.minus({ days: 14 }).toISO() }}"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
       "id": "n-if-ledger",
       "name": "Is ledger event",
       "type": "n8n-nodes-base.if",
@@ -735,22 +653,6 @@
         [
           {
             "node": "Upsert agent_roster",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Daily 03:00": {
-      "main": [
-        [
-          {
-            "node": "Delete old agent_events",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Delete old agent_roster",
             "type": "main",
             "index": 0
           }

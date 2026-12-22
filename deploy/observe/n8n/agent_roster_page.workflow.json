@@ -44,8 +44,7 @@
           "value": "__ROSTER_TABLE_ID__"
         },
         "matchType": "allConditions",
-        "returnAll": false,
-        "limit": 500,
+        "returnAll": true,
         "orderBy": true,
         "orderByColumn": "updated_at",
         "orderByDirection": "DESC",
