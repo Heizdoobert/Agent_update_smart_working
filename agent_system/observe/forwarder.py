@@ -1,4 +1,4 @@
-"""Tail local spools and flow_engine logs, derive the roster, POST batches to n8n.
+"""Tail local spools, flow_engine logs and the agent-bridge ledgers, derive the roster, POST batches to n8n.
 
 systemd --user service. Standalone install: forwarder.py + redact.py + roster.py side by side.
 At-least-once: offsets and roster state are saved (one atomic file) only after a 2xx POST.
@@ -24,6 +24,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -42,6 +43,8 @@ DEFAULT_FLOW_LOGS = {
     "flow_skill": "/mnt/second_drive/FLOW_SKILL/logs/flow_engine.log",
     "close_workflow": "/home/alexheiz/Pixi Projects/Close_workflow/logs/flow_engine.log",
 }
+VAR_BRIDGE = "/var/lib/agent-bridge"  # reports/<plan_id>/ledger.jsonl (flowexec), plans/<sha256>, grants/<sha256> (names only)
+LEDGER_POOL = "flowexec"
 MAX_EVENTS = 200
 MAX_BYTES = 512 * 1024
 READ_CAP = MAX_BYTES  # fixed per-file read, independent of the remaining batch budget (no line is that long)
@@ -51,6 +54,10 @@ HOST_CAP, STR_CAP, PATH_CAP = 128, 256, 1024
 SECRET_HEADER = "X-Agent-Events-Secret"
 _TEXT_LINE = re.compile(r"\[([^\]]+)\] \[TASK:(\d+)\] (.*)", re.S)
 _ID = re.compile(r"[\w-][\w.-]*")
+_SHA = re.compile(r"[0-9a-f]{64}")
+_REASON = re.compile(r"[A-Z][A-Z_]+")
+_HANDOVER = re.compile(r"(.+)\.h\d+")
+_LEDGER_STATUS = {"job_start": "running", "job_done": "done", "job_failed": "failed", "quota": "quota_wait", "handover": "running"}
 _FLOW_META = ("task_id", "plan", "step", "status", "backend", "attempts", "duration_ms", "cost_usd", "level", "role")
 
 
@@ -296,6 +303,142 @@ def flow_event(
     return _flow_base(pool, eid, iso(m.group(1)), "task_submitted", who, meta={"task_id": m.group(2)}, input=msg)
 
 
+# ---- agent-bridge: plans, grants, flowexec ledgers -------------------------
+
+
+def _read_plan(path: str, owner: int | None) -> dict[str, Any] | None:
+    """plan_id, title and step briefs of a submitted plan (the file is written by a less-trusted uid)."""
+    opened = _open_regular(path, owner)
+    if opened is None:
+        return None
+    fd, _ = opened
+    try:
+        d = json.loads(os.read(fd, 1 << 18))
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    pid = d.get("plan_id") if isinstance(d, dict) else None
+    if not isinstance(pid, str) or not _ID.fullmatch(pid):
+        return None
+    steps = d.get("steps") if isinstance(d.get("steps"), list) else []
+    return {
+        "plan": pid, "goal": (_cap(d.get("title"), 200) or ""), "n": len(steps),
+        "steps": {
+            str(s.get("id"))[:64]: f"{_cap(s.get('model'), 16) or ''}: {_cap(s.get('brief'), 120) or ''}"
+            for s in steps if isinstance(s, dict)
+        },
+    }  # fmt: skip
+
+
+def _plan_of_ledger(bridge: str, path: str, cache: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Plan of a ledger: line 1 carries prev_sha256 = the plan's sha256 = its file name under plans/."""
+    if path not in cache:
+        info: dict[str, Any] = {}
+        opened = _open_regular(path, None)
+        if opened is not None:
+            fd, _ = opened
+            try:
+                sha = json.loads(os.pread(fd, 4096, 0).split(b"\n")[0]).get("prev_sha256")
+                plans = os.path.join(bridge, "plans")
+                if isinstance(sha, str) and _SHA.fullmatch(sha):
+                    info = _read_plan(os.path.join(plans, sha), os.stat(plans).st_uid) or {}
+            except (OSError, ValueError, AttributeError):
+                info = {}
+            finally:
+                os.close(fd)
+        cache[path] = info
+    return cache[path]
+
+
+def _plan_ev(who: dict[str, Any], eid: str, ts: Any, name: str, meta: dict[str, Any], text: str | None = None) -> dict[str, Any]:
+    return _flow_base(LEDGER_POOL, eid, iso(ts), name, who, source_tool="flowexec", meta=meta, output=text)
+
+
+def bridge_events(
+    bridge: str, seen: dict[str, Any], new: dict[str, dict[str, Any]], who: dict[str, Any], limit: int
+) -> list[dict[str, Any]]:
+    """`submitted` for each new file in plans/ and `granted` for each new grant, by file name and mtime only.
+    Grant contents are never opened. Names already in `seen` (persisted state) are skipped."""
+    out: list[dict[str, Any]] = []
+    plans = os.path.join(bridge, "plans")
+    try:
+        owner = os.stat(plans).st_uid
+    except OSError:
+        return out
+    for kind, status in (("plans", "submitted"), ("grants", "granted")):
+        d = os.path.join(bridge, kind)
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if len(out) >= limit:
+                return out
+            if p in seen or not _SHA.fullmatch(n):
+                continue
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            info = _read_plan(os.path.join(plans, n), owner)
+            new[p] = {"seen": 1}
+            if info:
+                meta = {"plan": info["plan"], "status": status, "goal": info["goal"], "step_count": info["n"]}
+                eid = hashlib.sha256(f"{p}:{st.st_ino}".encode()).hexdigest()[:32]
+                out.append(_plan_ev(who, eid, dt.datetime.fromtimestamp(st.st_mtime, dt.UTC).isoformat(), "plan", meta))
+    return out
+
+
+def ledger_events(
+    bridge: str, path: str, eid: str, line: bytes, who: dict[str, Any], cache: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """One ledger line -> a `plan` event (no job_id) or a `plan_step` event; `close` also marks never-run steps skipped."""
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return []
+    pid = os.path.basename(os.path.dirname(path))
+    typ, text = (obj.get("type"), obj.get("text")) if isinstance(obj, dict) else (None, None)
+    if not isinstance(typ, str) or not isinstance(text, str) or not _ID.fullmatch(pid):
+        return []
+    info = _plan_of_ledger(bridge, path, cache)
+    ts = obj["ts"] if isinstance(obj.get("ts"), (int, float)) and not isinstance(obj.get("ts"), bool) else None
+    ts = dt.datetime.fromtimestamp(ts, dt.UTC).isoformat() if ts is not None else None
+    meta: dict[str, Any] = {"plan": pid, "ledger_type": typ[:32]}
+    if type(obj.get("seq")) is int:
+        meta["seq"] = obj["seq"]
+    job = obj.get("job_id")
+    if isinstance(job, str) and _ID.fullmatch(job) and len(job) <= 64:
+        step = m.group(1) if (m := _HANDOVER.fullmatch(job)) else job
+        meta["step"] = step
+        title = info.get("steps", {}).get(step) or (f"child of {step.split('.')[0]}" if "." in step else "")
+        if title:
+            meta["title"] = title
+        status = _LEDGER_STATUS.get(typ)
+        if status:
+            meta["status"] = status
+        if status == "failed" and (r := _REASON.match(text)):
+            meta["reason"] = r.group()
+        elif typ in ("handover", "quota"):
+            meta["reason"] = typ
+        return [_plan_ev(who, eid, ts, "plan_step", meta, text)]
+    meta["goal"] = info.get("goal", "")
+    out = []
+    if typ == "decision":
+        meta["status"] = "running"  # the grant was consumed: flowexec started the plan
+    elif typ == "close":
+        res = dict(kv.split("=", 1) for kv in text.split() if "=" in kv)
+        meta["status"] = "done" if res and all(v == "DONE" for v in res.values()) else "failed"
+        for sid, v in res.items():
+            if v == "NOT_RUN" and _ID.fullmatch(sid):
+                sub_id = hashlib.sha256(f"{eid}:{sid}".encode()).hexdigest()[:32]
+                skipped = {"plan": pid, "step": sid[:64], "status": "skipped", "reason": "NOT_RUN", "ledger_type": "close"}
+                out.append(_plan_ev(who, sub_id, ts, "plan_step", skipped))
+    return [_plan_ev(who, eid, ts, "plan", meta, text), *out]
+
+
 _SPOOL_STR = ("event_id", "session_id", "agent_id", "agent_type", "event", "tool_name", "tool_use_id", "prompt_id", "model")
 
 
@@ -378,6 +521,16 @@ def collect(args: argparse.Namespace, state: dict[str, Any]) -> tuple[list[dict[
     sources += [(path, pool, None) for pool, path in args.flow_logs.items()]
     events: list[dict[str, Any]] = []
     new: dict[str, dict[str, Any]] = {}
+    reports = os.path.join(args.bridge, "reports") if args.bridge else ""
+    if args.bridge:  # each part is skipped silently when its dir is missing or unreadable
+        events += bridge_events(args.bridge, state["files"], new, who, MAX_EVENTS)
+    if reports and os.access(reports, os.R_OK | os.X_OK):
+        try:
+            led_uid = os.stat(reports).st_uid
+        except OSError:
+            led_uid = None
+        if led_uid is not None:
+            sources += [(p, LEDGER_POOL, led_uid) for p in sorted(glob.glob(os.path.join(reports, "*", "ledger.jsonl")))]
     budget = MAX_BYTES
     for path, pool, owner in sources:
         if len(events) >= MAX_EVENTS or budget <= 0:
@@ -388,13 +541,16 @@ def collect(args: argparse.Namespace, state: dict[str, Any]) -> tuple[list[dict[
         new[path] = t.st
         budget -= sum(len(line) + 1 for _, line in t.lines)
         for off, line in t.lines:
+            fp = _fp(t.head[: min(FP_LEN, off + len(line) + 1)])[:16]
+            evs: Sequence[dict[str, Any] | None]
             if pool is None:
-                ev = spool_event(line, t.uid)
+                evs = [spool_event(line, t.uid)]
+            elif pool == LEDGER_POOL:
+                eid = hashlib.sha256(f"{path}:{t.st['inode']}:{fp}:{off}".encode()).hexdigest()[:32]
+                evs = ledger_events(args.bridge, path, eid, line, who, cache)
             else:
-                fp = _fp(t.head[: min(FP_LEN, off + len(line) + 1)])[:16]
-                ev = flow_event(pool, path, t.st["inode"], off, line, who, cache, fp)
-            if ev:
-                events.append(ev)
+                evs = [flow_event(pool, path, t.st["inode"], off, line, who, cache, fp)]
+            events += [ev for ev in evs if ev]
         if t.more:
             break
     return events, new
@@ -453,6 +609,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--spool", action="append", help="spool dir (repeatable; replaces the defaults)")
     ap.add_argument("--flow-log", action="append", metavar="NAME=PATH", help="flow_engine.log (repeatable; replaces the defaults)")
+    ap.add_argument("--bridge", default=e("AGENT_BRIDGE_DIR", VAR_BRIDGE), help="agent-bridge dir (ledgers, plan/grant names); '' disables")
     ap.add_argument("--url", default=e("AGENT_EVENTS_URL", "http://127.0.0.1:5678/webhook/agent-events"))
     ap.add_argument("--secret-file", default=e("AGENT_EVENTS_SECRET_FILE", os.path.join(home, ".config/agent-events/webhook_secret")))
     ap.add_argument("--state", default=e("AGENT_EVENTS_STATE", os.path.join(home, ".local/state/agent-events-forwarder/state.json")))
