@@ -106,6 +106,8 @@ def build_event(p: dict[str, Any], now: dt.datetime | None = None, source_tool: 
         out = p.get("error")
     elif name in _LAST_MSG_EVENTS:
         out = p.get("last_assistant_message")
+    if p.get("tool_name") and redact.sensitive_input(p.get("tool_name"), p.get("tool_input")):
+        inp = out = None  # secrets file: keep the event, never its content
     ev: dict[str, Any] = {
         "v": 1,
         "event_id": uuid.uuid4().hex,
