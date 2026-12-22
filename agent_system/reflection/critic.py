@@ -125,7 +125,22 @@ class CriticEngine:
         scores: list[float] = []
 
         for critic in self.critics:
-            report = critic.validate(artifact, context=context)
+            try:
+                report = critic.validate(artifact, context=context)
+            except Exception as e:  # noqa: BLE001 - isolation IS the contract here
+                # A single misbehaving critic must degrade to REJECT, never take
+                # down the whole engine (previously propagated and crashed every
+                # caller: CLI `critic`, MCP `agent_critic`, reflector loops).
+                all_diagnostics.append(
+                    DiagnosticItem(
+                        code="CRITIC_CRASHED",
+                        message=f"Critic {type(critic).__name__} raised {type(e).__name__}: {e}",
+                        severity="ERROR",
+                        fix_recipe="Fix or remove the failing critic; aggregate result is REJECT",
+                    )
+                )
+                scores.append(0.0)
+                continue
             all_diagnostics.extend(report.diagnostics)
             scores.append(report.verdict.score)
 

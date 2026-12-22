@@ -188,28 +188,36 @@ def test_full_mcp_session_lifecycle(tmp_path):
 
 
 def test_critic_engine_with_throwing_critic():
-    """A critic that raises must not crash CriticEngine.evaluate().
-    Currently: no try/except around critic.validate() → crash propagates.
-    Correct: either catch and report, or the test reveals a real defect."""
+    """A critic that raises must NOT crash CriticEngine.evaluate().
+
+    Regression guard for audit finding A16/N3: the engine used to let a
+    crashing critic propagate and take down every caller. The engine now
+    isolates the failure into a CRITIC_CRASHED ERROR diagnostic and REJECTs."""
+    from agent_system.core.contracts import CriticReport, CriticStatus, CriticVerdict
     from agent_system.reflection.critic import CriticEngine
 
     class ThrowingCritic:
         def validate(self, artifact, context=None):
             raise RuntimeError("critic crashed")
 
-    engine = CriticEngine(critics=[ThrowingCritic()])
-    try:
-        report = engine.evaluate({"data": "x"})
-        # If it doesn't crash, that's acceptable (graceful degradation)
-        assert hasattr(report, "verdict")
-    except RuntimeError:
-        # This IS a real defect: a single bad critic crashes the whole engine
-        # But it's a design choice — document it as known behavior
-        import pytest
-        pytest.skip("Known: throwing critic propagates (documented, not a bug)")
-    except Exception as e:
-        # Any OTHER exception type is a real bug
-        assert False, f"unexpected exception type: {type(e).__name__}: {e}"
+    class HealthyCritic:
+        def validate(self, artifact, context=None):
+            return CriticReport(
+                verdict=CriticVerdict(status=CriticStatus.PASS, score=100.0, summary="healthy"),
+                diagnostics=[],
+                raw_artifact=str(artifact),
+            )
+
+    # Single bad critic: engine must survive and REJECT, never propagate.
+    report = CriticEngine(critics=[ThrowingCritic()]).evaluate({"data": "x"})
+    assert report.verdict.status == CriticStatus.REJECT
+    assert any(d.code == "CRITIC_CRASHED" for d in report.diagnostics)
+
+    # Mixed: the healthy critic's verdict is still counted; aggregate is REJECT
+    # because the crashed critic contributes an ERROR diagnostic.
+    mixed = CriticEngine(critics=[ThrowingCritic(), HealthyCritic()]).evaluate({"data": "x"})
+    assert mixed.verdict.status == CriticStatus.REJECT
+    assert any(d.code == "CRITIC_CRASHED" for d in mixed.diagnostics)
 
 
 def test_semantic_memory_search_category_filter(tmp_path):
