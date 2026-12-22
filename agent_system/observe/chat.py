@@ -14,12 +14,16 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
 from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
+
+if sys.platform == "win32":
+    from agent_system.observe import _winproc
 
 CONV_CAP = 1_000_000  # characters kept per conversation; the oldest items go first
 TOOL_CAP = 20_000  # characters kept of one tool input or output
@@ -207,7 +211,10 @@ class Conv:
         self.out, self.err = b"", b""
         try:
             pipe, argv = subprocess.PIPE, [*resolve(self.backend.argv(self.sid)), *self.extra]
-            self.proc = subprocess.Popen(
+            popen: Any = subprocess.Popen
+            if sys.platform == "win32":
+                popen = _winproc.popen
+            self.proc = popen(
                 argv, cwd=self.cwd, env=private_env(), start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe
             )
         except OSError as e:
@@ -253,6 +260,8 @@ class Conv:
             rc = self.proc.returncode
             for f in (self.proc.stdout, self.proc.stderr):
                 f.close()
+            if sys.platform == "win32":
+                _winproc.close(self.proc)
             self.proc = None
             if self.state != "running":
                 pass  # the CLI reported its own result before it exited
@@ -292,6 +301,11 @@ class Conv:
 
     def _signal(self) -> None:
         """SIGINT, then SIGTERM, then SIGKILL, 3 s apart, only to the process group this conversation started."""
+        if sys.platform == "win32":
+            if self.proc and self.proc.poll() is None:
+                _winproc.stop(self.proc, self.kills)
+                self.kills, self.stop_at = self.kills + 1, time.monotonic() + 3
+            return
         if self.proc and self.proc.poll() is None:
             os.killpg(self.proc.pid, (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)[min(self.kills, 2)])
             self.kills, self.stop_at = self.kills + 1, time.monotonic() + 3
