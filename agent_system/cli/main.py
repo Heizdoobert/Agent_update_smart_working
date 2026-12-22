@@ -140,6 +140,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     m_rec_get = mem_sub.add_parser("recipe-get", help="Lookup recovery recipe")
     m_rec_get.add_argument("--key", required=True, help="Error or issue key")
+
+    # Inbox (F-7, GAP-10): screened agent proposals, written only to inbox.db, never to agent_system.db
+    m_inbox_add = mem_sub.add_parser("inbox-add", help="Screen one memory proposal and add it to the inbox")
+    m_inbox_add.add_argument("--text", required=True, help="Proposed memory text")
+    m_inbox_add.add_argument("--source", required=True, help="Where the proposal came from (session, task id)")
+    m_inbox_add.add_argument("--db", default=None, help="Inbox database (default: /var/lib/agent-bridge/memory/inbox/inbox.db)")
+
+    m_inbox_imp = mem_sub.add_parser("inbox-import", help="Import JSONL proposals into the inbox")
+    m_inbox_imp.add_argument("--file", required=True, help='JSONL file, one {"text","source","kind"?,"key"?} per line')
+    m_inbox_imp.add_argument("--db", default=None, help="Inbox database (default: /var/lib/agent-bridge/memory/inbox/inbox.db)")
     p_mem.set_defaults(func=cmd_memory)
 
     # 5. Skill
