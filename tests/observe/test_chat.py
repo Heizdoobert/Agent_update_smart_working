@@ -241,6 +241,7 @@ def test_line_editing(tmp_path: Path) -> None:
     assert a.v.buf == "" and a.quit
 
 
+@posix
 def test_foreign_sessions_open_only_when_finished_and_own(tmp_path: Path) -> None:
     m = top.Model([], {}, "")
     m.backends = chat.backends()
@@ -249,7 +250,7 @@ def test_foreign_sessions_open_only_when_finished_and_own(tmp_path: Path) -> Non
     def ev(name: str, uid: int) -> dict[str, Any]:
         return {"ts": "2026-12-21T10:00:00.000Z", "event": name, "session_id": sid, "uid": uid, "cwd": str(tmp_path), "meta": {}}
 
-    uid = getattr(os, "getuid", lambda: 0)()
+    uid = os.getuid()
     for end, owner, ok in ((False, uid, False), (True, uid, True), (True, uid + 1, False)):
         m.rows.clear()
         for name in ("UserPromptSubmit", "SessionEnd")[: 1 + end]:
