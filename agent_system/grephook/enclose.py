@@ -7,6 +7,7 @@ Anything that goes wrong yields ``[]``; callers never see an exception from here
 from __future__ import annotations
 
 import ast
+import ctypes
 import functools
 import importlib
 import os
@@ -90,7 +91,36 @@ def _ts_language(name: str) -> Any | None:
     try:
         return _pack().language_cache_only(name)
     except Exception:
+        pass
+    try:  # the pack refuses a cache dir it sees as foreign-owned (bwrap userns maps root to 65534); load it ourselves
+        return _ctypes_language(name)
+    except Exception:
         return None
+
+
+# grammar -> exported symbol in libtree_sitter_<symbol>.so, as the pack names them
+_SYMBOL = {"python": "python_orchard", "javascript": "javascript_orchard", "typescript": "typescript", "tsx": "tsx", "go": "go",
+           "csharp": "c_sharp"}  # fmt: skip
+_OVERFLOW_UID = 65534  # how an unprivileged user namespace shows root-owned files
+_CAPSULE = b"tree_sitter.Language"  # module constant: the capsule keeps a pointer to this name
+
+
+def _ctypes_language(name: str) -> Any | None:
+    """Grammar loaded straight from the pack's cache dir by exact filename; no download, no input-derived path."""
+    tslp = importlib.import_module("tree_sitter_language_pack")
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    libs = Path(cache, "tree-sitter-language-pack", f"v{tslp.__version__}", "libs")
+    sym = _SYMBOL[name]
+    so = libs / f"libtree_sitter_{sym}.so"
+    for p in (libs, so):  # owner bar of the pack plus the userns view of root; never world-writable
+        st = p.stat()
+        if st.st_uid not in (os.getuid(), 0, _OVERFLOW_UID) or st.st_mode & 0o002:
+            return None
+    fn = getattr(ctypes.CDLL(str(so)), f"tree_sitter_{sym}")
+    fn.restype = ctypes.c_void_p
+    new_capsule = ctypes.pythonapi.PyCapsule_New  # a capsule, not an int: tree_sitter deprecates Language(int)
+    new_capsule.restype, new_capsule.argtypes = ctypes.py_object, (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p)
+    return importlib.import_module("tree_sitter").Language(new_capsule(fn(), _CAPSULE, None))
 
 
 def _text(node: Any) -> str:
