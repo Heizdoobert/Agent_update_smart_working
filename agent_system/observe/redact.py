@@ -31,11 +31,12 @@ SAFE_KEYS = frozenset(
     }
 )  # fmt: skip
 
-_ENV_LINE = re.compile(r"^[A-Z_][A-Z0-9_]*=", re.M)
+# The optional prefix is a line number as printed by cat -n, grep -n and file readers.
+_ENV_LINE = re.compile(r"^(?:[ \t]{0,16}\d{1,9}[\t:|\u2192-][ \t]{0,8})?[A-Z_][A-Z0-9_]*=", re.M)
 _PEM = re.compile(
     r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----(?:[\s\S]{0,2048}?-----END [A-Z ]{0,32}PRIVATE KEY-----|[\s\S]*)"
 )
-_URL_CRED = re.compile(r"://[^/\s:@]{1,256}:[^/\s@]{1,256}@")
+_URL_CRED = re.compile(r"://[^/\s:@]{0,256}:[^/\s@]{1,256}@")
 # Every quantifier below is bounded so no pattern can go quadratic on adversarial input.
 _NAME_VALUE = re.compile(
     r"((?:token(?!s\b)|secret|(?<![a-z])pass(?!ed|ing)|pwd|api[_-]?key|private[_-]?key|[_-]key"
@@ -57,9 +58,76 @@ _CMDS = (
 )
 _PASS_FLAG = re.compile(r"(--pass(?:word)?[ =])(?:'[^']{0,4096}'|\"[^\"]{0,4096}\"|\S{1,4096})")
 _TOKENS = re.compile(
-    r"Bearer\s{1,8}\S{1,4096}|sk-ant-\S{1,4096}|sk-[A-Za-z0-9_-]{8,4096}|(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{8,4096}"
+    r"Bearer\s{1,8}\S{1,4096}|sk-ant-\S{1,4096}|sk-[A-Za-z0-9_-]{8,4096}|(?:ghp|gho|ghs|ghu|ghr|github_pat)_[A-Za-z0-9_]{8,4096}"
     r"|glpat-\S{1,4096}|xox[abpr]-\S{1,4096}|AKIA[0-9A-Z]{16}"
 )
+
+_ARG = r"(?:'[^'\r\n]{0,4096}'|\"[^\"\r\n]{0,4096}\"|[^\s;&|\"']{1,4096})"
+# (literal that must be present in the lowercased text, pattern, replacement). The literal check keeps the hook
+# fast: a pattern only runs on text that can match it.
+_EXTRA = tuple(
+    (needle, re.compile(pattern), repl)
+    for needle, pattern, repl in (
+        ("aiza", r"AIza[0-9A-Za-z_-]{30,4096}", REDACTED),
+        ("eyj", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,4096}\.eyJ[A-Za-z0-9_-]{2,8192}\.[A-Za-z0-9_-]{0,4096}", REDACTED),
+        ("xapp-", r"xapp-[A-Za-z0-9-]{8,4096}", REDACTED),
+        ("npm_", r"npm_[A-Za-z0-9]{30,4096}", REDACTED),
+        ("hf_", r"hf_[A-Za-z0-9]{30,4096}", REDACTED),
+        ("_live_", r"(?:sk|rk)_live_[A-Za-z0-9]{8,4096}", REDACTED),
+        (":aa", r"(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,64}", REDACTED),
+        ("hooks.slack.com", r"(?i)(hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/)[A-Za-z0-9_/-]{8,4096}", rf"\1{REDACTED}"),
+        ("/api/webhooks/", r"(?i)(discord(?:app)?\.com/api/webhooks/)[A-Za-z0-9_/-]{8,4096}", rf"\1{REDACTED}"),
+        ("://", r"(?i)(https?://)[^/\s:@?#\"']{8,4096}@", rf"\1{REDACTED}@"),
+        ("sig=", r"(?i)([?&]sig=)[^&#\s\"']{1,4096}", rf"\1{REDACTED}"),
+        ("sshpass", r"(\bsshpass(?:\s{1,8}-[A-Za-oq-z]{1,8}){0,4}\s{1,8}-p\s{0,8})" + _ARG, rf"\1{REDACTED}"),
+        ("setx", r"(?i)(\bsetx(?:\.exe)?(?:\s{1,8}/m)?\s{1,8}[\w.()-]{1,256}[ \t]{1,8})" + _ARG, rf"\1{REDACTED}"),
+        (
+            "user",
+            r"(?i)(\bnet1?(?:\.exe)?[ \t]{1,8}user[ \t]{1,8}(?!/)" + _ARG + r"[ \t]{1,8})(?![/*>])" + _ARG,
+            rf"\1{REDACTED}",
+        ),
+        (
+            "password",
+            r"((?<![\w-])(?:(?:machine|login)\s{1,8}\S{1,256}|default)\s{1,64}"
+            r"(?:account\s{1,8}\S{1,256}\s{1,64})?password\s{1,8})\S{1,4096}",
+            rf"\1{REDACTED}",
+        ),
+        (
+            "putty-user-key-file",
+            r"PuTTY-User-Key-File-\d:(?:[\s\S]{0,16384}?Private-(?:MAC|Hash):[^\r\n]{0,256}|[\s\S]*)",
+            REDACTED,
+        ),
+    )
+)
+
+# Files whose content is a secret as a whole.
+_PATH_KEYS = ("file_path", "path", "notebook_path", "filename", "glob")
+_PATH_SPLIT = re.compile(r"[^\s\"'`=<>;|&(),]+")
+_PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^\r\n]{1,4096})", re.M)
+
+
+def sensitive_path(path: str) -> bool:
+    name = re.split(r"[\\/]", path.rstrip("\\/ \t:"))[-1].lower()
+    return name.startswith((".env", "credentials", "id_")) or name.endswith((".pem", ".key")) or name == ".netrc"
+
+
+def sensitive_input(tool: Any, tool_input: Any) -> bool:
+    """True when the tool call reads or writes a secrets file, by path argument, command word or patch header."""
+    ti = tool_input if isinstance(tool_input, dict) else {"command": tool_input}
+    keys = (*_PATH_KEYS, "pattern") if tool == "Glob" else _PATH_KEYS
+    if any(isinstance(ti.get(k), str) and sensitive_path(ti[k]) for k in keys):
+        return True
+    for key in ("command", "cmd", "input", "patch"):
+        v = ti.get(key)
+        text = " ".join(x for x in v if isinstance(x, str)) if isinstance(v, list) else v
+        if not isinstance(text, str):
+            continue
+        if "*** Begin Patch" in text:
+            if any(sensitive_path(m.group(1)) for m in _PATCH_FILE.finditer(text)):
+                return True
+        elif key in ("command", "cmd") and any(sensitive_path(m.group(0)) for m in _PATH_SPLIT.finditer(text)):
+            return True
+    return False
 
 
 def _env_dump(s: str) -> bool:
@@ -70,6 +138,10 @@ def mask_text(s: str) -> str:
     if _env_dump(s):
         return f"[REDACTED env dump len={len(s)}]"
     s = _PEM.sub(REDACTED, s)
+    low = s.lower()
+    for needle, rx, repl in _EXTRA:
+        if needle in low:
+            s = rx.sub(repl, s)
     s = _TOKENS.sub(REDACTED, s)
     s = _COOKIE_LINE.sub(rf"\1{REDACTED}", s)
     s = _NAME_VALUE.sub(rf"\1{REDACTED}", s)

@@ -154,3 +154,23 @@ def test_collect_and_state_roundtrip(tmp_path: Path) -> None:
     forwarder.save_state(path, state)
     forwarder.save_state(path, state)
     assert forwarder.load_state(path) == state
+
+
+def test_check_dir_creates_private_folders(tmp_path: Path) -> None:
+    d = tmp_path / "state" / "events"
+    _win.check_dir(str(d))
+    assert _win.append(str(d), b"{}\n", NOW)
+    (f,) = d.iterdir()
+    for p, protected in ((d.parent, True), (d, True), (f, False)):
+        script = (
+            "$a = Get-Acl -LiteralPath $env:P; $a.AreAccessRulesProtected; "
+            "$a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | "
+            "ForEach-Object { $_.IdentityReference.Value }"
+        )
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            env={**os.environ, "P": str(p), "LOCALAPPDATA": str(tmp_path)}, capture_output=True, text=True, timeout=60, check=True,
+        )  # fmt: skip
+        flag, *sids = r.stdout.split()
+        assert flag == str(protected), p
+        assert sorted(sids) == sorted(["S-1-5-18", _win.user_sid()]), p
