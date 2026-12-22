@@ -145,7 +145,7 @@ WantedBy=multi-user.target nftables.service
 EOF
 }
 step_nft() {   # GAP-2, GAP-12: -150 runs before docker dstnat (-100)
-  local pf="$B1/nft_ports.txt" conf=/etc/agent-bridge/nft.conf unit=/etc/systemd/system/agent-bridge-nft.service c0 t u
+  local pf="$B1/nft_ports.txt" conf=${NFTCONF:-/etc/agent-bridge/nft.conf} unit=${NFTUNIT:-/etc/systemd/system/agent-bridge-nft.service} c0 t u
   [[ -s $pf ]] || die "$pf missing or empty (run inventory.sh first)"
   ! grep -Evq '^[0-9]{1,5}$' "$pf" || die "$pf: one port per line"   # L6b
   c0=$((CHANGES+STEPW)); t=$(tmpf); u=$(tmpf)
