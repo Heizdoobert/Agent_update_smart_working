@@ -363,6 +363,20 @@ flowchart LR
 - Version lives only in `pyproject.toml` (As-Is: `version = "0.5.1"`, `pyproject.toml:3`; `__init__` fallback and `init.sh` disagree).
 - Each release: CHANGELOG entry + git tag. The owner owns the CHANGELOG.
 
+### 8.4 Trust boundary and Close_workflow
+
+This repository holds the B1 host setup and the agent-side tooling. The plan runner and the approval CLI live in the [Close_workflow](https://github.com/Heizdoobert/Close_workflow) repo (`flow_engine/flowexec/`, `flow_engine/agentbridge/`, `deploy/b2/`). Neither repo works as the full boundary alone. Nothing here runs until a human applies the setup scripts on the host.
+
+- **B1, from this repo** (`deploy/trust_boundary/b1/b1_setup.sh`, run as root from a root-owned `/root/stage-<40hex>` copy): creates the uids `agent` and `flowexec`, the group `bridgew` and the bridge directories under `/var/lib/agent-bridge`. It also creates one root-owned bare staging repo per name in `Agent_system` and `Close_workflow`, installs the agent and worker policy files and the nft table `inet agent_bridge` (see [CHANGELOG](../CHANGELOG.md)). The third identity is the human account, which is not a sandbox uid.
+- **B2, from Close_workflow** (`deploy/b2/b2_setup.sh`, same staged-copy rule): copies the code to `/opt/flowexec/close_workflow` and `/opt/agent-bridge`, installs the `flowexec` systemd units and the `agent-bridge` CLI, adds an `agent-bridge` entry to the managed MCP file, and writes `/etc/flowexec/repos.list` (`Agent_system`, `Close_workflow`) if absent. The staged directory name carries the commit it was copied from. This repo does not install Close_workflow.
+- **Submit:** a Claude session running as uid `agent` calls the MCP tool `plan_submit`, which only writes a validated, write-once plan file into `/var/lib/agent-bridge/plans`. The plan names a repo from `repos.list`.
+- **Approve:** the human runs `agent-bridge approve <sha>` on a real terminal and types the first 12 hex of the sha. This writes a single-use grant. The tty check is a convenience, not a control: until H-17 closes the uid-1000 model sessions, a uid-1000 process can still write grants (residual R-B2W; probe P21 prints it).
+- **Run:** `flowexec` consumes the grant, runs each step in a bubblewrap worker on a checkout of the listed repo, scans reports and commits for secrets, and pushes only to the staging repo as `agent/<plan>/<step>`. Every step is recorded in a hash-chained ledger (`agent-bridge ledger verify <plan>`).
+- **Merge:** the human fetches the staging branches, reviews them and merges.
+- **Observability:** `agent_system/observe/` spools Claude Code hook events and the forwarder also tails the `flow_engine.log` of FLOW_SKILL and Close_workflow, then posts to a local n8n (`deploy/observe/`, `127.0.0.1:5678`). It is optional and has its own host install.
+
+Verified for B2 exit on 2026-12-21: two demo plans ended `DONE`, probes P1..P22 ran with 0 failures, and the B2 exit gate passed. B3 and B4 are not built.
+
 ## 9. Configuration
 
 Each repository keeps its own configuration (A-5.6). FLOW_SKILL reads env > `.env` > `config.toml` (`FLOW_SKILL/flow_engine/engine.py:33-34`). This combined table lists the variables found in code.
