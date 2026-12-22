@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _wintop, _wrole, _wtrans, chat, top
-from agent_system.observe._winlive import Ask, Driver, Kid, Live
+if sys.platform != "win32":
+    pytest.skip("Windows only", allow_module_level=True)
+
+from agent_system.observe import _wintop, _wrole, _wtrans, chat, top  # noqa: E402
+from agent_system.observe._winlive import Ask, Driver, Kid, Live  # noqa: E402
 
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 SESSION = "12345678-1234-1234-1234-123456789abc"

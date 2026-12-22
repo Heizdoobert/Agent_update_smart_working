@@ -937,6 +937,8 @@ def run_tui(app: App) -> None:
         if hasattr(curses, "set_escdelay"):  # windows-curses has none
             curses.set_escdelay(25)
         st = palette()
+        if sys.platform == "win32":
+            st = _wintui.theme(curses)  # Dracula
         scr.bkgd(" ", st[""])
         setup()
         start, polled, dirty = time.monotonic(), 0.0, True
@@ -949,12 +951,16 @@ def run_tui(app: App) -> None:
                 v.hide, m.untyped = v.hide + m.untyped, 0
             v.hide = 0 if v.scroll or v.chat else max(0, v.hide - max(24, v.hide // 4))
             dirty |= app.pump()
+            if sys.platform == "win32" and _wintui.resized(curses, scr):  # KEY_RESIZE can be missed
+                scr.clear()
+                dirty = True
             moving = v.hide > 0 or not m.loaded or any(j.state == "RUN" for j in m.jobs(True))
             if dirty or (moving and v.tick != old) or v.tick // 5 != old // 5:
                 h, w = scr.getmaxyx()
                 app.page = max(3, h // 3)
                 scr.erase()
-                for y, x, text, s in frame(m, h, w, v):
+                draw = getattr(app, "draw", None) if sys.platform == "win32" else None  # the all-in-one-window app
+                for y, x, text, s in draw(h, w) if draw else frame(m, h, w, v):
                     try:
                         scr.addstr(y, x, text, st.get(s, st[""]))
                     except curses.error:
@@ -1003,6 +1009,10 @@ def main(argv: list[str] | None = None) -> int:
         "--model", action="append", default=[], metavar="CLI=MODEL", help="model for new conversations, e.g. claude=haiku (repeatable)"
     )
     args = ap.parse_args(argv)
+    if sys.platform == "win32" and not args.once:
+        from agent_system.observe import _wintop  # everything in one window
+
+        return _wintop.run(args)
     m = build_model(args)
     m.backends = chat.backends()
     if args.once:

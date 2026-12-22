@@ -12,9 +12,10 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _winlive
+if sys.platform != "win32":
+    pytest.skip("Windows only", allow_module_level=True)
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+from agent_system.observe import _wclaude, _winlive  # noqa: E402
 
 FAKE = r"""
 import json, os, subprocess, sys

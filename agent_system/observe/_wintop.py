@@ -1094,14 +1094,6 @@ def run(args: argparse.Namespace) -> int:
     if sys.platform == "win32":
         import curses
 
-        from agent_system.observe import _wintui
-
-        keypad = _wintui.keypad
-
-        def newline_keys(c: Any) -> dict[int, str]:  # Ctrl-Enter and Shift-Enter have key codes of their own
-            return {**keypad(c), getattr(c, "CTL_ENTER", -2): "\n", getattr(c, "SHF_PADENTER", -3): "\n"}
-
-        setattr(_wintui, "keypad", newline_keys)  # noqa: B010
         app.beep = curses.beep
     top.run_tui(app)
     return 0

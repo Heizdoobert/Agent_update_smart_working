@@ -11,7 +11,8 @@ from typing import Any
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+if sys.platform != "win32":
+    pytest.skip("Windows only", allow_module_level=True)
 
 from agent_system.observe import _wopencode as oc  # noqa: E402
 from agent_system.observe._winlive import Live  # noqa: E402
