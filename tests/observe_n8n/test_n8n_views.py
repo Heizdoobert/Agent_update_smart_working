@@ -1,6 +1,8 @@
 """Static + node-executed tests for the roster page and ledger pipeline workflows (no live n8n)."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
 import shutil
@@ -58,14 +60,17 @@ def test_roster_page_shape() -> None:
     assert nodes["Respond HTML"]["type"] == "n8n-nodes-base.respondToWebhook"
     headers = {h["name"]: h["value"] for h in nodes["Respond HTML"]["parameters"]["options"]["responseHeaders"]["entries"]}
     assert headers["Content-Type"].startswith("text/html")
-    assert conns(wf) == {("Webhook", "Get agent_roster"), ("Get agent_roster", "Get agent_events"),
-                         ("Get agent_events", "Render HTML"), ("Render HTML", "Respond HTML")}
+    assert conns(wf) == {("Webhook", "Get agent_roster"), ("Get agent_roster", "Get plan events"),
+                         ("Get plan events", "Get agent_events"), ("Get agent_events", "Render HTML"), ("Render HTML", "Respond HTML")}
     assert nodes["Get agent_roster"]["parameters"]["dataTableId"]["value"] == "__ROSTER_TABLE_ID__"
     assert nodes["Get agent_roster"]["parameters"]["returnAll"] is True  # ended agents are never dropped from the page
     ev = nodes["Get agent_events"]
     assert ev["parameters"]["dataTableId"]["value"] == "__EVENTS_TABLE_ID__"
     assert ev["parameters"]["limit"] == 50 and ev["parameters"]["orderByColumn"] == "ts" and ev.get("executeOnce") is True
-    assert all(n.get("alwaysOutputData") for n in (nodes["Get agent_roster"], ev))  # an empty table must still render a page
+    pe = nodes["Get plan events"]
+    assert pe["parameters"]["filters"]["conditions"] == [{"keyName": "pool", "condition": "eq", "keyValue": "flowexec"}]
+    assert pe["parameters"]["dataTableId"]["value"] == "__EVENTS_TABLE_ID__" and pe.get("executeOnce") is True
+    assert all(n.get("alwaysOutputData") for n in (nodes["Get agent_roster"], pe, ev))  # an empty table must still render a page
     assert wf["settings"]["saveDataSuccessExecution"] == "none"  # refreshes every 3 s
 
 
@@ -77,7 +82,7 @@ def test_roster_page_uses_basic_auth_credential_and_no_inline_secret() -> None:
     assert hook["credentials"] == {"httpBasicAuth": {"id": "__PAGE_CRED_ID__", "name": "agent-roster-page"}}
     text = json.dumps(wf)
     assert "password" not in text.lower() and "__CRED_ID__" not in text and "agent-events-webhook" not in text
-    assert text.count("credentials") == 1  # only the webhook references a credential
+    assert [n["name"] for n in wf["nodes"] if "credentials" in n] == ["Webhook"]  # only the webhook references a credential
 
 
 # ---- roster page: executed with node -----------------------------------------
@@ -105,7 +110,7 @@ def test_page_tree_badges_and_refresh() -> None:
     events = [{"event_id": f"e{i}", "ts": f"2026-12-22T10:00:{i:02d}.000Z", "event": "PreToolUse", "tool_name": "Bash", "pool": "claude"} for i in range(60)]
     html = run_js(code, events, {"Get agent_roster": roster})[0]["html"]
     assert '<meta http-equiv="refresh" content="3">' in html
-    assert "<script" not in html and "http://" not in html.replace("http-equiv", "") and "https://" not in html
+    assert html.count("<script") == 1 and "http://" not in html.replace("http-equiv", "") and "https://" not in html
     for cls in ("b-run", "b-idl", "b-ok", "b-bad", "b-que"):
         assert f'class="b {cls}"' in html
     for name in ("job main:s1", "job sub1", "job sub2", "job orphan", "job c1", "job c2", "job flow:flowexec:step:p1/a"):
@@ -139,6 +144,94 @@ def test_page_renders_with_empty_tables() -> None:
     code = code_of(load("agent_roster_page.workflow.json"), "Render HTML")
     html = run_js(code, [{}], {"Get agent_roster": [{}]})[0]["html"]  # alwaysOutputData emits one empty item
     assert "No agents yet." in html and "No events yet." in html and 'content="3"' in html
+
+
+@needs_node
+def test_page_csp_allows_only_the_pinned_script_and_cors_needs_the_page_key() -> None:
+    wf = load("agent_roster_page.workflow.json")
+    html = run_js(code_of(wf, "Render HTML"), [{}], {"Get agent_roster": [{}]})[0]["html"]
+    script = html.split("<script>")[1].split("</script>")[0]
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    csp = html.split('http-equiv="Content-Security-Policy" content="')[1].split('"')[0]
+    assert csp.split("; ") == ["default-src 'none'", f"script-src 'sha256-{digest}'", "connect-src 'self'",
+                               "style-src 'unsafe-inline'", "base-uri 'none'", "form-action 'none'"]
+    assert html.index("%LIVE_KEY%") < html.index('id="live"')  # first match is ours: data cannot capture the key
+    resp = next(n for n in wf["nodes"] if n["name"] == "Respond HTML")["parameters"]
+    headers = {h["name"]: h["value"] for h in resp["options"]["responseHeaders"]["entries"]}
+    key = "('roster-live|' + $('Webhook').first().json.headers.authorization).hash('sha256')"
+    assert headers["Access-Control-Allow-Origin"] == "null"
+    assert headers["Access-Control-Allow-Credentials"] == "={{ $('Webhook').first().json.query.k === " + key + " ? 'true' : 'false' }}"
+    assert key in resp["responseBody"]
+
+
+def _plan(pid: str, *evs: tuple[str, dict[str, Any], str], minute: int = 0) -> list[dict[str, Any]]:
+    return [{"event_id": f"{pid}{i}", "ts": f"2026-12-22T09:{minute:02d}:{i:02d}.000Z", "pool": "flowexec", "event": ev,
+             "meta": json.dumps({"plan": pid, **meta}), "output": out} for i, (ev, meta, out) in enumerate(evs)]
+
+
+SUB = ("plan", {"status": "submitted", "goal": "<i>goal</i>", "step_count": 2}, "")
+GRANT = ("plan", {"status": "granted"}, "")
+RUN = ("plan", {"status": "running", "ledger_type": "decision"}, "granted by uid 1000")
+
+
+def _step(s: str, status: str, out: str = "") -> tuple[str, dict[str, Any], str]:
+    return ("plan_step", {"step": s, "status": status, "title": "opus: SECRET BRIEF"}, out)
+
+
+def _close(status: str) -> tuple[str, dict[str, Any], str]:
+    return ("plan", {"status": status, "ledger_type": "close"}, "")
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("evs", "nodes", "steps"),
+    [
+        ([SUB], ["Submitted:ok cur", "Granted:wait", "Running:wait", "Done:wait", "Pushed:wait", "Closed:wait"], "0/2"),
+        ([SUB, GRANT], ["Submitted:ok", "Granted:ok cur", "Running:wait", "Done:wait", "Pushed:wait", "Closed:wait"], "0/2"),
+        ([SUB, GRANT, RUN, _step("a", "running"), _step("a", "done", "pushed x/a"), _step("a.1", "done")],
+         ["Submitted:ok", "Granted:ok", "Running:ok cur", "Done:wait", "Pushed 1:wait", "Closed:wait"], "1/2"),
+        ([SUB, GRANT, RUN, _step("a", "done", "pushed x/a"), _step("b", "done", "pushed x/b")],
+         ["Submitted:ok", "Granted:ok", "Running:ok", "Done:ok", "Pushed 2:ok cur", "Closed:wait"], "2/2"),
+        ([SUB, GRANT, RUN, _step("a", "done", "pushed x/a"), _step("b", "done", "pushed x/b"), _close("done")],
+         ["Submitted:ok", "Granted:ok", "Running:ok", "Done:ok", "Pushed 2:ok", "Closed:ok"], "2/2"),
+        ([SUB, GRANT, RUN, _step("a", "failed"), _step("b", "skipped"), _close("failed")],
+         ["Submitted:ok", "Granted:ok", "Running:ok", "Failed:bad", "Pushed:wait", "Closed:ok"], "0/2"),
+    ],
+)
+def test_plan_stages(evs: list[tuple[str, dict[str, Any], str]], nodes: list[str], steps: str) -> None:
+    code = code_of(load("agent_roster_page.workflow.json"), "Render HTML")
+    html = run_js(code, [{}], {"Get agent_roster": [{}], "Get plan events": _plan("p1", *evs)})[0]["html"]
+    got = [f"{label}:{cls}" for cls, label in re.findall(r'<li class="n ([a-z ]+)"[^>]*><i></i><span>([^<]*)</span>', html)]
+    assert got == nodes and f"<b>{steps}</b> steps" in html
+    assert "SECRET BRIEF" not in html and "<i>goal" not in html and "&lt;i&gt;goal" in html
+    assert ("1 failed" in html) == (steps == "0/2" and "Failed:bad" in nodes)
+
+
+@needs_node
+def test_plans_newest_first_and_capped_at_ten() -> None:
+    code = code_of(load("agent_roster_page.workflow.json"), "Render HTML")
+    rows: list[dict[str, Any]] = [e for i in range(12) for e in _plan(f"plan-{i:02d}", SUB, minute=i)]
+    rows.append({"event_id": "x", "ts": "bad", "pool": "flowexec", "meta": "{no"})
+    html = run_js(code, [{}], {"Get agent_roster": [{}], "Get plan events": rows})[0]["html"]
+    assert re.findall(r"<b>(plan-\d\d)</b>", html) == [f"plan-{i:02d}" for i in range(11, 1, -1)]
+
+
+@needs_node
+def test_sessions_with_running_subagents() -> None:
+    code = code_of(load("agent_roster_page.workflow.json"), "Render HTML")
+    old = "2026-12-22T07:00:00.000Z"
+    roster = [
+        _row("main:aaaaaaaa-1", None, role="PROMPT TEXT"), _row("s1", "main:aaaaaaaa-1", agent_type="<x>"), _row("s2", "s1", "done"),
+        _row("s3", "main:aaaaaaaa-1", "failed"), _row("s4", "main:aaaaaaaa-1", updated_at=old),
+        _row("main:bbbbbbbb-1", None), _row("s5", "main:bbbbbbbb-1", "done"),  # nothing running: no strip
+        _row("main:cccccccc-1", None), _row("s6", "main:cccccccc-1", updated_at=old),  # lost agent only: no strip
+        _row("main:dddddddd-1", None, updated_at=old), _row("s7", "main:dddddddd-1", updated_at=old), _row("s8", "s7"),  # s7 waits on s8
+    ]
+    html = run_js(code, [{}], {"Get agent_roster": roster})[0]["html"]
+    part = html.split("<h2>Sessions with running subagents</h2>")[1].split("<h2>")[0]
+    assert re.findall(r"<b>session (\w+)</b>", part) == ["aaaaaaaa", "dddddddd"]
+    assert "<b>1</b> running \u00b7 <b>1</b> done <em>1 failed</em> \u00b7 1 quiet" in part and "<b>2</b> running" in part
+    assert "PROMPT TEXT" not in part and "<x>" not in part and "&lt;x&gt;" in part
 
 
 # ---- pipeline ---------------------------------------------------------------
