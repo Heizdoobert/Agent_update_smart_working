@@ -1,0 +1,173 @@
+{
+  "name": "Agent roster page",
+  "nodes": [
+    {
+      "id": "p-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "0b7d4f64-5c1e-4b0a-9a53-2f8e6d1c7a02",
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "agents",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "p-get-roster",
+      "name": "Get agent_roster",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        0
+      ],
+      "alwaysOutputData": true,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "__ROSTER_TABLE_ID__"
+        },
+        "matchType": "allConditions",
+        "returnAll": false,
+        "limit": 500,
+        "orderBy": true,
+        "orderByColumn": "updated_at",
+        "orderByDirection": "DESC",
+        "options": {}
+      }
+    },
+    {
+      "id": "p-get-events",
+      "name": "Get agent_events",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        0
+      ],
+      "alwaysOutputData": true,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "__EVENTS_TABLE_ID__"
+        },
+        "matchType": "allConditions",
+        "returnAll": false,
+        "limit": 50,
+        "orderBy": true,
+        "orderByColumn": "ts",
+        "orderByDirection": "DESC",
+        "options": {}
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "p-render",
+      "name": "Render HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Render the live roster page. Input: last 50 agent_events (this node's input); roster rows come from \"Get agent_roster\".\n// Every value is HTML-escaped (event text is untrusted). The page has no script and no external resource.\nconst ROSTER = $('Get agent_roster').all().map((i) => i.json).filter((r) => r && r.agent_id);\nconst EVENTS = $input.all().map((i) => i.json).filter((r) => r && r.event_id);\nconst NOW = Date.now();\n\nconst esc = (v) => String(v ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\nconst mask = (s) => String(s ?? '').replace(/Bearer\\s+\\S+|sk-[A-Za-z0-9_-]{8,}|gh[pos]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-\\S+|xox[abpr]-\\S+|AKIA[0-9A-Z]{16}/g, '[REDACTED]');\nconst clip = (s, n) => { const t = mask(s).replace(/\\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '\\u2026' : t; };\nconst ms = (v) => { const t = Date.parse(v); return Number.isFinite(t) ? t : null; };\nconst fmtTs = (v) => { const t = ms(v); return t === null ? '' : new Date(t).toISOString().slice(0, 19).replace('T', ' '); };\nconst dur = (s) => {\n  s = Math.max(0, Math.round(s));\n  if (s < 60) return s + 's';\n  if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';\n  const h = Math.floor(s / 3600);\n  return h < 48 ? h + 'h ' + Math.floor((s % 3600) / 60) + 'm' : Math.floor(h / 24) + 'd ' + (h % 24) + 'h';\n};\nconst BADGE = { running: 'run', queued: 'que', idle: 'idl', done: 'ok', failed: 'bad' };\nconst badge = (st) => `<span class=\"b b-${BADGE[st] || 'unk'}\">${esc(st || 'unknown')}</span>`;\n\n// Tree from parent_id. Rows whose parent is missing become roots; rows in a cycle are appended as roots.\nconst byId = new Map(ROSTER.map((r) => [String(r.agent_id), r]));\nconst kids = new Map();\nconst roots = [];\nfor (const r of byId.values()) {\n  const p = r.parent_id ? String(r.parent_id) : '';\n  if (p && p !== String(r.agent_id) && byId.has(p)) {\n    if (!kids.has(p)) kids.set(p, []);\n    kids.get(p).push(r);\n  } else roots.push(r);\n}\nconst by = (k, dir) => (a, b) => dir * ((ms(a[k]) ?? 0) - (ms(b[k]) ?? 0));\nroots.sort(by('updated_at', -1));\nfor (const l of kids.values()) l.sort(by('started_at', 1));\n\nconst seen = new Set();\nconst rows = [];\nconst walk = (r, depth) => {\n  const id = String(r.agent_id);\n  if (seen.has(id) || depth > 12) return;\n  seen.add(id);\n  rows.push([r, depth]);\n  for (const c of kids.get(id) || []) walk(c, depth + 1);\n};\nfor (const r of roots) walk(r, 0);\nfor (const r of byId.values()) walk(r, 0);\n\nconst counts = {};\nfor (const r of byId.values()) counts[r.status || 'unknown'] = (counts[r.status || 'unknown'] || 0) + 1;\nconst summary = Object.entries(counts).map(([k, v]) => `${esc(k)} ${v}`).join(' \\u00b7 ');\n\nconst tree = rows.map(([r, depth]) => {\n  const start = ms(r.started_at), end = ms(r.ended_at), upd = ms(r.updated_at);\n  let when = '';\n  if (start !== null && end !== null) when = 'took ' + dur((end - start) / 1000);\n  else if (upd !== null) when = 'seen ' + dur((NOW - upd) / 1000) + ' ago';\n  const sub = [r.agent_type, r.tool_calls ? r.tool_calls + ' calls' : '', r.last_action ? 'last: ' + clip(r.last_action, 60) : ''].filter(Boolean).map((x) => esc(x)).join(' \\u00b7 ');\n  const pad = 6 + Math.min(depth, 12) * 18;\n  return `<tr><td style=\"padding-left:${pad}px\">${depth ? '\\u2514 ' : ''}<b>${esc(clip(r.role || r.agent_id, 90))}</b><div class=\"sub\">${sub}</div></td>`\n    + `<td>${esc(r.source_tool || r.pool)}</td><td>${esc(r.model_tier)}</td><td>${badge(r.status)}</td>`\n    + `<td>${esc(fmtTs(r.started_at))}</td><td>${esc(when)}</td></tr>`;\n}).join('');\n\nEVENTS.sort(by('ts', -1));\nconst evs = EVENTS.slice(0, 50).map((e) => {\n  const who = (e.agent_id ? clip(e.agent_id, 14) : 'main') + (e.agent_type ? ' (' + e.agent_type + ')' : '');\n  const text = [e.input ? 'in: ' + clip(e.input, 100) : '', e.output ? 'out: ' + clip(e.output, 100) : ''].filter(Boolean).join(' | ');\n  return `<tr><td>${esc(fmtTs(e.ts))}</td><td>${esc(e.source_tool || e.pool)}</td><td>${esc(who)}</td><td>${esc(e.event)}</td>`\n    + `<td>${esc(e.tool_name)}</td><td>${esc(e.model)}</td><td class=\"sub\">${esc(text)}</td></tr>`;\n}).join('');\n\nconst css = 'body{background:#14171c;color:#d8dee9;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;margin:16px}'\n  + 'h1{font-size:16px;margin:0 0 4px}h2{font-size:14px;margin:22px 0 6px}table{border-collapse:collapse;width:100%}'\n  + 'th{text-align:left;color:#8b95a7;border-bottom:1px solid #2c3340;padding:4px 6px}td{border-bottom:1px solid #20252e;padding:3px 6px;vertical-align:top}'\n  + '.sub{color:#8b95a7;font-size:11px}.meta{color:#8b95a7}.b{padding:1px 7px;border-radius:9px;font-size:11px;color:#fff}'\n  + '.b-run{background:#2563eb}.b-que{background:#64748b}.b-idl{background:#b7791f}.b-ok{background:#2f855a}.b-bad{background:#c53030}.b-unk{background:#4a5568}';\nconst html = '<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">'\n  + '<meta http-equiv=\"refresh\" content=\"3\">'\n  + '<meta http-equiv=\"Content-Security-Policy\" content=\"default-src \\'none\\'; style-src \\'unsafe-inline\\'\">'\n  + '<title>Agent roster</title><style>' + css + '</style></head><body>'\n  + '<h1>Agent roster</h1><div class=\"meta\">refreshes every 3 s \\u00b7 times UTC \\u00b7 rendered ' + esc(new Date(NOW).toISOString().slice(0, 19).replace('T', ' ')) + ' \\u00b7 ' + (summary || 'no agents yet') + '</div>'\n  + '<table><thead><tr><th>Name / job</th><th>Tool</th><th>Tier</th><th>Status</th><th>Started</th><th>Last seen / duration</th></tr></thead><tbody>'\n  + (tree || '<tr><td colspan=\"6\" class=\"sub\">No agents yet.</td></tr>') + '</tbody></table>'\n  + '<h2>Last 50 events</h2>'\n  + '<table><thead><tr><th>Time</th><th>Tool</th><th>Agent</th><th>Event</th><th>Tool name</th><th>Model</th><th>Input / output</th></tr></thead><tbody>'\n  + (evs || '<tr><td colspan=\"7\" class=\"sub\">No events yet.</td></tr>') + '</tbody></table></body></html>';\nreturn [{ json: { html } }];\n"
+      }
+    },
+    {
+      "id": "p-respond",
+      "name": "Respond HTML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.html }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Get agent_roster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get agent_roster": {
+      "main": [
+        [
+          {
+            "node": "Get agent_events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get agent_events": {
+      "main": [
+        [
+          {
+            "node": "Render HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render HTML": {
+      "main": [
+        [
+          {
+            "node": "Respond HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all"
+  }
+}

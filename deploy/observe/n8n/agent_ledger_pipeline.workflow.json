@@ -1,0 +1,413 @@
+{
+  "name": "Agent ledger pipeline",
+  "nodes": [
+    {
+      "id": "w-trigger",
+      "name": "Ledger event in",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "w-classify",
+      "name": "Classify ledger event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Map one flowexec ledger event (forwarder pool \"flowexec\": event \"plan\" | \"plan_step\", meta.status, ledger text in output)\n// to a pipeline stage. Unknown shapes get stage \"unmatched\", never an error.\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  let meta = j.meta;\n  if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = {}; } }\n  if (!meta || typeof meta !== 'object') meta = {};\n  const ev = String(j.event ?? '');\n  const status = String(meta.status ?? '');\n  const text = String(j.output ?? '');\n  let stage = 'unmatched';\n  if (ev === 'plan') {\n    if (status === 'submitted') stage = 'plan_submitted';\n    else if (status === 'granted' || status === 'running') stage = 'grant'; // running = the ledger decision that consumed the grant\n    else if (status === 'done' || status === 'failed') stage = 'plan_closed';\n  } else if (ev === 'plan_step') {\n    if (status === 'running') stage = 'step_started';\n    else if (status === 'done') stage = /^pushed\\b/i.test(text) ? 'pushed' : 'step_done';\n    else if (status === 'failed') stage = 'step_failed';\n  }\n  out.push({ json: { stage, plan: meta.plan ?? null, step: meta.step ?? null, status, reason: meta.reason ?? null, ledger_type: meta.ledger_type ?? null,\n    seq: meta.seq ?? null, text: text.slice(0, 200), event_id: j.event_id ?? null, ts: j.ts ?? null, pool: j.pool ?? null } });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "w-switch",
+      "name": "Route by stage",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r0",
+                    "leftValue": "={{ $json.stage }}",
+                    "rightValue": "plan_submitted",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Plan submitted"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r1",
+                    "leftValue": "={{ $json.stage }}",
+                    "rightValue": "grant",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Grant"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r2",
+                    "leftValue": "={{ $json.stage }}",
+                    "rightValue": "step_started",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Step started"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r3",
+                    "leftValue": "={{ $json.stage }}",
+                    "rightValue": "step_done",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Step done"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r4",
+                    "leftValue": "={{ $json.stage }}",
+                    "rightValue": "step_failed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Step failed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r5",
+                    "leftValue": "={{ $json.stage }}",
+                    "rightValue": "pushed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Pushed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r6",
+                    "leftValue": "={{ $json.stage }}",
+                    "rightValue": "plan_closed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Plan closed"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Unmatched"
+        }
+      }
+    },
+    {
+      "id": "w-note",
+      "name": "Pipeline map",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        440,
+        -80
+      ],
+      "parameters": {
+        "width": 520,
+        "height": 120,
+        "content": "plan submitted -> grant -> step started -> step done | step failed -> pushed -> plan closed\n\nOne execution per flowexec ledger event. The node that fired is the stage. Fed by the Agent events ingest workflow; if this workflow fails, ingest is not affected."
+      }
+    },
+    {
+      "id": "w-stage-plan_submitted",
+      "name": "1. Plan submitted",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "w-stage-grant",
+      "name": "2. Grant",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        110
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "w-stage-step_started",
+      "name": "3. Step started",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        220
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "w-stage-step_done",
+      "name": "4. Step done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        330
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "w-stage-step_failed",
+      "name": "5. Step failed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        440
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "w-stage-pushed",
+      "name": "6. Pushed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        550
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "w-stage-plan_closed",
+      "name": "7. Plan closed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        660
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "w-stage-unmatched",
+      "name": "Unmatched ledger event",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        770
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Ledger event in": {
+      "main": [
+        [
+          {
+            "node": "Classify ledger event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify ledger event": {
+      "main": [
+        [
+          {
+            "node": "Route by stage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by stage": {
+      "main": [
+        [
+          {
+            "node": "1. Plan submitted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "2. Grant",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "3. Step started",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "4. Step done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "5. Step failed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "6. Pushed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "7. Plan closed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unmatched ledger event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all"
+  }
+}

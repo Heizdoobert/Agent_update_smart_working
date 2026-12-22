@@ -136,16 +136,19 @@ def test_setup_creates_once_and_is_idempotent(n8n: tuple[Fake, str], tmp_path: P
     assert sorted(t["name"] for t in fake.tables.values()) == ["agent_events", "agent_roster"]
     assert len(fake.creds) == 1
     assert fake.creds[0]["data"] == {"name": "X-Agent-Events-Secret", "value": SECRET}
-    assert len(fake.workflows) == 1 and len(fake.published) == 1
+    assert sorted(w["name"] for w in fake.workflows.values()) == ["Agent events ingest", "Agent ledger pipeline", "Agent roster page"]
+    assert len(fake.published) == 2  # ingest + roster page; the sub-workflow pipeline is never published
     ids_path = tmp_path / "ids.json"
     assert oct(ids_path.stat().st_mode & 0o777) == "0o600"
     ids = json.loads(ids_path.read_text())
     assert ids["credential_id"].startswith("cred") and set(ids["tables"]) == {"agent_events", "agent_roster"}
 
     assert _run(url, tmp_path) == 0
-    assert len(fake.tables) == 2 and len(fake.creds) == 1 and len(fake.workflows) == 1
-    assert len(fake.published) == 2
-    assert ("PUT", f"/api/v1/workflows/{ids['workflow_id']}") in fake.log
+    assert len(fake.tables) == 2 and len(fake.creds) == 1 and len(fake.workflows) == 3
+    assert len(fake.published) == 4
+    for key in ("workflow_id", "pipeline_workflow_id", "roster_page_workflow_id"):
+        assert ("PUT", f"/api/v1/workflows/{ids[key]}") in fake.log
+    assert ids["pipeline_workflow_id"] not in fake.published
     out = capsys.readouterr()
     assert SECRET not in out.out + out.err and API_KEY not in out.out + out.err
 
@@ -154,10 +157,16 @@ def test_placeholders_replaced_in_created_workflow(n8n: tuple[Fake, str], tmp_pa
     fake, url = n8n
     assert _run(url, tmp_path) == 0
     ids = json.loads((tmp_path / "ids.json").read_text())
-    wf_text = json.dumps(next(iter(fake.workflows.values())))
-    assert "__" not in re.sub(r"__rl", "", wf_text)
+    by_name = {w["name"]: json.dumps(w) for w in fake.workflows.values()}
+    for text in by_name.values():
+        assert "__" not in re.sub(r"__rl", "", text)
+    wf_text = by_name["Agent events ingest"]
     assert ids["credential_id"] in wf_text
     assert ids["tables"]["agent_events"] in wf_text and ids["tables"]["agent_roster"] in wf_text
+    assert f'"value": "{ids["pipeline_workflow_id"]}"' in wf_text  # ingest feeds the pipeline created first
+    page = by_name["Agent roster page"]
+    assert ids["tables"]["agent_events"] in page and ids["tables"]["agent_roster"] in page
+    assert ids["credential_id"] not in page and SECRET not in page
 
 
 def test_bad_perms_exit_2(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -199,7 +208,10 @@ def test_workflow_static_shape() -> None:
     # a failed Data Table write must surface as non-2xx so the forwarder retries
     assert hook["parameters"]["responseMode"] == "lastNode" and hook["parameters"]["responseData"] == "noData"
     assert not any(n["type"] == "n8n-nodes-base.respondToWebhook" for n in wf["nodes"])
-    assert all(not n.get("continueOnFail") and n.get("onError", "stopWorkflow") == "stopWorkflow" for n in wf["nodes"])
+    # only the pipeline feed may swallow errors; every other node must fail loud
+    feed = {"Is ledger event", "Feed pipeline"}
+    assert all(not n.get("continueOnFail") and n.get("onError", "stopWorkflow") == "stopWorkflow" for n in wf["nodes"] if n["name"] not in feed)
+    assert all(n["onError"] == "continueRegularOutput" for n in wf["nodes"] if n["name"] in feed)
     assert hook["credentials"]["httpHeaderAuth"] == {"id": "__CRED_ID__", "name": "agent-events-webhook"}
     for src, outs in wf["connections"].items():
         assert src in nodes
@@ -215,7 +227,8 @@ def test_workflow_static_shape() -> None:
 def test_workflow_no_placeholders_after_substitution() -> None:
     raw = WORKFLOW.read_text()
     assert {"__CRED_ID__", "__EVENTS_TABLE_ID__", "__ROSTER_TABLE_ID__"} <= set(re.findall(r"__[A-Z_]+__", raw))
-    wf = n8n_setup.render_workflow(raw, "c1", "t1", "t2")
+    assert "__PIPELINE_WF_ID__" in raw
+    wf = n8n_setup.render_workflow(raw, "c1", "t1", "t2", "p1")
     assert not re.findall(r"__[A-Z_]+__", json.dumps(wf))
 
 
