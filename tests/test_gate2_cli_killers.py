@@ -166,14 +166,19 @@ options:
                         episodic memory
 """,
     "memory": """\
-usage: agent-system memory [-h] {index,search,recipe-record,recipe-get} ...
+usage: agent-system memory [-h]
+                           {index,search,recipe-record,recipe-get,inbox-add,inbox-import,review} ...
 
 positional arguments:
-  {index,search,recipe-record,recipe-get}
+  {index,search,recipe-record,recipe-get,inbox-add,inbox-import,review}
     index               Index document into semantic search
     search              BM25 search over semantic memory
     recipe-record       Record recovery recipe
     recipe-get          Lookup recovery recipe
+    inbox-add           Screen one memory proposal and add it to the inbox
+    inbox-import        Import JSONL proposals into the inbox
+    review              List, show or approve inbox proposals (approving needs
+                        a human terminal)
 
 options:
   -h, --help            show this help message and exit
