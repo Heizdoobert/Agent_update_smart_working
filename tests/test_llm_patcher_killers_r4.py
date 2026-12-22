@@ -132,7 +132,20 @@ def test_call_chain_candidate_keeps_original_with_note(rig: Rig, capsys: pytest.
     assert capsys.readouterr().err == NOTE_CANDIDATE_UNPARSEABLE
 
 
-def test_deep_nested_json_stdout_keeps_original_with_note(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+def test_deep_nested_json_stdout_keeps_original_with_note(
+    rig: Rig, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Whether the C decoder overflows on this input depends on the interpreter build and C stack
+    # (3.14.4 with an 8 MB stack: RecursionError; CI 3.14.11 or a big stack: decodes, non-dict branch).
+    # Simulate the overflow for this one payload so the RecursionError branch is checked everywhere.
+    real_loads = json.loads
+
+    def loads(s: Any, *args: Any, **kwargs: Any) -> Any:
+        if s == DEEP_JSON_STDOUT:
+            raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+        return real_loads(s, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", loads)
     rig.reply(DEEP_JSON_STDOUT)
     patch = claude_patcher()
     assert patch(ORIGINAL, DIAG) == ORIGINAL
