@@ -40,11 +40,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Probe P8 (#16):** accepts a backgrounded `lookup-haiku` spawn in the positive case, checks denied calls against the guard policy, retries once when the model made no policy-breaking call, and keeps the output stream when it fails.
 - **Two bugs found only on the real host, fixed in Close_workflow (#28, #29):** the unit tests were green and did not catch either. `agent-bridge approve` crashed because `/dev/tty` was opened in text read-write mode, which an unseekable tty refuses (#28, now binary mode). Pushing to the root-owned staging repo failed with "dubious ownership" because the receive-pack child had no `safe.directory` (#29). The host copies were patched by hand with the same two one-file changes before the PRs merged.
 
+### Verified
+- **n8n live observability (2026-12-22):** the live check LC-2 passed 13 of 13 checks. An agent tree of main, child and grandchild appears in the roster with 0.7 to 2 s lag; the `flow-task` row, the ingest execution and the ledger pipeline are present; the roster page answers 401 without auth and renders with auth. The daily 03:00 delete is removed from the published ingest workflow, so history is kept forever.
+- **grephook stdlib system install** is verified for both uids, `alexheiz` and `agent`.
+- **grephook tree-sitter add-on** is installed and works for `alexheiz` (latency median 29.9 ms with no grep, 43.6 ms on a tree-sitter hit). The `agent` uid is pending the bwrap fix below.
+
 ### Known issues
-- CI is red on `main` for reasons that predate #16 and #18: Windows cannot import `fcntl` or use `os.geteuid`, and one llm-patcher test on Linux and macOS expects an older error message. Tracked in #17.
+- CI is red on `main` for reasons that predate #16 and #18: Windows cannot import `fcntl` or use `os.geteuid`, and one llm-patcher test on Linux and macOS expects an older error message. Tracked in #17, which is still open. Latest counts: 9 failing tests on macOS and 43 on Windows. Not fixed.
 - Four `deploy/trust_boundary/tests/test_b1_setup.py` checks fail on a host where the B1 fence is already applied, because the dry run then prints `ok:` instead of `would:`.
-- Residual R-B2W stays open until H-17, which runs at B3 entry: until then any uid-1000 model session can write `grants/<sha>` and `memory/approved/approved.db`, and the tty check does not stop it. Probe P21 reports it as `RESIDUAL`. No plan that needs secrets runs before then.
-- B3 and B4 are not built or accepted.
+- **Observability debt** (IDs are from the n8n observability live runbook, `Agent_system_reports/n8n_observability/LIVE_RUNBOOK.md`):
+    - OQ-1 and OQ-2 are deferred until after B3. OQ-1: the hook inside a flowexec bwrap worker cannot reach any spool, so worker tool calls, prompts and stdout are not visible; only the plan, step and job lifecycle shows through the ledger (debt G1). OQ-2: re-running `b1_setup.sh` drops the managed observe hook of uid `agent` until it is pasted back, because the hook entry is not in `deploy/trust_boundary/policy/agent/managed-settings.json` (debt G8).
+    - G12: observe data grows without bound by design. The n8n tables `agent_events` and `agent_roster` and the stored executions are never pruned, and the roster page reads every roster row on each 3 s refresh. Watch `du -sh ~/.n8n` (review at 1 GB). Only local state is bounded: `roster.prune` drops forwarder-local rows after 14 days and `hook.py` rotates the spool by age and size; neither touches n8n.
+    - G16: `deploy/observe/n8n_setup.py` creates the "Agent ledger pipeline" sub-workflow with `publish=False` (around lines 241 and 297). On a fresh install it stays unpublished, and n8n 2.x then refuses to publish "Agent events ingest" because it references the pipeline (HTTP 400). Workaround: publish the pipeline sub-workflow first, then the ingest workflow.
+    - G17: `flow-task` failed with Redis NOAUTH since 2026-12-21 (B1 UA-3), because `FLOW_SKILL` read no `REDIS_PASSWORD`. Fixed by Close_workflow PR #32 on `main`, and ported to `feature/orchestrator-route` in commit 8aec942, which waits for the user to fast-forward it.
+- **grephook tree-sitter under bwrap:** a non-setuid bwrap maps root-owned files to uid 65534, so `tree_sitter_language_pack` refuses its grammar cache and `.ts`, `.go` and other non-Python spans come back empty in `agent`-uid sessions. The fix is in progress on branch `fix/grephook-ts-bwrap` (commit a01a5e6, not merged).
 
 ### Changed (refactor-only, no behavior change)
 - **Packaging (C1):** wheel discovery now explicitly includes `agent_system` and all subpackages; guarded by `tests/test_packaging.py`.
