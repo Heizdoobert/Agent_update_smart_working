@@ -800,6 +800,6 @@ def test_ledger_symlink_refused(env: dict[str, Path], rx: Receiver, bridge: Path
 
 def test_default_bridge_arg_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENT_BRIDGE_DIR", raising=False)
-    assert forwarder.parse_args([]).bridge == "/var/lib/agent-bridge"
+    assert forwarder.parse_args([]).bridge == (forwarder.VAR_BRIDGE if sys.platform == "win32" else "/var/lib/agent-bridge")
     monkeypatch.setenv("AGENT_BRIDGE_DIR", "/x")
     assert forwarder.parse_args([]).bridge == "/x"
