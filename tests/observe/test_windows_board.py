@@ -1,0 +1,374 @@
+"""The one-window dashboard drawn from fake jobs: layout, clipping, folding, panels, picker, input box."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import time
+import unicodedata
+
+import pytest
+
+from agent_system.observe import _winboard as wb
+from agent_system.observe import chat, top
+
+SIZES = [(14, 60), (24, 80), (30, 100), (50, 160), (90, 300)]
+NAMES = ("green", "orange", "purple", "cyan", "red", "comment")
+STYLES = {
+    k + s
+    for k in ("", "dim", "dark", "bold", "pink", "pinkb", "yel", "hi", "fail", "code", *NAMES, *(n + "b" for n in NAMES))
+    for s in ("", "_row", "_bar")
+} | {"badge", "tab", "base_row", "base_bar"}
+
+
+@dataclasses.dataclass
+class Job:
+    id: str
+    depth: int = 0
+    role: str = ""
+    model: str = "opus"
+    state: str = "running"
+    description: str = ""
+    now: str = ""
+    quiet: float | None = None
+    result: str = ""
+    new: bool = False
+    needs_you: str = ""
+    step: str = ""
+    conv: chat.Conv | None = None
+    secs: float = 720.0
+    platform: str = "claude"
+
+
+class App:
+    def __init__(self, jobs: list[Job], items: list[chat.Item] | None = None) -> None:
+        self.v = top.View(cwd="D:\\work\\chat")
+        self._jobs, self._items = jobs, items or []
+        self.page = 10
+        self.panel_scroll = 0
+        self.comp_row = 0
+        self.commands: list[tuple[str, str]] = []
+        self.ends: list[bool] = []
+        self.steps_view = self.show_done = False
+        self.picker: wb.Picker | None = None
+        self.ask: wb.Panel | None = None
+        self.waiting = ""
+
+    def jobs(self) -> list[Job]:
+        return self._jobs
+
+    def items(self, job: Job) -> list[chat.Item]:
+        return self._items
+
+    def note(self, job: Job) -> str:
+        return "view only" if job.platform == "opencode" else ""
+
+    def meta(self, job: Job) -> list[tuple[str, str]]:
+        return [("folder", "D:\\work\\chat"), ("session", "abc-123")]
+
+    def timing(self, item: chat.Item) -> tuple[str, float | None]:
+        return "14:02:11", 1.25
+
+    def panel(self) -> wb.Panel | None:
+        return self.ask
+
+    def panel_drawn(self, at_end: bool) -> None:
+        self.ends.append(at_end)
+
+    def completion(self) -> list[tuple[str, str]]:
+        return self.commands
+
+    def header(self) -> str:
+        return "claude #1 · opus · D:\\work\\chat"
+
+    def queued(self) -> str:
+        return self.waiting
+
+    def cost(self) -> float | None:
+        return 0.84
+
+
+def tool(name: str, key: str, value: str, status: str = "ok", out: str = "fine") -> chat.Item:
+    return chat.Item("tool", out, f"{name}-{value}", name, json.dumps({key: value}, indent=1), status)
+
+
+def jobs() -> list[Job]:
+    return [
+        Job("a", 0, "orchestrator", "opus", description="Fix chat resize", now="waiting for 2 helpers"),
+        Job("b", 1, "coder", "sonnet", description="small win", now="editing chat.py", secs=240),
+        Job("c", 1, "tester", "sonnet", description="60x14", now="install package", needs_you="install package"),
+        Job("d", 0, "", "opencode", description="Find slow queries", now="searching 'JOIN'", quiet=660, platform="opencode"),
+        Job("e", 0, "", "haiku", "done", "Check doc links", result="4 dead links", new=True, secs=180),
+        Job("f", 0, state="done", description="Old finished job"),
+    ]
+
+
+def talk() -> list[chat.Item]:
+    return [
+        chat.Item("user", "Make the chat usable at 60x14."),
+        chat.Item("text", "I split this in two. The coder shrinks the list first, the tester then checks the real console."),
+        tool("Read", "file_path", "D:\\work\\chat\\chat.py"),
+        tool("Read", "file_path", "D:\\work\\chat\\top.py"),
+        tool("Bash", "command", "pytest -q tests/observe"),
+        chat.Item("text", "The input line was cut off below 20 rows. That is **fixed**; the tester is checking it now."),
+    ]
+
+
+def render(app: App, h: int, w: int) -> str:
+    ops = wb.draw(app, h, w)
+    for y, x, text, style in ops:
+        assert 0 <= y < h and x >= 0 and x + chat.wid(text) <= w, (y, x, text)
+        assert not any(unicodedata.category(ch).startswith("C") for ch in text), repr(text)
+        assert style in STYLES, style
+    cells: set[tuple[int, int]] = set()
+    for y, x, text, style in ops:
+        if style != "base_row" and not (text[0] in "┌└" or set(text) == {"─"}):  # titles sit on borders
+            got = {(y, i) for i in range(x, x + chat.wid(text))}
+            assert not got & cells, ("drawn twice", y, x, text)
+            cells |= got
+    cy, cx = app.v.cursor
+    assert 0 <= cy < h and 0 <= cx < w
+    return top.plain(ops, h, w)
+
+
+@pytest.mark.parametrize(("h", "w"), SIZES)
+def test_every_size_is_filled_and_nothing_passes_the_edge(h: int, w: int) -> None:
+    app = App(jobs(), talk())
+    app.v.sel = "a"
+    out = render(app, h, w)
+    rows = out.split("\n")[:-1]
+    assert len(rows) == h
+    assert rows[0].startswith(" NEEDS YOU 1") and "$0.84" in rows[0]
+    assert rows[-1].startswith("└─") and rows[-1].endswith("┘") and chat.wid(rows[-1]) == w and "^Q quit" in rows[-1]
+    top_row = next(r for r in rows if r.startswith("┌─ To: claude #1"))
+    assert top_row.endswith("┐") and "^K change" in top_row and chat.wid(top_row) == w
+    assert "Fix chat resize" in out and "needs you" in out
+    if w >= wb.WIDE:
+        assert "you > Make the chat" in out and "3 steps: 2 files" not in out and "[chat]" in out
+        assert "read 2 files, ran tests" in out
+
+
+@pytest.mark.parametrize(("h", "w"), [(13, 60), (14, 59), (1, 1), (0, 0), (5, 200)])
+def test_too_small_keeps_the_cursor_inside(h: int, w: int) -> None:
+    app = App(jobs())
+    app.v.cursor = (50, 100)
+    wb.draw(app, h, w)
+    assert app.v.cursor == (0, 0)
+
+
+@pytest.mark.parametrize(("h", "w"), SIZES)
+def test_long_and_wide_text(h: int, w: int) -> None:
+    long = "漢字テスト e\u0301 " * 60 + "x" * 500 + "\x1b[31mred\x1b[0m\x07\u202e"
+    every = [Job(f"j{i}", min(i, 6), long, long, description=long, now=long, result=long, needs_you=long if i == 2 else "")
+             for i in range(12)]  # fmt: skip
+    app = App(every, [chat.Item("user", long), chat.Item("text", long), tool("Bash", "command", long), chat.Item("note", long)])
+    app.v.buf, app.v.pos, app.v.msg, app.waiting = long, len(long), long, long
+    render(app, h, w)
+    for app.v.expand, app.steps_view in ((True, False), (False, True)):
+        render(app, h, w)
+    app.ask = wb.Panel(long, [long], long, 3)
+    render(app, h, w)
+    app.picker = wb.Picker(platforms=[(long, long)], models=[long], model=long, folder=long, open=[long], field=2)
+    render(app, h, w)
+    app.picker.tab = "switch"
+    render(app, h, w)
+
+
+def test_one_column_shows_board_or_conversation() -> None:
+    app = App(jobs(), talk())
+    app.v.sel = "a"
+    board = render(app, 24, 80)
+    assert "Find slow queries" in board and "you >" not in board and "^T conversation" in board
+    app.v.chat = True
+    conv = render(app, 24, 80)
+    assert "you > Make the chat" in conv and "Find slow queries" not in conv and "^T steps" in conv
+
+
+def test_finished_jobs_fold_after_they_were_looked_at() -> None:
+    all_jobs = jobs()
+    assert wb.folded(all_jobs, "a") == {"f"}
+    assert wb.folded(all_jobs, "f") == set()
+    assert wb.folded(all_jobs, "a", show_done=True) == set()
+    tree = [Job("p", 0, state="done"), Job("k", 1, state="running"), Job("q", 0, state="failed"), Job("r", 1, state="stopped")]
+    assert wb.folded(tree, None) == {"q", "r"}
+    app = App(all_jobs)
+    out = render(app, 30, 100)
+    assert "+ done 1" in out and "Old finished job" not in out and "NEW" in out and "quiet 11m" in out
+    app.v.sel = wb.DONE
+    assert "Enter shows" in render(app, 30, 100)
+    app.show_done = True
+    assert "Old finished job" in render(app, 30, 100)
+
+
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (30, 100), (50, 160)])
+def test_board_keeps_the_selection_visible(h: int, w: int) -> None:
+    app = App([Job(f"j{i}", description=f"job number {i:03d}") for i in range(200)])
+    for i in (0, 1, 57, 198, 199):
+        app.v.sel = f"j{i}"
+        out = render(app, h, w)
+        assert f"> * job number {i:03d}" in out, out
+        assert ("▲" in out) == (i > 1 and "job number 000" not in out)
+
+
+def test_steps_folded_and_open() -> None:
+    app = App(jobs(), talk())
+    closed = render(app, 40, 120)
+    assert "+ 3 steps: read 2 files, ran tests" in closed and "(^E open)" in closed and '"command"' not in closed
+    app.v.expand = True
+    opened = render(app, 50, 160)
+    assert '"command": "pytest -q tests/observe"' in opened and "output" in opened
+    app.steps_view = True
+    steps = render(app, 40, 120)
+    assert "14:02:11 + Read chat.py" in steps and "Run pytest -q tests/observe" in steps and "done 1.2s" in steps
+    assert "session" in steps and "[steps]" in steps and "you >" not in steps
+
+
+def test_failed_step_shows_in_the_summary_and_cut_off_input_still_names_the_file() -> None:
+    cut = chat.Item("tool", "", "1", "Write", '{\n "file_path": "D:\\\\a\\\\big.py",\n "content": "xxxx', "fail")
+    app = App(jobs(), [cut, tool("Bash", "command", "ls", "run")])
+    out = render(app, 30, 120)
+    assert "edited big.py" in out and "1 failed" in out and "1 running" in out
+
+
+def test_a_call_still_streaming_and_a_search_in_a_folder() -> None:
+    app = App(jobs(), [chat.Item("tool", id="1", name="Read", status="run")])
+    assert "1 step: read a file" in render(app, 30, 120)
+    app = App(jobs(), [chat.Item("tool", id="2", name="Grep", inp='{"path": "src", "pattern": "JOIN"}', status="ok")])
+    app.steps_view = True
+    assert "Search for JOIN" in render(app, 30, 120)
+
+
+def test_plan_progress_and_a_helpers_prompt() -> None:
+    plan = Job("p", description="Ship it")
+    plan.progress = (2, 5)  # type: ignore[attr-defined]
+    assert "2/5 steps" in render(App([plan]), 30, 100)
+    app = App([Job("r"), Job("k", 1)], [chat.Item("user", "look at this")])
+    app.v.sel = "k"
+    assert "task > look at this" in render(app, 30, 120)
+
+
+def test_scrolling_and_new_lines_below() -> None:
+    items = [chat.Item("text", f"line {i}") for i in range(100)]
+    app = App(jobs(), items)
+    assert "line 99" in render(app, 30, 120)
+    app.v.scroll = 1 << 30
+    out = render(app, 30, 120)
+    assert "line 0" in out and "line 99" not in out and "· End" in out
+    top_line = app.v.scroll
+    items.append(chat.Item("text", "one\ntwo"))
+    assert "2 new below · End" in render(app, 30, 120) and app.v.scroll == top_line + 2
+    app.v.scroll = 0
+    assert "two" in render(app, 30, 120) and app.v.fresh == 0
+
+
+@pytest.mark.parametrize(("h", "w"), SIZES)
+def test_permission_panel_keeps_the_input_and_shows_the_whole_request(h: int, w: int) -> None:
+    app = App(jobs(), talk())
+    app.v.buf, app.v.pos = "keep me", 7
+    app.ask = wb.Panel("tester wants to run a command", [f"line-{i:02d}" for i in range(80)], "y allow   n deny", 2)
+    seen = ""
+    for app.panel_scroll in range(0, 90, 3):
+        app.ends.clear()
+        out = render(app, h, w)
+        assert app.ends[0] == ("line-79" in out)
+        seen += out
+        assert "keep me" in out and "y allow" in out and "(1 of 2)" in out
+    assert all(f"line-{i:02d}" in seen for i in range(80))
+    assert any(style == "orange" for *_, style in wb.draw(app, h, w))
+
+
+@pytest.mark.parametrize(("h", "w"), SIZES)
+def test_picker(h: int, w: int) -> None:
+    app = App(jobs(), talk())
+    platforms: list[tuple[str, str | None]] = [("claude", None), ("codex", "not on PATH"), ("opencode", "checking")]
+    app.picker = wb.Picker(platforms=platforms, models=["opus", "sonnet", "haiku"], model="opus", folder="D:\\work\\chat", field=2)
+    out = render(app, h, w)
+    assert "codex  unavailable: not on PATH" in out and "opencode  checking" in out and "[new conversation]" in out
+    assert any(o[2] == "codex" and o[3] == "comment" for o in wb.draw(app, h, w))
+    y, x = app.v.cursor
+    assert out.split("\n")[y][:x].endswith("D:\\work\\chat")
+    app.picker = wb.Picker(tab="switch", open=[f"claude #{i}" for i in range(100)], row=80)
+    assert "> claude #80" in render(app, h, w)
+
+
+def test_hidden_characters_of_a_request_are_named() -> None:
+    app = App(jobs())
+    app.ask = wb.Panel("t", ["rm \u202egpj.exe\u200b\x07"], "y")
+    out = render(app, 30, 100)
+    assert "rm <U+202E>gpj.exe<U+200B><U+0007>" in out
+
+
+@pytest.mark.parametrize(("h", "w"), SIZES)
+def test_completion_list_and_playbook(h: int, w: int) -> None:
+    app = App(jobs(), talk())
+    app.commands = [(f"cmd{i:02d}", "does a thing") for i in range(30)]
+    app.comp_row = 20
+    app.v.buf, app.v.pos = "/cmd", 4
+    out = render(app, h, w)
+    assert "> /cmd20  does a thing" in out
+    app.commands = []
+    app.picker = wb.Picker(platforms=[("claude", None), ("codex", None), ("opencode", None)], field=3)
+    assert "> playbook none" in render(app, h, w)
+
+
+def test_step_of_a_playbook_is_shown() -> None:
+    app = App([Job("a", description="Ship it", step="3/6 implement", now="working")])
+    assert "3/6 implement" in render(app, 24, 80) and "3/6 implement" in render(app, 50, 160)
+
+
+def test_input_box_grows_and_places_the_cursor() -> None:
+    app = App(jobs())
+    app.v.buf = "also check 80x24\nand\twide 漢字"
+    for pos, before in ((0, ""), (16, "also check 80x24"), (17, ""), (len(app.v.buf), "and wide 漢字")):
+        app.v.pos = pos
+        out = render(app, 30, 100).split("\n")
+        y, x = app.v.cursor
+        assert out[y].startswith("│ " + before), (pos, out[y])
+        assert x == 2 + chat.wid(before)
+    app.v.buf = "word " * 200
+    app.v.pos = len(app.v.buf)
+    rows = render(app, 30, 100).split("\n")
+    assert len([r for r in rows if r.startswith("│ word")]) >= 5
+    assert app.v.cursor[0] == 30 - 2
+    app.v.pos = 0
+    render(app, 30, 100)
+    assert app.v.cursor == (30 - 7, 2)
+    render(app, 14, 60)
+
+
+@pytest.mark.parametrize("width", [4, 10, 56])
+def test_input_layout_covers_every_character(width: int) -> None:
+    for para in ("", "a" * 130, "hello world " * 9, "漢字" * 40, "x\u0301 y\t\tz " * 11):
+        spans = wb._layout(para, width)
+        assert spans[0][0] == 0 and spans[-1][1] == len(para)
+        assert all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
+        assert all(chat.wid(wb._row_text(para, a, b)) <= width for a, b in spans)
+
+
+def test_a_busy_frame_is_fast() -> None:
+    items = [chat.Item("text", "some words in a reply, " * 40 + str(i)) if i % 3 else tool("Read", "file_path", f"f{i}.py")
+             for i in range(1650)]  # fmt: skip
+    items.append(chat.Item("text", "a long answer that is still streaming. " * 100))
+    assert sum(len(i.text) for i in items) > 1_000_000
+    every = [Job(f"j{i}", i % 4, "coder", description="something to do " * 5, now="editing 漢字.py") for i in range(200)]
+    app = App(every, items)
+    wb.draw(app, 90, 300)
+    took: dict[str, float] = {}
+    for step in ("warm", "append", "key"):
+        runs = []
+        for _ in range(5):
+            if step == "append":
+                items[-1].text += " more"
+            if step == "key":
+                app.v.buf += "k"
+                app.v.pos += 1
+            start = time.perf_counter()
+            wb.draw(app, 90, 300)
+            runs.append(time.perf_counter() - start)
+        took[step] = sorted(runs)[2]
+    start = time.perf_counter()
+    for _ in range(100_000):
+        len("x")
+    slow = max(1.0, (time.perf_counter() - start) / 0.008)  # 30 ms is for an unthrottled machine
+    print({k: f"{v * 1000:.1f}ms" for k, v in took.items()}, f"slow={slow:.1f}")
+    assert max(took.values()) < 0.03 * slow, (took, slow)
