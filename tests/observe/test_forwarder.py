@@ -80,7 +80,7 @@ def env(tmp_path: Path) -> dict[str, Path]:
 
 def argv(env: dict[str, Path], rx: Receiver | None, *extra: str, flow: str | None = None) -> list[str]:
     a = ["--spool", str(env["spool"]), "--flow-log", flow or f"none={env['root'] / 'absent.log'}",
-         "--secret-file", str(env["secret"]), "--state", str(env["state"]), *extra]  # fmt: skip
+         "--secret-file", str(env["secret"]), "--state", str(env["state"]), "--bridge", str(env["root"] / "no-bridge"), *extra]  # fmt: skip
     if rx:
         a += ["--url", rx.url]
     return a
@@ -667,3 +667,139 @@ def test_f14_directory_fsynced_after_replace(tmp_path: Path, monkeypatch: pytest
 def test_f24_standalone_sibling_import_appends_to_sys_path() -> None:
     src = Path(forwarder.__file__).read_text()
     assert "sys.path.append(" in src and "sys.path.insert(" not in src
+
+
+# ---- agent-bridge: plans, grants, flowexec ledgers ----------------------------
+
+PSHA = "a" * 64
+PLAN = {"plan_version": 1, "plan_id": "demo-1", "title": "Demo plan", "repo": "r", "base_commit": "b" * 40,
+        "steps": [{"id": "a", "brief": "do the A thing", "model": "haiku"}, {"id": "b", "brief": "do B", "model": "sonnet"}]}  # fmt: skip
+
+
+def lline(seq: int, typ: str, text: str = "", job: str | None = None, ts: float = 1766300000.0, prev: str = PSHA) -> str:
+    d: dict[str, Any] = {"seq": seq, "ts": ts + seq, "type": typ, "text": text, "prev_sha256": prev}
+    if job:
+        d["job_id"] = job
+    return json.dumps(d, sort_keys=True) + "\n"
+
+
+@pytest.fixture
+def bridge(tmp_path: Path) -> Path:
+    b = tmp_path / "bridge"
+    for d in ("plans", "grants", "reports/demo-1"):
+        (b / d).mkdir(parents=True)
+    return b
+
+
+def bargv(env: dict[str, Path], rx: Receiver, b: Path | str, *extra: str) -> list[str]:
+    return [*argv(env, rx, *extra), "--bridge", str(b)]  # the later --bridge wins
+
+
+def sent(rx: Receiver, i: int = -1) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    body = rx.requests[i]["body"]
+    return body["events"], {r["agent_id"]: r for r in body["roster"]}
+
+
+def test_ledger_full_run_maps_to_plan_and_step_rows(env: dict[str, Path], rx: Receiver, bridge: Path) -> None:
+    (bridge / "plans" / PSHA).write_text(json.dumps(PLAN))
+    (bridge / "grants" / PSHA).write_text("grant contents must never be read")
+    (bridge / "grants" / PSHA).chmod(0)  # names only: an unreadable grant still counts
+    led = bridge / "reports" / "demo-1" / "ledger.jsonl"
+    led.write_text(lline(1, "decision", "granted by uid 1000 until 1.0") + lline(2, "job_start", "tier=haiku", "a")
+                   + lline(3, "job_start", "tier=sonnet", "b") + lline(4, "job_done", "pushed br", "a")
+                   + lline(5, "job_failed", "FAILED_WORKER: push: CalledProcessError", "b") + lline(6, "close", "a=DONE b=FAILED_WORKER c=NOT_RUN"))  # fmt: skip
+    assert forwarder.main(bargv(env, rx, bridge, "--once")) == 0
+    evs, rows = sent(rx)
+    assert [e["event"] for e in evs] == ["plan", "plan", "plan", "plan_step", "plan_step", "plan_step", "plan_step", "plan", "plan_step"]
+    assert {e["pool"] for e in evs} == {"flowexec"} and {e["source_tool"] for e in evs} == {"flowexec"}
+    assert [e["meta"].get("status") for e in evs[:3]] == ["submitted", "granted", "running"]
+    plan = rows["flow:flowexec:plan:demo-1"]
+    assert plan["status"] == "failed" and plan["role"] == "Demo plan" and plan["parent_id"] is None and plan["ended_at"]
+    a, b, c = (rows[f"flow:flowexec:step:demo-1/{s}"] for s in "abc")
+    assert (a["status"], b["status"], c["status"]) == ("done", "failed", "skipped")
+    assert a["parent_id"] == b["parent_id"] == plan["agent_id"] and a["role"] == "haiku: do the A thing" and a["source_tool"] == "flowexec"
+    assert b["last_action"] == "step failed FAILED_WORKER" and a["ended_at"] and b["ended_at"]
+    assert all(set(e["meta"]) <= {"plan", "step", "status", "reason", "title", "goal", "seq", "ledger_type", "step_count"} for e in evs)
+
+
+def test_ledger_is_live_resumes_by_offset_and_picks_up_new_plans(env: dict[str, Path], rx: Receiver, bridge: Path) -> None:
+    (bridge / "plans" / PSHA).write_text(json.dumps(PLAN))
+    led = bridge / "reports" / "demo-1" / "ledger.jsonl"
+    led.write_text(lline(1, "decision", "granted") + lline(2, "job_start", "t", "a"))
+    assert forwarder.main(bargv(env, rx, bridge, "--once")) == 0
+    evs, rows = sent(rx)
+    assert [e["meta"]["status"] for e in evs] == ["submitted", "running", "running"]
+    assert rows["flow:flowexec:step:demo-1/a"]["status"] == "running"
+    assert forwarder.main(bargv(env, rx, bridge, "--once")) == 0 and len(rx.requests) == 1  # nothing new: no POST
+    with led.open("a") as f:
+        f.write(lline(3, "job_done", "pushed", "a"))
+    # a second plan appears while the forwarder is running
+    other = json.dumps({**PLAN, "plan_id": "demo-2"})
+    (bridge / "plans" / ("b" * 64)).write_text(other)
+    (bridge / "reports" / "demo-2").mkdir()
+    (bridge / "reports" / "demo-2" / "ledger.jsonl").write_text(lline(1, "decision", "granted", prev="b" * 64))
+    assert forwarder.main(bargv(env, rx, bridge, "--once")) == 0
+    evs, rows = sent(rx)
+    assert sorted(rows) == ["flow:flowexec:plan:demo-1", "flow:flowexec:plan:demo-2", "flow:flowexec:step:demo-1/a"]
+    assert rows["flow:flowexec:step:demo-1/a"]["status"] == "done" and rows["flow:flowexec:plan:demo-2"]["status"] == "running"
+    assert len(evs) == 3
+
+
+def test_ledger_handover_child_quota_and_all_done(env: dict[str, Path], rx: Receiver, bridge: Path) -> None:
+    (bridge / "plans" / PSHA).write_text(json.dumps(PLAN))
+    led = bridge / "reports" / "demo-1" / "ledger.jsonl"
+    led.write_text(lline(1, "decision") + lline(2, "job_start", "t", "a") + lline(3, "job_start", "child of a tier=haiku", "a.1")
+                   + lline(4, "quota", "wait 60s", "a") + lline(5, "handover", "context cut", "a") + lline(6, "job_start", "t", "a.h1")
+                   + lline(7, "job_done", "child done", "a.1") + lline(8, "job_done", "pushed", "a.h1") + lline(9, "close", "a=DONE"))  # fmt: skip
+    assert forwarder.main(bargv(env, rx, bridge, "--once")) == 0
+    _, rows = sent(rx)
+    assert set(rows) == {"flow:flowexec:plan:demo-1", "flow:flowexec:step:demo-1/a", "flow:flowexec:step:demo-1/a.1"}
+    assert rows["flow:flowexec:step:demo-1/a.1"]["role"] == "child of a" and rows["flow:flowexec:step:demo-1/a.1"]["status"] == "done"
+    assert rows["flow:flowexec:step:demo-1/a"]["status"] == "done" and rows["flow:flowexec:plan:demo-1"]["status"] == "done"
+
+
+def test_ledger_redacts_and_skips_garbage_and_bad_names(env: dict[str, Path], rx: Receiver, bridge: Path) -> None:
+    key = "sk-ant-" + "A" * 40
+    (bridge / "plans" / PSHA).write_text(json.dumps({**PLAN, "title": f"t {key}"}))
+    (bridge / "plans" / "not-a-sha").write_text(json.dumps(PLAN))
+    (bridge / "plans" / ("c" * 64)).write_text("not json")
+    led = bridge / "reports" / "demo-1" / "ledger.jsonl"
+    led.write_text("garbage\n" + lline(1, "job_failed", f"FAILED_SECRET: token={key}", "a") + '{"type": 5}\n' + lline(2, "nope", "x"))
+    (bridge / "reports" / "..evil").mkdir()
+    (bridge / "reports" / "..evil" / "ledger.jsonl").write_text(lline(1, "decision"))
+    assert forwarder.main(bargv(env, rx, bridge, "--once")) == 0
+    evs, _ = sent(rx)
+    assert key not in json.dumps(evs) and [e["event"] for e in evs] == ["plan", "plan_step", "plan"]
+    assert evs[1]["meta"]["reason"] == "FAILED_SECRET"
+
+
+def test_bridge_unreadable_or_absent_or_disabled_is_skipped_silently(
+    env: dict[str, Path], rx: Receiver, bridge: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (bridge / "plans" / PSHA).write_text(json.dumps(PLAN))
+    (bridge / "reports" / "demo-1" / "ledger.jsonl").write_text(lline(1, "decision"))
+    for b in (str(bridge / "missing"), ""):
+        assert forwarder.main(bargv(env, rx, b, "--once")) == 0
+    assert rx.requests == []
+    if os.getuid() != 0:
+        (bridge / "reports").chmod(0)
+        try:
+            assert forwarder.main(bargv(env, rx, bridge, "--once")) == 0
+        finally:
+            (bridge / "reports").chmod(0o755)
+        assert [e["meta"]["status"] for e in sent(rx)[0]] == ["submitted"]  # plans/ names still work; no ledger
+    assert "skipping" not in capsys.readouterr().err
+
+
+def test_ledger_symlink_refused(env: dict[str, Path], rx: Receiver, bridge: Path, tmp_path: Path) -> None:
+    real = tmp_path / "real.jsonl"
+    real.write_text(lline(1, "decision"))
+    (bridge / "reports" / "demo-1" / "ledger.jsonl").symlink_to(real)
+    assert forwarder.main(bargv(env, rx, bridge, "--once")) == 0 and rx.requests == []
+
+
+def test_default_bridge_arg_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGENT_BRIDGE_DIR", raising=False)
+    assert forwarder.parse_args([]).bridge == "/var/lib/agent-bridge"
+    monkeypatch.setenv("AGENT_BRIDGE_DIR", "/x")
+    assert forwarder.parse_args([]).bridge == "/x"
