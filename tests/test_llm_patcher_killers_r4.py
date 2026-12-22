@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -133,9 +134,19 @@ def test_call_chain_candidate_keeps_original_with_note(rig: Rig, capsys: pytest.
 
 
 def test_deep_nested_json_stdout_keeps_original_with_note(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    # On 3.14 the C decoder's depth limit scales with the C stack (ulimit -s): with a big stack the
+    # list decodes and the non-dict branch fires instead. Pin the stack so the overflow is deterministic.
     rig.reply(DEEP_JSON_STDOUT)
     patch = claude_patcher()
-    assert patch(ORIGINAL, DIAG) == ORIGINAL
+    out: list[str] = []
+    old_size = threading.stack_size(4 * 1024 * 1024)
+    try:
+        worker = threading.Thread(target=lambda: out.append(patch(ORIGINAL, DIAG)))
+        worker.start()
+        worker.join()
+    finally:
+        threading.stack_size(old_size)
+    assert out == [ORIGINAL]
     assert patch.produced_candidate is False
     assert capsys.readouterr().err == NOTE_NOT_JSON
 
