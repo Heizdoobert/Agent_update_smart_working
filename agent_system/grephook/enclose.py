@@ -186,6 +186,11 @@ def _ts_spans(data: bytes, lang: str, language: Any, hits: Sequence[int]) -> lis
     return out
 
 
+def supported(path: str) -> bool:
+    """Whether the extension has a backend; other files can never yield a symbol."""
+    return os.path.splitext(path)[1].lower() in _LANG
+
+
 def _spans(path: str, data: bytes, hits: Sequence[int]) -> list[_Span]:
     lang = _LANG.get(os.path.splitext(path)[1].lower())
     if lang is None:

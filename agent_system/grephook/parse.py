@@ -8,8 +8,7 @@ import re
 import shlex
 import sys
 import time
-
-from agent_system.grephook.enclose import read_source
+from collections.abc import Callable
 
 MAX_LINES = 5000  # output lines inspected
 MAX_RELOCATE = 3  # lines a number-less hit may be mapped to
@@ -89,12 +88,19 @@ def default_path_from_command(cmd: str, cwd: str, powershell: bool = False) -> s
     return files[0] if len(files) == 1 else None
 
 
-def parse_hits(text: str, cwd: str, default_path: str | None = None, deadline: float | None = None) -> dict[str, list[int]]:
+def parse_hits(
+    text: str,
+    cwd: str,
+    default_path: str | None = None,
+    deadline: float | None = None,
+    wanted: Callable[[str], bool] | None = None,
+) -> dict[str, list[int]]:
     """Map each searched file (as printed) to its hit line numbers, in order of first appearance.
 
     Understands ``path:N:text`` (rg -n, grep -rn), ``N:text`` (single file, via ``default_path``) and
     number-less ``path:text`` (rg in a non-tty), which is relocated by exact line text. Context lines
     (``path-N-text``) and ``--`` separators are ignored. Work is bounded by size caps and ``deadline`` (time.monotonic).
+    Paths rejected by ``wanted`` are dropped without being read.
     """
     hits: dict[str, dict[int, None]] = {}
     isfile: dict[str, bool] = {}
@@ -106,7 +112,11 @@ def parse_hits(text: str, cwd: str, default_path: str | None = None, deadline: f
         return isfile[p]
 
     def relocate(path: str, line_text: str) -> list[int]:
+        if wanted is not None and not wanted(path):
+            return []
         if path not in cache:
+            from agent_system.grephook.enclose import read_source  # lazy: most grep output carries line numbers
+
             data = read_source(path, cwd)
             cache[path] = None if data is None else [ln.rstrip("\r") for ln in data.decode("utf-8", "replace").split("\n")]
         lines = cache[path] or []
@@ -133,4 +143,4 @@ def parse_hits(text: str, cwd: str, default_path: str | None = None, deadline: f
                 if is_file(line[:i]):
                     add(line[:i], relocate(line[:i], line[i + 1 :]))
                     break
-    return {p: list(b) for p, b in hits.items() if b}
+    return {p: list(b) for p, b in hits.items() if b and (wanted is None or wanted(p))}
