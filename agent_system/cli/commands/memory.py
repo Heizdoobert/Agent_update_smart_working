@@ -10,6 +10,7 @@ from pathlib import Path
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.inbox import INBOX_DB, inbox_add, inbox_import
 from agent_system.memory.learn_gate import LearnRejected
+from agent_system.memory.review import cmd_review
 from agent_system.memory.semantic import SemanticMemory, checkout_key, checkout_of, git_toplevel
 from agent_system.skills.registry import SkillRegistry
 
@@ -39,6 +40,9 @@ def cmd_memory(args: argparse.Namespace) -> int:
             sys.stderr.write(f"skipped {err}\n")
         sys.stdout.write(f"Imported {accepted} line(s), skipped {len(errors)}.\n")
         return 1 if errors else 0
+
+    if args.memory_action == "review":
+        return cmd_review(args)
 
     if args.memory_action == "index":
         # Lưu tài liệu vào bộ nhớ ngữ nghĩa theo category để tìm kiếm về sau; gắn checkout (git root của --root)
