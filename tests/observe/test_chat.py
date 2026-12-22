@@ -170,6 +170,10 @@ def test_send_streams_and_resumes(app: Any) -> None:
     assert "got chào 漢字 new" in screen and "CLAUDE #1" in screen
     app.feed(["\x14"])
     assert "got again" not in "".join(t for e in app.m.stream for t, _ in e.segs)  # the shell stream stays metadata only
+    if c.proc:  # else a loaded machine read the result and the exit at once
+        app.feed(["\x0f"])
+        assert app.open is None and "shutting down" in app.v.msg  # never two processes on one session
+    until(app, lambda: not c.proc)
     app.feed(["\x0f"])
     assert app.open[0] == ["claude", "--resume", "sid-1"] and app.open[2]["AGENT_EVENTS_DIR"] == os.devnull
 

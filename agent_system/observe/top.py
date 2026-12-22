@@ -710,7 +710,7 @@ class App:
             v.scroll = 0
         elif k == "STOP":
             conv = self._conv()
-            if conv and conv.state == "running":
+            if conv and conv.proc:
                 conv.stop()
                 v.msg = f"stopping {conv.backend.name} #{conv.n}…"
             else:
@@ -757,6 +757,8 @@ class App:
             c = job.conv
             if c.state == "running":
                 v.msg = "still running: stop it with ^C before opening it in the real CLI"
+            elif c.proc:  # never two processes on one session
+                v.msg = "its last run is still shutting down: try again in a moment"
             elif not c.sid:
                 v.msg = "this conversation has no session id yet"
             else:
