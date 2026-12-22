@@ -20,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     - `agent`: TCP to any local address is rejected with a reset. UDP is rejected except DNS to `127.0.0.53:53`. DNS over TCP is not available to `agent`; this is an accepted limitation.
     - `flowexec`: TCP and UDP to any local address are rejected, except DNS to `127.0.0.53:53` over both protocols (DEC-3).
     - Local UDP is now rejected as well as TCP (F1).
+- **Trust boundary B2 accepted on the host (code in Close_workflow #27, #28, #29):** the B2 exit gate passed on 2026-12-21. The `flowexec` runner (`flow_engine/flowexec/`), the `agent-bridge` CLI and `plan_submit` tool (`flow_engine/agentbridge/`) and `deploy/b2/` live in the Close_workflow repo and are not in this repository. This repository's part is the B1 setup that B2 runs on (the uids, staging repos, nft fence and policy files above) and the probes P21 and P22.
+    - Host acceptance, run by the user: UA-14 ran two demo plans end to end to `DONE` (a parallel plan, then an integration plan that reads its reports), with a verified ledger, three staging branches and a human fetch and merge. UA-15 ran probes P1..P22 with 0 FAIL. The B2-X exit gate passed 21 checks.
+    - Item 6 of the gate (listener inventory diff) passed only through a user-approved exception for the local n8n listener on `127.0.0.1:5678`; nft rejects it for `agent` and `flowexec`.
+    - Where to read how the two repos connect: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 8.4.
 
 ### Changed
 - **`agent_spawn_guard` allows `run_in_background` (#16, DEC-4):** background spawns of the lookup agents (`lookup-haiku`, `lookup-sonnet`) are no longer denied. Other subagent types and `isolation` are still refused.
@@ -28,10 +32,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Fixed
 - **Probe P13 accepts EPERM for rejected local UDP (#16):** when nft rejects locally generated UDP in the output hook, the kernel fails the send with EPERM (Python `PermissionError`), not `ECONNREFUSED`. P13 now accepts both for UDP. TCP still requires a refused connection, and a silently dropped packet still fails.
 - **Probe P8 (#16):** accepts a backgrounded `lookup-haiku` spawn in the positive case, checks denied calls against the guard policy, retries once when the model made no policy-breaking call, and keeps the output stream when it fails.
+- **Two bugs found only on the real host, fixed in Close_workflow (#28, #29):** the unit tests were green and did not catch either. `agent-bridge approve` crashed because `/dev/tty` was opened in text read-write mode, which an unseekable tty refuses (#28, now binary mode). Pushing to the root-owned staging repo failed with "dubious ownership" because the receive-pack child had no `safe.directory` (#29). The host copies were patched by hand with the same two one-file changes before the PRs merged.
 
 ### Known issues
 - CI is red on `main` for reasons that predate #16 and #18: Windows cannot import `fcntl` or use `os.geteuid`, and one llm-patcher test on Linux and macOS expects an older error message. Tracked in #17.
 - Four `deploy/trust_boundary/tests/test_b1_setup.py` checks fail on a host where the B1 fence is already applied, because the dry run then prints `ok:` instead of `would:`.
+- Residual R-B2W stays open until H-17, which runs at B3 entry: until then any uid-1000 model session can write `grants/<sha>` and `memory/approved/approved.db`, and the tty check does not stop it. Probe P21 reports it as `RESIDUAL`. No plan that needs secrets runs before then.
+- B3 and B4 are not built or accepted.
 
 ### Changed (refactor-only, no behavior change)
 - **Packaging (C1):** wheel discovery now explicitly includes `agent_system` and all subpackages; guarded by `tests/test_packaging.py`.
