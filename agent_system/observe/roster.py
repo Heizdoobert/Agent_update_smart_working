@@ -16,6 +16,8 @@ TIERS = ("opus", "sonnet", "haiku", "fable")
 TERMINAL = ("done", "failed", "partial", "skipped")
 PRUNE_DAYS = 14
 PENDING_HOURS = 24
+STALE_MIN = 30  # a live agent is never silent this long: a foreground tool call is capped at 10 min
+LATE_SEC = 5  # events of parallel hooks may arrive out of order by less than this
 FLOW_OK = ("done", "failed")
 
 
@@ -35,6 +37,10 @@ def tier(cands: list[str | None], raw: str | None = None) -> str:
 
 def _head(v: Any, n: int) -> str:
     return v[:n] if isinstance(v, str) else ""
+
+
+def _secs(a: str, b: str) -> float:
+    return (dt.datetime.fromisoformat(b.replace("Z", "+00:00")) - dt.datetime.fromisoformat(a.replace("Z", "+00:00"))).total_seconds()
 
 
 def _new(aid: str, ev: dict[str, Any], agent_type: str, parent: str | None) -> Row:
@@ -111,8 +117,15 @@ def _claude(rows: dict[str, Row], ev: dict[str, Any], pending: dict[str, Any], c
         if ev.get("model"):
             mine["model_tier"] = tier([ev["model"]], ev["model"])
     mine["updated_at"] = ts
+    if mine["status"] == "stale" and name not in ("Stop", "SubagentStop", "SessionEnd"):
+        mine.update(status="running", ended_at=None)  # it was only quiet, or it was resumed
+    elif name == "SubagentStart" and mine["status"] == "done" and _secs(mine["ended_at"], ts) > LATE_SEC:
+        mine.update(status="running", ended_at=None)  # resumed after it finished; a merely late start event is ignored
 
-    if name in ("SessionStart", "UserPromptSubmit"):
+    if name == "SessionStart" and meta.get("source") in ("startup", "resume"):  # a new process: it has no prompt yet
+        rows[main].update(status="idle", ended_at=None)
+        _orphan(rows, sid, ev, changed)
+    elif name in ("SessionStart", "UserPromptSubmit"):
         rows[main].update(status="running", ended_at=None)
         if not rows[main]["role"]:
             rows[main]["role"] = _head(ev.get("input"), 200)
@@ -143,10 +156,33 @@ def _claude(rows: dict[str, Row], ev: dict[str, Any], pending: dict[str, Any], c
         if mine["status"] != "failed":
             _finish(mine, "done", ev)
     elif name == "Stop" and not aid:
-        if mine["status"] == "running":
-            mine["status"] = "idle"
+        if mine["status"] in ("running", "stale"):
+            mine.update(status="idle", ended_at=None)
     elif name == "SessionEnd":
         _finish(rows[main], "done", ev)
+        _orphan(rows, sid, ev, changed)
+
+
+def _orphan(rows: dict[str, Row], sid: str, ev: dict[str, Any], changed: set[str]) -> None:
+    """The session's process is gone, so its running subagents died with it; a killed subagent sends no SubagentStop."""
+    for i, r in rows.items():
+        if r["session_id"] == sid and r["agent_type"] != "main" and r["status"] == "running" and r.get("uid") in (None, ev.get("uid")):
+            r.update(status="stale", ended_at=r["updated_at"])
+            changed.add(i)
+
+
+def sweep(rows: dict[str, Row], now: str) -> set[str]:
+    """Mark claude rows `stale` that say running but sent nothing for STALE_MIN and have no live child; the next event revives them."""
+    old = (dt.datetime.fromisoformat(now.replace("Z", "+00:00")) - dt.timedelta(minutes=STALE_MIN)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    live = {i for i, r in rows.items() if r["status"] == "running" and r["updated_at"] >= old}
+    for i in list(live):  # a parent that waits for a live child is quiet, not stale
+        while (p := rows[i].get("parent_id")) in rows and p not in live:
+            live.add(p)
+            i = p
+    out = {i for i, r in rows.items() if r["status"] == "running" and r.get("pool") == "claude" and i not in live}
+    for i in out:
+        rows[i].update(status="stale", ended_at=rows[i]["updated_at"])
+    return out
 
 
 def _pop(pending: dict[str, Any], ev: dict[str, Any]) -> dict[str, Any]:
