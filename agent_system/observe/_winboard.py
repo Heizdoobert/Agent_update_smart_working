@@ -211,7 +211,7 @@ def _sign(j: Job) -> tuple[str, str, str]:
 def _header(c: _Canvas, app: App, jobs: Sequence[Job]) -> None:
     counts = (
         (f"NEEDS YOU {(n := sum(bool(j.needs_you) for j in jobs))}", "orangeb" if n else "comment"),
-        (f"running {(n := sum(j.state == 'running' and not j.needs_you for j in jobs))}", "greenb" if n else "comment"),
+        (f"running {(n := sum(_sign(j)[0] == '*' for j in jobs))}", "greenb" if n else "comment"),
         (f"quiet {(n := sum(_sign(j)[0] == '?' for j in jobs))}", "yel" if n else "comment"),
         (f"new results {(n := sum(j.new and j.state in FINISHED for j in jobs))}", "purpleb" if n else "comment"),
     )

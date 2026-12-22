@@ -143,6 +143,8 @@ def test_every_size_is_filled_and_nothing_passes_the_edge(h: int, w: int) -> Non
     rows = out.split("\n")[:-1]
     assert len(rows) == h
     assert rows[0].startswith(" NEEDS YOU 1") and "$0.84" in rows[0]
+    signs = [wb._sign(j)[0] for j in jobs()]  # a quiet agent is not counted as running too
+    assert f"running {signs.count('*')} " in rows[0] and f"quiet {signs.count('?')} " in rows[0]
     assert rows[-1].startswith("└─") and rows[-1].endswith("┘") and chat.wid(rows[-1]) == w and "^Q quit" in rows[-1]
     top_row = next(r for r in rows if r.startswith("┌─ To: claude #1"))
     assert top_row.endswith("┐") and "^K change" in top_row and chat.wid(top_row) == w
