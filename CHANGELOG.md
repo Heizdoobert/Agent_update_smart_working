@@ -9,7 +9,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
-- **agent-top is live and interactive:** new layout (banner, selected agent, queue, `jobs -l`, one shell stream of all agents, status bar) redrawn 10 times a second, and a prompt line that runs `claude` or `opencode` headless, streams the reply into a conversation view, resumes, stops, and opens the real CLI (`agent_system/observe/chat.py`). Their text stays in memory. Keys: README.
 - **Agent observability in local n8n (#18):** every Claude Code session, subagent and nested child appears in an n8n roster, so all agent activity can be checked in one local GUI. Nothing runs until it is installed on the host; this release only adds the code and deploy files.
     - `agent_system/observe/hook.py`: Claude Code hook that appends one redacted JSON line per event to a per-uid spool. It never opens a network connection, so it works for uids that the nft fence keeps off localhost, and the webhook secret never reaches the hook or the spool.
     - `agent_system/observe/redact.py`: secret masking with bounded patterns, applied before truncation.
@@ -37,7 +36,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Probe P13 covers the full B1 fence (#16):** it now also checks local UDP and IPv6 `::1` rejects for both uids, that the `127.0.0.53` DNS stub still answers, and, as `flowexec`, that an unlisted local TCP port is rejected while `127.0.0.53:53` stays reachable.
 
 ### Fixed
-- **Dead agents no longer show RUN forever:** a killed subagent sends no `SubagentStop`, and `SessionEnd` closed only the session row. The roster now marks running subagents `stale` when their session ends or restarts, and any claude row that was silent for 30 minutes without a live child; the next event revives it. A session that started but got no prompt is `idle`, and a finished subagent that is resumed is `running` again. This also changes the n8n roster once the forwarder is updated.
 - **Probe P13 accepts EPERM for rejected local UDP (#16):** when nft rejects locally generated UDP in the output hook, the kernel fails the send with EPERM (Python `PermissionError`), not `ECONNREFUSED`. P13 now accepts both for UDP. TCP still requires a refused connection, and a silently dropped packet still fails.
 - **Probe P8 (#16):** accepts a backgrounded `lookup-haiku` spawn in the positive case, checks denied calls against the guard policy, retries once when the model made no policy-breaking call, and keeps the output stream when it fails.
 - **Two bugs found only on the real host, fixed in Close_workflow (#28, #29):** the unit tests were green and did not catch either. `agent-bridge approve` crashed because `/dev/tty` was opened in text read-write mode, which an unseekable tty refuses (#28, now binary mode). Pushing to the root-owned staging repo failed with "dubious ownership" because the receive-pack child had no `safe.directory` (#29). The host copies were patched by hand with the same two one-file changes before the PRs merged.
