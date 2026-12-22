@@ -107,3 +107,17 @@ def test_guards_big_binary_and_syntax_error(tmp_path: Path, monkeypatch: pytest.
 def test_absolute_path_ignores_cwd() -> None:
     p = str(Path(FX) / "sample.py")
     assert sig(enclose(p, [5], cwd="/nonexistent")) == [(4, 5, "top", (5,))]
+
+
+def test_ctypes_fallback_when_pack_refuses_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """bwrap maps root-owned cache dirs to uid 65534 and the pack refuses them; the grammar must still load."""
+    pytest.importorskip("tree_sitter")
+    pytest.importorskip("tree_sitter_language_pack")
+    if enc._ctypes_language("typescript") is None:
+        pytest.skip("cached typescript grammar not present")
+
+    def refuse() -> object:
+        raise RuntimeError("Refusing to use cache directory: owned by uid 65534")
+
+    monkeypatch.setattr(enc, "_pack", refuse)
+    assert sig(enclose("sample.ts", [7], cwd=FX)) == [(7, 9, "Outer.method", (7,))]
