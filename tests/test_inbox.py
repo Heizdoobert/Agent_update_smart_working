@@ -6,6 +6,8 @@ import json
 import os
 import sqlite3
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -98,6 +100,23 @@ def test_inbox_import_shape_errors(tmp_path: Path) -> None:
     assert n == 0
     assert [e.split(":")[0] for e in errors] == ["line 1", "line 2", "line 3", "line 4"]
     assert not db.exists()
+
+
+def test_import_skips_deeply_nested_line(tmp_path: Path) -> None:
+    src = tmp_path / "in.jsonl"
+    src.write_text("[" * 200_000 + "\n", encoding="utf-8")
+    assert inbox.inbox_import(src, tmp_path / "inbox.db") == (0, ["line 1: not valid JSON"])
+
+
+def test_server_modules_import_only_the_stdlib() -> None:
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import agent_system.memory.inbox;"
+        "bad = {m for m in sys.modules if m.startswith('agent_system.') or m == 'numpy'}"
+        " - {'agent_system.memory', 'agent_system.memory.inbox', 'agent_system.memory.learn_gate'}; sys.exit(str(bad) if bad else 0)"
+    )
+    root = str(Path(__file__).resolve().parents[1])
+    r = subprocess.run([sys.executable, "-I", "-c", code, root], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
 
 
 def test_cli_inbox_add_creates_no_agent_db(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

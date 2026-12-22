@@ -96,7 +96,7 @@ def inbox_import(path: Path, db: Path = INBOX_DB) -> tuple[int, list[str]]:
             continue
         try:
             obj: object = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             errors.append(f"line {n}: not valid JSON")
             continue
         if not isinstance(obj, dict):
