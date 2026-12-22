@@ -472,7 +472,7 @@ def test_standalone_install_under_system_python(env: dict[str, Path], rx: Receiv
         pytest.skip("no system python3.11")
     lib = tmp_path / "lib"
     lib.mkdir()
-    for n in ("forwarder.py", "redact.py", "roster.py"):
+    for n in ("forwarder.py", "redact.py", "roster.py", "_win.py"):
         shutil.copy(Path(forwarder.__file__).parent / n, lib / n)
     (env["spool"] / "events-20261221.jsonl").write_bytes(b"".join(spool_lines()))
     base = [py, "-s", "-P", str(lib / "forwarder.py"), *argv(env, rx)]
