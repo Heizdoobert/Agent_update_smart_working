@@ -203,6 +203,7 @@ def _strip_task(msg: str) -> str:
 def _flow(rows: dict[str, Row], ev: dict[str, Any], changed: set[str]) -> None:
     pool, name, meta = ev["pool"], ev.get("event"), ev.get("meta") or {}
     tid, pid, step, status = meta.get("task_id"), meta.get("plan"), meta.get("step"), meta.get("status")
+    why = f" {_head(meta.get('reason'), 40)}" if meta.get("reason") else ""  # flowexec: FAILED_WORKER, QUOTA_CAP, ...
     if name in ("task_submitted", "exec") and tid:
         r, _ = _ensure(rows, f"flow:{pool}:task:{tid}", ev, "task", None, changed)
         if name == "task_submitted":
@@ -219,14 +220,14 @@ def _flow(rows: dict[str, Row], ev: dict[str, Any], changed: set[str]) -> None:
         plan, _ = _ensure(rows, f"flow:{pool}:plan:{pid}", ev, "plan", None, changed)
         plan["role"] = plan["role"] or _head(meta.get("goal"), 200)
         if name == "plan":
-            plan["last_action"] = f"plan {status or ''}".strip()
+            plan["last_action"] = f"plan {status or ''}{why}".strip()
             plan["status"] = status or plan["status"]
             r = plan
         else:
             r, _ = _ensure(rows, f"flow:{pool}:step:{pid}/{step}", ev, "plan_step", plan["agent_id"], changed)
             r["role"] = r["role"] or _head(meta.get("title"), 200)
             r["status"] = status or r["status"]
-            r["last_action"] = f"step {r['status']}"
+            r["last_action"] = f"step {r['status']}{why}"
         if r["status"] in TERMINAL:
             r["ended_at"] = ev["ts"]
     else:
