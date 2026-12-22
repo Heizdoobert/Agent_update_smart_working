@@ -29,6 +29,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # deploy tests run the hooks with the hardcoded /usr/bin/python3.11 (the
+      # interpreter of the real host); the runner image has none. Install it
+      # BEFORE the 3.14 setup so 3.14 stays first on PATH for everything else.
+      - name: Provide /usr/bin/python3.11 (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Link /usr/bin/python3.11 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo ln -sf "$(python3.11 -c 'import sys;print(sys.executable)')" /usr/bin/python3.11
+          /usr/bin/python3.11 -c 'import sys;print(sys.version)'
       - uses: actions/setup-python@v5
         with: { python-version: "${{ matrix.python }}" }
       - run: pip install -e ".[test,symbols]"
@@ -41,11 +53,12 @@ jobs:
       # deploy/ (trust-boundary B1: bash, uids, nft) is Linux-only and outside
       # testpaths. No bytecode: its policy tests forbid __pycache__ in the tree.
       - name: Deploy test suite (Linux)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         env: { PYTHONDONTWRITEBYTECODE: "1" }
         run: python -B -m pytest -q deploy/trust_boundary/tests
       # Doctor gate: CLI entrypoint + every required check (python>=3.14,
       # memory-db, schema-v2, priors-smoke) must pass on all three OSes.
       # `cmd_doctor` returns 1 on any required failure, so this is a hard gate.
       - name: Doctor gate (agent-system doctor --json)
+        if: ${{ !cancelled() }}
         run: agent-system doctor --json
