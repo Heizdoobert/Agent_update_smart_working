@@ -32,7 +32,8 @@ AGR = 'info: rule: meta skuid "agent" ct state new fib daddr type local meta l4p
 
 
 def hermetic(tb: pathlib.Path) -> dict[str, str]:   # every host path the scripts read from the env; real ones exist since UA-4
-  return {"BR": str(tb / "nobr"), "FXH": str(tb / "nofxh"), "PASSF": str(tb / "nopass")}
+  return {"BR": str(tb / "nobr"), "FXH": str(tb / "nofxh"), "PASSF": str(tb / "nopass"),
+          "NFTCONF": str(tb / "nonft.conf"), "NFTUNIT": str(tb / "nonft.service")}
 
 
 def run(tb: pathlib.Path, script: str, *a: str, **env: str) -> subprocess.CompletedProcess[str]:
