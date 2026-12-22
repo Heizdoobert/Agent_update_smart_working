@@ -71,6 +71,19 @@ New / upgraded MCP surface (all budgeted, valid JSON under the cap):
 MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_plan_approve` / `flow_plan_status`.
 `flow_plan_approve` = human gate. Sub-agents run in parallel only after approval.
 
+## agent-top (terminal dashboard)
+
+Live view of every agent on this host: agent tree (model, uid, RUN/DONE/FAIL/IDLE, elapsed), task queue
+(flow_engine.log tasks + agent-bridge plan steps) and the event log of the selected agent. Stdlib curses, no network;
+it reads the observe spools (`~/.local/state/agent-events`, `/var/lib/agent-events/*`, `/var/lib/agent-bridge/events/*`)
+with the forwarder readers and the roster logic. Unreadable sources are skipped and shown as `unavailable`.
+Metadata only: event type, tool name, Agent `description`, ids. Prompt text and tool input/output never render.
+
+```bash
+/usr/bin/python3.11 -m agent_system.observe.top          # or: agent-top   (q quit, j/k select, Tab panel, f running-only)
+/usr/bin/python3.11 -m agent_system.observe.top --once   # one plain-text frame to stdout
+```
+
 ## Test
 
 ```bash
