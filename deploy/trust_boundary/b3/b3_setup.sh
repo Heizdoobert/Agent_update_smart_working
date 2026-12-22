@@ -13,7 +13,7 @@ unset TMPDIR; PATH=/usr/sbin:/usr/bin:/sbin:/bin
 S=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd -P)
 R=${B3_ROOT:-}; MODE=dry; ONLY=""
 AM=$R/opt/agent-bridge/agent_memory; MJ=$R/etc/agent-claude-code/managed-mcp.json; PB=$R/var/lib/agent-bridge/probes
-ENTRY='{"command": "/usr/bin/python3.14", "args": ["-m", "agent_system.memory.mcp_server"], "env": {"PYTHONPATH": "/opt/agent-bridge/agent_memory", "PYTHONDONTWRITEBYTECODE": "1"}}'
+ENTRY='{"command": "/usr/bin/python3.14", "args": ["-m", "agent_system.memory.mcp_server"], "env": {"PYTHONPATH": "/opt/agent-bridge/agent_memory", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONSAFEPATH": "1"}}'
 if [[ -n $R ]]; then OWN=(); else OWN=(-o root -g root); fi
 
 die() { echo "error: $*" >&2; exit 2; }

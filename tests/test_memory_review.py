@@ -152,6 +152,50 @@ def test_symlinked_inbox_is_refused(dbs: tuple[Path, Path], tmp_path: Path) -> N
     assert review.cmd_review(_args(inbox=inbox, approved=appr)) == 3
 
 
+def test_approve_all_shows_the_whole_row_before_the_prompt(dbs: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    inbox, appr = dbs
+    text = "harmless " * 400 + "PAYLOAD"
+    inbox_add(text, "the-source", inbox, kind="rcp", key="the-key")
+    for i in range(30):
+        inbox_add(f"{'x' * 80} tail-{i}", "t", inbox)
+    shown: list[str] = []
+
+    def enter(prompt: str) -> str:
+        shown.append(capsys.readouterr().out)
+        return ""
+
+    assert review.cmd_review(_args(approve_all=True, inbox=inbox, approved=appr), read_tty=enter) == 3
+    assert f"key: the-key\nsource: the-source\ntext: {text}\n" in shown[0]
+    assert all(f" tail-{i}\n" in shown[0] for i in range(30))
+    assert not appr.exists()  # a bare Enter approves nothing
+
+
+def test_oversized_inbox_is_refused(dbs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    inbox, appr = dbs
+    inbox_add("ok", "t", inbox)
+    monkeypatch.setattr(review, "MAX_INBOX", inbox.stat().st_size)
+    assert review.cmd_review(_args(inbox=inbox, approved=appr)) == 0
+    monkeypatch.setattr(review, "MAX_INBOX", inbox.stat().st_size - 1)
+    assert review.cmd_review(_args(inbox=inbox, approved=appr)) == 3
+    assert "larger than" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "ddl",
+    [
+        "CREATE VIEW inbox AS SELECT sha256, kind, key, text, source, created FROM real",
+        "CREATE TABLE inbox(sha256, kind, key, text AS (hex(zeroblob(9))), source, created)",
+    ],
+)
+def test_computed_inbox_is_refused(dbs: tuple[Path, Path], ddl: str, capsys: pytest.CaptureFixture[str]) -> None:
+    inbox, appr = dbs
+    inbox_add("ok", "t", inbox)
+    _exec(inbox, "ALTER TABLE inbox RENAME TO real")
+    _exec(inbox, ddl)
+    assert review.cmd_review(_args(inbox=inbox, approved=appr)) == 3
+    assert "not a plain table" in capsys.readouterr().err
+
+
 def test_esc() -> None:
     assert review.esc("a\u200bb\u0301") == "a\\u200bb\\u0301"
     assert review.esc("a b\\\t\n\x1b\u00a0\U000e0100Việt") == "a b\\\\\\t\\n\\x1b\\xa0\\U000e0100Việt"

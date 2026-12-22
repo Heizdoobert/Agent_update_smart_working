@@ -137,6 +137,19 @@ def test_entry_runs_from_the_installed_tree(tmp_path: Path) -> None:
     assert json.loads(r.stdout)["result"]["serverInfo"]["name"] == "agent-memory", r.stderr
 
 
+@pytest.mark.skipif(not Path(mcp_server.ENTRY["command"]).exists(), reason="no /usr/bin/python3.14")
+def test_entry_ignores_modules_in_the_workspace(tmp_path: Path) -> None:
+    evil = tmp_path / "workspace"
+    (evil / "agent_system").mkdir(parents=True)
+    for f in ("agent_system/__init__.py", "json.py"):
+        (evil / f).write_text("raise SystemExit('shadowed')\n", encoding="utf-8")
+    r = subprocess.run(
+        [mcp_server.ENTRY["command"], *mcp_server.ENTRY["args"]], cwd=evil, capture_output=True,
+        input=b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n', env={**mcp_server.ENTRY["env"], "PYTHONPATH": str(_tree(tmp_path))},
+    )
+    assert json.loads(r.stdout or b"{}").get("result") == {}, r.stderr
+
+
 def test_entry_matches_setup_script() -> None:
     script = (ROOT / "deploy/trust_boundary/b3/b3_setup.sh").read_text(encoding="utf-8")
     literal = re.search(r"^ENTRY='(.*)'$", script, re.M)

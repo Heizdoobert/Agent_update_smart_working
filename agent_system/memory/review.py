@@ -13,7 +13,6 @@ import contextlib
 import dataclasses
 import os
 import re
-import shutil
 import sqlite3
 import stat
 import sys
@@ -29,6 +28,8 @@ from agent_system.memory.approved import open_approved
 from agent_system.memory.inbox import APPROVED_DB, APPROVED_DDL, INBOX_DB, row_sha
 
 __all__ = ["ApprovedRow", "InboxRow", "cmd_review", "esc", "load_pending", "read_approved_rows", "review_publish", "snapshot_inbox"]
+
+MAX_INBOX = 16 * 1024 * 1024  # bytes; the inbox belongs to uid agent, so a review must not copy an unbounded file
 
 
 @dataclasses.dataclass(frozen=True)
@@ -66,14 +67,17 @@ def esc(s: str) -> str:
 
 
 def snapshot_inbox(src: Path, tmp_dir: Path) -> Path:
-    """Copy the inbox to ``tmp_dir`` (0600). Refuses a symlink or anything but a regular file."""
+    """Copy the inbox to ``tmp_dir`` (0600). Refuses a symlink, anything but a regular file, or more than ``MAX_INBOX``."""
     dest = tmp_dir / "inbox.db"
     # O_NONBLOCK: a planted FIFO must not hang the open
     with open(os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as fin:
         if not stat.S_ISREG(os.fstat(fin.fileno()).st_mode):
             raise OSError(f"not a regular file: {src}")
+        data = fin.read(MAX_INBOX + 1)  # bounded read, not st_size: the file can grow after a stat
+        if len(data) > MAX_INBOX:
+            raise OSError(f"larger than {MAX_INBOX} bytes: {src}")
         with open(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fout:
-            shutil.copyfileobj(fin, fout)
+            fout.write(data)
     return dest
 
 
@@ -101,6 +105,11 @@ def load_pending(copy: Path, approved: set[str]) -> list[InboxRow]:
         con.execute("PRAGMA trusted_schema=OFF")
         # Invalid UTF-8 becomes surrogates, which screen() refuses; by default it would abort the whole review
         con.text_factory = lambda b: b.decode("utf-8", "surrogateescape")
+        # A view or a generated column can compute rows far larger than the file
+        if con.execute("SELECT type FROM pragma_table_list('inbox') WHERE schema = 'main'").fetchall() != [("table",)] or con.execute(
+            "SELECT 1 FROM pragma_table_xinfo('inbox') WHERE hidden"
+        ).fetchone():
+            raise sqlite3.DatabaseError("inbox is not a plain table")
         if con.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise sqlite3.DatabaseError("inbox failed quick_check")
         raw = con.execute("SELECT sha256, kind, key, text, source FROM inbox ORDER BY created, sha256").fetchall()
@@ -208,7 +217,8 @@ def _review(args: argparse.Namespace, sha: str | None, read_tty: Callable[[str],
         n = len(chosen)
         if args.approve_all:
             out.write(f"{n} OK, {len(rows) - n} REJECTED\n")
-        out.writelines(map(_line, rows))
+        # An approval covers the whole row, so --approve-all shows all of it; only the plain list is cut
+        out.writelines(_show(r) if args.approve_all and r.reason is None else _line(r) for r in rows)
         if not args.approve_all:
             return 0
         if not n:

@@ -21,7 +21,8 @@ __all__ = ["ENTRY", "main", "serve"]
 ENTRY: dict[str, Any] = {
     "command": "/usr/bin/python3.14",
     "args": ["-m", "agent_system.memory.mcp_server"],
-    "env": {"PYTHONPATH": "/opt/agent-bridge/agent_memory", "PYTHONDONTWRITEBYTECODE": "1"},
+    # PYTHONSAFEPATH: "-m" would otherwise put the workspace (cwd) ahead of PYTHONPATH
+    "env": {"PYTHONPATH": "/opt/agent-bridge/agent_memory", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONSAFEPATH": "1"},
 }
 
 _STRING = {"type": "string"}
