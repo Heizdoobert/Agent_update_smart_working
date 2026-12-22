@@ -1,0 +1,275 @@
+"""The OpenCode driver against a fake `opencode` (serve + acp) in Python. No network beyond loopback."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+
+from agent_system.observe import _wopencode as oc  # noqa: E402
+from agent_system.observe._winlive import Live  # noqa: E402
+
+FAKE = r"""
+import base64, http.server, json, os, socketserver, sys
+
+RULES = [{"action": "*", "resource": "*", "effect": "allow"}, {"action": "shell", "resource": "rm *", "effect": "deny"}]
+PLAN = [*RULES, {"action": "edit", "resource": "*", "effect": "deny"}]
+
+
+def serve():
+    cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+    want = "Basic " + base64.b64encode(("opencode:" + os.environ["OPENCODE_PASSWORD"]).encode()).decode()
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(1)
+            extra = cfg["permissions"] if len(seen) > 1 else []  # the configuration is applied late
+            body = json.dumps({"data": [{"id": n, "permissions": [*r, *extra]} for n, r in (("build", RULES), ("plan", PLAN))]})
+            self.send_response(200 if self.headers["Authorization"] == want else 401)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *a):
+            pass
+
+    s = socketserver.TCPServer(("127.0.0.1", 0), H)  # HTTPServer looks its own name up, slowly
+    print(json.dumps({"url": "http://127.0.0.1:%d" % s.server_address[1]}), flush=True)
+    s.serve_forever()
+
+
+def out(**d):
+    print(json.dumps({"jsonrpc": "2.0", **d}), flush=True)
+
+
+def up(sid, kind, **u):
+    out(method="session/update", params={"sessionId": sid, "update": {"sessionUpdate": kind, **u}})
+
+
+def say(sid, mid, text):
+    up(sid, "agent_message_chunk", messageId=mid, content={"type": "text", "text": text})
+
+
+def child(type_, **d):
+    base = {"rootSessionId": "ses_1", "childSessionId": "ses_kid", "parentSessionId": "ses_1", "title": "child echo"}
+    out(method="opencode/session/child_update", params={**base, "type": type_, **d})
+
+
+def ask(rid, call):
+    opts = [{"optionId": o, "kind": k} for o, k in (("o1", "allow_once"), ("oa", "allow_always"), ("o2", "reject_once"))]
+    out(id=rid, method="session/request_permission", params={"sessionId": "ses_1", "toolCall": call, "options": opts})
+
+
+def acp():
+    log = open(os.environ["FAKE_LOG"], "a", encoding="utf-8")
+    log.write(os.environ["OPENCODE_CONFIG_CONTENT"] + "\n")
+    tries, prompt = 0, None
+    for line in sys.stdin:
+        log.write(line)
+        log.flush()
+        d = json.loads(line)
+        m, rid, p = d.get("method"), d.get("id"), d.get("params") or {}
+        if m == "initialize":
+            out(id=rid, result={"protocolVersion": 1})
+        elif m == "session/new":
+            tries += 1
+            if tries == 1:
+                out(id=rid, error={"code": -32603, "message": "No models", "data": {"errorName": "CatalogNotReady"}})
+                continue
+            cmds = [{"name": "init", "description": "setup"}]
+            up("ses_1", "available_commands_update", availableCommands=cmds)
+            out(id=rid, result={"sessionId": "ses_1", "configOptions": [{"id": "model", "currentValue": "a/b"}]})
+        elif m == "session/resume":
+            out(id=rid, error={"code": -32603, "message": "cannot resume"})
+        elif m == "session/load":
+            say(p["sessionId"], "old", "REPLAYED")
+            out(id=rid, result={})
+        elif m == "session/set_config_option":
+            out(id=rid, result={"configOptions": [{"id": "model", "currentValue": p["value"]}]})
+        elif m == "session/prompt":
+            prompt, text = rid, p["prompt"][0]["text"]
+            if text == "edit":
+                call = {"toolCallId": "c1", "name": "write", "rawInput": {"path": "f", "content": "new"}}
+                up("ses_1", "tool_call", **call, status="pending")
+                ask(0, {**call, "content": [{"type": "diff", "path": "f", "oldText": "old", "newText": "new"}]})
+            elif text == "sub":
+                raw = {"agent": "general", "description": "child echo", "prompt": "do it"}
+                up("ses_1", "tool_call", toolCallId="s1", name="subagent", status="pending", rawInput=raw)
+                child("status", status="created")
+                meta = {"metadata": {"sessionID": "ses_kid"}}
+                up("ses_1", "tool_call_update", toolCallId="s1", status="completed", rawOutput=meta)
+                up("ses_1", "usage_update", cost={"amount": 0.5})
+                out(id=rid, result={"stopReason": "end_turn"})
+                kid_call = {"toolCallId": "ses_kid:k1", "name": "shell", "rawInput": {"command": "echo"}}
+                child("update", update={"sessionUpdate": "tool_call", **kid_call, "status": "pending"})
+                ask(1, {**kid_call, "_meta": {"opencode/child-session": {"id": "ses_kid", "parentID": "ses_1"}}})
+            elif text != "hang":
+                say("ses_1", "m1", "hel")
+                say("ses_1", "m1", "lo " + text)
+                out(id=rid, result={"stopReason": "end_turn", "usage": {"inputTokens": 3, "outputTokens": 1}})
+        elif m == "session/cancel":
+            out(id=prompt, result={"stopReason": "cancelled"})
+        elif m is None:
+            option = d["result"]["outcome"].get("optionId")
+            if rid == 0:
+                status = "completed" if option == "o1" else "failed"
+                err = {} if option == "o1" else {"error": "The user declined this tool call"}
+                up("ses_1", "tool_call_update", toolCallId="c1", status=status, rawOutput=err)
+                out(id=prompt, result={"stopReason": "end_turn" if option == "o1" else "cancelled"})
+            else:
+                child("update", update={"sessionUpdate": "agent_message_chunk", "messageId": "k", "content": {"text": "DONE"}})
+                child("status", status="completed")
+                say("ses_1", "m2", "the child is done")
+        else:
+            out(id=rid, error={"code": -32601, "message": "Method not found"})
+
+
+serve() if sys.argv[1] == "serve" else acp()
+"""
+
+
+class Fake(oc.OpenCode):
+    def __init__(self, script: Path) -> None:
+        super().__init__()
+        self.script = script
+
+    def launch(self, sid: str) -> list[str]:
+        argv = super().launch(sid)
+        return [*argv[:-1], sys.executable, str(self.script)]
+
+
+Make = Callable[..., Live]
+
+
+@pytest.fixture
+def make(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    script = tmp_path / "fake.py"
+    script.write_text(FAKE, encoding="utf-8")
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "log.jsonl"))
+    monkeypatch.delenv(oc.VAR, raising=False)
+    made: list[Live] = []
+
+    def new(*extra: str, sid: str = "") -> Live:
+        made.append(Live(1, Fake(script), str(tmp_path), list(extra), lambda *a: None, sid))
+        return made[-1]
+
+    yield new
+    for c in made:
+        c.quit()
+        pump(c, lambda c=c: not c.proc)
+
+
+def pump(c: Live, until: Callable[[], Any]) -> None:
+    end = time.monotonic() + 30
+    while not until():
+        assert time.monotonic() < end, [(i.kind, i.text) for i in c.items]
+        c.pump()
+        time.sleep(0.02)
+
+
+def texts(c: Any) -> list[str]:
+    return [i.text for i in c.items if i.kind == "text"]
+
+
+def log(tmp_path: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_rules_never_turn_a_deny_into_an_ask() -> None:
+    def last(rules: list[dict[str, str]], action: str) -> str:
+        return [r for r in rules if r["action"] == action and r["resource"] == "*"][-1]["effect"]
+
+    have = [
+        {"action": "*", "resource": "*", "effect": "allow"},
+        {"action": "edit", "resource": "*", "effect": "deny"},
+        {"action": "read", "resource": "*", "effect": "deny"},
+    ]
+    got = oc.ask_rules(have)
+    assert (last(got, "shell"), last(got, "edit")) == ("ask", "deny")
+    assert {r["action"] for r in got} == {"shell", "edit"}
+
+
+def test_launch_and_interactive() -> None:
+    b = oc.OpenCode()
+    argv = b.launch("")
+    assert argv[:4] == [sys.executable, "-I", "-c", oc.BOOT] and "--auto" not in argv
+    assert b.interactive("ses_x") == ["opencode", "--standalone", "--session", "ses_x"]
+
+
+def test_turns_model_commands_and_merged_rules(make: Make, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mine = {"model": "x/y", "agents": {"plan": {"permissions": [{"action": "read", "resource": "s", "effect": "deny"}]}}}
+    monkeypatch.setenv(oc.VAR, json.dumps(mine))
+    c = make("--model", "opencode/free")
+    c.send("one")
+    pump(c, lambda: c.state == "done")
+    c.send("/init now")
+    pump(c, lambda: len(texts(c)) == 1 and texts(c)[0].endswith("/init now") and c.state == "done")
+    assert texts(c) == ["hello onehello /init now"]  # the fake reuses the message id
+    assert (c.sid, c.model, c.commands) == ("ses_1", "opencode/free", {"init": "setup"})
+    env = log(tmp_path)[0]
+    assert env["model"] == "x/y" and env["agents"]["plan"]["permissions"][0]["resource"] == "s"
+    plan = env["agents"]["plan"]["permissions"]
+    assert [r["effect"] for r in plan if r["action"] == "edit" and r["resource"] == "*"][-1] == "deny"
+    assert {"action": "shell", "resource": "rm *", "effect": "deny"} in env["agents"]["build"]["permissions"]
+    assert not any(r["action"] == oc.SENTINEL for a in env["agents"].values() for r in a["permissions"])
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_edit_asks_once_with_the_diff(make: Make, tmp_path: Path, allow: bool) -> None:
+    c = make()
+    c.send("edit")
+    pump(c, lambda: c.asks)
+    assert '"content": "new"' in c.asks[0].body and "-old\n+new" in c.asks[0].body and c.asks[0].who is c
+    c.answer(c.asks[0], allow)
+    pump(c, lambda: c.state != "running")
+    assert c.state == "done" and not c.error
+    assert next(i for i in c.items if i.kind == "tool").status == ("ok" if allow else "denied")
+    assert any("ends the turn" in i.text for i in c.items) is not allow
+    assert log(tmp_path)[-1]["result"]["outcome"]["optionId"] == ("o1" if allow else "o2")
+
+
+def test_background_sub_agent_and_the_turn_after_it(make: Make, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(oc, "QUIET_SECS", 1.0)
+    c = make()
+    c.send("sub")
+    pump(c, lambda: c.asks)
+    kid = c.kids["ses_kid"]
+    assert c.asks[0].who is kid and (kid.role, kid.desc, kid.state) == ("general", "child echo", "running")
+    assert c.cost == 0.5 and kid.items[0].text == "do it"
+    c.answer(c.asks[0], True)
+    pump(c, lambda: "the child is done" in texts(c))
+    assert c.state == "running" and kid.state == "done" and texts(kid) == ["DONE"]
+    pump(c, lambda: c.state == "done")  # no end marker: silence ends it
+
+
+def test_interrupt_keeps_the_process(make: Make) -> None:
+    c = make()
+    c.send("hang")
+    pump(c, lambda: c.mem.get("turn"))
+    c.stop()
+    pump(c, lambda: c.state == "stopped")
+    assert c.proc
+    c.send("again")
+    pump(c, lambda: c.state == "done")
+
+
+def test_resume_falls_back_to_load_without_the_replay(make: Make) -> None:
+    c = make(sid="ses_1")
+    c.send("x")
+    pump(c, lambda: c.state == "done")
+    assert texts(c) == ["hello x"]
+
+
+def test_no_rules_no_process(make: Make, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(oc.VAR, "not json")
+    c = make()
+    c.send("x")
+    pump(c, lambda: not c.proc and c.state != "running")
+    assert c.state == "failed" and "permission rules" in c.error
