@@ -14,9 +14,15 @@
       "parameters": {
         "httpMethod": "GET",
         "path": "agents",
-        "authentication": "none",
+        "authentication": "basicAuth",
         "responseMode": "responseNode",
         "options": {}
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "__PAGE_CRED_ID__",
+          "name": "agent-roster-page"
+        }
       }
     },
     {

@@ -68,12 +68,15 @@ def test_roster_page_shape() -> None:
     assert wf["settings"]["saveDataSuccessExecution"] == "none"  # refreshes every 3 s
 
 
-def test_roster_page_exposes_no_secret_material() -> None:
+def test_roster_page_uses_basic_auth_credential_and_no_inline_secret() -> None:
     wf = load("agent_roster_page.workflow.json")
-    text = json.dumps(wf)
-    assert "credentials" not in text and "__CRED_ID__" not in text and "agent-events-webhook" not in text
     hook = next(n for n in wf["nodes"] if n["type"] == "n8n-nodes-base.webhook")
-    assert hook["parameters"]["authentication"] == "none"  # loopback-only page; nothing to leak, nothing to authenticate
+    # n8n's built-in Basic auth enforces this (a request without it gets 401); that cannot be exercised offline.
+    assert hook["parameters"]["authentication"] == "basicAuth"
+    assert hook["credentials"] == {"httpBasicAuth": {"id": "__PAGE_CRED_ID__", "name": "agent-roster-page"}}
+    text = json.dumps(wf)
+    assert "password" not in text.lower() and "__CRED_ID__" not in text and "agent-events-webhook" not in text
+    assert text.count("credentials") == 1  # only the webhook references a credential
 
 
 # ---- roster page: executed with node -----------------------------------------

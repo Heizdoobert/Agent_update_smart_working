@@ -123,7 +123,8 @@ def _files(tmp: Path) -> list[str]:
     (tmp / "s").write_text(SECRET + "\n")
     for f in ("k", "s"):
         os.chmod(tmp / f, 0o600)
-    return ["--api-key-file", str(tmp / "k"), "--secret-file", str(tmp / "s"), "--ids-file", str(tmp / "ids.json")]
+    return ["--api-key-file", str(tmp / "k"), "--secret-file", str(tmp / "s"), "--ids-file", str(tmp / "ids.json"),
+            "--page-password-file", str(tmp / "pp")]
 
 
 def _run(url: str, tmp: Path, *extra: str) -> int:
@@ -134,8 +135,9 @@ def test_setup_creates_once_and_is_idempotent(n8n: tuple[Fake, str], tmp_path: P
     fake, url = n8n
     assert _run(url, tmp_path) == 0
     assert sorted(t["name"] for t in fake.tables.values()) == ["agent_events", "agent_roster"]
-    assert len(fake.creds) == 1
+    assert len(fake.creds) == 2
     assert fake.creds[0]["data"] == {"name": "X-Agent-Events-Secret", "value": SECRET}
+    assert fake.creds[1]["type"] == "httpBasicAuth" and fake.creds[1]["data"]["user"] == "viewer"
     assert sorted(w["name"] for w in fake.workflows.values()) == ["Agent events ingest", "Agent ledger pipeline", "Agent roster page"]
     assert len(fake.published) == 2  # ingest + roster page; the sub-workflow pipeline is never published
     ids_path = tmp_path / "ids.json"
@@ -144,7 +146,7 @@ def test_setup_creates_once_and_is_idempotent(n8n: tuple[Fake, str], tmp_path: P
     assert ids["credential_id"].startswith("cred") and set(ids["tables"]) == {"agent_events", "agent_roster"}
 
     assert _run(url, tmp_path) == 0
-    assert len(fake.tables) == 2 and len(fake.creds) == 1 and len(fake.workflows) == 3
+    assert len(fake.tables) == 2 and len(fake.creds) == 2 and len(fake.workflows) == 3
     assert len(fake.published) == 4
     for key in ("workflow_id", "pipeline_workflow_id", "roster_page_workflow_id"):
         assert ("PUT", f"/api/v1/workflows/{ids[key]}") in fake.log
@@ -166,7 +168,7 @@ def test_placeholders_replaced_in_created_workflow(n8n: tuple[Fake, str], tmp_pa
     assert f'"value": "{ids["pipeline_workflow_id"]}"' in wf_text  # ingest feeds the pipeline created first
     page = by_name["Agent roster page"]
     assert ids["tables"]["agent_events"] in page and ids["tables"]["agent_roster"] in page
-    assert ids["credential_id"] not in page and SECRET not in page
+    assert ids["page_credential_id"] in page and ids["credential_id"] not in page and SECRET not in page
 
 
 def test_bad_perms_exit_2(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -352,7 +354,7 @@ def test_rotate_secret_patches_credential_in_place(n8n: tuple[Fake, str], tmp_pa
     capsys.readouterr()
     assert n8n_setup.main(["--base-url", url, *args, "--rotate-secret"]) == 0
     assert fake.patched == [(cred_id, {"data": {"name": "X-Agent-Events-Secret", "value": new}})]
-    assert len(fake.creds) == 1
+    assert len(fake.creds) == 2
     out = capsys.readouterr()
     assert new not in out.out + out.err and API_KEY not in out.out + out.err
 
@@ -392,3 +394,45 @@ def test_ensure_table_adds_uid_to_existing_roster() -> None:
 
     n8n_setup.ensure_table(StubApi(), "agent_roster", n8n_setup.TABLES["agent_roster"])  # type: ignore[arg-type]
     assert added == [{"name": "uid", "type": "number"}]
+
+
+# ---- roster page basic auth ---------------------------------------------------
+
+
+def test_page_password_file_created_0600_reused_never_leaked(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fake, url = n8n
+    assert _run(url, tmp_path) == 0
+    pp = tmp_path / "pp"
+    assert oct(pp.stat().st_mode & 0o777) == "0o600"
+    pw = pp.read_text().strip()
+    assert len(pw) >= 24
+    assert fake.creds[1]["data"] == {"user": "viewer", "password": pw}
+    out = capsys.readouterr()
+    assert str(pp) in out.out and "mode 0600" in out.out and "password created" in out.out
+    blobs = out.out + out.err + json.dumps(list(fake.workflows.values())) + (tmp_path / "ids.json").read_text()
+    assert pw not in blobs
+
+    assert _run(url, tmp_path) == 0  # idempotent: same file, same credential, no PATCH
+    assert pp.read_text().strip() == pw and len(fake.creds) == 2 and fake.patched == []
+    out = capsys.readouterr()
+    assert "password reused" in out.out and pw not in out.out + out.err
+
+
+def test_lost_password_file_is_regenerated_and_pushed_to_existing_credential(n8n: tuple[Fake, str], tmp_path: Path) -> None:
+    fake, url = n8n
+    assert _run(url, tmp_path) == 0
+    ids = json.loads((tmp_path / "ids.json").read_text())
+    old = (tmp_path / "pp").read_text()
+    (tmp_path / "pp").unlink()
+    assert _run(url, tmp_path) == 0
+    new = (tmp_path / "pp").read_text()
+    assert new != old and len(fake.creds) == 2
+    assert fake.patched == [(ids["page_credential_id"], {"data": {"user": "viewer", "password": new.strip()}})]
+
+
+def test_bad_password_file_mode_refused(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fake, url = n8n
+    (tmp_path / "pp").write_text("hunter2-hunter2-hunter2-hunter2\n")
+    (tmp_path / "pp").chmod(0o644)
+    assert _run(url, tmp_path) == 2
+    assert fake.workflows == {} and "hunter2" not in capsys.readouterr().err
