@@ -604,29 +604,37 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
             left.append(("  ──▶  " if roomy else " ▶ " if c.w >= 76 else " ", "purple" if i == 3 else "cyan"))
         left += [(name + " ", style), (sign, colour if state != "running" else style)]
     needs = sum(bool(j.needs_you) for j in jobs)
+    left += [*bar, (f"{needs} NEED YOU", "goldb") if needs else ("0 need you", "dim")]
     # sessions that ended their turn and that nobody opened since; the results of helpers are for their lead
     turns = sum(j.new and (wb._own(j) or bool(getattr(j, "turn", ""))) for j in jobs)
-    for n, word, style in ((needs, "NEEDS YOU", "goldb"), (turns, "your turn", "purpleb")):
-        if n:
-            left += [*bar, (f"{n} {word}", style)]
-    right: Line = []
+    turn: Line = [*bar, (f"{turns} your turn", "purpleb")] if turns else []
+    right: list[Line] = []  # what goes first in a narrow window is first
     ctx = app.context(job)
     if ctx:
         cells, part = 16 if roomy else 6, min(1.0, ctx[0] / ctx[1])
         full = max(1, round(cells * part))
         tint = "green" if part < 0.7 else "gold" if part < 0.9 else "red"
-        right += [*bar, ("CTX ", "comment"), ("▒" * full, tint), ("░" * (cells - full), "dark"), (f" {100 * part:.0f}%", tint)]
+        right.append([("CTX ", "comment"), ("▒" * full, tint), ("░" * (cells - full), "dark"), (f" {100 * part:.0f}%", tint)])
     cost = app.cost()
     if cost is not None:
-        right += [*bar, (f"${cost:.2f}", "green")]
+        right.append([(f"${cost:.2f}", "green")])
     took = _clock(wb._secs(job, dt.datetime.now(dt.UTC))) if job else ""
     if took:
-        right += [*bar, (took, "")]
-    x = c.put(0, 1, left, c.w - 1)
-    while right and x + wb._width(right) > c.w - 1:  # the context goes first
-        right = right[5:] if ctx and right[1][0] == "CTX " else right[2:]
-    c.put(0, max(x, c.w - 1 - wb._width(right)), right, c.w)
+        right.append([(took, "")])
+    free = c.w - 2 - wb._width(left)
+    if wb._width(turn) > free:
+        turn = []
+    while right and sum(wb._width([*bar, *ln]) for ln in right) > free - wb._width(turn):
+        del right[0]
+    c.put(0, 1, [*left, *turn], c.w)
+    tail = [seg for ln in right for seg in (*bar, *ln)]
+    c.put(0, c.w - 1 - wb._width(tail), tail, c.w)
     c.raw(1, 1, "─" * (c.w - 2), "dark")
+
+
+def _first(at: int, total: int, room: int) -> int:
+    """The first of `room` visible rows, so that row `at` is one of them."""
+    return max(0, min(at - room // 2, total - room))
 
 
 def _title(text: str, style: str, mine: bool) -> Line:
@@ -639,7 +647,9 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
     mine, end, at = hub.area == "platforms", x + width, y
     c.put(y, x + 1, _title("PLATFORMS (LOCAL/API)", "cyan", mine), end)
     y += 1 + gap
-    for i, p in enumerate(hub.scan.rows[: height - 1]):
+    rows, room = hub.scan.rows, max(0, height - 1 - gap)
+    first = _first(hub.platform, len(rows), room)
+    for i, p in enumerate(rows[first : first + room], first):
         me = mine and i == hub.platform
         bg = "_sel" if me else ""
         if me:
@@ -662,11 +672,13 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
 
 
 def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> None:
-    y, x, _, width = r
+    y, x, height, width = r
     mine, end = hub.area == "roles", x + width
     c.put(y, x + 1, _title("TEAM ROLES (PLAYBOOK)", "purple", mine), end)
     y += 1 + gap
-    for i, kind in enumerate(KINDS):
+    room = max(0, height - 1 - gap)
+    first = _first(hub.role, len(KINDS), room)
+    for i, kind in enumerate(KINDS[first : first + room], first):
         me, on = i == hub.role, hub.cfg[kind]["active"]
         bg = "_sel" if me else ""
         if me:
@@ -684,17 +696,18 @@ def _left(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any], one: bool) -> N
     y, x, height, width = r
     c.box(y, x, height, width, "cyan" if hub.area in ("platforms", "roles") else "border", [], [])
     y, x, height, width = y + 1, x + 1, height - 2, width - 2
-    if one:
+    if one or height < len(hub.scan.rows) + len(KINDS) + 3:  # not both: the one that has the keys
+        inner, gap = (y, x, height, width), int(height >= 12)
         if hub.area == "platforms":
-            _platforms(c, hub, (y, x, height, width), 1)
+            _platforms(c, hub, inner, gap)
         else:
-            _roles(c, hub, (y, x, height, width), 1, jobs)
+            _roles(c, hub, inner, gap, jobs)
         return
     gap = int(height >= 24)
     used = _platforms(c, hub, (y, x, height - len(KINDS) - 2, width), gap)
-    y += used + gap
-    c.raw(y, x + 1, "─" * (width - 2), "dark")
-    _roles(c, hub, (y + 1 + gap, x, height, width), gap, jobs)
+    line = y + used + gap
+    c.raw(line, x + 1, "─" * (width - 2), "dark")
+    _roles(c, hub, (line + 1 + gap, x, y + height - line - 1 - gap, width), gap, jobs)
 
 
 def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
@@ -751,15 +764,16 @@ def _tabs(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any]) -> None:
     at = x
     for i, name in enumerate(TABS):
         me = i == hub.tab and not hub.kanban
+        name = name if width >= 60 or not (hub.kanban or hub.only) else name.split("/")[0].split(" ")[0]
         at = c.put(y, at, [(f" [{i + 1}] {name} ", "bold_row" if me else "comment")], x + width)
     if hub.kanban:
         at = c.put(y, at, [(" Kanban ", "bold_row")], x + width)
     running = sum(j.state == "running" and not j.needs_you for j in jobs)
-    right: Line = [(f"  {running} running", "green")] if running else []
-    if hub.only:
-        right = [(f"  only {SHORT[hub.kind]}, [0] shows all", "cyan")]
-    if at + wb._width(right) <= x + width:
-        c.put(y, x + width - wb._width(right), right, x + width)
+    notes = [(f"  {running} running", "green")] if running else []
+    if hub.only and (hub.kanban or not hub.tab):
+        notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in (", [0] shows all", "") if not more or hub.area != "input"]
+    note: Line = next(([n] for n in notes if at + wid(n[0]) <= x + width), [])
+    c.put(y, x + width - wb._width(note), note, x + width)
     c.raw(y + 1, x, "─" * width, "dark")
 
 
@@ -770,19 +784,16 @@ def low(h: int, w: int) -> bool:
 
 def _flow(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any, r: Rect) -> None:
     y, x, height, width = r
-    if app.narrow:
-        if app.v.chat and height >= 4:
-            wb._conversation(c, app, job, y, x, width, height, True)
-        else:
-            wb._board(c, app, jobs, job, y, x, width, height)
+    if app.narrow and app.v.chat and height >= 4:
+        wb._conversation(c, app, job, y, x, width, height, True)
         return
     app.v.tight = False
     need = sum(2 if e.job else 1 for e in wb.rows(app, jobs, job.id if job else app.v.sel)) or 2
-    top = min(need, max(8, height // 2)) if height >= 13 else height
+    top = min(need, max(8, height // 2) if height >= 14 else height)
     wb._board(c, app, jobs, job, y, x, width, top)
-    if height > top:
+    if height - top > 4:  # in a low window it is the end of it: Enter gives it all the room
         c.raw(y + top, x, "─" * width, "dark")
-        wb._conversation(c, app, job, y + top + 1, x, width, height - top - 1, True)
+        wb._conversation(c, app, job, y + top + 1, x, width, height - top - 1, not app.narrow)
 
 
 def _lines(c: wb._Canvas, hub: Hub, lines: Sequence[Line], r: Rect) -> None:
@@ -1117,7 +1128,7 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     if app.focus:
         hub.tab, hub.kanban = 1, False
 
-    who = app.short_target()
+    who = clip(app.short_target(), w // 3)
     text = wb._input_rows(v.buf, v.pos, w - 7 - wid(who))
     high = 3 if app.focus else max(1, min(6 if h >= 24 else 3, len(text[0]))) + 2
     air = int(h > 45)
