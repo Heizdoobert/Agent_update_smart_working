@@ -56,7 +56,8 @@ WINDOWS = {"claude-opus-5-6": 1_000_000, "claude-sonnet-5-6": 1_000_000, "claude
 ASCII = str.maketrans(
     {"●": "*", "○": "o", "◐": "%", "◓": "%", "◑": "%", "◒": "%", "◈": "#", "✔": "+", "✖": "x", "▶": ">", "❯": ">", "•": "-", "·": "-"}
     | {"▒": "#", "░": ".", "⚙": "*", "─": "-", "│": "|", "├": "|", "└": "`", "┌": "+", "┐": "+", "┘": "+", "╭": "+", "╮": "+"}
-    | {"╰": "+", "╯": "+", "▲": "^", "▼": "v", "…": ".", "⇧": "^", "↑": "^", "↓": "v", "←": "<", "→": ">", "⚡": "# "}
+    | {"╰": "+", "╯": "+", "▲": "^", "▼": "v", "…": "~", "⇧": "S", "↑": "^", "↓": "v", "←": "<", "→": ">", "⚡": "# "}
+    | {"↳": ">", "␍": "<", "␛": "^", "┤": "|", "┬": "+", "┴": "+", "┼": "+", "◆": "#"}
 )
 
 
@@ -979,10 +980,10 @@ def _shade(c: wb._Canvas, r: Rect, inner: int, title: Line, lines: Sequence[Line
 def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], int, int], who: str) -> None:
     hub, v, w = app.hub, app.v, c.w
     rows, row, col = text
-    mine = hub.area == "input"
-    keys = _fit(["^K new or change", "^O real CLI", "^T chat/steps", "^R team", "^C stop", "^Q quit"], w - 8)
-    c.box(y, 0, height, w, "cyan" if mine else "border", [], [(keys, "dim")])
-    info: Line = [(clip(clean(app.header()), w - 30), "dim")]
+    mine = hub.area == "input" and not app.focus and not app.picker
+    keys = _fit(_box_keys(app), w - 8)
+    c.box(y, 0, height, w, "cyan" if mine else "border", [], [(keys, "dim")] if keys else [])
+    info: Line = [(wb._cut(app.header(), w - 30), "dim")]
     c.put(y, w - 4 - wb._width(info), [(" ", ""), *info, (" ", "")], w - 1)
     x = 5 + wid(who)
     body = height - 2
@@ -991,9 +992,9 @@ def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], 
         c.put(y + 1, 2, [("❯ ", "green"), (who, "cyan")], w - 2)
     for i, ln in enumerate(rows[first : first + body]):
         c.put(y + 1 + i, x, [(ln, "")], w - 1)
-    if not v.buf:
-        c.put(y + 1, x + 1, [("type a message" if mine else "Esc: type a message", "dim")], w - 2)
-    v.caret = mine
+    if not v.buf and not app.focus and not app.picker and not hub.sure:
+        c.put(y + 1, x + 1, [("type a message" if mine else "" if hub.kanban else "Esc: type a message", "dim")], w - 2)
+    v.caret = mine or bool(app.picker and app.picker.tab == "new" and app.picker.field in (1, 2))
     if mine:
         v.cursor = (y + 1 + row - first, min(x + col, w - 2))
 
@@ -1004,32 +1005,89 @@ def _fit(keys: list[str], width: int) -> str:
     return "  ".join(keys)
 
 
+def _box_keys(app: Any) -> list[str]:
+    """The Ctrl keys that do something now."""
+    if app.focus:  # the CLI gets them all
+        return []
+    if app.picker:
+        return ["^Q quit"]
+    job = app.selected()
+    conv = job.conv if job else None
+    root = getattr(conv, "root", conv)
+    here = bool(app.pane and job and job.id == app.pane_job)
+    runs = bool(conv and (conv.state == "running" or getattr(conv, "proc", None) or getattr(conv, "asks", None)))
+    if app.pane:  # one at a time
+        cli = here
+    elif root:
+        cli = bool(root.sid) and root.state != "running"
+    else:
+        cli = bool(job and job.row and not app.resumable(job.id)[0])
+    keys = (("^K new or change", True), ("^O real CLI", cli), ("^T chat/steps", bool(job)), ("^R team", True), ("^C stop", here or runs))
+    return [*(k for k, works in keys if works), "^Q quit"]
+
+
 def _status(c: wb._Canvas, app: Any) -> None:
-    hub, scan, y = app.hub, app.hub.scan, c.h - 1
+    scan, v, y = app.hub.scan, app.v, c.h - 1
+    if app.focus:
+        c.put(y, 1, [("^] back to agent-top", "pinkb"), (f"   the keys go to {app.pane_hint}", "comment")], c.w - 1)
+        return
     queued = app.queued()
-    if (app.v.msg or queued) and not app.focus:
-        c.put(y, 1, [(app.v.msg.replace("\n", " "), "yel"), ("   " if app.v.msg and queued else "", ""), (queued, "cyan")], c.w - 1)
+    if v.msg or queued:
+        room = c.w - 2 - (wid(queued) + 3 if queued else 0)
+        c.put(y, 1, [(wb._cut(v.msg, room), "yel"), ("   " if v.msg and queued else "", ""), (queued, "cyan")], c.w - 1)
         return
     bar = ("  │  ", "dark")
     why = getattr(app.m.backends.get("claude"), "why", "not installed")
     ready = "checking" if why == "checking" else "off" if why else "Ready"
-    if app.focus:
-        c.put(y, 1, [("^] back to agent-top", "pinkb"), (f"   the keys go to {app.pane_hint}", "comment")], c.w - 1)
-        return
-    left: Line = [("● " if not why else "○ ", "green" if not why else "comment"), (f"Claude: {ready}", ""), bar]
+    left: list[Line] = [[("● " if not why else "○ ", "green" if not why else "comment"), (f"Claude: {ready}", "")]]
     if scan.ollama.about != "not installed":
-        left.append((f"Ollama: {'Ready' if scan.ollama.ok else 'checking' if scan.ollama.ok is None else 'off'}", ""))
-        left.append(("  " if scan.gpu is not None else "", ""))
+        left.append([(f"Ollama: {'Ready' if scan.ollama.ok else 'checking' if scan.ollama.ok is None else 'off'}", "")])
     if scan.gpu is not None:
-        left.append((f"GPU {scan.gpu}%", ""))
-    panel = hub.area != "input"
-    names = ("[1-3] View", "[P] Auto-Bind", "[A] +Platform", "[Tab] Kanban", "[S] Start team")
-    hints: Line = [bar, ("[⇧Tab] Panels  ", ""), *((f" {k}  ", "" if panel else "dim") for k in names)]
-    if panel:
-        hints = [bar, ("[Esc] Type  ", "cyan"), *hints[1:]]
-    if wb._width(left) + wb._width(hints) > c.w - 2:  # what the panels take is said once one of them has the keys
-        left, hints = [] if panel else left[:2], hints[1:] if panel else hints[:2]
-    c.put(y, 1, [*left, *hints], c.w - 1)
+        left.append([(f"GPU {scan.gpu}%", "")])
+    hints = _hints(app, c.w)
+    # in a narrow window the keys stay, those that matter most the longest
+    for gone in ("[S]", "GPU", "Ollama", "[A]", "[P]", "[Space]", "Claude", "[Tab]", "[1-3]", "[Enter]"):
+        if sum(wb._width(ln) + 5 for ln in left) + wb._width(hints) <= c.w - 2:
+            break
+        left = [ln for ln in left if not ln[-1][0].startswith(gone)]
+        hints = [h for h in hints if not h[0].startswith(gone)]
+    c.put(y, 1, [seg for ln in left for seg in (*ln, bar)] + hints, c.w - 1)
+
+
+def _hints(app: Any, w: int) -> Line:
+    """The keys that do something now, and what."""
+    hub, v = app.hub, app.v
+    if app.picker or hub.sure:  # they have keys of their own
+        return []
+    job, ready = app.selected(), not getattr(app.m.backends.get("claude"), "why", "not installed")
+    shift = "Shift-Tab" if app.ascii else "⇧Tab"
+    keys = ["[1-3] View", "[P] Auto-Bind", "[A] +Platform", "[Tab] Kanban", *(["[S] Start team"] if ready else [])]
+    if hub.kanban:  # there it goes back
+        keys = [k for k in keys if not k.startswith("[Tab]")]
+    if hub.area == "input":
+        read = []
+        if app.narrow and not (v.buf or hub.tab or hub.kanban or app.current_ask()):
+            read = ["[Esc] List"] if v.chat else ["[Enter] Read"] if job else []
+        if w < wb.WIDE:
+            return [(k + "  ", "") for k in (*read, f"[{shift}] Platforms, Roles, Binding")]
+        if w < 120:
+            return [(k + "  ", "") for k in (*read, f"[{shift}] Panels", "[^R] Binding")]
+        return [(f"[{shift}] Panels, then  ", ""), *((k + "  ", "dim") for k in keys)]
+    after = AREAS[(AREAS.index(hub.area) + 1) % len(AREAS)]
+    own: list[str] = []
+    if hub.area == "platforms":
+        be = app.m.backends.get(hub.scan.rows[hub.platform].name)
+        own = ["[Enter] New conversation"] if be and not be.why else []
+    elif hub.area == "roles":
+        own = ["[Enter] All jobs" if hub.only else "[Enter] Only its jobs", "[Space] On/off"]
+    elif hub.area == "centre" and job and (hub.kanban or not hub.tab):
+        own = ["[Enter] Open"]
+    esc = "[Esc] Close Kanban  " if hub.kanban else "[Esc] Type  "
+    return [
+        (esc, "cyan"),
+        (f"[{shift}] {'Text' if after == 'input' else after.capitalize()}  ", ""),
+        *((k + "  ", "") for k in (*own, *keys)),
+    ]
 
 
 def draw(app: Any, h: int, w: int) -> list[Any]:
