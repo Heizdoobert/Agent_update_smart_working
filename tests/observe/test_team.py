@@ -108,7 +108,8 @@ def _with(role: str, **change: Any) -> str:
         _with("boss"), _with("builder", model="gpt-4o"), _with("builder", model=["opus"]), _with("builder", active=1),
         _with("builder", prompt=5), _with("builder", prompt=" "), _with("builder", prompt="x" * (_wteam.LIMIT + 1)),
         _with("builder", constraints="a\x00b"), _with("builder", constraints="\x1b[2J"), _with("builder", prompt="\ud800"),
-        _with("builder", more=1),
+        _with("builder", more=1), _with("builder")[:-1] + ', "builder": ' + json.dumps(_wteam.defaults()["builder"]) + "}",
+        _with("builder").replace('"active": true', '"active": false, "active": true', 1),
     ],
 )  # fmt: skip
 def test_a_bad_file_gives_the_defaults_and_stays_as_it_is(config: Path, app: _wintop.App, text: str) -> None:

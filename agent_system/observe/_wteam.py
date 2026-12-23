@@ -143,6 +143,14 @@ class _Bad(ValueError):
     """Why the file is not used."""
 
 
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON lets the last of two equal keys win: a role could be on although the file says off."""
+    out = dict(pairs)
+    if len(out) < len(pairs):
+        raise _Bad("a key stands there twice")
+    return out
+
+
 def path() -> str:
     base = os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if sys.platform == "win32" else "") or ""
     return os.path.join(base if os.path.isabs(base) else os.path.expanduser("~/.config"), "agent-top", "team.json")
@@ -192,7 +200,7 @@ def read() -> tuple[Config, str, object]:
         if len(raw) > MAX_FILE:
             raise _Bad("it is too big")
         seen = raw
-        d = json.loads(raw)
+        d = json.loads(raw, object_pairs_hook=_once)
         why = problem(d)
     except FileNotFoundError:
         return defaults(), "", None
