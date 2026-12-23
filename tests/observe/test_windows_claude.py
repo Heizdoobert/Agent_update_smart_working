@@ -106,6 +106,8 @@ while True:
     system("init", model="claude-test", slash_commands=["cost", "clear"], pid=os.getpid())
     if word not in ("notified", "merged"):
         out(**echo)
+    if word == "later":
+        result()
     if word == "stream":
         stream("m1", "Hel", "lo")
         message("assistant", [{"type": "text", "text": "API Error"}], mid="m2")
@@ -194,6 +196,55 @@ while True:
         use("t1", "Bash", {"command": "a"})
         can_use("r1", "Bash", {"command": "a"}, tool_use_id="t1")
         sys.exit(3)
+    elif word == "steps":  # messages that come while a tool runs are taken when it ends; one result for all
+        use("t1", "Bash", {"command": "sleep"})
+        can_use("r1", "Bash", {"command": "sleep"}, tool_use_id="t1")
+        more = [read(), read()]
+        assert answer()["response"]["behavior"] == "allow"
+        done("t1", "slept")
+        for m in more:
+            out(**{**echo, "uuid": m["uuid"], "message": m["message"]})
+        stream("m1", *(m["message"]["content"] + "!" for m in more))
+        result()
+    elif word == "story":  # one that comes while text is written gets a turn that the CLI starts itself
+        def ev(**e):
+            out(type="stream_event", parent_tool_use_id=None, event=e)
+        ev(type="message_start", message={"id": "m1"})
+        ev(type="content_block_start", content_block={"type": "text", "text": ""})
+        ev(type="content_block_delta", delta={"type": "text_delta", "text": "Once "})
+        more = read()
+        ev(type="content_block_delta", delta={"type": "text_delta", "text": "upon"})
+        result()
+        if text == "story slow":
+            assert read()["request"]["subtype"] == "cancel_async_message"
+            assert read()["request"]["subtype"] == "interrupt"  # nothing runs: no result
+            continue
+        out(**{**echo, "uuid": more["uuid"], "message": more["message"]})
+        system("init", model="claude-test")
+        stream("m2", "second")
+        result()
+    elif word == "hooked":  # a hook refuses the second message: it is never echoed
+        use("t1", "Bash", {"command": "sleep"})
+        more = [read(), read()]
+        done("t1", "slept")
+        system("informational", content="blocked by hook: no\n\nOriginal prompt: " + more[1]["message"]["content"],
+               prompt_submit_outcome={"kind": "blocked_by_hook"})
+        out(**{**echo, "uuid": more[0]["uuid"], "message": more[0]["message"]})
+        result()
+    elif word == "busy":
+        use("t1", "Bash", {"command": "sleep"})
+        more = [read()["uuid"], read()["uuid"]]
+        while (d := read())["request"]["subtype"] == "cancel_async_message":
+            more.remove(d["request"]["message_uuid"])
+        out(type="result", subtype="error_during_execution", is_error=True, session_id="S1", errors=["aborted"])
+        if more:  # as the real one does after an interrupt
+            system("init", model="claude-test")
+            stream("m2", "surprise")
+            result()
+    elif word == "gone":
+        use("t1", "Bash", {"command": "sleep"})
+        read()
+        sys.exit(0)
     elif word == "hang":
         started("bg", "a1", "p")
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -215,6 +266,7 @@ class Fake(_wclaude.Claude):
         self.script = script
         self.got: list[dict[str, Any]] = []
         self.errors: list[BaseException] = []
+        self.after: list[str] = []  # the state after each result
 
     def launch(self, sid: str) -> list[str]:
         return [sys.executable, "-u", str(self.script)]
@@ -226,6 +278,8 @@ class Fake(_wclaude.Claude):
         except BaseException as e:  # `Conv._line` would swallow it
             self.errors.append(e)
             raise
+        if d.get("type") == "result":
+            self.after.append(conv.state)
 
 
 @pytest.fixture
@@ -447,6 +501,89 @@ def test_stop_sub_agent_interrupt_and_quit_leaves_no_process(conv: _winlive.Live
     pump(conv, lambda: conv.proc is None)
     assert all(ended(h) for h in handles)
     assert not conv.send("stream")
+
+
+def sent(c: _winlive.Live, word: str) -> None:
+    """`word` is under way: its turn has begun to show something."""
+    c.send(word)
+    pump(c, lambda: any(i.kind in ("tool", "text") and (i.name or i.text) for i in c.items))
+
+
+def test_messages_sent_while_a_tool_runs_go_out_at_once_and_in_order(conv: _winlive.Live) -> None:
+    sent(conv, "steps")
+    ask = next_ask(conv)
+    conv.send("one")
+    conv.send("two")
+    assert texts(conv, "user") == ["steps", "one", "two"] and not conv.waiting and list(conv.unread.values()) == ["one", "two"]
+    time.sleep(0.2)
+    conv.pump()
+    assert conv.asks == [ask] and conv.state == "running"  # only a key answers it
+    conv.answer(ask, True)
+    pump(conv, lambda: idle(conv))
+    assert texts(conv) == ["one!two!"] and conv.state == "done" and not conv.unread
+    assert sum(i.text.startswith("──") for i in conv.items) == 1
+
+
+def test_message_sent_while_text_is_written_is_not_done_before_its_own_turn(conv: _winlive.Live) -> None:
+    sent(conv, "story")
+    conv.send("more")
+    conv.send("/cost")  # a command waits for the end, also for that of the turn the message gets
+    conv.send("later")  # and what was typed after it stays behind it
+    assert list(conv.unread.values()) == ["more"] and [w[0] for w in conv.waiting] == ["/cost", "later"]
+    pump(conv, lambda: idle(conv) and "later" in texts(conv, "user"))
+    said = [i.text.split(" · ")[0] for i in conv.items]
+    assert said[:6] == ["story", "Once upon", "more", "── DONE", "second", "── DONE"]  # the message did not cut the text in two
+    assert said[6:8] == ["/cost", "── DONE"]
+    assert conv.backend.after[0] == "running"  # type: ignore[attr-defined]
+
+
+def test_a_message_that_a_hook_refuses_does_not_keep_the_turn_open(conv: _winlive.Live) -> None:
+    sent(conv, "hooked")
+    conv.send("one")
+    conv.send("two")
+    pump(conv, lambda: idle(conv))
+    assert conv.state == "done" and not conv.unread
+    assert [i.text for i in conv.items if "blocked by hook" in i.text] == ["blocked by hook: no\n\nOriginal prompt: two"]
+
+
+def test_stop_takes_back_what_was_not_read(conv: _winlive.Live) -> None:
+    sent(conv, "busy")
+    conv.send("one")
+    conv.send("two")
+    conv.stop()
+    assert not conv.unread and conv.send("stream") and [w[0] for w in conv.waiting] == ["stream"]  # not into the dying turn
+    pump(conv, lambda: idle(conv))
+    assert texts(conv) == ["Hello", "API Error"]
+    notes = [i.text for i in conv.items if i.kind == "note"]
+    assert sum("had not read" in n for n in notes) == 2 and any("STOPPED" in n for n in notes)
+
+
+def test_stop_between_two_turns_does_not_wait_for_a_result(conv: _winlive.Live) -> None:
+    sent(conv, "story slow")
+    conv.send("more")
+    pump(conv, lambda: any(i.text.startswith("──") for i in conv.items))
+    assert conv.state == "running"
+    conv.stop()
+    assert conv.state == "stopped" and not conv.stop_at
+    turn(conv, "stream")
+    assert conv.state == "done"
+
+
+def test_unread_message_of_a_process_that_ended_is_named(conv: _winlive.Live) -> None:
+    sent(conv, "gone")
+    conv.send("one")
+    pump(conv, lambda: conv.proc is None)
+    assert conv.state == "failed" and not conv.unread
+    assert any("had not read" in i.text and "one" in i.text for i in conv.items if i.kind == "note")
+
+
+def test_nothing_goes_out_while_a_mapped_command_is_answered(conv: _winlive.Live) -> None:
+    turn(conv, "stream")
+    conv.send("/model opus")
+    conv.send("stream")
+    assert [w[0] for w in conv.waiting] == ["stream"] and not conv.unread
+    pump(conv, lambda: idle(conv))
+    assert texts(conv)[-2:] == ["Hello", "API Error"]
 
 
 def test_relay_prompt_names_the_parent_of_a_grandchild(conv: _winlive.Live) -> None:

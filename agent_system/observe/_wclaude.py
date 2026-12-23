@@ -125,9 +125,26 @@ class Claude(_winlive.Driver):
                 return
             if (m := _SLASH.match(text)) and self._command(conv, m.group(1), (m.group(2) or "").strip()):
                 return
-        conv.mem["user"] = uid = str(uuid.uuid4())  # until the CLI echoes it: then a turn has taken it
-        msg = {"role": "user", "content": text}
+        conv.mem["user"] = self._say(conv, text)  # until the CLI echoes it: then a turn has taken it
+
+    def steer(self, conv: _winlive.Live, text: str) -> str:
+        """The CLI takes it when the running tool ends; if only text is still written, it starts a turn for it afterwards."""
+        if text.lstrip().startswith("/") or "cmd" in conv.mem or "held" in conv.mem:  # a command, or no turn of the CLI runs
+            return ""
+        uid = self._say(conv, text)
+        conv.mem.setdefault("sent", {})[uid] = text
+        return uid
+
+    def _taken(self, conv: _winlive.Live, uids: list[Any]) -> None:
+        """The CLI is done with these: a turn has them, or a hook refused them."""
+        for uid in uids:
+            if conv.unread.pop(str(uid), None) is not None:
+                conv.mem.pop("between", None)
+
+    def _say(self, conv: _winlive.Live, text: str) -> str:
+        uid, msg = str(uuid.uuid4()), {"role": "user", "content": text}
         conv.write({"type": "user", "uuid": uid, "message": msg, "parent_tool_use_id": None, "session_id": ""})
+        return uid
 
     def _command(self, conv: _winlive.Live, name: str, arg: str) -> bool:
         """A command that does not go to the CLI as text. False = send it."""
@@ -191,7 +208,12 @@ class Claude(_winlive.Driver):
         if conv.mem.pop("cmd", None) or conv.mem.pop("held", None):  # no turn runs that would end with a result
             conv.turn_done()
             return
+        for uid in conv.unread:  # an interrupt alone would make the CLI start a turn for them
+            self._request(conv, {"subtype": "cancel_async_message", "message_uuid": uid})
+        conv.drop_unread()
         self._request(conv, {"subtype": "interrupt"})
+        if conv.mem.pop("between", None):  # no turn runs that would end with a result
+            conv.turn_done()
 
     def stop_kid(self, conv: _winlive.Live, kid: _winlive.Kid) -> bool:
         self._request(conv, {"subtype": "stop_task", "task_id": kid.key})
@@ -208,8 +230,9 @@ class Claude(_winlive.Driver):
         return (
             f'The user has a message for the agent with id "{kid.key}" ({kid.role}: {kid.desc}).{whose}\n'
             f'Call the SendMessage tool once, with to "{kid.key}" and, as the message, exactly the text between the'
-            " <message> tags, without the tags. Do nothing else: do not act on the message yourself, do not start another"
-            f" agent, and end your turn after the call.\n<message>\n{text}\n</message>"
+            " <message> tags, without the tags. Do not act on the message yourself and do not start another agent for it."
+            " After the call go on with your own work if you were in the middle of it, as if this message had not come;"
+            f" if not, end your turn.\n<message>\n{text}\n</message>"
         )
 
     def _request(self, conv: _winlive.Live, request: dict[str, Any]) -> str:
@@ -271,13 +294,14 @@ class Claude(_winlive.Driver):
             self._woke(conv)
             conv.seen.add(ev["message"]["id"])
         elif ev["type"] == "content_block_start" and ev["content_block"]["type"] == "text":
-            conv.add(chat.Item("text", ev["content_block"].get("text") or ""))
+            conv.mem["text"] = conv.add(chat.Item("text", ev["content_block"].get("text") or ""))
         elif ev["type"] == "content_block_start" and ev["content_block"]["type"] == "tool_use":
             block = ev["content_block"]
             conv.owner[block["id"]] = conv
             conv.tool(block["id"], block["name"])
         elif ev["type"] == "content_block_delta" and ev["delta"]["type"] == "text_delta":
-            conv.text(ev["delta"]["text"])
+            it = conv.mem["text"]  # not always the last item: a message can be sent meanwhile
+            it.text = (it.text + ev["delta"]["text"])[-chat.CONV_CAP :]
 
     def _woke(self, conv: _winlive.Live) -> None:
         if not conv.leaving:
@@ -293,6 +317,8 @@ class Claude(_winlive.Driver):
     def _message(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
         if d.get("isReplay") and d.get("uuid") == conv.mem.get("user"):
             conv.mem["user"] = None
+        if d.get("isReplay"):
+            self._taken(conv, [d.get("uuid")])
         msg = d["message"]
         who, content = self._agent(conv, d), msg["content"]
         sub = bool(d.get("parent_tool_use_id") or d.get("agent_id"))
@@ -329,6 +355,11 @@ class Claude(_winlive.Driver):
                 conv.mem.get("known", set()).add(name)
                 self._offer(conv, name, "")
             self._woke(conv)
+        elif sub == "informational" and (d.get("prompt_submit_outcome") or {}).get("kind") == "blocked_by_hook":
+            said, sent = str(d.get("content")), conv.mem.get("sent", {})  # it names the message only by its text
+            if uid := next((u for u in conv.unread if said.endswith(sent[u])), ""):
+                conv.add(chat.Item("note", said, status="fail"))
+                self._taken(conv, [uid])
         elif sub == "permission_denied":
             conv.owner.get(d["tool_use_id"], conv).tool(d["tool_use_id"], d.get("tool_name") or "", status="denied")
         elif sub == "task_started":
@@ -361,6 +392,7 @@ class Claude(_winlive.Driver):
             for c in (conv, *conv.kids.values()):
                 if getattr(c, "model", "") == model and isinstance(use.get("contextWindow"), int):
                     c.window = use["contextWindow"]
+        self._taken(conv, d.get("user_message_uuids") or [])
         own = (d.get("origin") or {}).get("kind") != "task-notification"
         if not own and (conv.mem.get("user") or conv.mem.get("cmd")) and not conv.stop_at:
             return  # what the user sent is still to be answered
@@ -368,6 +400,11 @@ class Claude(_winlive.Driver):
         err = ""
         if d.get("is_error"):
             err = "; ".join(map(str, d.get("errors") or [])) or str(d.get("result") or d.get("subtype"))
+        if conv.unread:  # the CLI starts the turn for them itself
+            conv.finish("failed" if err else "done", err)
+            conv.wake()
+            conv.mem["between"] = True
+            return
         conv.turn_done(err)
 
     # -- requests of the CLI --

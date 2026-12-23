@@ -332,6 +332,25 @@ def test_tab_relay_and_queue(tmp_path: Path) -> None:
     assert "not on PATH" in a.v.msg and len(a.m.roots) == 1
 
 
+def test_a_message_sent_into_the_turn_is_shown_as_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    ids = iter(("u1", "u2", "u3"))
+    monkeypatch.setattr(conv.backend, "steer", lambda c, text: "" if text.startswith("/") else next(ids))
+    kid = conv.kid("k1", role="coder", desc="do it")
+    say(a, "one")
+    assert a.queued() == "sent: claude reads it after the current step" and not a.v.msg
+    assert "sent: claude reads it" in screen(a)
+    a._select(kid.id)
+    say(a, "two")
+    assert a.queued().startswith("2 sent: claude reads them") and "queued" not in a.v.msg
+    a._select(conv.id)
+    say(a, "/compact")
+    assert a.queued().endswith(" · queued: 1 message") and a.v.msg.startswith("queued")
+    conv.unread.clear()
+    assert a.queued() == "queued: 1 message"
+
+
 def test_picker_model_and_folder(tmp_path: Path) -> None:
     a = app(tmp_path)
     a.feed(["\x0b"])

@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     - Progress bars and a PROGRESS block from playbook steps and the agents' own task lists. Codex is started with its plan tool on, for that process only.
     - Slash commands that only claude's own window has open the real `claude` on that session and come back. `@` completes files and picks an agent.
     - Linux reads transcripts of the own account only, and refuses links, foreign owners and files with a second hard link.
+- `agent-top`: a message typed while Claude works is sent at once. Claude reads it after the running tool or the text it is writing, not at the end of the whole turn; ^C takes back what it has not read. Slash commands, Codex and OpenCode still wait for the end of the turn.
 - **Live `agent-top` (#30):** a terminal dashboard of all agents on the host that follows new events, with a prompt line for claude and opencode.
 - **Memory screen gate and agent-writable inbox (F-7, GAP-10):** agents can now propose memory without writing to `agent_system.db`.
     - `agent_system/memory/learn_gate.py`: `screen(s, what)` refuses empty text, text over 4096 UTF-8 bytes, invisible or control characters (TAB, LF and CR are allowed; the hidden ranges and the categories Cc, Cf, Cs, Co, Cn, Zl, Zp are checked by `invisible(c)`) and instruction-like or delimiter patterns. It raises `LearnRejected` (a `ValueError`) as `"<what>: <reason>"` and never quotes the input (r8 6.1a1, E-1, D-17).
