@@ -28,6 +28,7 @@ from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
 MODELS = {"claude": ["opus", "sonnet", "haiku"]}  # for drivers without models()
 FRESH = 600  # a result of a helper that nobody opened is folded away after this many seconds; a failed one stays
+TOGETHER = 10  # parallel calls of one message start within so many seconds (at most 5.4 in 362 recorded ones)
 THINKING, LONG = 10, 60  # seconds after its last tool until an agent "thinks"; a call open for longer shows its age
 OLD = 3600  # an idle or stale agent without activity for this long is folded away
 QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be silent for longer
@@ -294,8 +295,12 @@ class Model(top.Model):
                 self.recent.setdefault(key, deque(maxlen=20)).append((tool, head))
                 said = _own_words(tool, ev["input"]) if uid == top._uid() and isinstance(ev.get("input"), str) else ""
                 words = chat.clean(_wrole.now(tool, head, said))
-                calls = self.calls.setdefault(key, {})
-                calls[str(ev.get("tool_use_id"))] = (tool, words, _epoch(ev.get("ts")))
+                at = _epoch(ev.get("ts"))
+                # some calls never report their end: a much later one of the same agent tells that they are over
+                before = self.calls.get(key, {}).items()
+                calls = {i: c for i, c in before if at - c[2] <= TOGETHER or c[0].lower() in ("agent", "task")}
+                self.calls[key] = calls
+                calls[str(ev.get("tool_use_id"))] = (tool, words, at)
                 if len(calls) > 50:
                     del calls[next(iter(calls))]
                 if tool.lower() in _SHELL:

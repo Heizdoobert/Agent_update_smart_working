@@ -679,7 +679,7 @@ def test_what_an_agent_does_in_its_own_words(tmp_path: Path) -> None:
     assert now() == "thinking 3m"
     a.m.ingest(own_event("PreToolUse", 130, tool_name="Bash", tool_use_id="1", input=call))
     assert now() == "Run the installer 2m"
-    a.m.ingest(own_event("PreToolUse", 30, tool_name="Read", tool_use_id="2", input='{"file_path": "/a/b.py"}'))
+    a.m.ingest(own_event("PreToolUse", 127, tool_name="Read", tool_use_id="2", input='{"file_path": "/a/b.py"}'))
     a.m.ingest(own_event("PostToolUse", 5, tool_name="Read", tool_use_id="2", input="{}"))
     assert now() == "Run the installer 2m"  # that one is still open
     a.m.ingest(own_event("PostToolUse", 5, tool_name="Bash", tool_use_id="1", input="{}"))
@@ -770,3 +770,19 @@ def test_running_only_keeps_who_needs_you(tmp_path: Path, state: str) -> None:
     a.m.waits = {SESSION: {"for": "permission prompt", "kind": "interactive", "cwd": "", "started": 0.0}}
     a.v.only_run = True
     assert [j.id for j in a.m.jobs(only_run=True)] == [f"main:{SESSION}"] and "NEEDS YOU 1" in screen(a)
+
+
+def test_a_call_without_an_end_does_not_come_back(tmp_path: Path) -> None:
+    a = app(tmp_path)
+
+    def pre(ago: float, tool: str, key: str, **inp: str) -> None:
+        a.m.ingest(own_event("PreToolUse", ago, tool_name=tool, tool_use_id=key, input=json.dumps(inp)))
+
+    a.m.ingest(own_event("UserPromptSubmit", 900, input="go"))
+    pre(850, "Agent", "0", description="look around")
+    pre(800, "Bash", "1", command="rm -rf build", description="Delete the build folder")
+    for ago, key in ((700, "2"), (30, "3")):
+        pre(ago, "Read", key, file_path="/a/b.py")
+        a.m.ingest(own_event("PostToolUse", ago - 5, tool_name="Read", tool_use_id=key, input="{}"))
+        assert "Delete" not in jobs(a)[0].now
+    assert set(a.m.calls[f"main:{SESSION}"]) == {"0"}  # a helper may well work for longer
