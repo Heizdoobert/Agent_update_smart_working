@@ -1,0 +1,1515 @@
+"""AGENT HUB, the window of agent-top: platforms and roles, the work in the middle, the binding of a role, the text box.
+
+`draw` turns the app's data into draw ops, with the parts of `_winboard`; `Hub` holds which panel has the keys and what
+the background threads found on this PC. No curses here, and nothing is run on the screen's thread.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import string
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.request
+from collections import Counter
+from collections.abc import Sequence
+from functools import lru_cache
+from typing import Any
+
+from agent_system.observe import _winboard as wb
+from agent_system.observe import _wteam, chat, redact
+from agent_system.observe._wrole import SHORT, TEAM
+from agent_system.observe.chat import Line, clean, clip, wid
+
+PIPELINE = (
+    (_wteam.CHIEF, "CoS", "cyan"),
+    ("engineering-lead", "Lead", "cyan"),
+    ("builder", "Build", "purple"),
+    ("reviewer", "QA", "purple"),
+)
+KINDS = tuple(SHORT)
+AREAS = ("input", "platforms", "roles", "centre", "binding")
+TABS = ("Flow", "Diff/Term", "QA Trace")
+# (sign, style) of a role's state, the same on top and in the list
+SIGNS = {
+    "idle": ("○", "dim"),
+    "running": ("◐", ""),
+    "done": ("✔", "green"),
+    "needs": ("◈", "gold"),
+    "failed": ("✖", "red"),
+}
+# tokens that fit in the context of a model, as claude 2.1.356 itself says (/context and modelUsage, 2026-12-23).
+# What a CLI reports for a conversation goes before this; a model that is not here has no bar.
+WINDOWS = {"claude-opus-5-6": 1_000_000, "claude-sonnet-5-6": 1_000_000, "claude-haiku-5-5": 1_000_000}
+# the same width each, for a terminal that may not have the signs
+ASCII = str.maketrans(
+    {"●": "*", "○": "o", "◐": "%", "◓": "%", "◑": "%", "◒": "%", "◈": "#", "✔": "+", "✖": "x", "▶": ">", "❯": ">", "•": "-", "·": "-"}
+    | {"▒": "#", "░": ".", "⚙": "*", "─": "-", "│": "|", "├": "|", "└": "`", "┌": "+", "┐": "+", "┘": "+", "╭": "+", "╮": "+"}
+    | {"╰": "+", "╯": "+", "▲": "^", "▼": "v", "…": "~", "⇧": "S", "↑": "^", "↓": "v", "←": "<", "→": ">", "⚡": "# "}
+    | {"↳": ">", "␍": "<", "␛": "^", "┤": "|", "┬": "+", "┴": "+", "┼": "+", "◆": "#"}
+)
+
+
+# ---- what is on this PC ------------------------------------------------------
+
+
+@dataclasses.dataclass
+class Platform:
+    name: str  # of the command
+    label: str
+    tag: str
+    ok: bool | None = None  # None = still looking
+    about: str = "checking"  # its version, or why it cannot be used
+
+
+def _call(argv: list[str], cwd: str | None = None, secs: float = 20) -> tuple[int, str]:
+    """(exit code, output) of a short command without input; -1 if it did not run."""
+    path = shutil.which(argv[0])
+    if not path:
+        return -1, "not installed"
+    # the folder says which repository it is, not a variable of the shell that agent-top was started from
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GIT_DIR", "GIT_WORK_TREE")}
+    env |= {"GIT_OPTIONAL_LOCKS": "0", "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0", "NO_COLOR": "1"}
+    try:
+        p = subprocess.run([path, *argv[1:]], stdin=subprocess.DEVNULL, capture_output=True, timeout=secs, cwd=cwd, env=env)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return -1, type(e).__name__
+    return p.returncode, (p.stdout or p.stderr).decode("utf-8", "replace")
+
+
+def _version(name: str) -> str:
+    """Its version, "" if it is not installed or does not start."""
+    code, said = _call([name, "--version"])
+    words = said.split("\n")[0].split() if code == 0 else []
+    return next((clean(w.strip("(),v"))[:20] for w in words if w[:1].isdigit() or w[1:2].isdigit()), "installed" if code == 0 else "")
+
+
+def _mcp_servers(cwd: str) -> int:
+    names: set[str] = set()
+    for path in (os.path.expanduser("~/.claude.json"), os.path.join(cwd, ".mcp.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                names |= set(json.load(f).get("mcpServers") or {})
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+    return len(names)
+
+
+class Scan:
+    """Looks in the background; the screen only reads the attributes."""
+
+    def __init__(self, cwd: str) -> None:
+        self.cwd = cwd
+        self.claude = Platform("claude", "Claude Code", "CLI")
+        self.codex = Platform("codex", "Codex CLI", "CLI")
+        self.opencode = Platform("opencode", "OpenCode", "CLI")
+        self.ollama = Platform("ollama", "Ollama", "GPU")
+        self.agy = Platform("agy", "Antigravity", "CLI")
+        self.cursor = Platform("cursor-agent", "Cursor Agent", "CLI")
+        self.github = Platform("gh", "GitHub / MCP", "SYS")
+        self.rows = [self.claude, self.ollama, self.codex, self.opencode, self.agy, self.cursor, self.github]
+        self.models: list[str] = []  # of ollama
+        self.gpu: int | None = None  # percent
+        self.dirty = False
+        self._again = threading.Event()
+
+    def start(self) -> None:
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def again(self) -> None:
+        self._again.set()
+
+    def _loop(self) -> None:
+        for look in (self._clis, self._system):
+            threading.Thread(target=look, daemon=True).start()
+        while True:
+            before = self.gpu, self.ollama.ok
+            self._gpu()
+            self._ollama()
+            self.dirty |= before != (self.gpu, self.ollama.ok)
+            if self._again.wait(5):
+                self._again.clear()
+                self._clis()
+                self._system()
+
+    def _clis(self) -> None:
+        for p in (self.claude, self.codex, self.opencode, self.agy, self.cursor):
+            version = _version(p.name)
+            p.ok, p.about = bool(version), version or "not installed"
+            if p is self.agy and version:
+                p.ok, p.about = False, f"{version} is installed, but agent-top has no driver for it yet"
+            self.dirty = True
+
+    def _system(self) -> None:
+        version, servers = _version("gh"), _mcp_servers(self.cwd)
+        mcp = f"{servers} MCP server{'s' if servers != 1 else ''} set up"
+        logged_in = bool(version) and _call(["gh", "auth", "status"])[0] == 0
+        self.github.ok = logged_in
+        self.github.about = f"gh {version}, {mcp}" if logged_in else f"gh is {'not logged in' if version else 'not installed'}; {mcp}"
+        self.dirty = True
+
+    def _gpu(self) -> None:
+        code, said = _call(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], secs=5)
+        first = said.strip().split("\n")[0].strip()
+        self.gpu = int(first) if code == 0 and first.isdecimal() else None
+        self.ollama.tag = "GPU" if self.gpu is not None else "CPU"
+
+    def _ollama(self) -> None:
+        p = self.ollama
+        if not shutil.which("ollama"):
+            p.ok, p.about = False, "not installed"
+            return
+        try:
+            local = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # http_proxy is not for this PC
+            with local.open("http://127.0.0.1:11434/api/tags", timeout=1) as r:
+                self.models = [clean(str(m["name"]))[:40] for m in json.loads(r.read(1 << 20))["models"]]
+            p.ok, p.about = True, f"{len(self.models)} models"
+        except (OSError, ValueError, KeyError, TypeError):
+            p.ok, p.about = False, "installed, but its server on 127.0.0.1:11434 does not answer (ollama serve)"
+
+
+@dataclasses.dataclass
+class Pull:
+    """An open pull request whose checks have all finished."""
+
+    folder: str
+    repo: str  # [host/]owner/name
+    number: int
+    title: str
+    sha: str
+    base: str
+    passed: int
+    total: int
+    skipped: int  # they say nothing, good or bad
+    why: str  # it cannot be merged; "" = it can
+    note: str = ""
+
+
+# why GitHub would not merge it, by its mergeStateStatus; one that is not here is not known to be fine
+BLOCKS = {
+    "CLEAN": "",
+    "HAS_HOOKS": "",
+    "UNSTABLE": "",  # a check that is not required did not pass: the checks themselves say it
+    "DRAFT": "",
+    "DIRTY": "it has conflicts",
+    "BEHIND": "its branch is behind the base branch",
+    "BLOCKED": "a rule of the base branch is not met",
+}
+
+
+def _verdict(c: dict[str, Any]) -> str:
+    """How a check ended, "" while it has not."""
+    word = str(c.get("conclusion") or c.get("state") or "")
+    return "" if (c.get("status") or "COMPLETED") != "COMPLETED" or word in ("PENDING", "EXPECTED") else word
+
+
+def _latest(checks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Without the runs that a re-run replaced. The same name in another workflow run (push and pull_request) is another check."""
+    last: dict[tuple[str, ...], tuple[tuple[bool, str], dict[str, Any]]] = {}
+    for c in checks:
+        run = re.search(r"/actions/runs/(\d+)", str(c.get("detailsUrl") or ""))
+        key = (str(c.get("name") or c.get("context")), str(c.get("workflowName") or ""), run[1] if run else "")
+        when = (not _verdict(c), str(c.get("startedAt") or ""))  # one that has not started yet has no time
+        if key not in last or when >= last[key][0]:
+            last[key] = when, c
+    return [c for _, c in last.values()]
+
+
+def pull_of(d: dict[str, Any], folder: str) -> Pull | None:
+    """What `gh pr view --json` says, None unless it is open and its checks have finished."""
+    ends = [_verdict(c) for c in _latest(d.get("statusCheckRollup") or [])]
+    sha = str(d["headRefOid"])
+    where = re.fullmatch(r"https://([\w.:-]+)/([\w.-]+/[\w.-]+)/pull/\d+", str(d.get("url")))
+    if not where:  # nobody could be told where it would be merged
+        return None
+    repo = where[2] if where[1] == "github.com" else f"{where[1]}/{where[2]}"
+    if d.get("state") != "OPEN" or not ends or "" in ends or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        return None  # without a commit id `gh pr merge` would take any head
+    passed, skipped = ends.count("SUCCESS"), ends.count("SKIPPED") + ends.count("NEUTRAL")
+    words = {"FAILURE": "failed", "ERROR": "failed"}
+    bad = Counter(words.get(e, clean(e.lower().replace("_", " "))) for e in ends if e not in ("SUCCESS", "SKIPPED", "NEUTRAL"))
+    why = ["it is a draft"] if d.get("isDraft") else []
+    if bad:
+        why.append("checks: " + ", ".join(f"{n} {word}" for word, n in bad.items()))
+    elif not passed:
+        why.append("every check was skipped")
+    review = {"CHANGES_REQUESTED": "a reviewer wants changes", "REVIEW_REQUIRED": "it needs a review"}.get(str(d.get("reviewDecision")))
+    block = BLOCKS.get(str(d.get("mergeStateStatus")), "?")
+    if d.get("mergeable") == "CONFLICTING":
+        block = BLOCKS["DIRTY"]
+    elif d.get("mergeable") != "MERGEABLE" or block == "?":
+        block = "GitHub does not know yet whether it can be merged"
+    if review:
+        why.append(review)
+    if block and not (review and block == BLOCKS["BLOCKED"]):  # the review is that rule
+        why.append(block)
+    base = clean(str(d["baseRefName"]))
+    return Pull(folder, repo, int(d["number"]), clean(str(d.get("title"))), sha, base, passed, len(ends), skipped, " · ".join(why))
+
+
+# no program that the folder's own settings could name is started for it: fsmonitor and hooks here, the others in `_git`
+GIT = ("git", "--no-pager", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "core.quotePath=false")
+STATUS = ("status", "--porcelain", "--branch", "--untracked-files=normal", "--ignore-submodules=dirty")
+DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=dirty")
+FIELDS = "number,url,title,state,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup"
+MOST = 5000  # lines of a diff
+BYTES = 1 << 20  # of the output of one git command
+LONG = 2000  # characters of one line
+PATIENCE = 120.0  # seconds for one git command: a disk can be slow
+
+
+class Repo:
+    """The changes and the pull request of one folder at a time, read in the background."""
+
+    def __init__(self) -> None:
+        self.want, self.changes_too = "", False
+        self.head: dict[str, str] = {}  # folder -> its branch and what is not in git yet, or why there is nothing
+        self.changes: dict[str, tuple[str, ...]] = {}  # only of a folder that could be read
+        self.reading = ("", 0.0)  # the folder that git works on, and since when
+        self.shown = ""  # the folder on the screen
+        self.pulls: dict[str, tuple[float, Pull | None]] = {}
+        self.preview: tuple[int, list[str]] | None = None  # number, lines
+        self.said = ""  # the end of a merge, for the person
+        self.merging: Pull | None = None
+        self.dirty = False
+        self._wake = threading.Event()
+        self._turn = threading.Event()  # the same for the changes: GitHub does not keep them waiting
+
+    def start(self) -> None:
+        threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._read_loop, daemon=True).start()
+
+    def look(self, folder: str, changes: bool) -> None:
+        if (folder, changes) != (self.want, self.changes_too):
+            self.want, self.changes_too = folder, changes
+            self._wake.set()
+            self._turn.set()
+
+    def pull(self, folder: str) -> Pull | None:
+        return self.pulls.get(folder, (0.0, None))[1]
+
+    def _loop(self) -> None:
+        while True:
+            folder = self.want
+            if folder and time.monotonic() - self.pulls.get(folder, (-1e9, None))[0] > 60:
+                self.read_pull(folder)
+            self._wake.wait(3)
+            self._wake.clear()
+
+    def _read_loop(self) -> None:
+        while True:
+            self._turn.clear()
+            folder, began = self.want, time.monotonic()
+            if folder and self.changes_too:
+                self.reading = folder, began
+                try:
+                    self.read_changes(folder)
+                except (OSError, ValueError) as e:  # no room for a file in /tmp, or a folder name that cannot be one
+                    self.head[folder], self.dirty = f"cannot be read: {_line(str(e))}", True
+                self.reading = "", 0.0
+            self._turn.wait(max(3, time.monotonic() - began))  # a slow disk gets a rest as long as the work was
+
+    def _git(self, folder: str, *args: str) -> tuple[int, str]:
+        """(exit code, output) of git in a folder; -1 if it did not run or not to its end, then the output says why.
+
+        Given up when another folder is wanted. Enough output ends it too, with code 0."""
+        path = shutil.which("git")
+        if not path:
+            return -1, "git is not installed"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith(("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"))}
+        # nothing is written, and nothing fetched: a remote can name programs as well
+        env |= {
+            "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "none",
+            "GIT_TERMINAL_PROMPT": "0",
+            "LC_ALL": "C.UTF-8",
+        }
+        off: list[str] = []
+        if args[0] in ("status", "diff"):  # they run the filters of changed files, and only by name can those be turned off
+            code, said = self._git(folder, "config", "-z", "--name-only", "--get-regexp", r"^filter\.")
+            if code not in (0, 1) or len(said) >= BYTES // 4:
+                return code or -1, said if code else "its git settings are too long"
+            names = {k[7 : k.rindex(".")] for k in said.split("\0") if k.count(".") > 1}
+            if any("=" in n for n in names):  # -c would take it for another name; the variables that can say it need git 2.31
+                return -1, "not read: its git settings name a filter that cannot be turned off"
+            for n in names:
+                off += ["-c", f"filter.{n}.clean=", "-c", f"filter.{n}.process=", "-c", f"filter.{n}.required=false"]
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:  # not pipes: a git that hangs holds nobody here
+            try:
+                p = subprocess.Popen([path, *GIT[1:], *off, *args], stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=folder, env=env)
+            except OSError as e:
+                return -1, "this folder is gone" if not os.path.isdir(folder) else f"git does not start here: {e.strerror}"
+            end, why = time.monotonic() + PATIENCE, ""
+            while p.poll() is None and not why:
+                if self.want != folder:
+                    why = "another folder is wanted"
+                elif time.monotonic() > end:
+                    why = f"git did not answer in {PATIENCE:.0f} s"
+                elif os.fstat(out.fileno()).st_size > BYTES:
+                    break
+                else:
+                    time.sleep(0.02)
+            code = p.returncode
+            if p.returncode is None:
+                p.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    p.wait(1)
+                code = -1 if why else 0
+            for f in (out, err):
+                f.seek(0)
+            said = os.fsdecode(out.read(BYTES)) if args[0] == "config" else out.read(BYTES).decode("utf-8", "replace")
+            return code, why or said or ("" if code == 0 else err.read(4096).decode("utf-8", "replace"))
+
+    def read_changes(self, folder: str) -> None:
+        code, status = self._git(folder, *STATUS)
+        lines: list[str] | None = None
+        if code:
+            head = "not a git folder" if "not a git repository" in status else _line(status).removeprefix("fatal: ")
+        else:
+            first, *rest = status.rstrip("\n").split("\n")
+            new = [ln[3:] for ln in rest if ln.startswith("??")]
+            branch, base = first.removeprefix("## "), "HEAD"
+            if branch == "HEAD (no branch)":
+                branch = f"detached at {self._git(folder, 'rev-parse', '--short', 'HEAD')[1].strip()}"
+            elif branch.startswith("No commits yet on "):  # compared with the empty tree, which each hash function names differently
+                base = self._git(folder, "hash-object", "-t", "tree", "--stdin")[1].strip()
+            head = f"{branch} · {len(rest) - len(new)} changed, {len(new)} new"
+            lines = [f"new file  {redact.mask_text(n)}" for n in new[:20]]
+            lines += [f"new file  … and {len(new) - 20} more"] if len(new) > 20 else []
+            if len(rest) > len(new):
+                if folder not in self.changes:
+                    self.head[folder], self.dirty = redact.mask_text(head), True
+                code, diff = self._git(folder, *DIFF, base, "--")
+                if code:
+                    head += f" · no diff: {_line(diff).removeprefix('fatal: ')}"
+                    lines = None
+                else:
+                    text = mask_lines(diff.rstrip("\n"))
+                    lines += text[:MOST]
+                    if len(text) > MOST or len(diff.encode()) >= BYTES:
+                        lines.append("… the diff is longer: the rest is not shown")
+        if self.want != folder:
+            return
+        head = redact.mask_text(head)
+        got = None if lines is None else tuple(lines)
+        if got is None and code == -1:  # a slow moment: what was read before stays
+            got = self.changes.get(folder)
+        if (head, got) != (self.head.get(folder), self.changes.get(folder)):
+            self.changes.pop(folder, None)
+            self.head[folder], self.dirty = head, True
+            if got is not None:
+                self.changes[folder] = got
+                for old in list(self.changes)[:-8]:
+                    self.changes.pop(old, None)
+                    self.head.pop(old, None)
+
+    def read_pull(self, folder: str) -> None:
+        self.pulls[folder], self.dirty = (time.monotonic(), self._pull(folder)), True
+
+    def _pull(self, folder: str) -> Pull | None:
+        code, branch = _call([*GIT, "rev-parse", "--abbrev-ref", "HEAD"], folder)
+        if code or branch.strip() in ("HEAD", "main", "master"):
+            return None
+        code, said = _call(["gh", "pr", "view", "--json", FIELDS], folder, 30)
+        try:
+            got = pull_of(json.loads(said), folder) if code == 0 else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+        if got and _call([*GIT, "rev-parse", "HEAD"], folder)[1].strip() != got.sha:
+            got.note = "this folder is not at its last commit"
+        return got
+
+    def show(self, p: Pull) -> None:
+        mine = self.preview = p.number, ["loading…"]
+
+        def work() -> None:
+            code, said = _call(["gh", "pr", "diff", str(p.number), "--repo", p.repo], p.folder, 60)
+            if self.preview is mine:  # else it was closed, or another one was asked for
+                self.preview = p.number, mask_lines(said)[:MOST] if code == 0 else [f"cannot be shown: {_line(said)}"]
+                self.dirty = True
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def merge(self, p: Pull) -> None:
+        """Only from `Hub.char`, after the second confirmation. What was shown can be a minute old: it is read again first,
+        and GitHub itself refuses if the head is another commit by then."""
+
+        def work() -> None:
+            now = self._pull(p.folder)
+            if now != p:
+                self.pulls[p.folder] = time.monotonic(), now
+                self.said = f"PR #{p.number} is not merged: it changed since it was shown, look at it again"
+            else:
+                which = str(p.number), "--repo", p.repo
+                code, said = _call(["gh", "pr", "merge", *which, "--merge", "--match-head-commit", p.sha], p.folder, 120)
+                # it can also have gone to a merge queue, or be done although no answer came in time
+                state = _call(["gh", "pr", "view", *which, "--json", "state", "--jq", ".state"], p.folder)[1].strip()
+                if state == "MERGED":
+                    self.said = f"PR #{p.number} is merged"
+                elif code == 0:
+                    self.said = f"PR #{p.number}: GitHub took the merge, but it is not done yet"
+                else:
+                    self.said = f"PR #{p.number} is not merged: {_line(said)}"
+                self.pulls.pop(p.folder, None)
+            self.merging, self.dirty = None, True
+            self._wake.set()
+
+        self.merging = p
+        threading.Thread(target=work, daemon=True).start()
+
+
+_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----|PuTTY-User-Key-File-\d:")
+_KEY_END = re.compile(r"-----END [A-Z ]{0,32}PRIVATE KEY-----|Private-(?:MAC|Hash):.*")
+_KEY_HEAD = re.compile(
+    r"[-+ ]?\s*(?:(?:Proc-Type|DEK-Info|Encryption|Comment|Public-Lines|Private-Lines|Key-Derivation|Argon2-[A-Za-z]+): [^;(){}]*)?"
+)
+_BASE64 = string.ascii_letters + string.digits + "+/="
+_KEY_DATA = re.compile(r"""[\s"'(]*([A-Za-z0-9+/=]+)(?:\\n)?[\s"'+,;)\\]*""")
+
+
+def mask_lines(text: str) -> list[str]:
+    """The lines of a diff without secrets. Each is masked by itself, and none is ever left out: a pattern that went on
+    into the next lines would hide code from the person who is about to merge it."""
+    lines, out, inside = text.split("\n"), [], False
+    for i, ln in enumerate(lines):
+        if _KEY_BEGIN.search(ln):
+            inside = not _KEY_END.search(ln)
+        elif inside:
+            sign = ln[:1] if ln[:1] in ("+", "-", " ") else ""
+            data = _KEY_DATA.fullmatch(ln, len(sign))
+            # a line of a key is long; only its last one can be as short as a word of code
+            last = i + 1 == len(lines) or lines[i + 1][:1] != ln[:1] or _KEY_END.search(lines[i + 1])
+            if end := _KEY_END.search(ln):
+                ln, inside = sign[: end.start()] + ln[len(sign) : end.start()].rstrip(_BASE64) + redact.REDACTED + ln[end.end() :], False
+            elif data and (len(data[1]) >= 20 or last):
+                ln = sign + redact.REDACTED
+            else:
+                inside = bool(_KEY_HEAD.fullmatch(ln))
+        out.append(redact.mask_text(ln))
+    return out
+
+
+def _line(text: str) -> str:
+    return redact.mask_text(clean(next((ln for ln in text.split("\n") if ln.strip()), "no reason given")))[:200]
+
+
+# ---- the state of the window -------------------------------------------------
+
+
+CONFIRM = (0.5, 20.0)  # seconds after Y in which M merges: not at once, and not when it is forgotten
+TOGETHER = "keys that come together do nothing in a panel: Esc goes back to the text"
+_EDITS = ("BACKSPACE", "DELETE", "WORD", "CLEAR", "NEWLINE")
+
+
+class Hub:
+    """Which panel has the keys, and what they do there. While the text box has them, letters and digits are text."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+        self.area = "input"
+        self.tab = 0
+        self.kanban = False
+        self.scroll = 0  # of the tabs 2 and 3
+        self.platform = 0
+        self.role = KINDS.index("builder")  # whose binding is shown
+        self.only = False  # the middle shows that role alone
+        self.bind = 0
+        self.scan, self.repo = Scan(app.v.cwd), Repo()
+        self.cfg, self.bad, self.seen = _wteam.read()
+        self.small = False  # the window is too small to show anything
+        self.alone = False  # the key came by itself, not with other input
+        self.gate: Pull | None = None  # as it was last drawn
+        self.gate_job = ""  # that was selected then
+        self.sure: tuple[Pull, str, float] | None = None  # Y was pressed on it, with which job selected, and when
+        self.asked: tuple[Pull, str, float] | None = None  # the same, for the one key after Y
+        self.mark = ("", "", 0)  # QA Trace: the job, the command at the top of what is shown, and its line then
+
+    @property
+    def kind(self) -> str:
+        return KINDS[self.role]
+
+    @property
+    def no_claude(self) -> str:
+        """Why no session can be started with claude, "" if one can."""
+        return str(getattr(self.app.m.backends.get("claude"), "why", "not installed") or "")
+
+    def start(self) -> None:
+        self.scan.start()
+        self.repo.start()
+
+    def pump(self) -> bool:
+        dirty = self.scan.dirty or self.repo.dirty
+        self.scan.dirty = self.repo.dirty = False
+        if self.repo.said:
+            self.app.v.msg, self.repo.said = self.repo.said, ""
+        return dirty
+
+    # -- the team --
+
+    def save(self, cfg: _wteam.Config) -> bool:
+        """Once: what `_wteam.save` refuses is said and not tried again."""
+        v = self.app.v
+        try:
+            self.seen, moved = _wteam.save(cfg, self.seen)
+        except (OSError, ValueError) as e:
+            v.msg = f"not saved: {getattr(e, 'strerror', None) or e}".replace("reopen it", "^R reads it again")
+            return False
+        self.cfg, self.bad = {k: dict(own) for k, own in cfg.items()}, ""
+        v.msg = f"saved; the old file is now {moved}" if moved else "saved: the next session with the team gets it ([S] starts one)"
+        return True
+
+    def change(self, **own: Any) -> None:
+        self.save({k: {**old, **own} if k == self.kind else old for k, old in self.cfg.items()})
+
+    def show_team(self) -> None:
+        self.cfg, self.bad, self.seen = _wteam.read()
+        self.area, self.app.v.msg = "binding", self.bad
+
+    def recommend(self) -> None:
+        cfg = {k: dict(own) for k, own in self.cfg.items()}
+        _wteam.recommend(cfg)
+        new = [f"{SHORT[k]} {own['model']}" for k, own in cfg.items() if own["model"] != self.cfg[k]["model"]]
+        if not new and not self.bad:
+            self.app.v.msg = "every role has its recommended model already"
+        elif self.save(cfg):
+            self.app.v.msg += f"; recommended models: {', '.join(new) or 'no change'}"
+
+    def start_team(self) -> None:
+        app, v = self.app, self.app.v
+        if self.no_claude:
+            v.msg = f"claude is not available: {self.no_claude}"
+            return
+        if self.bad or _wteam.read()[2] != self.seen:
+            v.msg = f"{self.bad}; [P] saves them" if self.bad else "team.json changed on disk: ^R reads it again, then [S]"
+            return
+        if not _wteam.launch_args(self.cfg):
+            v.msg = "every role of the team is off: [Space] switches one on"
+            return
+        app.choice["claude"] = app.choice.get("claude", ("", ""))[0], _wteam.NAME
+        v.target, v.sel, v.scroll, self.area = "claude", None, 0, "input"
+        v.msg = "type the goal: a new claude conversation starts with the team"
+
+    def entries(self) -> list[tuple[str, str, bool, str]]:
+        """(kind, text, chosen, why it cannot be used) of what BINDING lets one choose."""
+        own, scan = self.cfg[self.kind], self.scan
+        out = [("platform", f"{p.label} ({p.tag})", p is scan.claude, self._no_role(p)) for p in scan.rows if p is not scan.github]
+        out += [("model", m, m == own["model"], "") for m in _wteam.MODELS]
+        return [*out, ("constraints", "", False, ""), ("prompt", "", False, "")]
+
+    def _no_role(self, p: Platform) -> str:
+        if p is self.scan.claude:
+            return p.about if p.ok is False else ""
+        return f"{p.label} cannot run a role yet: roles start through claude --agents"
+
+    # -- keys --
+
+    def hear(self, keys: list[str]) -> None:
+        """Before anything is done with what came in: whatever it is, it uses up the question of Y."""
+        if keys:
+            self.alone = len(keys) == 1
+            self.asked, self.sure = self.sure, None
+
+    def next(self) -> None:
+        self.area = AREAS[(AREAS.index(self.area) + 1) % len(AREAS)]
+
+    def key(self, k: str) -> bool:
+        """A named key; False if it means here what it always does."""
+        app, v = self.app, self.app.v
+        if k in ("PGUP", "PGDN", "WHEELUP", "WHEELDOWN", "HOME", "END") and self.tab and not self.kanban:
+            if self.area == "input" and v.buf and k in ("HOME", "END"):
+                return False
+            step = (app.page if k.startswith("PG") else 3) * (-1 if k.endswith("UP") else 1)
+            self.scroll = {"HOME": 0, "END": 1 << 30}.get(k, max(0, self.scroll + step))
+            return True
+        if k == "VIEW":
+            self.tab, self.kanban = 0, False
+        if self.area == "input" or k not in ("ESC", "TAB", "LEFT", "RIGHT", "UP", "DOWN", "ENTER", *_EDITS):
+            return False
+        if k == "ESC":
+            if self.kanban:
+                self.kanban = False
+            elif not self.asked:
+                self.area = "input"
+        elif k == "TAB":
+            self.kanban, self.area = not self.kanban, "centre"
+        elif k in ("LEFT", "RIGHT") and self.kanban and self.area == "centre":
+            self._across(1 if k == "RIGHT" else -1)
+        elif k in ("LEFT", "RIGHT"):
+            at = AREAS.index(self.area) + (1 if k == "RIGHT" else -1)
+            self.area = AREAS[max(1, min(len(AREAS) - 1, at))]
+        elif k in ("UP", "DOWN"):
+            self._move(1 if k == "DOWN" else -1)
+        elif k == "ENTER" and self.alone:
+            self._enter()
+        elif k == "ENTER":
+            app.v.msg = TOGETHER
+        return True
+
+    def _move(self, step: int) -> None:
+        app = self.app
+        if self.area == "platforms":
+            self.platform = max(0, min(len(self.scan.rows) - 1, self.platform + step))
+        elif self.area == "roles":
+            self.role, self.only = max(0, min(len(KINDS) - 1, self.role + step)), True
+        elif self.area == "binding":
+            self.bind = max(0, min(len(self.entries()) - 1, self.bind + step))
+        elif self.kanban or self.tab == 2:
+            jobs = [j for column in lanes(app.jobs()) for j in column] if self.kanban else reviews(app.everyone())
+            ids, job = [j.id for j in jobs], app.selected()
+            if ids:
+                at = ids.index(job.id) + step if job and job.id in ids else 0
+                app._select(ids[max(0, min(len(ids) - 1, at))])
+                self.scroll = 0
+        elif self.tab == 1:
+            self.scroll = max(0, self.scroll + step)
+        else:
+            app._move(step)
+
+    def _across(self, step: int) -> None:
+        """To the next column of the Kanban view that has a job, in the same place from the top."""
+        columns, job = lanes(self.app.jobs()), self.app.selected()
+        at = [(k, i) for k, column in enumerate(columns) for i, j in enumerate(column) if job and j.id == job.id]
+        k, i = at[0] if at else (-1, 0)
+        for column in columns[k + 1 :] if step > 0 or not at else columns[:k][::-1]:
+            if column:
+                self.app._select(column[min(i, len(column) - 1)].id)
+                return
+
+    def _enter(self) -> None:
+        app, v = self.app, self.app.v
+        if self.area == "platforms":
+            p = self.scan.rows[self.platform]
+            be = app.m.backends.get(p.name)
+            if be and not be.why:
+                v.target, v.sel, self.area = p.name, None, "input"
+                v.msg = f"type the first message for the new {p.name} conversation"
+            else:
+                v.msg = f"{p.label}: {be.why if be else p.about}" + ("" if be else "; it takes no messages here")
+        elif self.area == "roles":
+            self.only = not self.only
+        elif self.area == "binding":
+            kind, text, _, why = self.entries()[self.bind]
+            if why or kind == "platform":
+                v.msg = why or "claude runs every role"
+            elif kind == "model":
+                self.change(model=text)
+            else:
+                app.team = _wteam.Editor(app, self.cfg, self.kind, kind)
+        elif wb.is_fold(v.sel) and not self.tab and not self.kanban:
+            app.toggle_fold()
+        else:  # in a low window the conversation takes the place of the list
+            self.tab = 0 if self.kanban else self.tab
+            self.area, self.kanban, v.chat = "input", False, True
+
+    def char(self, k: str) -> None:
+        """A letter or digit while a panel has the keys. Only alone: with others it is text that a terminal pasted unmarked."""
+        v, asked, self.asked = self.app.v, self.asked, None
+        if not self.alone:
+            v.msg = f"{'not merged: ' if asked else ''}{TOGETHER}"
+            return
+        if asked:
+            pull, _, since = asked
+            same = self.gate == pull == self.repo.pull(pull.folder) and not self.repo.merging
+            if k == "M" and same and CONFIRM[0] <= time.monotonic() - since <= CONFIRM[1]:
+                self.repo.merge(pull)
+                v.msg = f"merging PR #{pull.number}…"
+            else:
+                v.msg = "not merged"
+            return
+        if k in "123":
+            self.tab, self.kanban, self.scroll, self.repo.preview = int(k) - 1, False, 0, None
+            self.area = "centre"
+        elif k == "0":
+            self.only = False
+        elif k in "pP":
+            self.recommend()
+        elif k in "aA":
+            self.scan.again()
+            self.area = "platforms"
+            v.msg = "looking for platforms again: one that was installed since appears here as usable"
+        elif k in "sS":
+            self.start_team()
+        elif k == " " and self.area in ("roles", "binding"):
+            self.change(active=not self.cfg[self.kind]["active"])
+            if self.kind == "reviewer" and not self.cfg["reviewer"]["active"]:
+                v.msg += ". Nobody checks the work now"
+        elif k in "vVyYnN" and self.gate:
+            self._gate_key(k.upper(), self.gate)
+        else:
+            v.msg = "this panel has the keys: Esc goes back to the text"
+
+    def _gate_key(self, k: str, pull: Pull) -> None:
+        app, v = self.app, self.app.v
+        if k == "V":
+            self.repo.show(pull)
+            self.tab, self.kanban, self.scroll, self.area = 1, False, 0, "centre"
+        elif k == "Y":
+            if pull.why:
+                v.msg = f"PR #{pull.number} cannot be merged: {pull.why}"
+            elif self.repo.merging:
+                v.msg = f"PR #{self.repo.merging.number} is being merged: wait for it"
+            else:
+                self.sure = pull, self.gate_job, time.monotonic()
+        elif v.buf:
+            v.msg = "there is text in the box already: send or clear it first"
+        else:
+            mine = (j for j in app.everyone() if j.conv and j.group == TEAM["builder"][0] and app.folder(j) == pull.folder)
+            app._select(next((j.id for j in mine), self.gate_job))  # without a builder: the session that the gate is for
+            v.buf = f"PR #{pull.number} goes back to you{': ' + pull.why if pull.why else ''}. What to change: "
+            v.pos, self.area = len(v.buf), "input"
+
+
+def reviews(jobs: Sequence[Any]) -> list[Any]:
+    """The jobs of the reviewer, the newest first."""
+    return sorted((j for j in jobs if j.group == TEAM["reviewer"][0]), key=lambda j: -j.began)
+
+
+LANES = (("WAITING", "comment"), ("RUNNING", "green"), ("NEEDS YOU", "gold"), ("DONE", "purple"))
+
+
+def lanes(jobs: Sequence[Any]) -> tuple[list[Any], ...]:
+    """The columns of the Kanban view; what waits for long is left out."""
+    out: tuple[list[Any], ...] = ([], [], [], [])
+    for j in jobs:
+        if j.needs_you:
+            out[2].append(j)
+        elif j.state == "running":
+            out[1].append(j)
+        elif j.state in wb.FINISHED:
+            out[3].append(j)
+        elif not j.old:
+            out[0].append(j)
+    out[3].sort(key=lambda j: -j.active)
+    return out
+
+
+def state_of(kind: str, jobs: Sequence[Any]) -> str:
+    """What a role is doing: what needs you goes before what runs, and that before what is done."""
+    mine = [j for j in jobs if getattr(j, "group", "") == TEAM[kind][0]]
+    if any(j.needs_you for j in mine):
+        return "needs"
+    if any(j.state == "running" for j in mine):
+        return "running"
+    if any(j.state == "failed" and j.new for j in mine):
+        return "failed"
+    return "done" if any(j.state in wb.FINISHED for j in mine) else "idle"
+
+
+# ---- the frame ---------------------------------------------------------------
+
+Rect = tuple[int, int, int, int]  # row, column, rows, columns
+
+
+def _clock(secs: float | None) -> str:
+    if secs is None:
+        return ""
+    s = max(0, int(secs))
+    return f"{s // 60:02d}:{s % 60:02d}" if s < 3600 else f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
+    roomy = c.w >= 120
+    bar: Line = [("  │  " if roomy else " │ ", "dark")]
+    left: Line = [("⚡", "gold"), (" AGENT HUB", "cyanb"), *bar]
+    for i, (kind, name, style) in enumerate(PIPELINE):
+        state = state_of(kind, jobs)
+        sign, colour = SIGNS[state]
+        if i:
+            left.append(("  ──▶  " if roomy else " ▶ " if c.w >= 76 else " ", "purple" if i == 3 else "cyan"))
+        left += [(name + " ", style), (sign, colour if state != "running" else style)]
+    needs = sum(bool(j.needs_you) for j in jobs)
+    left += [*bar, (f"{needs} NEED YOU", "goldb") if needs else ("0 need you", "dim")]
+    # sessions that ended their turn and that nobody opened since; the results of helpers are for their lead
+    turns = sum(j.new and (wb._own(j) or bool(getattr(j, "turn", ""))) for j in jobs)
+    turn: Line = [*bar, (f"{turns} your turn", "purpleb")] if turns else []
+    right: list[Line] = []  # what goes first in a narrow window is first
+    ctx = app.context(job)
+    if ctx:
+        cells, part = 16 if roomy else 6, min(1.0, ctx[0] / ctx[1])
+        full = max(1, round(cells * part))
+        tint = "green" if part < 0.7 else "gold" if part < 0.9 else "red"
+        right.append([("CTX ", "comment"), ("▒" * full, tint), ("░" * (cells - full), "dark"), (f" {100 * part:.0f}%", tint)])
+    cost = app.cost()
+    if cost is not None:
+        right.append([(f"${cost:.2f}", "green")])
+    took = _clock(wb._secs(job, dt.datetime.now(dt.UTC))) if job else ""
+    if took:
+        right.append([(took, "")])
+    free = c.w - 2 - wb._width(left)
+    if wb._width(turn) > free:
+        turn = []
+    while right and sum(wb._width([*bar, *ln]) for ln in right) > free - wb._width(turn):
+        del right[0]
+    c.put(0, 1, [*left, *turn], c.w)
+    tail = [seg for ln in right for seg in (*bar, *ln)]
+    c.put(0, c.w - 1 - wb._width(tail), tail, c.w)
+    c.raw(1, 1, "─" * (c.w - 2), "dark")
+
+
+def _first(at: int, total: int, room: int) -> int:
+    """The first of `room` visible rows, so that row `at` is one of them."""
+    return max(0, min(at - room // 2, total - room))
+
+
+def _title(text: str, style: str, mine: bool) -> Line:
+    return [("▶ " if mine else "◈ ", style + "b"), (text, style + "b")]
+
+
+def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
+    """The list from row r[0] on; the rows used."""
+    y, x, height, width = r
+    mine, end, at = hub.area == "platforms", x + width, y
+    c.put(y, x + 1, _title("PLATFORMS (LOCAL/API)", "cyan", mine), end)
+    y += 1 + gap
+    rows, room = hub.scan.rows, max(0, height - 1 - gap)
+    first = _first(hub.platform, len(rows), room)
+    for i, p in enumerate(rows[first : first + room], first):
+        me = mine and i == hub.platform
+        bg = "_sel" if me else ""
+        if me:
+            c.raw(y, x, " " * width, "base_sel")
+        c.put(
+            y,
+            x + 1,
+            [("● " if p.ok else "○ ", ("green" if p.ok else "comment") + bg), (p.label, ("" if p.ok else "comment") + bg)],
+            end,
+            "",
+        )
+        c.put(y, end - len(p.tag) - 3, [(f"[{p.tag}]", "comment" + bg)], end)
+        y += 1
+    p = hub.scan.rows[hub.platform]
+    if mine and gap:
+        for a, b in wb._layout(p.about, width - 4)[:2]:
+            c.put(y, x + 3, [(p.about[a:b], "green" if p.ok else "gold")], end)
+            y += 1
+    return y - at
+
+
+def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> None:
+    y, x, height, width = r
+    mine, end = hub.area == "roles", x + width
+    c.put(y, x + 1, _title("TEAM ROLES (PLAYBOOK)", "purple", mine), end)
+    y += 1 + gap
+    room = max(0, height - 1 - gap)
+    first = _first(hub.role, len(KINDS), room)
+    for i, kind in enumerate(KINDS[first : first + room], first):
+        me, on = i == hub.role, hub.cfg[kind]["active"]
+        bg = "_sel" if me else ""
+        if me:
+            c.raw(y, x, " " * width, "base" + bg)
+        state = state_of(kind, jobs)
+        sign, style = SIGNS[state]
+        text = "gold" if state == "needs" else "" if on else "comment"
+        tag = "[Claude]" if on else "[off]"
+        c.put(y, x + 1, [(sign + " ", (style if bg != "_sel" or style != "dim" else "comment") + bg), (SHORT[kind], text + bg)], end)
+        c.put(y, end - len(tag) - 1, [(tag, ("gold" if state == "needs" else "comment") + bg)], end)
+        y += 1
+
+
+def _left(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any], one: bool) -> None:
+    y, x, height, width = r
+    c.box(y, x, height, width, "cyan" if hub.area in ("platforms", "roles") else "border", [], [])
+    y, x, height, width = y + 1, x + 1, height - 2, width - 2
+    if one or height < len(hub.scan.rows) + len(KINDS) + 3:  # not both: the one that has the keys
+        inner, gap = (y, x, height, width), int(height >= 12)
+        if hub.area == "platforms":
+            _platforms(c, hub, inner, gap)
+        else:
+            _roles(c, hub, inner, gap, jobs)
+        return
+    gap = int(height >= 24)
+    used = _platforms(c, hub, (y, x, height - len(KINDS) - 2, width), gap)
+    line = y + used + gap
+    c.raw(line, x + 1, "─" * (width - 2), "dark")
+    _roles(c, hub, (line + 1 + gap, x, y + height - line - 1 - gap, width), gap, jobs)
+
+
+def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
+    y, x, height, width = r
+    mine, own = hub.area == "binding", hub.cfg[hub.kind]
+    c.box(y, x, height, width, "cyan" if mine else "border", [], [])
+    y, x, width, stop = y + 1, x + 1, width - 2, y + height - 1
+    end, gap, on = x + width, int(height >= 27), own["active"]
+    tight = height < 14  # what can be chosen needs the rows
+    who: Line = [(TEAM[hub.kind][0], "orange"), ("  on" if on else "  off", "green" if on else "comment")]
+    c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb"), ("BINDING", "orangeb"), *([("  ", ""), *who] if tight else [])], end)
+    if not tight:
+        c.put(y + 1, x + 1, who, end)
+    # what the role can do is always there as a whole: one with a shell must not look as if it could only read
+    tools = _wteam.limits(hub.kind)
+    foot: list[Line] = [
+        *([] if tight else [[]]),
+        [("TOOLS", "comment")],
+        *([("  " + tools[a:b], "")] for a, b in wb._layout(tools, width - 4)),
+    ]
+    if mine and not tight:
+        foot.append([("[Space] on/off" + ("" if hub.no_claude else "  [S] Start"), "cyan")])
+    stop -= len(foot)
+    if stop <= y:  # what it can do stays whole, without its heading
+        del foot[0]
+        stop += 1
+    for i, ln in enumerate(foot):
+        c.put(stop + i, x + 1, ln, end)
+    y += 1 if tight else 2 + gap
+
+    for a, b in wb._layout(hub.bad, width - 2) if hub.bad else ():
+        c.put(y, x + 1, [(hub.bad[a:b], "gold")], end)
+        y += 1
+    lines: list[tuple[Line, str]] = []  # and the background of its row
+    at, before = 0, ""
+    for i, (kind, text, chosen, why) in enumerate(hub.entries()):
+        me = mine and i == hub.bind
+        bg = "_sel" if me else "_row" if chosen else ""
+        if kind != before:
+            lines += [([], "")] * (gap if before else 0)
+        if kind in ("platform", "model"):
+            if kind != before:
+                lines.append(([(kind.upper(), "comment")], ""))
+            at = len(lines) if me else at
+            best = "  recommended" if text == _wteam.ROLES[hub.kind].model else ""
+            lines.append(([("▶ " if chosen else "  ", bg), (text, ("comment" if why else "") + bg), (best, "comment" + bg)], bg))
+        else:
+            at = len(lines) if me else at
+            name = "RULES" if kind == "constraints" else "PROMPT"
+            lines.append(([(name, ("bold" if me else "comment") + bg), ("  Enter edits" if me else "", "cyan" + bg)], bg))
+            mark = "• " if kind == "constraints" else "  "
+            for rule in own[kind].split("\n"):
+                text = clean(rule.strip().removeprefix("-").strip())
+                for k, (a, b) in enumerate(wb._layout(text, width - 4) if text else ()):
+                    lines.append(([(mark if k == 0 else "  ", "comment"), (text[a:b], "")], ""))
+        before = kind
+    room = max(0, stop - y)
+    first = max(0, min(at - room // 2, len(lines) - room)) if mine else 0
+    for i, (line, bg) in enumerate(lines[first : first + room]):
+        if i == room - 1 and first + room < len(lines) and not (mine and first + i == at):
+            line, bg = [("  …", "comment")], ""
+        if bg:
+            c.raw(y + i, x, " " * width, "base" + bg)
+        c.put(y + i, x + 1, line, end)
+
+
+def _tabs(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any]) -> None:
+    y, x, _, width = r
+    at = x
+    for i, name in enumerate(TABS):
+        me = i == hub.tab and not hub.kanban
+        name = name if width >= 60 or not (hub.kanban or hub.only) else name.split("/")[0].split(" ")[0]
+        at = c.put(y, at, [(f" [{i + 1}] {name} ", "bold_row" if me else "comment")], x + width)
+    if hub.kanban:
+        at = c.put(y, at, [(" Kanban ", "bold_row")], x + width)
+    running = sum(wb._sign(j)[0] == "*" for j in jobs)  # not one that is quiet
+    notes = [(f"  {running} running", "green")] if running else []
+    if hub.only and (hub.kanban or not hub.tab):
+        notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in (", [0] shows all", "") if not more or hub.area != "input"]
+    note: Line = next(([n] for n in notes if at + wid(n[0]) <= x + width), [])
+    c.put(y, x + width - wb._width(note), note, x + width)
+    c.raw(y + 1, x, "─" * width, "dark")
+
+
+def low(h: int, w: int) -> bool:
+    """The list and the conversation do not fit above each other."""
+    return h < 34 or w < wb.WIDE
+
+
+def _flow(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any, r: Rect) -> None:
+    y, x, height, width = r
+    if app.narrow and app.v.chat and height >= 4:
+        wb._conversation(c, app, job, y, x, width, height, True)
+        return
+    app.v.tight = False
+    need = sum(2 if e.job else 1 for e in wb.rows(app, jobs, job.id if job else app.v.sel)) or 2
+    most = height if height < 14 else height - 6 if app.narrow else max(8, height // 2)
+    top = min(need, most)
+    wb._board(c, app, jobs, job, y, x, width, top)
+    if height - top > 4:  # in a low window it is the end of it: Enter gives it all the room
+        c.raw(y + top, x, "─" * width, "dark")
+        wb._conversation(c, app, job, y + top + 1, x, width, height - top - 1, not app.narrow)
+
+
+def _lines(c: wb._Canvas, hub: Hub, lines: Sequence[Line], r: Rect) -> None:
+    """A long text, `hub.scroll` lines down; where that is stands in the row above."""
+    y, x, height, width = r
+    if height < 1:
+        return
+    hub.app.page = max(1, height - 1)
+    hub.scroll = max(0, min(hub.scroll, len(lines) - height))
+    for i, ln in enumerate(lines[hub.scroll : hub.scroll + height]):
+        c.put(y + i, x, ln, x + width)
+    if len(lines) > height:
+        text = f" {hub.scroll + 1}-{hub.scroll + height} of {len(lines)} · PgUp/PgDn"
+        c.put(y - 1, x + width - len(text), [(text, "comment")], x + width)
+
+
+def _coloured(ln: str) -> Line:
+    style = {"+": "green", "-": "red", "@": "cyan"}.get(ln[:1], "bold" if ln.startswith(("diff ", "new file")) else "")
+    return [(ln, style)]
+
+
+@lru_cache(maxsize=4)
+def _diff_rows(lines: tuple[str, ...], width: int) -> list[Line]:
+    """The rows of a diff. A long line goes on in the next row; what cannot be seen in a file is named."""
+    out: list[Line] = []
+    for ln in lines:
+        ln = ln[:LONG] + " …" if len(ln) > LONG else ln.removesuffix("\r")
+        ln = clean(ln if ln.isprintable() else wb._reveal(ln))
+        out += [_coloured(ln)] if wid(ln) <= width else chat.wrap(_coloured(ln), width, " ")
+    return out
+
+
+def _changes(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
+    """The CLI that is open for this job, else the changes in its folder, or those of the pull request."""
+    y, x, height, width = r
+    repo, folder = app.hub.repo, app.folder(job) if job else ""
+    if app.pane and app.pane.shown and height >= 3 and (app.focus or not repo.preview):
+        wb._window(c, app, y, x, width, height)
+        return
+    if repo.shown != folder:
+        repo.shown, app.hub.scroll = folder, 0
+    if repo.preview:
+        head: Line = [(f"PR #{repo.preview[0]}", "goldb"), ("  all its changes", "comment")]
+        lines = tuple(repo.preview[1])
+    elif not folder:
+        c.put(y, x, [("The folder of this agent is not known, or it belongs to another user.", "comment")], x + width)
+        return
+    else:
+        busy, since = repo.reading
+        secs = time.monotonic() - since if busy == folder else 0
+        wait = f"reading… {secs:.0f} s" if secs > 1.5 else "" if folder in repo.head else "reading…"
+        head = [(f"  {repo.head.get(folder, '')}", "comment"), (f"  {wait}" if wait else "", "yel")]
+        lines = repo.changes.get(folder, ())
+    rows = _diff_rows(lines, width)
+    room = width - (32 if len(rows) > height - 1 else 0)  # where in the text one is stands on the right
+    if not repo.preview:
+        short = clean(folder)
+        while wid(short) > max(6, room - wb._width(head)):  # the end of its name says most
+            short = "…" + short[2:]
+        head.insert(0, (short, "bold"))
+    c.put(y, x, head, x + room)
+    if not rows and not repo.preview and folder in repo.changes:
+        c.put(y + 2, x, [("Nothing here that is not committed. ^O opens the real CLI of a finished session.", "comment")], x + width)
+    _lines(c, app.hub, rows, (y + 1, x, height - 1, width))
+
+
+@lru_cache(maxsize=512)
+def _masked(text: str) -> str:
+    """Text of a session as it may be shown: without secrets, which an escape sequence in the middle would hide."""
+    return redact.mask_text("\n".join(clean(ln) for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))
+
+
+@lru_cache(maxsize=512)
+def _evidence(name: str, inp: str, text: str) -> tuple[str, list[str]]:
+    """(a command, the last lines it printed). All of it is masked before anything is cut."""
+    try:
+        d = json.loads(inp)
+        if redact.sensitive_input(name, d):
+            return "it reads or writes a file with secrets: not shown", []
+        d = {k: _masked(said.strip()) for k, v in d.items() if (said := wb.plain(v))}
+        command = wb._target(json.dumps(d)) + (" …" if "\n" in d.get("command", "") else "")
+    except (ValueError, AttributeError, TypeError, RecursionError):  # it is still being written
+        command = wb._target(_masked(inp))
+    return command, [ln for ln in _masked(text).split("\n") if ln.strip()][-2:]
+
+
+@lru_cache(maxsize=16)
+def _result(text: str, width: int) -> list[Line]:
+    return chat.fmt(_masked(text).strip("\n"), width)
+
+
+def _said(i: chat.Item) -> str:
+    """What an agent answered; a helper of claude can hand its report over with a tool instead."""
+    if i.kind == "tool" and i.name == "SubagentHandback":
+        try:
+            return str(json.loads(i.inp)["message"]).strip()
+        except (ValueError, KeyError, TypeError):
+            return ""
+    return i.text.strip() if i.kind == "text" else ""
+
+
+def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) -> None:
+    """The reviewers' jobs, and of one of them the result with every command it ran."""
+    y, x, height, width = r
+    hub, jobs = app.hub, reviews(everyone)
+    if not jobs:
+        c.put(y, x, [("No reviewer has worked yet.", "comment")], x + width)
+        return
+    ids = [j.id for j in jobs]
+    at = ids.index(job.id) if job and job.id in ids else 0
+    if not (job and job.id in ids) and hub.scroll and hub.mark[0] in ids:  # a new job does not take away what is being read
+        at = ids.index(hub.mark[0])
+    room = min(len(jobs), max(1, height // 3))
+    first = max(0, min(at - room // 2, len(jobs) - room))
+    for i, j in enumerate(jobs[first : first + room], first):
+        bg = "_row" if i == at else ""
+        if bg:
+            c.raw(y, x, " " * width, "base_row")
+        kind = "needs" if j.needs_you else j.state if j.state in SIGNS else "done" if j.state in wb.FINISHED else "idle"
+        sign, style = SIGNS[kind]
+        secs = wb._secs(j, dt.datetime.now(dt.UTC))
+        tail = f" {wb._ago(secs) if secs is not None else '':>6}"
+        said = [(_masked(j.description), "bold" + bg), (f"  {_masked(j.result or j.now)}", "comment" + bg)]
+        c.put(y, x, [(f"{sign} ", style + bg), *said], x + width - 7)
+        c.put(y, x + width - 7, [(tail, "comment" + bg)], x + width)
+        y += 1
+    j, items = jobs[at], app.items(jobs[at])
+    c.raw(y, x, "─" * width, "dark")
+    lines: list[Line] = [[("RESULT", "purpleb"), (f"  {j.state}", "comment")]]
+    last = next(filter(None, map(_said, reversed(items))), "")
+    if last:
+        lines += _result(last, width)
+    else:
+        lines += [[(_masked(i.text), "comment")] for i in items if i.kind == "note"] or [[("none yet", "comment")]]
+    runs = [i for i in items if i.kind == "tool" and wb._kind(i.name) == "run"]
+    many = f"{len(runs)} command{'s' if len(runs) != 1 else ''} it ran, the newest first"
+    if items and all(i.kind == "note" for i in items):
+        many = "not known"
+    lines += [[], [("EVIDENCE", "purpleb"), (f"  {many}", "comment")]]
+    starts = {"": 0}
+    for run in reversed(runs):
+        starts[run.id] = len(lines)
+        sign, style = {"ok": ("✔", "green"), "run": ("◐", "")}.get(run.status, ("✖", "red"))
+        command, out = _evidence(run.name, run.inp, run.text)
+        lines.append([(f"{sign} ", style), ("$ ", "comment"), (command, "")])
+        lines += [[("    " + ln, "comment")] for ln in out]
+    shown, run_id, was = hub.mark
+    if shown != j.id:
+        hub.scroll = 0
+    elif hub.scroll:  # newer commands came above the one that is being read
+        hub.scroll += starts.get(run_id, was) - was
+    _lines(c, hub, lines, (y + 1, x, height - (y + 1 - r[0]), width))
+    top = max((n, i) for i, n in starts.items() if n <= hub.scroll)
+    hub.mark = j.id, top[1], top[0]
+
+
+def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
+    y, x, height, width = r
+    columns, now = lanes(jobs), dt.datetime.now(dt.UTC)
+    heads = [wid(name) + len(str(len(column))) + 3 for (name, _), column in zip(LANES, columns, strict=True)]
+    full = sum(map(bool, columns)) or len(LANES)
+    # an empty column is as wide as its heading, the others share the rest
+    share = (width - sum(n for n, column in zip(heads, columns, strict=True) if not column)) // full if any(columns) else width // full
+    at = x
+    for k, ((name, style), column) in enumerate(zip(LANES, columns, strict=True)):
+        size = share if column or not any(columns) else heads[k]
+        end = at + size - 2
+        if k:
+            for yy in range(y, y + height):
+                c.raw(yy, at - 1, "│", "dark")
+        c.put(y, at, [(name, style + "b"), (f" {len(column)}", "comment")], end)
+        cards, most = [], 2 if end - at >= 20 else 3  # rows of a title
+        for j in column:
+            title = clean(j.description or wb.team(j))
+            spans = [(a, b) for a, b in wb._layout(title, end - at) if a < b]
+            lines = [title[a:b].strip() for a, b in spans[:most]]
+            if len(spans) > most:
+                lines[-1] = wb._cut(title[spans[most - 1][0] :].strip(), end - at)
+            cards.append(lines)
+        here = next((i for i, j in enumerate(column) if job and j.id == job.id), 0)
+        sizes = [len(t) + 1 for t in cards]
+        air = int(sum(sizes) + len(sizes) <= height - 1)
+        first, room = 0, height - 1 - (sum(sizes) + air * len(sizes) > height - 1)
+        while first < here and sum(sizes[first : here + 1]) > room:
+            first += 1
+        yy, i = y + 1, first
+        while i < len(column) and yy + sizes[i] <= y + 1 + room:
+            j, bg = column[i], "_row" if job and column[i].id == job.id else ""
+            if bg:
+                for n in range(yy, yy + sizes[i]):
+                    c.raw(n, at, " " * (end - at), "base_row")
+            for n, text in enumerate(cards[i]):
+                c.put(yy + n, at, [(text, "bold" + bg)], end)
+            sign, colour, _ = wb._sign(j)
+            secs = wb._secs(j, now)
+            what: Line = [(wb._ROUND.get(sign, sign + " "), colour + bg), (wb.team(j, True), "purple" + bg)]
+            what += [
+                (f" {wb._ago(secs)}" if secs is not None else "", "comment" + bg),
+                (f" {j.needs_you or j.now or j.result}", "comment" + bg),
+            ]
+            c.put(yy + sizes[i] - 1, at, what, end)
+            yy += sizes[i] + air
+            i += 1
+        above, below = f"▲ {first} " if first else "", f"▼ {len(column) - i} more" if i < len(column) else ""
+        if above or below:
+            c.put(y + height - 1, at, [(above + below, "comment")], end)
+        at += size
+
+
+def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
+    """A request for permission, else a pull request with finished checks, at the bottom of the panel; the rows used."""
+    y, x, height, width = r
+    hub, p = app.hub, app.panel()
+    if p:
+        hub.sure = None
+        if height < 14:  # no room for its frame
+            rows = wb._panel_rows(p, width - 4)
+            size = min(height, max(min(height, 6), min(len(rows) + 2, height * 2 // 3)))
+            wb._panel(c, app, p, y + height - size, x, width, size, rows)
+            return size
+        name = f"◈ PERMISSION · {p.title}" + (f"  1 of {p.waiting}" if p.waiting > 1 else "")
+        names = [name[a:b] for a, b in wb._layout(name, width - 8)]  # the tool is part of the request
+        text: list[Line] = [[(t, "goldb_gate")] for t in names[:3]]
+        rows = [*names[3:], *wb._panel_rows(p, width - 8)]
+        body = max(2, min(len(rows), height * 2 // 3 - len(text) - 4))
+        app.panel_scroll = max(0, min(app.panel_scroll, len(rows) - body))
+        first = app.panel_scroll
+        text += [[(t, "_gate")] for t in rows[first : first + body]]
+        if len(rows) > body:
+            text.append([(f"lines {first + 1}-{first + body} of {len(rows)} · PgUp/PgDn", "gold_gate")])
+        size = _shade(c, r, [*text, [(p.keys, "bold_gate")]])
+        app.panel_drawn(first, min(len(rows), first + body), len(rows), width - 4)  # wrapped narrower than by `_panel`
+        return size
+    pull = hub.repo.pull(app.folder(job)) if job and height >= 12 else None
+    if hub.sure and (hub.sure[:2] != (pull, job.id if job else "") or time.monotonic() - hub.sure[2] > CONFIRM[1]):
+        hub.sure = None
+    if not pull:
+        return 0
+    hub.gate, hub.gate_job = pull, job.id
+    word = "MERGING" if hub.repo.merging == pull else "NOT READY" if pull.why else "READY"
+    skipped = f", {pull.skipped} skipped" if pull.skipped else ""
+    name = f"◈ QA GATE · PR #{pull.number} {word} · {pull.repo}"
+    lines: list[Line] = [[(name[a:b], "goldb_gate")] for a, b in wb._layout(name, width - 8)]
+    lines.append([(f"{pull.passed}/{pull.total} checks passed{skipped} · {pull.title}", "gold_gate")])
+    bad = " · ".join(filter(None, (pull.why, pull.note)))
+    lines += [[(bad[a:b], "red_gate")] for a, b in (wb._layout(bad, width - 8)[:3] if bad else ())]
+    if hub.sure:
+        ask = f"Merge PR #{pull.number} ({pull.sha[:7]}) into {pull.base} of {pull.repo}?"
+        keys: Line = [("[M] Merge now   any other key: no", "goldb_gate")]
+        if wid(ask) + 2 + wb._width(keys) <= width - 6:
+            lines.append([(ask + "  ", "goldb_gate"), *keys])
+        else:  # what is asked is always there as a whole
+            lines += [*([(ask[a:b], "goldb_gate")] for a, b in wb._layout(ask, width - 8)), keys]
+    else:
+        can = not pull.why and not hub.repo.merging
+        keys = [("[V] Preview   ", "gold_gate"), ("[Y] Merge   " if can else "", "gold_gate"), ("[N] Send back", "gold_gate")]
+        lines.append(
+            [("[Shift-Tab], then  " if app.ascii else "[⇧Tab], then  ", "bold_gate"), *((k, "comment_gate") for k, _ in keys)]
+            if hub.area == "input"
+            else keys
+        )
+    return _shade(c, r, lines)
+
+
+def _shade(c: wb._Canvas, r: Rect, lines: Sequence[Line]) -> int:
+    """The gate at the bottom of `r`, framed, on its own background; the rows used."""
+    y, x, height, width = r
+    size, left, end = len(lines) + 2, x + 1, x + width - 2
+    y += height - size
+    for i in range(size):
+        c.raw(y + i, x, " " * width, "base_gate")
+    c.raw(y, left, "╭" + "─" * (width - 4) + "╮", "gold_gate")
+    c.raw(y + size - 1, left, "╰" + "─" * (width - 4) + "╯", "gold_gate")
+    for i, ln in enumerate(lines, y + 1):
+        c.raw(i, left, "│", "gold_gate")
+        c.raw(i, end, "│", "gold_gate")
+        c.put(i, x + 3, ln, end - 1)
+    return size
+
+
+def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], int, int], who: str) -> None:
+    hub, v, w = app.hub, app.v, c.w
+    rows, row, col = text
+    mine = hub.area == "input" and not app.focus and not app.picker
+    keys = _fit(_box_keys(app), w - 8)
+    c.box(y, 0, height, w, "cyan" if mine else "border", [], [(keys, "dim")] if keys else [])
+    info: Line = [(wb._cut(app.header(), w - 30), "dim")]
+    c.put(y, w - 4 - wb._width(info), [(" ", ""), *info, (" ", "")], w - 1)
+    x = 5 + wid(who)
+    body = height - 2
+    first = max(0, min(row - body + 1, len(rows) - body))
+    if not first:
+        c.put(y + 1, 2, [("❯ ", "green"), (who, "cyan")], w - 2)
+    for i, ln in enumerate(rows[first : first + body]):
+        c.put(y + 1 + i, x, [(ln, "")], w - 1)
+    if not v.buf and not app.focus and not app.picker and not hub.sure:
+        c.put(y + 1, x + 1, [("type a message" if mine else "" if hub.kanban else "Esc: type a message", "dim")], w - 2)
+    v.caret = mine or bool(app.picker and app.picker.tab == "new" and app.picker.field in (1, 2))
+    if mine:
+        v.cursor = (y + 1 + row - first, min(x + col, w - 2))
+
+
+def _fit(keys: list[str], width: int) -> str:
+    while len("  ".join(keys)) > width:
+        del keys[-2]
+    return "  ".join(keys)
+
+
+def _box_keys(app: Any) -> list[str]:
+    """The Ctrl keys that do something now."""
+    if app.focus:  # the CLI gets them all
+        return []
+    if app.picker:
+        return ["^Q quit"]
+    job = wb.selected(app.jobs(), app.v)
+    conv = job.conv if job else None
+    root = getattr(conv, "root", conv)
+    here = bool(app.pane and job and job.id == app.pane_job)
+    runs = bool(conv and (conv.state == "running" or getattr(conv, "proc", None) or getattr(conv, "asks", None)))
+    if app.pane:  # one at a time
+        cli = here
+    elif root:
+        cli = bool(getattr(root, "sid", "")) and root.state != "running"
+    else:
+        cli = bool(job and getattr(job, "row", None) and not app.resumable(job.id)[0])
+    keys = (("^K new or change", True), ("^O real CLI", cli), ("^T chat/steps", bool(job)), ("^R team", True), ("^C stop", here or runs))
+    return [*(k for k, works in keys if works), "^Q quit"]
+
+
+def _status(c: wb._Canvas, app: Any) -> None:
+    scan, v, y = app.hub.scan, app.v, c.h - 1
+    if app.focus:
+        c.put(y, 1, [("^] back to agent-top", "pinkb"), (f"   the keys go to {app.pane_hint}", "comment")], c.w - 1)
+        return
+    queued = app.queued()
+    if v.msg or queued:
+        room = c.w - 2 - (wid(queued) + 3 if queued else 0)
+        c.put(y, 1, [(wb._cut(v.msg, room), "yel"), ("   " if v.msg and queued else "", ""), (queued, "cyan")], c.w - 1)
+        return
+    bar = ("  │  ", "dark")
+    why = app.hub.no_claude
+    ready = "checking" if why == "checking" else "off" if why else "Ready"
+    left: list[Line] = [[("● " if not why else "○ ", "green" if not why else "comment"), (f"Claude: {ready}", "")]]
+    if scan.ollama.about != "not installed":
+        left.append([(f"Ollama: {'Ready' if scan.ollama.ok else 'checking' if scan.ollama.ok is None else 'off'}", "")])
+    if scan.gpu is not None:
+        left.append([(f"GPU {scan.gpu}%", "")])
+    hints = _hints(app, c.w)
+    # in a narrow window the keys stay, those that matter most the longest
+    for gone in ("[S]", "GPU", "Ollama", "[A]", "[P]", "[Space]", "Claude", "[Tab]", "[1-3]", "[Enter]"):
+        if sum(wb._width(ln) + 5 for ln in left) + wb._width(hints) <= c.w - 2:
+            break
+        left = [ln for ln in left if not ln[-1][0].startswith(gone)]
+        hints = [h for h in hints if not h[0].startswith(gone)]
+    row = [seg for ln in left for seg in (*ln, bar)] + hints
+    c.put(y, 1, row if hints else row[:-1], c.w - 1)
+
+
+def _hints(app: Any, w: int) -> Line:
+    """The keys that do something now, and what."""
+    hub, v = app.hub, app.v
+    if app.picker or hub.sure:  # they have keys of their own
+        return []
+    job, ready = wb.selected(app.jobs(), v), not hub.no_claude
+    shift = "Shift-Tab" if app.ascii else "⇧Tab"
+    keys = ["[1-3] View", "[P] Auto-Bind", "[A] +Platform", "[Tab] Kanban", *(["[S] Start team"] if ready else [])]
+    if hub.kanban:  # there it goes back
+        keys = [k for k in keys if not k.startswith("[Tab]")]
+    if hub.area == "input":
+        read = []
+        if app.narrow and not (v.buf or hub.tab or hub.kanban or app.panel()):
+            read = ["[Esc] List"] if v.chat else ["[Enter] Read"] if job else []
+        if w < wb.WIDE:
+            return [(k + "  ", "") for k in (*read, f"[{shift}] Platforms, Roles, Binding")]
+        if w < 120:
+            return [(k + "  ", "") for k in (*read, f"[{shift}] Panels", "[^R] Binding")]
+        return [(f"[{shift}] Panels, then  ", ""), *((k + "  ", "dim") for k in keys)]
+    after = AREAS[(AREAS.index(hub.area) + 1) % len(AREAS)]
+    own: list[str] = []
+    if hub.area == "platforms":
+        be = app.m.backends.get(hub.scan.rows[hub.platform].name)
+        own = ["[Enter] New conversation"] if be and not be.why else []
+    elif hub.area == "roles":
+        own = ["[Enter] All jobs" if hub.only else "[Enter] Only its jobs", "[Space] On/off"]
+    elif hub.area == "centre" and job and (hub.kanban or not hub.tab):
+        own = ["[Enter] Open"]
+    esc = "[Esc] Close Kanban  " if hub.kanban else "[Esc] Type  "
+    return [
+        (esc, "cyan"),
+        (f"[{shift}] {'Text' if after == 'input' else after.capitalize()}  ", ""),
+        *((k + "  ", "") for k in (*own, *keys)),
+    ]
+
+
+def draw(app: Any, h: int, w: int) -> list[Any]:
+    v, hub = app.v, app.hub
+    v.cursor, v.caret = (0, 0), False
+    hub.small = h < 14 or w < 60
+    if hub.small:
+        small = clip(f"terminal too small ({w}x{h}), need 60x14", w)
+        return [(0, 0, small, "hi")] if h > 0 and small else []
+    c = wb._Canvas(h, w)
+    c.round = True
+    if not app.m.loaded:  # what is chosen while the history still loads would stay
+        v.auto = None
+    everyone = app.everyone()
+    jobs = app.jobs()
+    job = wb.selected(jobs, v)
+    v.moving = any(wb.moves(j) for j in everyone)
+    _top(c, app, everyone, job)
+
+    if app.team:
+        app.team.draw(c)
+        v.caret = True
+        return _finish(app, c)
+    if app.pane:
+        app.pane.resize(*wb.pane_box(h, w)[2:])  # one size, with and without the keys: it does not draw all anew each time
+        app.pane.shown = app.focus or bool(job and job.id == app.pane_job)
+    if app.focus:
+        hub.tab, hub.kanban = 1, False
+
+    who = clip(app.short_target(), w // 3)
+    text = wb._input_rows(v.buf, v.pos, w - 7 - wid(who))
+    high = 3 if app.focus else max(1, min(6 if h >= 24 else 3, len(text[0]))) + 2
+    air = int(h > 45)
+    y, stop = 2 + air, h - 1 - high - air  # the panels are between
+    _input(c, app, h - 1 - high, high, text, who)
+    _status(c, app)
+    if app.picker:
+        wb._picker(c, app, app.picker, y, stop - y)
+        return _finish(app, c)
+    hits = [] if app.focus or hub.area != "input" else app.completion()
+    if hits:  # nothing lies over a panel: what a request shows must be seen
+        n = max(0, min(len(hits), 6, stop - y - 5))  # some rows at every size: the keys go through this list
+        stop -= n
+        if n:
+            wb._completion(c, app, hits, stop, n)
+    height = stop - y
+    x, width, rw = wb.columns(w, app.focus, height < 10)
+    if hub.area == "binding" and height < 14 and not app.focus:  # too low for a narrow column
+        x, rw = 0, 0
+    lw = x - 1 if x else w
+    middle = bool(x) or app.focus or hub.area in ("input", "centre")
+    if (x and (rw or hub.area != "binding")) or (not middle and hub.area != "binding"):
+        _left(c, hub, (y, 0, height, lw), everyone, not x)
+    if rw or (hub.area == "binding" and not app.focus):
+        _binding(c, hub, (y, w - rw, height, rw) if rw else (y, 0, height, lw))
+    hub.gate = None
+    hub.repo.look(app.folder(job) if job else "", hub.tab == 1)
+    if middle:
+        c.box(y, x, height, width, "cyan" if hub.area == "centre" or app.focus else "border", [], [])
+        y, x, height, width = y + 1, x + 2, height - 2, width - 4
+        if height >= 8:
+            _tabs(c, hub, (y, x, height, width), everyone)
+            y, height = y + 2 + air, height - 2 - air
+        height -= 0 if app.focus else _gate(c, app, (y, x, height, width), job)
+        inner = (y, x, height, width)
+        if height < 1:
+            pass
+        elif hub.kanban:
+            _kanban(c, jobs, job, inner)
+        elif hub.tab == 1:
+            _changes(c, app, job, inner)
+        elif hub.tab == 2:
+            _trace(c, app, job, everyone, inner)
+        else:
+            _flow(c, app, jobs, job, inner)
+    return _finish(app, c)
+
+
+def _finish(app: Any, c: wb._Canvas) -> list[Any]:
+    return [(y, x, text.translate(ASCII), style) for y, x, text, style in c.ops] if app.ascii else c.ops
+
+
+def context(job: Any, conv: chat.Conv | None) -> tuple[int, int] | None:
+    """(tokens in the context of a conversation, how many fit), or None if one of them is not known."""
+    if not conv or not conv.used:
+        return None
+    window = conv.window or WINDOWS.get(str(getattr(conv, "model", "")), 0)
+    return (conv.used, window) if window else None

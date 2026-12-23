@@ -20,6 +20,15 @@ TEAM = {
     "builder": ("Engineer / Builder", "WORKER"),
     "reviewer": ("Independent Reviewer", "GATEKEEPER"),
 }
+# the same where there is little room
+SHORT = {
+    "eggbot": "Eggbot",
+    "chief-of-staff": "CoS",
+    "engineering-lead": "Eng Lead",
+    "researcher": "Researcher",
+    "builder": "Builder",
+    "reviewer": "QA Reviewer",
+}
 TIERS = dict(TEAM.values())  # name -> tier
 GROUPS = (*TIERS, "other")  # headings of the board
 _HEADING = {
@@ -74,6 +83,10 @@ def _word(text: str) -> str:
 def group(role: str) -> str:
     """The heading a role stands under."""
     return _HEADING.get(role) or _HEADING.get(_word(role), "other")
+
+
+def short(heading: str) -> str:
+    return next((SHORT[kind] for kind, (name, _) in TEAM.items() if name == heading), heading)
 
 
 def role(agent_type: str, desc: str, tools: Sequence[tuple[str, str]] = ()) -> str:

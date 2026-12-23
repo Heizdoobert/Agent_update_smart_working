@@ -21,7 +21,7 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, cast
 
-from agent_system.observe import _wfiles, _winboard, _wrole, _wteam, chat, roster, top
+from agent_system.observe import _wfiles, _whub, _winboard, _wrole, _wteam, chat, redact, roster, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -118,8 +118,9 @@ def _aged(text: str, secs: float) -> str:
     return f"{text} {_winboard._ago(secs)}" if secs > LONG else text
 
 
+@functools.lru_cache(maxsize=256)
 def _first_line(text: str) -> str:
-    return chat.clean(next((ln for ln in text[:2000].split("\n") if ln.strip()), "").strip())[:200]
+    return redact.mask_text(chat.clean(next((ln for ln in text[:2000].split("\n") if ln.strip()), "").strip()))[:200]
 
 
 def _tally(todos: chat.Todos | None) -> tuple[int, int] | None:
@@ -691,7 +692,9 @@ class App(top.App):
         self.steps_view = self.show_done = self.narrow = self.tree = False
         self.opened: set[str] = set()  # roles whose old agents are shown
         self.picker: Picker | None = None
-        self.team: _wteam.Screen | None = None
+        self.team: _wteam.Editor | None = None
+        self.hub = _whub.Hub(self)
+        self.warned = False  # that ^Q would lose text
         self.panel_scroll = 0
         self.comp_row = 0
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
@@ -718,7 +721,9 @@ class App(top.App):
     # -- selection --
 
     def jobs(self) -> list[top.Job]:
-        return self.m.jobs(self.v.only_run)
+        jobs = self.m.jobs(self.v.only_run)
+        name = _wrole.TEAM[self.hub.kind][0]
+        return [j for j in jobs if cast(Job, j).group == name] if self.hub.only else jobs
 
     def selected(self) -> Job | None:
         return cast("Job | None", _winboard.selected(cast("list[Any]", self.jobs()), self.v))
@@ -764,6 +769,8 @@ class App(top.App):
     def _check(self, job_id: str) -> tuple[str, str, str]:
         r = self.m.rows.get(job_id)
         sid = job_id[5:]
+        if not r and sid.lower() not in self.m.waits:  # one that waits is listed without a row
+            return "this agent is no longer listed", "", ""
         if not r or not job_id.startswith("main:") or r["status"] != "done":
             return "it belongs to its own terminal and takes no input here", "", ""
         if r.get("uid") != top._uid():
@@ -780,6 +787,16 @@ class App(top.App):
     # -- keys --
 
     def feed(self, keys: list[str]) -> None:
+        self.hub.hear(keys)
+        if self.hub.small:  # nobody sees what a key would do
+            self.redraw |= "REDRAW" in keys
+            text = "".join(k if len(k) == 1 else "\0" for k in keys)
+            began, ended = text.rfind("\x1b[200~"), text.rfind("\x1b[201~")
+            if began != ended:  # a paste may start or end while nothing is shown
+                self.paste = began > ended
+            elif not self.paste:
+                self.quit |= "\x11" in keys
+            return
         if self.focus and self.pane:
             if "REDRAW" in keys:
                 self.redraw = True
@@ -803,7 +820,7 @@ class App(top.App):
             if seq:
                 i += seq.end()
                 self.paste = {"[200~": True, "[201~": False}.get(seq.group()[1:], self.paste)
-                self._key({"H": "HOME", "F": "END"}.get(seq.group()[-1], "NONE"))
+                self._key({"H": "HOME", "F": "END", "Z": "BACKTAB"}.get(seq.group()[-1], "NONE"))
                 continue
             i += 1
             if k == "\x19":
@@ -819,10 +836,14 @@ class App(top.App):
                 self._insert(k)
 
     def _insert(self, k: str) -> None:
-        p = self.picker
+        p, self.warned = self.picker, False
         if self.team:
             self.team.insert(k)
         elif not p:
+            if self.hub.area != "input" and not self.paste:
+                self.hub.char(k)
+                return
+            self.hub.area = "input"  # pasted text is text, whoever has the keys
             super()._insert(k)
             self.comp_row = 0
         elif p.tab == "new" and k.isprintable():
@@ -833,19 +854,28 @@ class App(top.App):
 
     def _key(self, k: str) -> None:
         v = self.v
+        if k == "QUIT" and self.team and self.team.dirty and not self.warned:
+            self.warned, v.msg = True, "not saved: Esc saves, ^Q again quits without it"
+            return
+        self.warned = False
         if k in ("QUIT", "REDRAW", "NONE"):
             super()._key(k)
         elif self.team:
             self.team.key(k)
         elif k == "TEAM":
-            self.picker, self.team = None, _wteam.Screen(self)
+            self.picker = None
+            self.hub.show_team()
         elif k == "DENY":
             self._deny()
         elif self.picker:
             self._pick_key(k)
         elif k == "PICK":
             self._pick_open()
-        elif self.completion() and self._complete_key(k):
+        elif k == "BACKTAB":
+            self.hub.next()
+        elif self.hub.area == "input" and self.completion() and self._complete_key(k):
+            pass
+        elif not (k in ("PGUP", "PGDN") and self.current_ask()) and self.hub.key(k):
             pass
         elif k == "ENTER":
             self._enter()
@@ -886,10 +916,8 @@ class App(top.App):
         elif not v.buf.strip():
             if ask:
                 self._deny()
-            elif v.sel == _winboard.DONE:
-                self.show_done = not self.show_done
-            elif v.sel and _winboard.is_fold(v.sel):
-                self.opened ^= {v.sel.removeprefix(_winboard.OLD)}
+            elif _winboard.is_fold(v.sel):
+                self.toggle_fold()
             else:
                 v.chat = True
         elif ask and ask.question:
@@ -900,6 +928,12 @@ class App(top.App):
             v.buf, v.pos = "", 0
         else:
             self.send()
+
+    def toggle_fold(self) -> None:
+        if self.v.sel == _winboard.DONE:
+            self.show_done = not self.show_done
+        elif self.v.sel:
+            self.opened ^= {self.v.sel.removeprefix(_winboard.OLD)}
 
     def _line_move(self, step: int) -> bool:
         """Up/Down inside a text of several lines; False at its first or last line, where the history takes over."""
@@ -975,7 +1009,7 @@ class App(top.App):
         if not ask:
             return None
         root, job = self._root_of(ask), self.m._conv_job(ask.who, time.monotonic())
-        title = chat.clean(f"{root.backend.name} #{root.n} · {job.role} asks: {ask.tool}")
+        title = chat.clean(f"{root.backend.name} #{root.n} · {job.group} asks: {ask.tool}")
         text = [*([f"reason: {ask.why}", ""] if ask.why else []), *ask.body.split("\n")]
         keys = "type the answer, Enter sends   ^D deny" if ask.question else "^Y allow once   ^D deny   Enter (empty) deny"
         return _winboard.Panel(title, [_visible(x) for x in text], keys, len(self._asks()))
@@ -1006,7 +1040,10 @@ class App(top.App):
 
     def _deny(self) -> None:
         ask = self.current_ask()
-        if ask:
+        if ask and not self._ask_visible:  # in a narrow window another panel can have its place
+            self.picker, self.hub.area = None, "input"
+            self.v.msg = "not denied: the request was not on the screen, here it is"
+        elif ask:
             self._root_of(ask).answer(ask, False)
 
     # -- picker --
@@ -1081,7 +1118,7 @@ class App(top.App):
         if p.tab == "switch":
             if p.open:
                 self._select(self._open_ids[p.row])
-                v.chat, self.picker = True, None
+                v.chat, self.picker, self.hub.area = True, None, "input"
             return
         name, why = p.platforms[p.platform]
         folder = os.path.abspath(os.path.join(v.cwd, os.path.expanduser(p.folder.strip() or "~")))
@@ -1092,7 +1129,7 @@ class App(top.App):
         else:
             self.choice[name] = (p.model.strip(), p.playbooks[p.playbook] if name == "claude" else "")
             v.cwd, v.target, v.sel, v.scroll = folder, name, None, 0
-            self.picker = None
+            self.picker, self.hub.area = None, "input"
             v.msg = f"type the first message for the new {name} conversation"
 
     # -- "/" and "@" completion --
@@ -1113,7 +1150,7 @@ class App(top.App):
         clock, out = time.monotonic(), []
         for c in reversed(self.m.convs):
             job = self.m._conv_job(c, clock)
-            name = chat.clip(self.m.scrub(f"{job.role}: {job.description or job.platform}"), 60)
+            name = chat.clip(self.m.scrub(f"{_winboard.team(job, True)}: {job.description or job.platform}"), 60)
             if typed.lower() in name.lower():
                 out.append((name, c.id))
         return out[:5]
@@ -1257,7 +1294,10 @@ class App(top.App):
         extra = ["--model", model] if model else list(self.extra.get(name, []))
         bad = ""
         if playbook == _wteam.NAME:
-            cfg, bad = _wteam.load()
+            cfg, bad, seen = _wteam.read()
+            if bad or seen != self.hub.seen:  # another team than the one BINDING shows
+                v.msg = f"nothing sent: {bad or 'team.json changed on disk'}; ^R opens the team"
+                return None
             args = _wteam.launch_args(cfg)
             if not args:
                 v.msg = "every role of the team is off: ^R opens it"
@@ -1385,7 +1425,7 @@ class App(top.App):
     # -- loop --
 
     def pump(self) -> bool:
-        changed = any([r.pump() for r in self.m.roots])
+        changed = any([r.pump() for r in self.m.roots]) | self.hub.pump()
         self._stamp()
         for r in self.m.roots:
             if r.commands:
@@ -1461,16 +1501,41 @@ class App(top.App):
     # -- for the board --
 
     def draw(self, h: int, w: int) -> list[top.Op]:
-        self.narrow = w < _winboard.WIDE
+        self.narrow = _whub.low(h, w)
         self._ask_visible = False
-        if self.team and not self.focus and h >= 14 and w >= 60:
-            self._seen = None
-            return self.team.draw(h, w)
         at = _wfiles.token(self.v.buf, self.v.pos)
         self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
-        ops = _winboard.draw(cast(Any, self), h, w)
-        self._seen = self.selected() if not self.picker and (self.v.chat or not self.narrow) else None
+        ops = _whub.draw(self, h, w)
+        flow = not (self.picker or self.team or self.hub.tab or self.hub.kanban or self.hub.small)
+        self._seen = self.selected() if flow and (self.v.chat or not self.narrow) else None
         return ops
+
+    def everyone(self) -> list[top.Job]:
+        return self.m.jobs(self.v.only_run)
+
+    def folder(self, job: Any) -> str:
+        """Where an agent works, "" if that is not known or not ours to look into."""
+        if job.conv:
+            return str(job.conv.cwd)
+        r = job.row or {}
+        if r.get("uid") != top._uid():
+            return ""
+        own = self.m.info.get(job.id) or self.m.info.get(f"main:{r.get('session_id')}") or {}
+        return str(own.get("cwd") or "")
+
+    def context(self, job: Any) -> tuple[int, int] | None:
+        return _whub.context(job, job.conv or self.m.transcript(job)) if job else None
+
+    def short_target(self) -> str:
+        """Who gets the text, as it stands before it."""
+        c, t = self._target(), self.v.target
+        if isinstance(c, Kid):
+            return f"@{_winboard.team(self.m._conv_job(c, time.monotonic()), True)}#{c.root.n}"
+        if c:
+            return f"@{c.backend.name}#{c.n}"
+        if self._elsewhere():
+            return "@nobody" if self.resumable(t)[0] else "@claude (resume)"
+        return f"@{t if t in self.m.backends else next(iter(self.m.backends), 'nobody')} (new)"
 
     def items(self, job: top.Job) -> list[chat.Item]:
         if job.conv:
@@ -1489,7 +1554,7 @@ class App(top.App):
         if todos:
             states = {"completed": "done", "in_progress": "running", "inProgress": "running"}
             return "tasks", [_winboard.Part(states.get(s, "todo"), chat.clean(self.m.scrub(t))) for s, t in todos.values()]
-        jobs = cast("list[Job]", self.jobs())
+        jobs = cast("list[Job]", self.everyone())
         at = next((i for i, j in enumerate(jobs) if j.id == job.id), len(jobs))
         kids = []
         since = getattr(c, "asked", 0.0) if c else self.m.asked.get(job.id, 0.0)
@@ -1499,13 +1564,14 @@ class App(top.App):
             if j.depth == job.depth + 1 and (j.began >= since or j.state == "running"):
                 kids.append(j)
         kids.sort(key=lambda j: _winboard._urgency(cast(Any, j)))
-        return "this request" if since else "sub-agents", [self._part(j, j.description or j.role, now) for j in kids]
+        return "this request" if since else "sub-agents", [self._part(j, j.description or j.group, now) for j in kids]
 
     @staticmethod
     def _part(j: Job, title: str, now: dt.datetime) -> _winboard.Part:
         ended = j.state in _winboard.FINISHED
         state = "needs" if j.needs_you else j.state if ended else "running" if j.state == "running" and j.quiet is None else "quiet"
-        return _winboard.Part(state, title, j.role, j.result if ended else j.now or j.state, _winboard._secs(cast(Any, j), now))
+        detail = j.result if ended else j.now or j.state
+        return _winboard.Part(state, title, _winboard.team(j, True), detail, _winboard._secs(cast(Any, j), now))
 
     def _steps(self, root: Live, now: dt.datetime) -> list[_winboard.Part]:
         """Each step with its newest sub-agent. After a failed check the later steps are open again."""
@@ -1521,7 +1587,7 @@ class App(top.App):
         for i, s in enumerate(steps):
             k2 = newest.get(s.name) if i <= at else None
             part = self._part(self.m._conv_job(k2, clock), s.name, now) if k2 else _winboard.Part("todo", s.name)
-            part.role = s.role
+            part.role = _wrole.short(_wrole.group(s.role))
             out.append(part)
         return out
 
@@ -1558,7 +1624,7 @@ class App(top.App):
         if isinstance(c, Kid):
             root = c.root
             relay = root.backend.relays and not root.mem.get("direct", {}).get(c.key)
-            role = self.m._conv_job(c, time.monotonic()).role
+            role = self.m._conv_job(c, time.monotonic()).group
             text = f"{role} {'via' if relay else 'of'} {root.backend.name} #{root.n}{' (relay)' if relay else ''} · {c.title}"
         elif c:
             text = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", str(getattr(c, "model", "")), top._tilde(c.cwd))))
@@ -1600,5 +1666,6 @@ def run(args: argparse.Namespace) -> int:
     import curses
 
     app.beep = curses.beep
+    app.hub.start()
     top.run_tui(app)
     return 0

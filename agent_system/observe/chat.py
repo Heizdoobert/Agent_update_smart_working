@@ -213,6 +213,14 @@ def _end_group(proc: subprocess.Popen[bytes]) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
 
 
+def tokens(usage: Any) -> int:
+    """What one request of claude had in its context, by the usage that came with the answer."""
+    if not isinstance(usage, dict):
+        return 0
+    parts = (usage.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))
+    return sum(n for n in parts if isinstance(n, int))
+
+
 class Conv:
     def __init__(self, n: int, backend: Backend, cwd: str, extra: list[str], emit: Callable[[Conv, str, str], None]) -> None:
         self.n, self.backend, self.cwd, self.extra, self.emit = n, backend, cwd, extra, emit
@@ -221,6 +229,7 @@ class Conv:
         self.state = "new"  # new | running | done | failed | permission | stopped
         self.error, self.secs = "", 0.0
         self.cost: float | None = None
+        self.used = self.window = 0  # tokens in its context, and how many fit in; 0 = not known
         self.proc: subprocess.Popen[bytes] | None = None
         self.started, self.stop_at, self.kills = 0.0, 0.0, 0
         self.out, self.err, self.skip = b"", b"", False

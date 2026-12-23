@@ -269,6 +269,7 @@ class Codex(Driver):
             who.tool(p["itemId"], out=_diff(p["changes"]))
         elif method == "thread/tokenUsage/updated" and p.get("turnId") == m["turn"].get(tid):  # resume replays old ones
             total, last = p["tokenUsage"]["total"], p["tokenUsage"]["last"]
+            who.used, who.window = last.get("totalTokens") or 0, p["tokenUsage"].get("modelContextWindow") or 0
             base = m["use"].get(tid, ({k: total[k] - last.get(k, 0) for k in total}, None))[0]
             m["use"][tid] = (base, total)
         elif method == "thread/closed" and isinstance(who, Kid):

@@ -304,6 +304,7 @@ class Claude(_winlive.Driver):
             if isinstance(who, (_winlive.Live, _winlive.Kid)) and isinstance(model, str) and not model.startswith("<"):
                 if who is not conv or not sub:
                     who.model = model
+                    who.used = chat.tokens(msg.get("usage")) or who.used
         for b in blocks:
             if b["type"] == "tool_use":
                 conv.owner[b["id"]] = who
@@ -356,6 +357,10 @@ class Claude(_winlive.Driver):
         conv.sid = d.get("session_id") or conv.sid
         if isinstance(d.get("total_cost_usd"), (int, float)):
             conv.cost = d["total_cost_usd"]
+        for model, use in (d.get("modelUsage") or {}).items():
+            for c in (conv, *conv.kids.values()):
+                if getattr(c, "model", "") == model and isinstance(use.get("contextWindow"), int):
+                    c.window = use["contextWindow"]
         own = (d.get("origin") or {}).get("kind") != "task-notification"
         if not own and (conv.mem.get("user") or conv.mem.get("cmd")) and not conv.stop_at:
             return  # what the user sent is still to be answered
