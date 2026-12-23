@@ -248,16 +248,20 @@ def _numbers(curses: Any) -> dict[str, int]:
 def theme(curses: Any) -> dict[str, int]:
     """The styles of run_tui's palette() in this palette, plus those of the hub. Call after start_color."""
     if not curses.has_colors():
-        plain = {k: curses.A_BOLD if b else curses.A_DIM if c in ("comment", "dark", "border") else 0 for k, (c, b) in _STYLES.items()}
-        st = {k + s: a for k, a in plain.items() for s in ("", "_row", "_bar", "_gate")}
-        st |= {k + "_sel": a | curses.A_REVERSE for k, a in plain.items()}
-        return {**st, "badge": curses.A_REVERSE, "tab": curses.A_REVERSE, "base_row": 0, "base_bar": 0, "base_gate": 0}
+        dim, rev, bold = curses.A_DIM, curses.A_REVERSE, curses.A_BOLD
+        # cyan is the frame of the panel that has the keys: many of these terminals have no dim for the others
+        plain = {k: bold if b or c == "cyan" else dim if c in ("comment", "dark", "border") else 0 for k, (c, b) in _STYLES.items()}
+        plain["base"] = 0
+        st = {k + s: a | f for k, a in plain.items() for s, f in (("", 0), ("_bar", 0), ("_gate", 0), ("_row", rev), ("_sel", rev | bold))}
+        return {**st, "badge": rev, "tab": rev}
     number = _numbers(curses)
     # PDCurses makes bold by setting bit 8 of the colour number: with 256 colours that is another colour altogether
     bold = curses.A_BOLD if curses.COLORS < 256 or sys.platform != "win32" else 0
     pairs: dict[tuple[int, int], int] = {}
 
     def pair(fg: str, bg: str) -> int:
+        if curses.COLORS < 256 and bg in ("line", "sel"):  # a blue row: cyan and magenta cannot be read on it
+            fg = "fg"
         key = number[fg], number[bg]
         if key not in pairs:
             pairs[key] = len(pairs) + 1
