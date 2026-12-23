@@ -358,7 +358,8 @@ def row_opened(a: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     job = _wintop.Job(f"main:{SID}", "done", "x", row={"uid": os.getuid(), "session_id": SID})
     with monkeypatch.context() as mp:
         mp.setattr(a, "selected", lambda: job)
-        mp.setattr(a, "resumable", lambda _: ("", SID, str(tmp_path)))
+        mp.setattr(a, "_check", lambda _: ("", SID, str(tmp_path)))
+        mp.setattr(a, "_look_ended", lambda _: ("", "", ""))
         a.feed(["\x0f"])
 
 

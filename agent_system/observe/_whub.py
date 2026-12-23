@@ -1347,7 +1347,7 @@ def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], 
         c.put(y + 1 + i, x, [(ln, "")], w - 1)
     if not v.buf and not app.picker and not hub.sure:
         why = app.refusal(v.target) if v.chat else ""
-        say = why or ("type a message" if v.chat else "type its first message")
+        say = why or ("type its first message" if not v.chat else "type a message" + ": it resumes this session" * ("(resume" in who))
         c.put(y + 1, x + 1, [(say if mine else "" if hub.kanban else "Esc: type a message", "yel" if why else "dim")], w - 2)
     v.caret = mine or bool(app.picker and app.picker.tab == "new" and app.picker.field in (1, 2))
     if mine:
