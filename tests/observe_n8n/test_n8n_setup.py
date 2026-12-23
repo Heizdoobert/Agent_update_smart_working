@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import sys
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +24,9 @@ _spec = importlib.util.spec_from_file_location("n8n_setup", OBS / "n8n_setup.py"
 assert _spec and _spec.loader
 n8n_setup = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(n8n_setup)
+
+
+LINUX_HOST = "n8n_setup.py is a deploy script for the Linux host: it needs O_NOFOLLOW, uids and mode 0600 files"
 
 
 class Fake:
@@ -110,6 +114,8 @@ def make_handler(fake: Fake) -> type[BaseHTTPRequestHandler]:
 
 @pytest.fixture
 def n8n() -> Iterator[tuple[Fake, str]]:
+    if sys.platform == "win32":
+        pytest.skip(LINUX_HOST)
     fake = Fake()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(fake))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -142,7 +148,7 @@ def test_setup_creates_once_and_is_idempotent(n8n: tuple[Fake, str], tmp_path: P
     assert len(fake.published) == 2  # ingest + roster page; the sub-workflow pipeline is never published
     ids_path = tmp_path / "ids.json"
     assert oct(ids_path.stat().st_mode & 0o777) == "0o600"
-    ids = json.loads(ids_path.read_text())
+    ids = json.loads(ids_path.read_text(encoding="utf-8"))
     assert ids["credential_id"].startswith("cred") and set(ids["tables"]) == {"agent_events", "agent_roster"}
 
     assert _run(url, tmp_path) == 0
@@ -158,7 +164,7 @@ def test_setup_creates_once_and_is_idempotent(n8n: tuple[Fake, str], tmp_path: P
 def test_placeholders_replaced_in_created_workflow(n8n: tuple[Fake, str], tmp_path: Path) -> None:
     fake, url = n8n
     assert _run(url, tmp_path) == 0
-    ids = json.loads((tmp_path / "ids.json").read_text())
+    ids = json.loads((tmp_path / "ids.json").read_text(encoding="utf-8"))
     by_name = {w["name"]: json.dumps(w) for w in fake.workflows.values()}
     for text in by_name.values():
         assert "__" not in re.sub(r"__rl", "", text)
@@ -195,7 +201,7 @@ def test_query_roster_sorted_and_limited(n8n: tuple[Fake, str], tmp_path: Path, 
 
 
 def _wf() -> dict[str, Any]:
-    wf = json.loads(WORKFLOW.read_text())
+    wf = json.loads(WORKFLOW.read_text(encoding="utf-8"))
     assert isinstance(wf, dict)
     return wf
 
@@ -227,7 +233,7 @@ def test_workflow_static_shape() -> None:
 
 
 def test_workflow_no_placeholders_after_substitution() -> None:
-    raw = WORKFLOW.read_text()
+    raw = WORKFLOW.read_text(encoding="utf-8")
     assert {"__CRED_ID__", "__EVENTS_TABLE_ID__", "__ROSTER_TABLE_ID__"} <= set(re.findall(r"__[A-Z_]+__", raw))
     assert "__PIPELINE_WF_ID__" in raw
     wf = n8n_setup.render_workflow(raw, "c1", "t1", "t2", "p1")
@@ -243,7 +249,7 @@ def test_workflow_columns_match_setup_tables() -> None:
 
 
 def test_compose_loopback_and_pinned() -> None:
-    text = (OBS / "docker-compose.yml").read_text()
+    text = (OBS / "docker-compose.yml").read_text(encoding="utf-8")
     ports = re.findall(r"^\s*-\s*[\"']?([\d.:]+:\d+:\d+)[\"']?\s*$", text, re.M)
     assert ports == ["127.0.0.1:5678:5678"]
     assert not re.search(r"^\s*-\s*[\"']?(?:0\.0\.0\.0:)?\d+:\d+", text, re.M)
@@ -310,6 +316,7 @@ def test_error_text_masks_secret_before_truncating() -> None:
     assert API_KEY[:6] not in text and SECRET[:6] not in text and "[REDACTED]" in text
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=LINUX_HOST)
 def test_read_secret_file_refuses_symlink_fifo_and_bad_owner_mode(tmp_path: Path) -> None:
     good = tmp_path / "good"
     good.write_text("v\n")
@@ -347,7 +354,7 @@ def test_render_fails_when_placeholder_left() -> None:
 def test_rotate_secret_patches_credential_in_place(n8n: tuple[Fake, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     fake, url = n8n
     assert _run(url, tmp_path) == 0
-    cred_id = json.loads((tmp_path / "ids.json").read_text())["credential_id"]
+    cred_id = json.loads((tmp_path / "ids.json").read_text(encoding="utf-8"))["credential_id"]
     new = "rotated-secret-CCCC3333"
     args = _files(tmp_path)
     (tmp_path / "s").write_text(new + "\n")
@@ -368,7 +375,7 @@ def test_rotate_secret_without_known_credential_exits_1(n8n: tuple[Fake, str], t
 def test_source_tool_in_both_tables_and_workflow() -> None:
     for t in ("agent_events", "agent_roster"):
         assert ("source_tool", "string") in n8n_setup.TABLES[t]
-    wf = json.loads(WORKFLOW.read_text())
+    wf = json.loads(WORKFLOW.read_text(encoding="utf-8"))
     code = next(n for n in wf["nodes"] if n["type"] == "n8n-nodes-base.code")["parameters"]["jsCode"]
     assert code.count("source_tool:") == 2 and "'unknown'" in code and "'claude-code'" in code
     for t in ("agent_events", "agent_roster"):
@@ -404,16 +411,16 @@ def test_page_password_file_created_0600_reused_never_leaked(n8n: tuple[Fake, st
     assert _run(url, tmp_path) == 0
     pp = tmp_path / "pp"
     assert oct(pp.stat().st_mode & 0o777) == "0o600"
-    pw = pp.read_text().strip()
+    pw = pp.read_text(encoding="utf-8").strip()
     assert len(pw) >= 24
     assert fake.creds[1]["data"] == {"user": "viewer", "password": pw}
     out = capsys.readouterr()
     assert str(pp) in out.out and "mode 0600" in out.out and "password created" in out.out
-    blobs = out.out + out.err + json.dumps(list(fake.workflows.values())) + (tmp_path / "ids.json").read_text()
+    blobs = out.out + out.err + json.dumps(list(fake.workflows.values())) + (tmp_path / "ids.json").read_text(encoding="utf-8")
     assert pw not in blobs
 
     assert _run(url, tmp_path) == 0  # idempotent: same file, same credential, no PATCH
-    assert pp.read_text().strip() == pw and len(fake.creds) == 2 and fake.patched == []
+    assert pp.read_text(encoding="utf-8").strip() == pw and len(fake.creds) == 2 and fake.patched == []
     out = capsys.readouterr()
     assert "password reused" in out.out and pw not in out.out + out.err
 
@@ -421,11 +428,11 @@ def test_page_password_file_created_0600_reused_never_leaked(n8n: tuple[Fake, st
 def test_lost_password_file_is_regenerated_and_pushed_to_existing_credential(n8n: tuple[Fake, str], tmp_path: Path) -> None:
     fake, url = n8n
     assert _run(url, tmp_path) == 0
-    ids = json.loads((tmp_path / "ids.json").read_text())
-    old = (tmp_path / "pp").read_text()
+    ids = json.loads((tmp_path / "ids.json").read_text(encoding="utf-8"))
+    old = (tmp_path / "pp").read_text(encoding="utf-8")
     (tmp_path / "pp").unlink()
     assert _run(url, tmp_path) == 0
-    new = (tmp_path / "pp").read_text()
+    new = (tmp_path / "pp").read_text(encoding="utf-8")
     assert new != old and len(fake.creds) == 2
     assert fake.patched == [(ids["page_credential_id"], {"data": {"user": "viewer", "password": new.strip()}})]
 
