@@ -487,7 +487,7 @@ def mask_lines(text: str) -> list[str]:
             sign = ln[:1] if ln[:1] in ("+", "-", " ") else ""
             data = _KEY_DATA.fullmatch(ln, len(sign))
             # a line of a key is long; only its last one can be as short as a word of code
-            last = i + 1 == len(lines) or _KEY_END.search(lines[i + 1])
+            last = i + 1 == len(lines) or lines[i + 1][:1] != ln[:1] or _KEY_END.search(lines[i + 1])
             if end := _KEY_END.search(ln):
                 ln, inside = sign[: end.start()] + ln[len(sign) : end.start()].rstrip(_BASE64) + redact.REDACTED + ln[end.end() :], False
             elif data and (len(data[1]) >= 20 or last):

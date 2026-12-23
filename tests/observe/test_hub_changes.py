@@ -186,6 +186,13 @@ def test_a_key_is_masked_line_by_line_and_ends_where_code_begins(sign: str) -> N
     assert shown(*putty, *CODE)[-5:] == code
 
 
+def test_a_key_that_replaces_another_is_hidden() -> None:
+    old, new = [*KEY[1:4], "hunter=="], [ln.swapcase() for ln in KEY[1:4]] + ["HUNTER=="]
+    lines = [" " + KEY[0], *["-" + ln for ln in old], *["+" + ln for ln in new], " " + KEY[-1], *["+" + ln for ln in CODE]]
+    got = _whub.mask_lines("\n".join(lines))
+    assert got[1:9] == ["-[REDACTED]"] * 4 + ["+[REDACTED]"] * 4 and got[10:] == ["+" + ln for ln in CODE]
+
+
 def test_the_number_of_lines_never_changes() -> None:
     parts = [*KEY[:3], *KEY[-2:], *CODE, "PASSWORD='", 'token: "', "'", '"', "cookie:", "A=1", "\r", "Bearer ", "curl -u '", "PuTTY-User-Key-File-3: x"]
     pick = random.Random(7)
