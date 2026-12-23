@@ -430,20 +430,22 @@ def test_role_view_groups_by_role_and_session_with_the_urgent_ones_first() -> No
         return j
 
     jobs = [
-        job("old one", "coder", "s1", "done", active=1.0),
-        job("writes it", "coder", "s1", active=900.0, progress=(2, 5), step="3/5 fix"),
-        job("other work", "coder", "s2", active=300.0),
-        job("tests it", "tester", "s1", "done", active=800.0),
-        job("asks", "reviewer", "s2", needs_you="allow Bash?"),
+        job("old one", "Engineer / Builder", "s1", "done", active=1.0),
+        job("writes it", "Engineer / Builder", "s1", active=900.0, progress=(2, 5), step="3/5 fix"),
+        job("other work", "Engineer / Builder", "s2", active=300.0),
+        job("tests it", "Researcher", "s1", "done", active=800.0),
+        job("asks", "Independent Reviewer", "s2", needs_you="allow Bash?"),
     ]
     a = App(jobs)
     a.tree = False
     text = render(a, 50, 160)
-    order = ["REVIEWER", "asks", "CODER", "title s1", "writes it", "title s2", "other work", "TESTER"]
+    order = ["GATEKEEPER", "INDEPENDENT REVIEWER", "asks", "── WORKER", "ENGINEER / BUILDER", "title s1", "writes it"]
+    order += ["title s2", "other work", "RESEARCHER"]
     at = 0
     for x in [*order, "+ 1 old"]:
         at = text.index(x, at)  # each one after the last
     assert "2 running" in text and "3/5 fix" in text and "├─" in text and "└─" in text
+    assert "── WORKER" not in render(a, 18, 160)  # a heading of a tier only takes a row that is free
     ids = [r.id for r in wb.rows(cast(Any, a), cast(Any, jobs), None) if r.id]
     assert {"asks", "writes it", "other work"} <= set(ids)  # never folded
     a.v.sel = "other work"
@@ -511,7 +513,7 @@ def crowd() -> App:
     out = [Job(f"r{i}", state="running", description=f"job {i:02d}", now=f"editing {i}.py") for i in range(20)]
     out += [Job(f"d{i}", state="done", description=f"gone {i}") for i in range(5)] + [Job("n", description="asks", needs_you="allow Bash?")]
     for i, j in enumerate(out):
-        j.__dict__.update(group="coder", session=f"s{i}", session_title=f"title {i}", began=float(i))
+        j.__dict__.update(group="Engineer / Builder", session=f"s{i}", session_title=f"title {i}", began=float(i))
     a = App(out)
     a.tree = False
     return a
@@ -524,12 +526,12 @@ def test_a_long_board_uses_one_line_per_job() -> None:
     out = render(a, 30, 160)
     assert a.v.tight and all(f"job {i:02d} · title {i} " in out for i in range(20)), out
     assert "job 07 · title 7 · editing 7.py" in render(a, 30, 220)
-    assert "needs you: allow Bash?" in out and "+ 5 old" in out.split("\n")[2] and "CODER" in out.split("\n")[2]
+    assert "needs you: allow Bash?" in out and "+ 5 old" in out.split("\n")[2] and "ENGINEER / BUILDER" in out.split("\n")[2]
     ids = [r.id for r in wb.rows(cast(Any, a), cast(Any, a.jobs()), None) if r.id]
-    assert ids[:2] == [wb.OLD + "coder", "n"]  # the keys go through what is drawn
-    a.v.sel = wb.OLD + "coder"
+    assert ids[:2] == [wb.OLD + "Engineer / Builder", "n"]  # the keys go through what is drawn
+    a.v.sel = wb.OLD + "Engineer / Builder"
     assert "Enter shows" in render(a, 30, 160)
-    a.opened.add("coder")
+    a.opened.add("Engineer / Builder")
     assert "gone 3" in render(a, 45, 160)
 
 
@@ -547,21 +549,21 @@ def test_sessions_keep_their_place_when_a_helper_starts() -> None:
     a = App([Job("a", description="a"), Job("b", description="b"), Job("i", description="i", state="idle")])
     a.tree = False
     for j, session, began in zip(a.jobs(), ("one", "two", "three"), (1.0, 2.0, 3.0), strict=True):
-        j.__dict__.update(group="coder", session=session, session_title=session, began=began)
+        j.__dict__.update(group="Engineer / Builder", session=session, session_title=session, began=began)
 
     def order() -> list[str]:
         return [r.text[0][0] for r in wb.rows(cast(Any, a), cast(Any, a.jobs()), None) if r.first and not r.id]
 
     assert order() == ["two", "one", "three"]
     new = Job("c", description="c")
-    new.__dict__.update(group="coder", session="one", session_title="one", began=9.0)
+    new.__dict__.update(group="Engineer / Builder", session="one", session_title="one", began=9.0)
     a.jobs().append(new)
     assert order() == ["two", "one", "three"]
 
 
 def test_a_heading_counts_each_job_once() -> None:
     j = Job("n", description="asks", state="idle", needs_you="an open dialog")
-    j.__dict__.update(group="coder", session="s", session_title="t", began=1.0)
+    j.__dict__.update(group="Engineer / Builder", session="s", session_title="t", began=1.0)
     a = App([j])
     a.tree = False
     out = render(a, 30, 160)

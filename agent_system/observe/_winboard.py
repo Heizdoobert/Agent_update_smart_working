@@ -18,7 +18,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
 from agent_system.observe import chat
-from agent_system.observe._wrole import GROUPS
+from agent_system.observe._wrole import GROUPS, TIERS
 from agent_system.observe.chat import Line, clean, clip, wid
 
 if TYPE_CHECKING:
@@ -172,6 +172,7 @@ class Row:
     second: str = ""
     title: str | None = None  # instead of the job's own
     where: str = ""  # its session, if that has no line of its own
+    spare: bool = False  # left out when the board is full
 
 
 def rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
@@ -223,6 +224,7 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
         titles[s] = getattr(j, "session_title", ""), min(began, titles.get(s, ("", began))[1])
     same = [t for t, _ in titles.values()]
     out: list[Row] = []
+    tier = ""
     for role, mine in sorted(by_role.items(), key=lambda kv: (min(2, *map(_urgency, kv[1])), GROUPS.index(kv[0]))):
         counts: Line = []
         for n, word, style in (
@@ -233,6 +235,10 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
         ):
             if n:
                 counts.append((f"  {n} {word}", style))
+        if TIERS.get(role, "") != tier:  # what is urgent goes first, so a tier can come twice
+            tier = TIERS.get(role, "")
+            if tier and not tight:
+                out.append(Row(text=[(f"── {tier}", "comment")], spare=True))
         old = [j for j in mine if foldable(j) and not _own(j)]
         shown = [j for j in mine if role in app.opened or j.id == sel or _own(j) or not foldable(j)]
         fold = f"+ {len(old)} old"
@@ -538,6 +544,8 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
         c.put(y, x + 2, [("no agents yet", "comment")], x + width)
         c.put(y + 1, x + 2, [("^K starts a conversation", "comment")], x + width)
         return
+    if sum(2 if r.job else 1 for r in entries) > height:
+        entries = [r for r in entries if not r.spare]
     sizes = [2 if r.job else 1 for r in entries]
     if sum(sizes) > height:
         v.tight = True  # Up and Down go through the same list
@@ -904,7 +912,7 @@ def _panel_rows(p: Panel, width: int) -> list[str]:
 def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     w = c.w
     keys = ["↑↓ field", "←→ change", "type to edit"] if p.tab == "new" else ["↑↓ select"]
-    entries = ["Esc close", "Enter choose", "Tab new/switch", *keys]
+    entries = ["Esc close", "Enter choose", "Tab new/switch", "^R team", *keys]
     while len("   ".join(entries)) > w - 8:
         entries.pop()
     hint = "   ".join(entries)
@@ -957,6 +965,7 @@ def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     yy += 1
     books: list[str] = getattr(p, "playbooks", [""])
     book = books[getattr(p, "playbook", 0) % len(books)] or "none"
+    book += "  (its models and roles: ^R)" if book == "team" else ""
     style = "comment" if len(books) < 2 else "cyanb"
     c.put(yy, 2, [(f"{'>' if p.field == 3 else ' '} {'playbook':<9}", "purple"), (book, style)], end)
 
@@ -998,10 +1007,10 @@ def _input(c: _Canvas, app: App, y: int, height: int, rows: list[str], row: int,
     v, w = app.v, c.w
     newline = "Ctrl-Enter new line" if sys.platform == "win32" else "^J new line"
     group = "^G by role" if app.tree else "^G by parent"
-    entries = ["Enter send", newline, "Tab next target", "^N/^P select", group, "^C stop", "^Q quit"]
+    entries = ["Enter send", newline, "Tab next target", "^N/^P select", group, "^R team", "^C stop", "^Q quit"]
     if one:
         entries.insert(0, "^T conversation" if not v.chat else "^T board" if app.steps_view else "^T steps")
-    for drop in ("^N/^P select", "Tab next target", "^C stop", group, newline, "Enter send"):
+    for drop in ("^N/^P select", "Tab next target", "^C stop", group, newline, "^R team", "Enter send"):
         if len("   ".join(entries)) <= w - 8:
             break
         entries.remove(drop)

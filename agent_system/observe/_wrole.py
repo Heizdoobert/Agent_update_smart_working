@@ -11,7 +11,25 @@ VAGUE = (
     "", "main", "general-purpose", "sub-agent", "subagent", "claude", "codex", "opencode", "agent", "default", "unknown", "fork",
     "worker",
 )  # fmt: skip
-GROUPS = ("lead", "planner", "searcher", "coder", "tester", "debugger", "reviewer", "docs", "other")  # headings of the board
+# the roles of the team, in the order of the tiers: agent type -> (name, tier)
+TEAM = {
+    "eggbot": ("Dr. Eggbot", "MANAGEMENT"),
+    "chief-of-staff": ("Chief of Staff", "MANAGEMENT"),
+    "engineering-lead": ("Engineering Lead", "MANAGEMENT"),
+    "researcher": ("Researcher", "WORKER"),
+    "builder": ("Engineer / Builder", "WORKER"),
+    "reviewer": ("Independent Reviewer", "GATEKEEPER"),
+}
+TIERS = dict(TEAM.values())  # name -> tier
+GROUPS = (*TIERS, "other")  # headings of the board
+_HEADING = {
+    **{kind: name for kind, (name, _) in TEAM.items()},
+    **dict.fromkeys(("lead", "orchestrator"), "Chief of Staff"),
+    "planner": "Engineering Lead",
+    **dict.fromkeys(("searcher", "debugger"), "Researcher"),
+    **dict.fromkeys(("coder", "docs"), "Engineer / Builder"),
+    "tester": "Independent Reviewer",
+}
 _WORDS = (  # in this order: the first word of the text that is found decides
     ("debugger", r"debug\w*|diagnos\w*|root cause"),
     ("reviewer", r"review\w*|audit\w*|verif(?:y|ies|ication)"),
@@ -55,8 +73,7 @@ def _word(text: str) -> str:
 
 def group(role: str) -> str:
     """The heading a role stands under."""
-    word = role if role in GROUPS else _word(role)
-    return "lead" if word == "orchestrator" else word or "other"
+    return _HEADING.get(role) or _HEADING.get(_word(role), "other")
 
 
 def role(agent_type: str, desc: str, tools: Sequence[tuple[str, str]] = ()) -> str:

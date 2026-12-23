@@ -158,6 +158,7 @@ class Live(chat.Conv):
         super().__init__(n, backend, cwd, extra, emit)
         self.sid = sid
         self.model = ""
+        self.team = False  # its main agent is the Chief of Staff of _wteam
         self.playbook = ""  # a name from _wplaybook; its arguments are part of `extra`
         self.commands: dict[str, str] = {}  # what may follow "/" (without it) -> one-line help, as the CLI reported it
         self.kids: dict[str, Kid] = {}  # in order of appearance

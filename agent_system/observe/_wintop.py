@@ -21,7 +21,7 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, cast
 
-from agent_system.observe import _wfiles, _winboard, _wrole, chat, roster, top
+from agent_system.observe import _wfiles, _winboard, _wrole, _wteam, chat, roster, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -41,6 +41,7 @@ KEY_NAMES = {
     "\x04": "DENY",
     "\x0b": "PICK",
     "\x07": "GROUP",
+    "\x12": "TEAM",
 }  # Enter is "\r"; Ctrl-Enter (Windows) or ^J is "\n"
 _SHELL = ("bash", "shell", "powershell", "command", "exec_command")
 _SID = re.compile(r"S-1-[\d-]+")
@@ -404,7 +405,7 @@ class Model(top.Model):
         if isinstance(c, Kid):
             role = self._role(c.id, c.role, desc or c.title, last)
         else:
-            role = root.playbook or _lead(desc, bool(root.kids))
+            role = root.playbook or _lead(desc, root.team or bool(root.kids))
         asks = [a for a in root.asks if a.who is c]
         running = [i for i in tools[-10:] if i.status == "run"]
         seen = self.active.get(c.id)
@@ -440,7 +441,7 @@ class Model(top.Model):
             token=token,
             progress=progress,
             unit="",
-            group="lead" if root.playbook and c is root else _wrole.group(role),
+            group=_wrole.group("lead" if root.playbook and c is root else role),
             session=root.id,
             session_title=" · ".join(filter(None, (root.title, _wrole._base(root.cwd)))),
         )
@@ -690,6 +691,7 @@ class App(top.App):
         self.steps_view = self.show_done = self.narrow = self.tree = False
         self.opened: set[str] = set()  # roles whose old agents are shown
         self.picker: Picker | None = None
+        self.team: _wteam.Screen | None = None
         self.panel_scroll = 0
         self.comp_row = 0
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
@@ -818,7 +820,9 @@ class App(top.App):
 
     def _insert(self, k: str) -> None:
         p = self.picker
-        if not p:
+        if self.team:
+            self.team.insert(k)
+        elif not p:
             super()._insert(k)
             self.comp_row = 0
         elif p.tab == "new" and k.isprintable():
@@ -831,6 +835,10 @@ class App(top.App):
         v = self.v
         if k in ("QUIT", "REDRAW", "NONE"):
             super()._key(k)
+        elif self.team:
+            self.team.key(k)
+        elif k == "TEAM":
+            self.picker, self.team = None, _wteam.Screen(self)
         elif k == "DENY":
             self._deny()
         elif self.picker:
@@ -1033,7 +1041,7 @@ class App(top.App):
             p.playbooks = ["none (claude only)"]
         else:
             try:
-                p.playbooks += list(importlib.import_module("agent_system.observe._wplaybook").PLAYBOOKS)
+                p.playbooks += [*importlib.import_module("agent_system.observe._wplaybook").PLAYBOOKS, _wteam.NAME]
             except ImportError:
                 pass
 
@@ -1247,7 +1255,16 @@ class App(top.App):
             return None
         model, playbook = self.choice.get(name, ("", ""))
         extra = ["--model", model] if model else list(self.extra.get(name, []))
-        if playbook:
+        bad = ""
+        if playbook == _wteam.NAME:
+            cfg, bad = _wteam.load()
+            args = _wteam.launch_args(cfg)
+            if not args:
+                v.msg = "every role of the team is off: ^R opens it"
+                return None
+            extra = args if "--model" in args else extra + args
+            self.choice[name] = (model, "")
+        elif playbook:
             try:
                 extra += importlib.import_module("agent_system.observe._wplaybook").launch_args(playbook)
             except (ImportError, KeyError, OSError) as e:
@@ -1255,7 +1272,9 @@ class App(top.App):
                 return None
             self.choice[name] = (model, "")
         conv = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
-        conv.playbook = playbook
+        conv.team = playbook == _wteam.NAME
+        conv.playbook = "" if conv.team else playbook
+        v.msg = bad
         return conv
 
     # -- the real CLI --
@@ -1444,6 +1463,9 @@ class App(top.App):
     def draw(self, h: int, w: int) -> list[top.Op]:
         self.narrow = w < _winboard.WIDE
         self._ask_visible = False
+        if self.team and not self.focus and h >= 14 and w >= 60:
+            self._seen = None
+            return self.team.draw(h, w)
         at = _wfiles.token(self.v.buf, self.v.pos)
         self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
         ops = _winboard.draw(cast(Any, self), h, w)
@@ -1514,7 +1536,8 @@ class App(top.App):
         if c:
             parent = c.parent.title if isinstance(c, Kid) else ""
             root = c.root if isinstance(c, Kid) else cast(Live, c)
-            pairs = [("parent", parent), ("playbook", root.playbook), ("folder", top._tilde(c.cwd)), ("session", root.sid)]
+            book = _wteam.NAME if root.team else root.playbook
+            pairs = [("parent", parent), ("playbook", book), ("folder", top._tilde(c.cwd)), ("session", root.sid)]
             pairs.append(("account", account(str(top._uid()))))
         else:
             r = r or {}
@@ -1546,7 +1569,9 @@ class App(top.App):
             name = v.target if v.target in self.m.backends else next(iter(self.m.backends), "")
             be = self.m.backends.get(name)
             model, playbook = self.choice.get(name, ("", ""))
-            if not model:
+            if playbook == _wteam.NAME:
+                model = ""  # that of the Chief of Staff
+            elif not model:
                 model = (self.extra.get(name) or [""])[-1]
             text = " · ".join(filter(None, (f"new {name}", model, playbook, top._tilde(v.cwd))))
             if be and be.why and be.why != "checking":
