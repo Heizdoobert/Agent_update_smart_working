@@ -50,6 +50,8 @@ class App:
         self.commands: list[tuple[str, str]] = []
         self.ends: list[bool] = []
         self.steps_view = self.show_done = False
+        self.tree = True  # most tests are about the view by parent
+        self.opened: set[str] = set()
         self.picker: wb.Picker | None = None
         self.ask: wb.Panel | None = None
         self.waiting = ""

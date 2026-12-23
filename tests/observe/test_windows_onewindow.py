@@ -146,6 +146,7 @@ def test_now(tool: str, detail: str, want: str) -> None:
 
 def test_tree_order(tmp_path: Path) -> None:
     a = app(tmp_path)
+    a.tree = True
     one, two, three = started(a, "one"), started(a, "two"), started(a, "three")
     one.turn_done()
     kid = two.kid("k1", role="general-purpose", desc="search the code")
@@ -167,6 +168,7 @@ def test_tree_order(tmp_path: Path) -> None:
 
 def test_running_agents_come_before_old_ones(tmp_path: Path) -> None:
     a = app(tmp_path)
+    a.tree = True
     one = started(a, "mine")
     a.m.ingest(event("SessionStart", -4000, meta={"source": "startup"}))
     a.m.ingest(event("Stop", -3990))
@@ -175,7 +177,7 @@ def test_running_agents_come_before_old_ones(tmp_path: Path) -> None:
     assert "+ done 0, idle 1" in screen(a)
     a._select("done:fold")
     a.feed(["\r"])
-    assert "session 12345678" in screen(a)
+    assert "chat: chat" in screen(a)
 
 
 def test_main_roles_plan_progress_and_stop_message(tmp_path: Path) -> None:

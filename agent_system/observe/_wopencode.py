@@ -353,6 +353,8 @@ class OpenCode(Driver):
             self._say(who, str(u.get("messageId")), u["content"].get("text") or "")
         elif kind in ("tool_call", "tool_call_update"):
             self._tool(conv, who, u)
+        elif kind == "plan":
+            who.todos = {str(i): (str(e["status"]), str(e.get("content") or "")[:200]) for i, e in enumerate(u["entries"])}
         elif kind == "usage_update" and who is conv:
             amount = (u.get("cost") or {}).get("amount")
             conv.cost = amount if isinstance(amount, (int, float)) else conv.cost

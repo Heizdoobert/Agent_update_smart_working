@@ -31,7 +31,13 @@ QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be si
 MIN_SHOWN = 0.5  # a request is this long on the screen before ^Y counts
 TRANSCRIPTS = 8
 PANEL_STEP = 4
-KEY_NAMES = {**top.NAMES, "\n": "NEWLINE", "\x04": "DENY", "\x0b": "PICK"}  # Enter is "\r"; Ctrl-Enter (Windows) or ^J is "\n"
+KEY_NAMES = {
+    **top.NAMES,
+    "\n": "NEWLINE",
+    "\x04": "DENY",
+    "\x0b": "PICK",
+    "\x07": "GROUP",
+}  # Enter is "\r"; Ctrl-Enter (Windows) or ^J is "\n"
 _SHELL = ("bash", "shell", "powershell", "command", "exec_command")
 _SID = re.compile(r"S-1-[\d-]+")
 _SESSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]{35}")
@@ -92,6 +98,11 @@ def _first_line(text: str) -> str:
     return chat.clean(next((ln for ln in text[:2000].split("\n") if ln.strip()), "").strip())[:200]
 
 
+def _tally(todos: chat.Todos | None) -> tuple[int, int] | None:
+    """(finished, all) of an agent's own task list."""
+    return (sum(s == "completed" for s, _ in todos.values()), len(todos)) if todos else None
+
+
 def _visible(line: str) -> str:
     """A request is shown as it will run: what `chat.clean` would swallow whole (escape sequences) stays readable."""
     return line.removesuffix("\r").replace("\x1b", "␛").replace("\r", "␍")
@@ -129,7 +140,13 @@ class Job(top.Job):
     tools: int = 0
     step: str = ""  # of a playbook
     token: object = None  # changes each time it finishes
-    progress: tuple[int, int | None] | None = None  # of a plan: finished steps, all steps
+    progress: tuple[int, int | None] | None = None  # finished, all: the steps of a plan or playbook, or the agent's own tasks
+    unit: str = "steps"  # "" for its own tasks
+    group: str = "other"  # heading in the role view
+    session: str = ""  # jobs with the same one belong together
+    session_title: str = ""
+    active: float = 0.0  # when it last did something
+    began: float = 0.0
 
 
 @dataclasses.dataclass
@@ -169,7 +186,7 @@ def _ordered(trees: list[_Node]) -> list[Job]:
     out: list[Job] = []
     for _, flat in sorted(keyed, key=lambda k: k[0]):
         for n, depth in flat:
-            n.job.depth = depth
+            n.job.depth, n.job.active, n.job.began = depth, n.active, n.started
             out.append(n.job)
     return out
 
@@ -183,7 +200,9 @@ class Model(top.Model):
         self.active: dict[str, tuple[object, float]] = {}  # conversation id -> (what it looked like, when it changed)
         self.transcripts: OrderedDict[str, Any] = OrderedDict()
         self._missing: dict[str, float] = {}
-        self._roles: dict[str, tuple[object, str]] = {}
+        self._roles: dict[str, tuple[object, str, bool]] = {}
+        self.todos: dict[str, chat.Todos] = {}  # row id -> its task list, from the events of our own agents
+        self.titles: dict[str, tuple[float, str]] = {}  # session id -> (when it was looked up, title)
         self._nodes: dict[str, tuple[object, _Node]] = {}  # rows as last built: most are unchanged between frames
         self.uids: set[str] = {str(top._uid())}
         self.born = time.time()
@@ -224,6 +243,8 @@ class Model(top.Model):
                     self.busy.add(key)
             else:
                 self.busy.discard(key)
+                if name == "PostToolUse" and uid == top._uid() and isinstance(ev.get("input"), str):
+                    chat.todo(self.todos.setdefault(key, {}), tool, ev["input"], str(ev.get("output") or ""))
         super().ingest(ev)
 
     def scrub(self, text: str) -> str:
@@ -265,8 +286,14 @@ class Model(top.Model):
     def _role(self, key: str, kind: str, desc: str, tools: list[tuple[str, str]]) -> str:
         sig = (kind, desc, len(tools), tools[-1] if tools else None)
         got = self._roles.get(key)
-        if not got or got[0] != sig:
-            got = self._roles[key] = (sig, _wrole.role(kind, desc, tools))
+        if not got or (got[0] != sig and not got[2]):
+            word = _wrole.role(kind, desc)
+            sure = word != "helper"  # said by its type or description: it stays
+            if not sure:  # guessed from its tools: it only ever gets more precise
+                word = _wrole.role(kind, desc, tools)
+                if got and (got[1] not in ("helper", "searcher") or word == "helper"):
+                    word = got[1]
+            got = self._roles[key] = (sig, word, sure)
         return got[1]
 
     # -- jobs --
@@ -294,10 +321,12 @@ class Model(top.Model):
         tools = [i for i in c.items if i.kind == "tool"]
         last = [(i.name, _detail(i.inp[:2000])) for i in tools[-20:]]
         desc = c.desc if isinstance(c, Kid) else c.title
-        step = ""
+        step, progress = "", _tally(c.todos)
         if root.playbook:
             if not isinstance(c, Kid):
-                step = self._step(root)
+                step, at = self._step(root)
+                if at:  # the last step is finished when the run is
+                    progress = at if state != "done" or at[0] + 1 < at[1] else (at[1], at[1])
             elif m := re.match(r"\[([^\]]{1,30})\]\s*", desc):
                 step, desc = m[1], desc[m.end() :]
         if isinstance(c, Kid):
@@ -332,6 +361,11 @@ class Model(top.Model):
             tools=len(tools),
             step=step,
             token=token,
+            progress=progress,
+            unit="",
+            group="lead" if root.playbook and c is root else _wrole.group(role),
+            session=root.id,
+            session_title=" · ".join(filter(None, (root.title, _wrole._base(root.cwd)))),
         )
 
     def _now(self, c: chat.Conv, root: Live, asks: list[Ask], running: list[chat.Item]) -> str:
@@ -344,16 +378,17 @@ class Model(top.Model):
             return chat.clean(_wrole.now(running[-1].name, _detail(running[-1].inp[:2000])))
         return "writing the answer" if c.items and c.items[-1].kind == "text" else "thinking"
 
-    def _step(self, root: Live) -> str:
+    def _step(self, root: Live) -> tuple[str, tuple[int, int] | None]:
+        """(what is shown, (finished steps, all steps)) of a playbook lead."""
         try:
             book = importlib.import_module("agent_system.observe._wplaybook")
             got = book.step(root.playbook, [k.desc for k in root.kids.values()])
             if not got:
-                return ""
-            steps = book.PLAYBOOKS[root.playbook].steps
-            return f"{got[0] + 1}/{len(steps)} {got[1]}"
+                return "", None
+            total = len(book.PLAYBOOKS[root.playbook].steps)
+            return f"{got[0] + 1}/{total} {got[1]}", (got[0], total)
         except (ImportError, KeyError, IndexError, TypeError):
-            return ""
+            return "", None
 
     def _row_trees(self, wall: float) -> list[_Node]:
         own = {r.sid for r in self.roots if r.sid}  # a session resumed here is shown once, as its conversation
@@ -371,7 +406,9 @@ class Model(top.Model):
             (up.kids if up and up is not n else trees).append(n)
         for key, n in nodes.items():
             if key.startswith("main:"):
-                n.job.role = chat.clean(_lead("" if n.job.description.startswith("session ") else n.job.description, bool(n.kids)))
+                said = n.job.description
+                n.job.role = chat.clean(_lead("" if said in (self._folder(key), "chat") else said, bool(n.kids)))
+                n.job.group = _wrole.group(n.job.role)
         reach: set[str] = set()
         todo = list(trees)
         while todo:
@@ -381,6 +418,8 @@ class Model(top.Model):
         trees += [dataclasses.replace(n, kids=[]) for k, n in nodes.items() if k not in reach]  # a cycle of parents
         for k in [k for k in self._nodes if k not in self.rows]:
             del self._nodes[k]
+        for k in [k for k in self.todos if k not in self.rows]:
+            del self.todos[k]
         return trees
 
     def _row_node(self, key: str, r: dict[str, Any], flow: bool, wall: float) -> _Node:
@@ -388,6 +427,7 @@ class Model(top.Model):
         t = self.transcripts.get(key)
         sig = (
             id(r), r["updated_at"], r["status"], r["tool_calls"], r["agent_type"], r["role"], r["model_tier"], len(self.descs),
+            self._session(r),
             t and (t.title, len(t.items), t.items[-1].text[-1:] if t.items else ""),
         )  # fmt: skip
         got = self._nodes.get(key)
@@ -398,6 +438,8 @@ class Model(top.Model):
         j = n.job
         if flow and r["agent_type"] == "plan":
             j.progress = self.progress(key)
+        elif not flow:
+            j.progress = _tally(self.tasks_of(key))
         silent = wall - n.active if j.state == "running" else 0.0
         j.quiet = silent if silent > (QUIET_COMMAND if key in self.busy else QUIET) else None
         j.old = j.state in ("idle", "stale") and wall - n.active > OLD
@@ -412,23 +454,25 @@ class Model(top.Model):
         main = key.startswith("main:")
         desc = f"{'plan' if r['agent_type'] == 'plan' else 'step'} {key.split(':', 3)[-1]}" if flow else self._described(r)
         if not desc:
-            desc = str(t.title) if t and t.title else f"session {top._short(key)}" if main else f"{r['agent_type']} {key[:10]}"
+            known = self.titles.get(str(r.get("session_id")), (0, ""))[1] or (str(t.title) if t else "")
+            desc = (known or self._folder(key) or "chat") if main else str(r["agent_type"])
         done = state in ("done", "failed", "stopped")
         token = r.get("ended_at") if done else None
         result = ""
         if done and t:
             result = _first_line(next((i.text for i in reversed(t.items) if i.kind == "text" and i.text.strip()), ""))
         tier = "" if r["model_tier"] == "unknown" else str(r["model_tier"])
+        role = ""  # of a main: row it follows from its sub-agents, in `_row_trees`
+        if flow:
+            role = r["agent_type"].removeprefix("plan_")
+        elif not main:
+            role = chat.clean(self._role(key, str(r["agent_type"]), self._described(r), list(recent or ())))
         job = Job(
             key,
             state,
             chat.clean(desc),
             row=r,
-            role=""  # of a main: row it follows from its sub-agents, in `_row_trees`
-            if main
-            else r["agent_type"].removeprefix("plan_")
-            if flow
-            else chat.clean(self._role(key, str(r["agent_type"]), self._described(r), list(recent or ()))),
+            role=role,
             model=chat.clean(tier),
             description=chat.clean(desc),
             now=chat.clean(_wrole.now(*recent[-1])) if recent and state == "running" else "",
@@ -436,8 +480,49 @@ class Model(top.Model):
             platform=str(r.get("source_tool") or r.get("pool") or "claude"),
             tools=int(r.get("tool_calls") or 0),
             token=token,
+            unit="steps" if flow else "",
+            group="other" if flow else _wrole.group(role),
+            session="flow" if flow else str(r.get("session_id") or key),
+            session_title="task engine" if flow else self._session(r),
         )
         return _Node(job, _epoch(r["started_at"]), updated)
+
+    def tasks_of(self, key: str) -> chat.Todos | None:
+        """The task list of one of our own agents from elsewhere."""
+        r = self.rows.get(key)
+        if not r or r.get("uid") != top._uid():
+            return None
+        t = self.transcripts.get(key)
+        return (t.todos if t else None) or self.todos.get(key)
+
+    def _folder(self, key: str) -> str:
+        return chat.clean(_wrole._base(str(self.info.get(key, {}).get("cwd") or "")))
+
+    def _session(self, r: dict[str, Any]) -> str:
+        """The mini title of a session: its title if we may read it, and its folder; of another account only the folder."""
+        sid = str(r.get("session_id") or "")
+        folder = self._folder(f"main:{sid}") or self._folder(str(r["agent_id"]))
+        if r.get("uid") not in (None, top._uid()):
+            return " · ".join(filter(None, (account(str(r["uid"])), folder)))
+        return " · ".join(filter(None, (self.titles.get(sid, (0, ""))[1], folder))) or "chat"
+
+    def look_up_titles(self, most: int = 3) -> bool:
+        """Read the titles of our own sessions, a few per call and each again after a minute. True if one changed."""
+        from agent_system.observe import _wtrans
+
+        now, changed = time.monotonic(), False
+        own = {str(r.get("session_id")) for r in self.rows.values() if r.get("uid") == top._uid() and r.get("session_id")}
+        due = sorted(
+            (s for s in own if s not in self.titles or now - self.titles[s][0] > 60), key=lambda s: self.titles.get(s, (0.0, ""))[0]
+        )
+        for sid in due[:most]:
+            path = _wtrans.find(sid)
+            old, new = self.titles.get(sid, (0.0, ""))[1], _wtrans.title(path) if path else ""
+            self.titles[sid] = (now, new or old)
+            changed |= bool(new) and new != old
+        for sid in [s for s in self.titles if s not in own]:
+            del self.titles[sid]
+        return changed
 
     # -- transcripts --
 
@@ -470,7 +555,8 @@ class App(top.App):
 
     def __init__(self, m: Model, cwd: str, extra: dict[str, list[str]] | None = None, only_run: bool = False) -> None:
         super().__init__(m, cwd, extra, only_run)
-        self.steps_view = self.show_done = self.narrow = False
+        self.steps_view = self.show_done = self.narrow = self.tree = False
+        self.opened: set[str] = set()  # roles whose old agents are shown
         self.picker: Picker | None = None
         self.panel_scroll = 0
         self.comp_row = 0
@@ -498,7 +584,7 @@ class App(top.App):
     def _select(self, job_id: str) -> None:
         v = self.v
         v.sel, v.scroll = job_id, 0
-        if job_id != _winboard.DONE:
+        if not _winboard.is_fold(job_id):
             v.target = job_id
 
     def _target(self) -> chat.Conv | None:
@@ -510,16 +596,12 @@ class App(top.App):
         return c.root if isinstance(c, Kid) else cast("Live | None", c)
 
     def _move(self, step: int) -> None:
-        jobs = self.jobs()
         job = self.selected()
-        hidden = _winboard.folded(cast("list[Any]", jobs), job.id if job else self.v.sel, self.show_done)
-        ids = [j.id for j in jobs if j.id not in hidden]
-        finished = any(_winboard.foldable(cast("Any", j)) for j in jobs)
-        if hidden or (self.show_done and finished):
-            ids.append(_winboard.DONE)
+        rows = _winboard.rows(cast(Any, self), cast("list[Any]", self.jobs()), job.id if job else self.v.sel)
+        ids = [r.id for r in rows if r.id]
         if not ids:
             return
-        cur = self.v.sel if self.v.sel == _winboard.DONE else job.id if job else None
+        cur = self.v.sel if _winboard.is_fold(self.v.sel) else job.id if job else None
         at = ids.index(cur) + step if cur in ids else 0
         self._select(ids[max(0, min(len(ids) - 1, at))])
 
@@ -614,6 +696,10 @@ class App(top.App):
             self._move(1 if k == "NEXT" else -1)
         elif k == "TAB":
             self._tab()
+        elif k == "GROUP":
+            self.tree = not self.tree
+            if _winboard.is_fold(v.sel):  # that line is only in the other view
+                v.sel = None
         elif k == "VIEW":
             self._view()
         elif k == "STOP":
@@ -638,6 +724,8 @@ class App(top.App):
                 self._deny()
             elif v.sel == _winboard.DONE:
                 self.show_done = not self.show_done
+            elif v.sel and _winboard.is_fold(v.sel):
+                self.opened ^= {v.sel.removeprefix(_winboard.OLD)}
             else:
                 v.chat = True
         elif ask and ask.question:
@@ -984,6 +1072,7 @@ class App(top.App):
             t = self.m.transcript(self.selected())
             if t:
                 changed |= bool(t.poll())
+            changed |= self.m.look_up_titles()
         for a in self._asks():
             if "beeped" not in a.__dict__:
                 a.__dict__["beeped"] = changed = True

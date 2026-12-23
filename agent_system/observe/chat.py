@@ -175,6 +175,33 @@ def _brief(inp: str) -> str:
         return inp
 
 
+Todos = dict[str, tuple[str, str]]  # an agent's own task list: id -> (status, text)
+
+
+def todo(state: Todos | None, name: str, inp: str, out: str) -> None:
+    """Follow a task list from one finished tool call. Anything unclear changes nothing."""
+    kind = name.removeprefix("↳ ").lower()
+    if state is None or kind not in ("todowrite", "taskcreate", "taskupdate"):
+        return
+    try:
+        d = json.loads(inp)
+        if kind == "todowrite":
+            new = {str(i): (str(t["status"]), str(t.get("content") or "")[:200]) for i, t in enumerate(d["todos"])}
+            state.clear()
+            state.update(new)
+        elif kind == "taskcreate":
+            if m := re.search(r'Task #(\d+)|"id"\s*:\s*"?(\d+)', out):
+                state.setdefault(m[1] or m[2], ("pending", str(d.get("subject") or "")[:200]))
+        elif (tid := str(d["taskId"])) in state:
+            if d.get("status") == "deleted":
+                del state[tid]
+            else:
+                was = state[tid]
+                state[tid] = str(d.get("status") or was[0]), str(d.get("subject") or was[1])[:200]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+
+
 def _end_group(proc: subprocess.Popen[bytes]) -> None:
     """Once the CLI has exited: kill what it left running in its process group, as closing the job does on Windows.
 
@@ -198,6 +225,7 @@ class Conv:
         self.seen: set[str] = set()  # message ids whose text already arrived as deltas
         self.denied = False
         self.queued = ""
+        self.todos: Todos | None = {}  # None = only partly known
 
     @property
     def id(self) -> str:
@@ -346,6 +374,8 @@ class Conv:
             it.inp = json.dumps(inp, ensure_ascii=False, indent=1)[:TOOL_CAP]
         if out is not None:
             it.text = _text(out)[:TOOL_CAP]
+            if status not in ("fail", "denied"):
+                todo(self.todos, it.name, it.inp, it.text)
         if status and it.status == "run":
             it.status = status
             self.denied |= status == "denied"

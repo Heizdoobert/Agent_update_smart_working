@@ -18,6 +18,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
 from agent_system.observe import chat
+from agent_system.observe._wrole import GROUPS
 from agent_system.observe.chat import Line, clean, clip, wid
 
 if TYPE_CHECKING:
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 DONE = "done:fold"  # pseudo id of the "done N" line: selectable, Enter toggles `show_done`
 FINISHED = ("done", "failed", "stopped")
 WIDE = 90  # below this there is one column
+OLD = "old:"  # pseudo ids of the "N old" lines of the role view: this and the role
 BLANK: list[Line] = [[]]
 
 
@@ -90,6 +92,10 @@ class App(Protocol):
     @property
     def show_done(self) -> bool: ...
     @property
+    def tree(self) -> bool: ...  # the parent/child view instead of the role view
+    @property
+    def opened(self) -> set[str]: ...  # roles whose old jobs are shown
+    @property
     def picker(self) -> Picker | None: ...
     def jobs(self) -> Sequence[Job]: ...
     def items(self, job: Any) -> Sequence[chat.Item]: ...
@@ -127,9 +133,127 @@ def folded(jobs: Sequence[Job], sel: str | None, show_done: bool = False) -> set
     return out
 
 
+def is_fold(sel: str | None) -> bool:
+    return sel is not None and (sel == DONE or sel.startswith(OLD))
+
+
+@dataclasses.dataclass
+class Row:
+    """One entry of the board: a job (one or two lines), or a line of its own; without an id it cannot be selected."""
+
+    id: str = ""
+    job: Job | None = None
+    text: Line = dataclasses.field(default_factory=list)
+    first: str = ""  # what stands before its first line, and before its second
+    second: str = ""
+    title: str | None = None  # instead of the job's own
+
+
+def rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
+    return _tree_rows(app, jobs, sel) if app.tree else _role_rows(app, jobs, sel)
+
+
+def _tree_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
+    hidden = folded(jobs, sel, app.show_done)
+    out = []
+    for j in jobs:
+        if j.id not in hidden:
+            pad = "  " * min(j.depth, 4)
+            title = clean(j.description or j.role)
+            title = f"{clean(j.role)}: {title}" if j.role and j.description else title
+            out.append(Row(j.id, j, first=" " + pad, second="   " + pad, title=title))
+    away = [j for j in jobs if (foldable(j) if app.show_done else j.id in hidden)]
+    if away:
+        old = sum(j.state not in FINISHED for j in away)
+        text = f" + done {len(away) - old}" + (f", idle {old}" if old else "")
+        tail = ("  shown · Enter folds" if app.show_done else "  Enter shows") if app.v.sel == DONE else ""
+        out.append(Row(DONE, text=[(text + tail, "comment")]))
+    return out
+
+
+def _urgency(j: Job) -> int:
+    return 0 if j.needs_you else 1 if j.state == "running" else 2 if j.new else 3
+
+
+def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
+    """Role, then session, then its jobs; a sub-agent stands below its parent if that is in the same place."""
+
+    def key(j: Job) -> tuple[int, float, float]:  # by the minute: a list that moves all the time cannot be read
+        return _urgency(j), -(getattr(j, "active", 0.0) // 60), -getattr(j, "began", 0.0)
+
+    parent: dict[str, Job] = {}
+    path: list[Job] = []
+    by_role: dict[str, list[Job]] = {}
+    titles: dict[str, tuple[str, float]] = {}  # session -> (title, start)
+    for j in jobs:
+        while path and path[-1].depth >= j.depth:
+            path.pop()
+        if path:
+            parent[j.id] = path[-1]
+        path.append(j)
+        by_role.setdefault(getattr(j, "group", "other"), []).append(j)
+        s, began = getattr(j, "session", ""), getattr(j, "began", 0.0)
+        titles[s] = getattr(j, "session_title", ""), min(began, titles.get(s, ("", began))[1])
+    same = [t for t, _ in titles.values()]
+    out: list[Row] = []
+    for role, mine in sorted(by_role.items(), key=lambda kv: (min(2, *map(_urgency, kv[1])), GROUPS.index(kv[0]))):
+        counts: Line = []
+        for n, word, style in (
+            (sum(bool(j.needs_you) for j in mine), "needs you", "orangeb"),
+            (sum(j.state == "running" and not j.needs_you for j in mine), "running", "green"),
+            (sum(j.state in ("idle", "stale") for j in mine), "idle", "comment"),
+            (sum(j.state in FINISHED for j in mine), "done", "comment"),
+        ):
+            if n:
+                counts.append((f"  {n} {word}", style))
+        out.append(Row(text=[(role.upper(), "purpleb"), (" ", ""), *counts]))
+        old = [j for j in mine if foldable(j) and not j.conv]
+        shown = [j for j in mine if role in app.opened or j.id == sel or j.conv or not foldable(j)]
+        sessions: dict[str, list[Job]] = {}
+        for j in sorted(shown, key=key):
+            sessions.setdefault(getattr(j, "session", ""), []).append(j)
+        for i, (s, own) in enumerate(sessions.items()):
+            last = i == len(sessions) - 1 and not old
+            title, began = titles[s]
+            label = title or "chat"
+            if same.count(title) > 1:
+                label += time.strftime(" · %H:%M", time.localtime(began))
+            out.append(Row(text=[(label, "comment")], first="└─ " if last else "├─ "))
+            _branch(out, own, parent, "   " if last else "│  ", title)
+        if old:
+            text = f"+ {len(old)} old"
+            if app.v.sel == OLD + role:
+                text += "  shown · Enter folds" if role in app.opened else "  Enter shows"
+            out.append(Row(OLD + role, text=[(text, "comment")], first="└─ "))
+    return out
+
+
+def _branch(out: list[Row], own: list[Job], parent: dict[str, Job], start: str, title: str) -> None:
+    ids = {j.id for j in own}
+    kids: dict[str, list[Job]] = {}
+    for j in own:
+        up = parent.get(j.id)
+        while up and up.id not in ids:  # its parent has another role or is folded
+            up = parent.get(up.id)
+        kids.setdefault(up.id if up else "", []).append(j)
+
+    def walk(at: str, before: str, depth: int) -> None:
+        below = kids.get(at, [])
+        for i, j in enumerate(below):
+            last = i == len(below) - 1
+            after = before + ("   " if last else "│  ")
+            said = clean(j.description or j.role)
+            if said and title.split(" · ")[0] == said:  # the line above says it already
+                said = "main conversation"
+            out.append(Row(j.id, j, first=before + ("└─ " if last else "├─ "), second=after + "  ", title=said))
+            walk(j.id, after if depth < 4 else before, depth + 1)
+
+    walk("", start, 0)
+
+
 def selected(jobs: Sequence[Job], v: View) -> Job | None:
     """The job the right side shows. Without a selection, the first that needs you or runs, and it stays."""
-    if v.sel == DONE:
+    if is_fold(v.sel):
         return None
     by_id = {j.id: j for j in jobs}
     for i in (v.sel, v.auto):
@@ -242,42 +366,58 @@ def _tier(model: str) -> str:
     return m[0] if m else model
 
 
-def _job_lines(c: _Canvas, y: int, x: int, width: int, rows: int, j: Job, me: bool, now: dt.datetime) -> None:
-    sign, colour, word = _sign(j)
-    bg = "_row" if me else ""
-    if me:
-        for k in range(rows):
-            c.raw(y + k, x, " " * width, "base_row")
-    end = x + width
-    indent = 2 * min(j.depth, 4)
-    secs = _secs(j, now)
-    tail: Line = []
+def _bar(j: Job) -> str:
+    """How far it is, from its own steps or tasks only: `[##>--] 3/5 fix`. Never full while it still runs."""
     step = clean(str(getattr(j, "step", "") or ""))
     progress: tuple[int, int | None] | None = getattr(j, "progress", None)
-    if progress and not step:  # a task-engine plan
-        step = f"{progress[0]}/{progress[1]} steps" if progress[1] else f"{progress[0]} steps done"
-    if step and width >= 60:
-        tail.append((f" {clip(step, 16)}", "purple" + bg))
-    if width >= 60:
+    if not progress:
+        return step
+    done, total = progress
+    unit = getattr(j, "unit", "steps")
+    if not total:
+        return step or f"{done} {unit} done"
+    live = j.state == "running"
+    if live and done >= total:
+        return step
+    n = 5 * min(done, total) // total
+    cells = "#" * n + ((">" if live else "-") + "-" * (4 - n) if n < 5 else "")
+    return f"[{cells}] {step or f'{done}/{total} {unit}'}".rstrip()
+
+
+def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me: bool, tick: int, tree: bool) -> None:
+    j = row.job
+    assert j
+    sign, colour, word = _sign(j)
+    if sign == "*":
+        sign = "*/|\\"[tick // 5 % 4]  # it moves while the agent runs
+    bg = "_row" if me else ""
+    if me:
+        for k in range(lines):
+            c.raw(y + k, x, " " * width, "base_row")
+    end = x + width
+    secs = _secs(j, dt.datetime.now(dt.UTC))
+    tail: Line = []
+    bar = _bar(j)
+    tools = getattr(j, "tools", None)
+    count = f"{tools} tool{'s' if tools != 1 else ''}" if isinstance(tools, int) else ""
+    if bar and width >= 60:
+        tail.append((f"  {clip(bar, 24)}", "purple" + bg))
+    if tree and width >= 60:
         tail.append((f" {word:>9}", colour + bg))
     if width >= 80:
-        tools = getattr(j, "tools", None)
-        count = f" {tools:>4} tool{'s' if tools != 1 else ' '}" if isinstance(tools, int) else " " * 11
-        tail.append((count, "comment" + bg))
+        tail.append((f" {count:>10}", "comment" + bg))
     if j.model:
         tail.append((f"  {clip(_tier(clean(j.model)), 10)}", "cyan" + bg))
     tail.append((f" {_ago(secs) if secs is not None else '':>5}", "comment" + bg))
     tx = end - _width(tail)
     c.put(y, tx, tail, end)
-    mark = [("> " if me else "  ", "pinkb" + bg), (" " * indent, bg), (f"{sign} ", ("hi" if colour == "yel" else colour + "b") + bg)]
+    mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (f"{sign} ", ("hi" if colour == "yel" else colour + "b") + bg)]
     left = c.put(y, x, mark, tx)
-    title = clean(j.description or j.role)
-    if j.role:
-        title = f"{clean(j.role)}: {title}" if j.description else title
+    title = clean(j.description or j.role) if row.title is None else row.title
     new = " NEW" if j.new and j.state in FINISHED else ""
     left = c.put(y, left, [(title, ("bold" if me or j.state not in FINISHED or j.new else "comment") + bg)], tx - len(new))
     c.put(y, left, [(new, "purpleb" + bg)], tx)
-    if rows < 2:
+    if lines < 2:
         return
     if j.needs_you:
         what: Line = [(f"needs you: {j.needs_you if isinstance(j.needs_you, str) else j.now}", "orange")]
@@ -287,56 +427,52 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, rows: int, j: Job, me: bo
         what = [(f"quiet {_ago(j.quiet)}: ", "yel"), (j.now, "comment")]
     else:
         what = [("now: " if j.now else word, "comment"), (j.now, "")]
-    if step and width < 60:
-        what = [(f"{step} · ", "purple"), *what]
-    c.put(y + 1, x + 4 + indent, [(t.split("\n")[0], s) for t, s in what], end, bg)
+    if bar and width < 60:
+        what = [(f"{bar} · ", "purple"), *what]
+    if count and width < 80 and j.state not in FINISHED:
+        c.put(y + 1, end - len(count), [(count, "comment" + bg)], end)
+        end -= len(count) + 1
+    c.put(y + 1, x + 1, [(row.second, "dark"), *((t.split("\n")[0], s) for t, s in what)], end, bg)
 
 
 def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x: int, width: int, height: int) -> None:
     v = app.v
-    hidden = folded(jobs, job.id if job else v.sel, app.show_done)
-    away = [j for j in jobs if (foldable(j) if app.show_done else j.id in hidden)]
-    n_done, n_old = len(away), sum(j.state not in FINISHED for j in away)
-    rows: list[Job | None] = [j for j in jobs if j.id not in hidden]  # None is the "done N" line
-    if n_done:
-        rows.append(None)
-    c.put(y, x + 1, [("AGENTS", "purpleb")], x + width)
+    sel = job.id if job else v.sel
+    entries = rows(app, jobs, sel)
+    c.put(y, x + 1, [("AGENTS", "purpleb"), ("  by parent" if app.tree else "  by role", "comment")], x + width)
     y, height = y + 1, height - 1
-    if not rows:
+    if not entries:
         c.put(y, x + 2, [("no agents yet", "comment")], x + width)
         c.put(y + 1, x + 2, [("^K starts a conversation", "comment")], x + width)
         return
-    sizes = [2 if r else 1 for r in rows]
-    at = next((i for i, r in enumerate(rows) if (r.id == job.id if r and job else r is None and v.sel == DONE)), 0)
+    at = next((i for i, r in enumerate(entries) if r.id and r.id == sel), 0)
     if height < 4:  # under a request panel: the selected job only
-        r = rows[at]
-        if r and height > 0:
-            _job_lines(c, y, x, width, height, r, bool(job and r.id == job.id), dt.datetime.now(dt.UTC))
+        if entries[at].job and height > 0:
+            _job_lines(c, y, x, width, height, entries[at], job is not None, v.tick, app.tree)
         return
+    sizes = [2 if r.job else 1 for r in entries]
+    if sum(sizes) > height:  # what is over needs its second line least
+        sizes = [1 if r.job and _urgency(r.job) > 1 and r.id != sel else n for r, n in zip(entries, sizes, strict=True)]
     first = 0
     if sum(sizes) > height:
-        while first < at and sum(sizes[first : at + 1]) > height - (first > 0) - (at + 1 < len(rows)):
+        while first < at and sum(sizes[first : at + 1]) > height - (first > 0) - (at + 1 < len(entries)):
             first += 1
     yy, stop = y, y + height
     if first:
         c.put(yy, x + 2, [(f"▲ {first} more", "comment")], x + width)
         yy += 1
-    now = dt.datetime.now(dt.UTC)
-    for i in range(first, len(rows)):
-        if yy + sizes[i] > stop - (i + 1 < len(rows)):
-            c.put(stop - 1, x + 2, [(f"▼ {len(rows) - i} more", "comment")], x + width)
+    for i in range(first, len(entries)):
+        r = entries[i]
+        if yy + sizes[i] > stop - (i + 1 < len(entries)):
+            c.put(stop - 1, x + 2, [(f"▼ {len(entries) - i} more", "comment")], x + width)
             break
-        r = rows[i]
-        if r:
-            _job_lines(c, yy, x, width, 2, r, bool(job and r.id == job.id), now)
+        me = bool(r.id) and r.id == sel
+        if r.job:
+            _job_lines(c, yy, x, width, sizes[i], r, me, v.tick, app.tree)
         else:
-            me = v.sel == DONE
-            bg = "_row" if me else ""
             if me:
                 c.raw(yy, x, " " * width, "base_row")
-            label = f"+ done {n_done - n_old}" + (f", idle {n_old}" if n_old else "")
-            tail = ("shown · Enter folds" if app.show_done else "Enter shows") if me else ""
-            c.put(yy, x, [("> " if me else "  ", "pinkb"), (label, "comment"), (f"  {tail}", "comment")], x + width, bg)
+            c.put(yy, x, [(">" if me else " ", "pinkb"), (r.first, "dark"), *r.text], x + width, "_row" if me else "")
         yy += sizes[i]
 
 
@@ -478,7 +614,7 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
     v = app.v
     end = x + width
     if not job:
-        text = "Enter shows or folds the finished jobs." if v.sel == DONE else "Nothing selected. ^K starts a conversation."
+        text = "Enter shows or folds the old jobs." if is_fold(v.sel) else "Nothing selected. ^K starts a conversation."
         c.put(y, x, [(text, "comment")], end)
         return
     conv = job.conv
@@ -700,10 +836,11 @@ def _input_rows(buf: str, pos: int, width: int) -> tuple[list[str], int, int]:
 def _input(c: _Canvas, app: App, y: int, height: int, rows: list[str], row: int, col: int, one: bool) -> None:
     v, w = app.v, c.w
     newline = "Ctrl-Enter new line" if sys.platform == "win32" else "^J new line"
-    entries = ["Enter send", newline, "Tab next target", "^N/^P select", "^C stop", "^Q quit"]
+    group = "^G by role" if app.tree else "^G by parent"
+    entries = ["Enter send", newline, "Tab next target", "^N/^P select", group, "^C stop", "^Q quit"]
     if one:
         entries.insert(0, "^T conversation" if not v.chat else "^T board" if app.steps_view else "^T steps")
-    for drop in ("^N/^P select", "Tab next target", "^C stop", newline, "Enter send"):
+    for drop in ("^N/^P select", "Tab next target", "^C stop", group, newline, "Enter send"):
         if len("   ".join(entries)) <= w - 8:
             break
         entries.remove(drop)

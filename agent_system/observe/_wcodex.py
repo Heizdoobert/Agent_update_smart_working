@@ -242,6 +242,8 @@ class Codex(Driver):
             self._item(conv, who, p["item"], method == "item/completed")
         elif method in ("item/agentMessage/delta", "item/plan/delta"):
             self._say(who, p["itemId"], p["delta"])
+        elif method == "turn/plan/updated":
+            who.todos = {str(i): (str(s["status"]), str(s.get("step") or "")[:200]) for i, s in enumerate(p["plan"])}
         elif method == "item/commandExecution/outputDelta":
             it = _find(who, "tool", p["itemId"])
             if it:

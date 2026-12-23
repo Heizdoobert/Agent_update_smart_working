@@ -24,6 +24,7 @@ SESSIONS = os.path.join(os.path.expanduser("~"), ".claude", "sessions")
 TAIL = 2 << 20  # bytes of an existing transcript that the first read shows
 STEP = 4 << 20  # bytes read by one later poll
 MARK = 64  # bytes before the offset that must not change between polls
+PEEK = 1 << 16  # bytes at the start and at the end that are searched for a title
 SMALL = 1 << 20  # largest .meta.json or registry file
 DEPTH = 4  # folders searched below subagents/
 LIVE_SECS = 2.0
@@ -273,6 +274,31 @@ def find(sid: str, agent: str = "") -> str | None:
     return max(found)[1] if found else None
 
 
+def title(path: str) -> str:
+    """The title of a session: the one the user or the CLI gave it, else the start of its first prompt; "" if it has none."""
+    try:
+        fd, size, _, _ = _open(ROOT, path)
+        try:
+            head, tail = _pread(fd, PEEK, 0), _pread(fd, PEEK, max(0, size - PEEK))
+        finally:
+            os.close(fd)
+    except (_No, OSError):
+        return ""
+    got: dict[str, str] = {}
+    for line in tail.split(b"\n"):  # the CLI writes them again and again, so the last ones are near the end
+        if b'-title"' in line[:200]:
+            try:
+                d = json.loads(line)
+                got[d["type"]] = _short(d.get("customTitle") or d.get("aiTitle"), 80).strip()
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                pass  # cut off
+    if found := got.get("custom-title") or got.get("ai-title"):
+        return found
+    t = Transcript(path)
+    t._feed_bytes(head)
+    return t.title.strip()
+
+
 # ---- who runs a session -----------------------------------------------------
 
 
@@ -354,6 +380,7 @@ class Transcript(chat.Conv):
     def _forget(self) -> None:
         self.items.clear()
         self.out, self.skip = b"", False
+        self.todos = {}
         self._off, self._ino, self._mark = 0, -1, b""
         self._uuids: set[str] = set()
         self._last, self._turn, self._at = "", 0.0, 0.0  # kind of the newest record; its turn began; it was written
@@ -439,6 +466,7 @@ class Transcript(chat.Conv):
             self._forget()
             self._note("the transcript was replaced or cut: read again", "hint")
         if self._ino == -1 and size > TAIL:
+            self.todos = None
             data = _pread(fd, TAIL + 1, size - TAIL - 1)  # one byte more: the tail may begin exactly at a line
             self._off = size - TAIL - 1 + len(data)
             nl = data.find(b"\n")
