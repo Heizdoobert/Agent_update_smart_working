@@ -1276,14 +1276,18 @@ class App(top.App):
         return bool(be.why)
 
     def _send_early(self) -> bool:
-        """Do an Enter that came before the check of the CLI was over, unless the input was changed since."""
-        if not self._early or self._early[0].why == "checking":
+        """Do an Enter that came before the check of the CLI was over. What comes up meanwhile ends the wait."""
+        if not self._early:
             return False
-        (_, *then), self._early = self._early, None
-        if self.picker or then != [self.v.target, self.v.buf]:
-            self.v.msg = "not sent: the input was changed since. Press Enter again" if self.v.buf else ""
+        be, *then = self._early
+        busy = self.picker or self.team or self.focus or self.hub.small or self.hub.area != "input" or self.hub.gate or self._asks()
+        if busy or then != [self.v.target, self.v.buf]:
+            self._early = None
+            self.v.msg = "not sent: something changed since. Press Enter again" if self.v.buf else ""
+        elif be.why == "checking":
+            return False
         else:
-            self.v.msg = ""
+            self._early, self.v.msg = None, ""
             self.send()
         return True
 
