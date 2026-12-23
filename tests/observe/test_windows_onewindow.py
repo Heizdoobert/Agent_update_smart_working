@@ -1322,6 +1322,27 @@ def test_stop_on_a_conversation_from_here_ends_its_turn(tmp_path: Path, stops: l
     assert "no row is marked" in a.v.msg
 
 
+@pytest.mark.parametrize("marked", [True, False])
+def test_stop_never_takes_another_row_for_the_marked_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marked: bool) -> None:
+    turns: list[str] = []
+    monkeypatch.setattr(Live, "stop", lambda self: turns.append(self.id))
+    a = app(tmp_path)
+    one, two = started(a, "one"), started(a, "two")
+    a.enter("")
+    say(a, "/running")
+    a.v.sel, a.v.auto = (one.id, None) if marked else (None, one.id)  # by the user, or by itself
+    screen(a)
+    a.feed([*"/stop"])
+    assert (job := a.selected()) and job.id == one.id
+    one.finish("done")  # and is no longer listed
+    screen(a)
+    a.feed(["\r"])
+    assert not turns and "Mark one first" in a.v.msg and two.state == "running"
+    a._select(two.id)
+    say(a, "/stop")
+    assert turns == [two.id]
+
+
 # -- the keys of Claude Code and the commands of the hub --
 
 

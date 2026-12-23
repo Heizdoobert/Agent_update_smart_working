@@ -716,6 +716,7 @@ class App(top.App):
         self.hub = _whub.Hub(self)
         self.bar = _wbar.Bar(self)
         self.armed: tuple[Any, float] | None = None  # what a second press does: (key, screen), and when it was announced
+        self.begun = ""  # the row that was marked when the text in Flow was begun
         self.killed = ""  # what Ctrl+K, U or W took last
         self.help = False  # the shortcuts are on the screen
         self.confirm: _whub.Confirm | None = None
@@ -1037,6 +1038,9 @@ class App(top.App):
             if k == "?" and not self.v.buf and not self.paste and not self.current_ask():
                 self.help = not shown
                 return
+            if not self.v.chat and not self.v.buf:
+                job = self.selected()
+                self.begun = job.id if job else ""
             self.hub.area = "input"  # typed text is text, whoever has the keys
             super()._insert(k)
             self.comp_row = 0
@@ -1359,6 +1363,8 @@ class App(top.App):
         v, job = self.v, self.selected()
         if not job:
             v.msg = "nothing to stop: no row is marked"
+        elif not v.chat and job.id != (v.sel or self.begun):  # `selected` takes another row when that one leaves the list
+            v.msg = "not stopped: the marked row is no longer in the list. Mark one first"
         elif job.conv or (self.pane and job.id == self.pane_job and not self.attached):
             self._stop()
         elif job.id.startswith("flow:"):
