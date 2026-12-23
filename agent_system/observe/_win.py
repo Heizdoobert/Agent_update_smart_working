@@ -315,7 +315,7 @@ def rotate(d: str, today: dt.date, keep_days: int, max_dir_bytes: int) -> None:
             size = os.lstat(path).st_size
             day = dt.datetime.strptime(n[7:15], "%Y%m%d").date()
             owner = owner_sid(path)
-        except OSError, ValueError:
+        except (OSError, ValueError):
             continue
         if owner in mine and (today - day).days > keep_days:
             try:

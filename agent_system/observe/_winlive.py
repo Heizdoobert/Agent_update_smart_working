@@ -314,7 +314,7 @@ class Live(chat.Conv):
                 while (data := box.get()) is not None:
                     f.write(data)
                     f.flush()
-        except OSError, ValueError:
+        except (OSError, ValueError):
             pass  # the CLI is gone; `pump` reports how it ended
 
     def pump(self) -> bool:

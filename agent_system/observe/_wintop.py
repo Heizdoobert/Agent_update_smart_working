@@ -340,7 +340,7 @@ class Model(top.Model):
                 return ""
             steps = book.PLAYBOOKS[root.playbook].steps
             return f"{got[0] + 1}/{len(steps)} {got[1]}"
-        except ImportError, KeyError, IndexError, TypeError:
+        except (ImportError, KeyError, IndexError, TypeError):
             return ""
 
     def _row_trees(self, wall: float) -> list[_Node]:

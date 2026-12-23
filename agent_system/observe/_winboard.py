@@ -183,7 +183,7 @@ def _secs(job: Job, now: dt.datetime) -> float | None:
     s = getattr(job, "secs", None)
     try:
         v = s(now) if callable(s) else s
-    except AssertionError, KeyError, TypeError:
+    except (AssertionError, KeyError, TypeError):
         return None
     return v if isinstance(v, (int, float)) else None
 
@@ -344,7 +344,7 @@ def _target(inp: str) -> str:
     try:
         d = json.loads(inp)
         found = {k: d[k] for k in _KEYS if isinstance(d.get(k), str)}
-    except ValueError, AttributeError, TypeError:
+    except (ValueError, AttributeError, TypeError):
         found = {}
         for k, raw in _FIELD.findall(inp[:2000]):
             found.setdefault(k, raw.replace("\\\\", "\\").replace('\\"', '"'))

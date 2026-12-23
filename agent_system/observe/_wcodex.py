@@ -207,7 +207,7 @@ class Codex(Driver):
         elif "id" in d:  # a request of the CLI; its id may be 0
             try:
                 self._request(conv, d["id"], method, d.get("params") or {})
-            except ValueError, TypeError, AttributeError, KeyError:
+            except (ValueError, TypeError, AttributeError, KeyError):
                 conv.write({"id": d["id"], "error": {"code": -32603, "message": "agent-top cannot read this request"}})
                 conv.add(chat.Item("note", f"refused an unreadable request: {method}", status="fail"))
         else:

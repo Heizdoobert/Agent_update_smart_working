@@ -307,7 +307,7 @@ class OpenCode(Driver):
                 try:
                     self._request(conv, d["id"], p)
                     return
-                except ValueError, TypeError, AttributeError, KeyError:
+                except (ValueError, TypeError, AttributeError, KeyError):
                     conv.add(chat.Item("note", "refused an unreadable permission request", status="fail"))
             conv.write({"jsonrpc": "2.0", "id": d["id"], "error": {"code": -32601, "message": f"agent-top cannot answer {method}"}})
         elif method == "session/update" and not conv.mem["replay"]:

@@ -155,7 +155,7 @@ def _subdirs(path: str) -> list[str]:
 def _real(path: str) -> bool:
     try:
         _folder(path)
-    except _No, OSError:
+    except (_No, OSError):
         return False
     return True
 
@@ -201,7 +201,7 @@ def _live(sid: str, own: Collection[int]) -> tuple[str, float | None]:
     try:
         _folder(SESSIONS)
         names = os.listdir(SESSIONS)
-    except _No, OSError:
+    except (_No, OSError):
         return cannot + "the list of running sessions cannot be read", None
     sid, unsure = sid.lower(), ""
     for name in names:
@@ -211,14 +211,14 @@ def _live(sid: str, own: Collection[int]) -> tuple[str, float | None]:
             raw = _small(SESSIONS, os.path.join(SESSIONS, name))
         except FileNotFoundError:  # that process just ended
             continue
-        except _No, OSError:
+        except (_No, OSError):
             unsure = cannot + "an entry of the running sessions cannot be read"
             continue
         named = sid.encode() in raw.lower()
         try:
             d = json.loads(raw)
             other = d.get("sessionId")
-        except ValueError, AttributeError, RecursionError:
+        except (ValueError, AttributeError, RecursionError):
             stem = name[:-5]
             if named or (re.fullmatch(r"[1-9]\d{0,8}", stem) and _running(int(stem), None, None) is not None):
                 unsure = cannot + "an entry of the running sessions is damaged"
@@ -384,7 +384,7 @@ class Transcript(chat.Conv):
                 d = json.loads(line)
                 if isinstance(d, dict):
                     self._record(d)
-            except ValueError, TypeError, KeyError, AttributeError, RecursionError:
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 pass  # not JSON, or not a shape we know
         if len(self.out) > chat.LINE_CAP:
             self.out, self.skip = b"", True
@@ -401,7 +401,7 @@ class Transcript(chat.Conv):
             self._uuids.add(uid)
         try:
             at = dt.datetime.fromisoformat(d["timestamp"]).timestamp()
-        except KeyError, TypeError, ValueError, OverflowError, OSError:
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
             at = self._at
         if typ == "attachment":  # a prompt typed while a turn was running is stored only like this
             a = d["attachment"]
@@ -484,7 +484,7 @@ class Transcript(chat.Conv):
             if why != self._meta_problem:
                 self._meta_problem = why
                 self._note(f"the description of this sub-agent is not shown: {why}", "hint")
-        except ValueError, AttributeError, RecursionError:
+        except (ValueError, AttributeError, RecursionError):
             pass  # half written: the next poll reads it again
         self.model = self.model or self._meta_model
 
