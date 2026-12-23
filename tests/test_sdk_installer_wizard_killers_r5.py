@@ -290,12 +290,12 @@ def test_opencode_non_dict_mcp_is_replaced_and_siblings_kept(tmp_path: Path) -> 
     }
 
 
-def test_opencode_non_dict_servers_drops_sibling_mcp_keys_current_behaviour(tmp_path: Path) -> None:
+def test_opencode_non_dict_servers_keeps_sibling_mcp_keys(tmp_path: Path) -> None:
     cfg = tmp_path / "opencode.json"
     cfg.write_text('{"mcp": {"servers": [], "other": 1}}', encoding="utf-8")
     inject_opencode_mcp_json(cfg, "/abs/agent-system", ["mcp"])
     assert json.loads(cfg.read_text(encoding="utf-8")) == {
-        "mcp": {"servers": {"agent-system": {"type": "local", "command": ["/abs/agent-system", "mcp"]}}}
+        "mcp": {"servers": {"agent-system": {"type": "local", "command": ["/abs/agent-system", "mcp"]}}, "other": 1}
     }
 
 
