@@ -137,7 +137,10 @@ def test_long_lines_go_on_and_the_position_stays(folder: Path) -> None:
 
 
 def test_secrets_are_masked_before_the_diff_is_cut(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    token, key = "ghp_" + "a1B2" * 9, "-----BEGIN RSA PRIVATE KEY-----\n" + ("MIIhunter" * 7 + "\n") * 40 + "-----END RSA PRIVATE KEY-----\n"
+    token, key = (
+        "ghp_" + "a1B2" * 9,
+        "-----BEGIN RSA PRIVATE KEY-----\n" + ("MIIhunter" * 7 + "\n") * 40 + "-----END RSA PRIVATE KEY-----\n",
+    )
     git(folder, "checkout", "-qb", f"use-{token}")
     (folder / "a.txt").write_bytes(f"api_key = {token}\n{key}after\n".encode())
     (folder / f"new-{token}.txt").write_text("x")
@@ -194,7 +197,21 @@ def test_a_key_that_replaces_another_is_hidden() -> None:
 
 
 def test_the_number_of_lines_never_changes() -> None:
-    parts = [*KEY[:3], *KEY[-2:], *CODE, "PASSWORD='", 'token: "', "'", '"', "cookie:", "A=1", "\r", "Bearer ", "curl -u '", "PuTTY-User-Key-File-3: x"]
+    parts = [
+        *KEY[:3],
+        *KEY[-2:],
+        *CODE,
+        "PASSWORD='",
+        'token: "',
+        "'",
+        '"',
+        "cookie:",
+        "A=1",
+        "\r",
+        "Bearer ",
+        "curl -u '",
+        "PuTTY-User-Key-File-3: x",
+    ]
     pick = random.Random(7)
     for _ in range(300):
         lines = [pick.choice("+- ") + pick.choice(parts) for _ in range(40)]
@@ -376,7 +393,7 @@ def test_the_pane_is_drawn_where_pane_box_says(tmp_path: Path, h: int, w: int) -
     a.pane, a.focus, a.pane_hint, a.pane_job = pane, True, "claude", ""
     everything = a.draw(h, w)
     ops = [op for op in everything if op[3].startswith("pty")]
-    assert any(y == ops[-1][0] + 1 and text.startswith("╰") for y, _, text, _ in everything)  # and no row is left over
+    assert ops[-1][0] == h - 2 and everything[-1][0] == h - 1  # and no row is left over
     assert (ops[0][0], ops[0][1], len(ops), len(ops[0][2])) == _winboard.pane_box(h, w)
     assert ops[0][2][0] == "A" and all(op[2].endswith("$") for op in ops)  # from its first row on, to its last column
     assert pane.at == _winboard.pane_box(h, w)[:2] and a.v.cursor == (ops[0][0] + rows - 1, ops[0][1] + cols - 1)

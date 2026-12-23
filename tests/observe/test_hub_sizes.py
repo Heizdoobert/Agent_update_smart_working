@@ -84,10 +84,13 @@ def drawn(a: _wintop.App, h: int, w: int) -> str:
 
 
 def show(a: _wintop.App, area: str, view: str) -> None:
-    a.hub.area = area
+    if view == "chat":
+        a.enter("main:1")
+    elif a.v.chat:
+        a.enter("")
+    a.hub.area = area if view != "chat" else "input"
     a.hub.kanban = view == "kanban"
     a.hub.tab = {"diff": 1, "trace": 2}.get(view, 0)
-    a.v.chat = view == "chat"
 
 
 @pytest.mark.parametrize("many", [False, True])
@@ -100,6 +103,10 @@ def test_nothing_overlaps_or_leaves_the_window(tmp_path: Path, h: int, w: int, m
                 show(a, area, view)
                 a.v.buf, a.v.pos = buf, len(buf)
                 out = drawn(a, h, w).split("\n")
+                assert out[h - 1].strip()
+                if view == "chat":
+                    assert out[0].startswith(" task 1 ") and ("needs you" in out[0]) is many
+                    continue
                 assert out[0].startswith(" ⚡ AGENT HUB")
                 assert (" 1 NEED YOU" if many else " 0 need you") in out[0]
                 assert all(name in out[0] for name in ("CoS", "Lead", "Build", "QA"))
@@ -163,14 +170,14 @@ def test_the_note_about_the_filter_is_only_where_it_filters(tmp_path: Path) -> N
 
 # -- keys --
 
-SEQ = {"Enter": "\r", "Esc": "\x1b", "Tab": "\t", "Space": " ", "⇧Tab": "BACKTAB", "^R": "\x12", "1-3": "3"}
+SEQ = {"↑↓": "DOWN", "←": "LEFT", "Enter": "\r", "Esc": "\x1b", "Tab": "\t", "Space": " ", "⇧Tab": "BACKTAB", "^R": "\x12", "1-3": "3"}
 DOES: dict[str, Callable[[_wintop.App], Any]] = {
-    "[Enter] Read": lambda a: a.v.chat,
-    "[Esc] List": lambda a: not a.v.chat,
+    "[↑↓] Choose": lambda a: a.v.sel is not None and not a.v.chat,
+    "[←] Back to Flow": lambda a: not a.v.chat and not a.hub.tab,
+    "[↑↓] Scroll": lambda a: a.v.scroll >= 0 and a.v.chat,
     "[Esc] Type": lambda a: a.hub.area == "input",
     "[Esc] Close Kanban": lambda a: not a.hub.kanban,
     "[^R] Binding": lambda a: a.hub.area == "binding",
-    "[⇧Tab] Platforms, Roles, Binding": lambda a: a.hub.area == "platforms",
     "[⇧Tab] Panels": lambda a: a.hub.area == "platforms",
     "[⇧Tab] Panels, then": lambda a: a.hub.area == "platforms",
     "[⇧Tab] Roles": lambda a: a.hub.area == "roles",
@@ -205,10 +212,10 @@ def test_every_key_in_the_status_line_does_what_it_says(tmp_path: Path, h: int, 
 
     line = drawn(fresh(), h, w).split("\n")[h - 1]
     hints = [x.strip() for x in re.findall(r"\[[^\]]+\] [^\[│]+", line)]
-    assert hints and any(x.startswith("[⇧Tab]") for x in hints)
+    assert hints and any(x.startswith("[←]" if view == "chat" else "[⇧Tab]") for x in hints)
     for hint in hints:
         a, key = fresh(), hint[1 : hint.index("]")]
-        if any(x.endswith("then") for x in hints) and "⇧Tab" not in hint:
+        if any(x.endswith("then") for x in hints[: hints.index(hint)]):
             a.feed(["BACKTAB"])
         a.feed([SEQ.get(key, key.lower())])
         assert DOES[hint](a), hint
@@ -260,12 +267,18 @@ def test_only_the_names_of_the_team_are_shown(tmp_path: Path) -> None:
         a.tree = tree
         for view in ("flow", "chat", "kanban", "trace"):
             show(a, "centre", view)
-            for j, name in zip(jobs, ("Engineer / Builder", "Chief of Staff", "Researcher", "Independent Reviewer", "", "other"), strict=True):
+            for j, name in zip(
+                jobs, ("Engineer / Builder", "Chief of Staff", "Researcher", "Independent Reviewer", "", "other"), strict=True
+            ):
                 a.v.sel = j.id
+                if view == "chat":
+                    a.enter(j.id)
                 text = drawn(a, 45, 160)
                 assert "coder" not in text and "wrangler" not in text, (tree, view)
                 assert view != "chat" or f" · {name}" in text
-                assert view != "kanban" or all(re.search(rf"[◐◈✔✖] {s} ", text) for s in ("Builder", "CoS", "Researcher", "QA Reviewer", "other"))
+                assert view != "kanban" or all(
+                    re.search(rf"[◐◈✔✖] {s} ", text) for s in ("Builder", "CoS", "Researcher", "QA Reviewer", "other")
+                )
                 assert view != "flow" or not tree or "other: mix" in text
 
 
