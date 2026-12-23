@@ -511,6 +511,8 @@ class Hub:
             self.start_team()
         elif k == " " and self.area in ("roles", "binding"):
             self.change(active=not self.cfg[self.kind]["active"])
+            if self.kind == "reviewer" and not self.cfg["reviewer"]["active"]:
+                v.msg += ". Nobody checks the work now"
         elif k in "vVyYnN" and self.gate:
             self._gate_key(k.upper(), self.gate)
         else:
@@ -710,6 +712,9 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     if mine and not tight:
         foot.append([("[Space] on/off  [S] Start", "cyan")])
     stop -= len(foot)
+    if stop <= y:  # what it can do stays whole, without its heading
+        del foot[0]
+        stop += 1
     for i, ln in enumerate(foot):
         c.put(stop + i, x + 1, ln, end)
     y += 1 if tight else 2 + gap
@@ -1054,7 +1059,9 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
         if n:
             wb._completion(c, app, hits, stop, n)
     height = stop - y
-    x, width, rw = wb.columns(w, app.focus)
+    x, width, rw = wb.columns(w, app.focus or height < 10)  # too low for BINDING beside the rest
+    if hub.area == "binding" and height < 14 and not app.focus:  # too low for a narrow column
+        x, rw = 0, 0
     lw = x - 1 if x else w
     middle = bool(x) or app.focus or hub.area in ("input", "centre")
     if (x and (rw or hub.area != "binding")) or (not middle and hub.area != "binding"):

@@ -398,3 +398,31 @@ def test_drawing(app: _wintop.App, h: int, w: int) -> None:
     for y, x, text, _ in app.draw(h, w):
         assert 0 <= y < h and x >= 0 and x + chat.wid(text) <= w and chat.clean(text) == text
     assert "SYSTEM PROMPT" in screen(app, h, w) and "Esc save and close" in screen(app, h, w)
+
+
+def test_binding_is_whole_at_every_size(app: _wintop.App) -> None:
+    def column(text: str, at: int) -> str:
+        return " ".join(" ".join(ln.split("│")[at] for ln in text.split("\n") if ln.count("│") > 1).split())
+
+    for h in (*range(14, 32), 45):
+        for w in (60, 89, 90, 100, 119, 120, 160):
+            for kind in ("builder", "chief-of-staff"):
+                bind(app, kind, "prompt")
+                text = screen(app, h, w)
+                assert "▶ BINDING" in text and _wrole.TEAM[kind][0] in text and "PROMPT" in text, (h, w)
+                assert _wteam.limits(kind) in column(text, -2 if w >= 120 else 1), (h, w)
+                app.feed(["\x1b"])
+                if w >= 120 and h >= 16:
+                    text = column(screen(app, h, w), -2)
+                    assert "⚙ BINDING" in text and _wteam.limits(kind) in text, (h, w)
+
+
+def test_a_paste_that_ends_unseen_is_over(app: _wintop.App) -> None:
+    app.feed(["\x1b", *"[200~", *"abc"])
+    screen(app, 10, 40)
+    app.feed(["\x11", *"def"])
+    assert app.paste and not app.quit
+    app.feed(["\x1b", *"[201~"])
+    assert not app.paste
+    app.feed(["\x11"])
+    assert app.quit

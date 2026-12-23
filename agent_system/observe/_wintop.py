@@ -789,7 +789,12 @@ class App(top.App):
     def feed(self, keys: list[str]) -> None:
         if self.hub.small:  # nobody sees what a key would do
             self.redraw |= "REDRAW" in keys
-            self.quit |= "\x11" in keys
+            text = "".join(k if len(k) == 1 else "\0" for k in keys)
+            began, ended = text.rfind("\x1b[200~"), text.rfind("\x1b[201~")
+            if began != ended:  # a paste may start or end while nothing is shown
+                self.paste = began > ended
+            elif not self.paste:
+                self.quit |= "\x11" in keys
             return
         if self.focus and self.pane:
             if "REDRAW" in keys:
