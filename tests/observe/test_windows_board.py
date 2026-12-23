@@ -504,3 +504,65 @@ def test_progress_block() -> None:
     a.v.chat = True
     small = render(a, 24, 80)
     assert "PROGRESS" in small and "part 5" in small and "part 6" not in small  # one line
+
+
+def crowd() -> App:
+    """20 running jobs in 20 sessions, one that needs you at the start of the list, and finished ones."""
+    out = [Job(f"r{i}", state="running", description=f"job {i:02d}", now=f"editing {i}.py") for i in range(20)]
+    out += [Job(f"d{i}", state="done", description=f"gone {i}") for i in range(5)] + [Job("n", description="asks", needs_you="allow Bash?")]
+    for i, j in enumerate(out):
+        j.__dict__.update(group="coder", session=f"s{i}", session_title=f"title {i}", began=float(i))
+    a = App(out)
+    a.tree = False
+    return a
+
+
+def test_a_long_board_uses_one_line_per_job() -> None:
+    a = crowd()
+    out = render(a, 80, 160)
+    assert not a.v.tight and "now: editing 7.py" in out and "├─ title 7" in out and "└─ + 5 old" in out
+    out = render(a, 30, 160)
+    assert a.v.tight and all(f"job {i:02d} · title {i} " in out for i in range(20)), out
+    assert "job 07 · title 7 · editing 7.py" in render(a, 30, 220)
+    assert "needs you: allow Bash?" in out and "+ 5 old" in out.split("\n")[2] and "CODER" in out.split("\n")[2]
+    ids = [r.id for r in wb.rows(cast(Any, a), cast(Any, a.jobs()), None) if r.id]
+    assert ids[:2] == [wb.OLD + "coder", "n"]  # the keys go through what is drawn
+    a.v.sel = wb.OLD + "coder"
+    assert "Enter shows" in render(a, 30, 160)
+    a.opened.add("coder")
+    assert "gone 3" in render(a, 45, 160)
+
+
+def test_what_is_hidden_is_counted_with_the_urgent_first() -> None:
+    a = crowd()
+    a.v.sel = "r0"  # the last one
+    out = render(a, 24, 80)
+    assert "▲ 1 needs you, " in out and "running" in out[out.index("▲") :].split("\n")[0] and "▼" not in out
+    a.v.sel = "n"
+    out = render(a, 24, 80)
+    assert re.search(r"▼ \d+ running\n", out + "\n") or re.search(r"▼ \d+ running", out), out
+
+
+def test_sessions_keep_their_place_when_a_helper_starts() -> None:
+    a = App([Job("a", description="a"), Job("b", description="b"), Job("i", description="i", state="idle")])
+    a.tree = False
+    for j, session, began in zip(a.jobs(), ("one", "two", "three"), (1.0, 2.0, 3.0), strict=True):
+        j.__dict__.update(group="coder", session=session, session_title=session, began=began)
+
+    def order() -> list[str]:
+        return [r.text[0][0] for r in wb.rows(cast(Any, a), cast(Any, a.jobs()), None) if r.first and not r.id]
+
+    assert order() == ["two", "one", "three"]
+    new = Job("c", description="c")
+    new.__dict__.update(group="coder", session="one", session_title="one", began=9.0)
+    a.jobs().append(new)
+    assert order() == ["two", "one", "three"]
+
+
+def test_a_heading_counts_each_job_once() -> None:
+    j = Job("n", description="asks", state="idle", needs_you="an open dialog")
+    j.__dict__.update(group="coder", session="s", session_title="t", began=1.0)
+    a = App([j])
+    a.tree = False
+    out = render(a, 30, 160)
+    assert "1 needs you" in out and "1 idle" not in out

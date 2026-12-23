@@ -343,6 +343,38 @@ def _live(sid: str, own: Collection[int]) -> tuple[str, float | None]:
     return unsure, None
 
 
+def waiting() -> dict[str, dict[str, Any]]:
+    """Session id -> what the registry says of each running session that waits for a person. Read only; what is unclear is left out."""
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        _folder(SESSIONS)
+        names = os.listdir(SESSIONS)
+    except (_No, OSError):
+        return out
+    for name in names:
+        if not name.lower().endswith(".json"):  # never the *.key files
+            continue
+        try:
+            d = json.loads(_small(SESSIONS, os.path.join(SESSIONS, name)))
+        except (_No, OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(d, dict) or d.get("status") != "waiting":
+            continue
+        sid, pid = d.get("sessionId"), d.get("pid")
+        if not isinstance(sid, str) or not _SID.fullmatch(sid) or type(pid) is not int or not 0 < pid < 1 << 32:
+            continue
+        began = d.get("startedAt")
+        # A crashed one may have left the word behind; 0.0 ("cannot tell") is left out too, or it would stay for ever.
+        if _running(pid, d.get("procStart"), d.get("pidDomain")):
+            out[sid.lower()] = {
+                "for": _short(d.get("waitingFor"), 60),
+                "kind": _short(d.get("kind"), 20),
+                "cwd": _short(d.get("cwd"), 300),
+                "started": began / 1000 if type(began) is int and 0 < began < 1 << 42 else 0.0,
+            }
+    return out
+
+
 def live_elsewhere(sid: str, own: Collection[int] = ()) -> str:
     """A reason if some process (other than the pids in `own`) still runs that session, else ""."""
     return _live(sid, own)[0]

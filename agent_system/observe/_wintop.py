@@ -21,12 +21,15 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, cast
 
-from agent_system.observe import _wfiles, _winboard, _wrole, chat, top
+from agent_system.observe import _wfiles, _winboard, _wrole, chat, roster, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
 MODELS = {"claude": ["opus", "sonnet", "haiku"]}  # for drivers without models()
+FRESH = 600  # a result of a helper that nobody opened is folded away after this many seconds; a failed one stays
+TOGETHER = 10  # parallel calls of one message start within so many seconds (at most 5.4 in 362 recorded ones)
+THINKING, LONG = 10, 60  # seconds after its last tool until an agent "thinks"; a call open for longer shows its age
 OLD = 3600  # an idle or stale agent without activity for this long is folded away
 QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be silent for longer
 MIN_SHOWN = 0.5  # a request is this long on the screen before ^Y counts
@@ -98,6 +101,22 @@ def _detail(inp: str) -> str:
     return ""
 
 
+def _own_words(tool: str, inp: str) -> str:
+    """How an agent described its shell command, "" if it did not or if that part was cut off."""
+    if tool.removeprefix("↳ ").lower() not in _SHELL:
+        return ""
+    try:
+        d = json.loads(inp)
+    except (ValueError, RecursionError):
+        d = {k: _unescape(v) for k, v in _FIELD.findall(inp)}
+    said = d.get("description") if isinstance(d, dict) else None
+    return said.strip()[:100] if isinstance(said, str) else ""
+
+
+def _aged(text: str, secs: float) -> str:
+    return f"{text} {_winboard._ago(secs)}" if secs > LONG else text
+
+
 def _first_line(text: str) -> str:
     return chat.clean(next((ln for ln in text[:2000].split("\n") if ln.strip()), "").strip())[:200]
 
@@ -140,6 +159,7 @@ class Job(top.Job):
     result: str = ""
     new: bool = False  # finished and not looked at yet
     needs_you: str = ""
+    turn: str = ""  # a session from elsewhere whose turn ended: what it said last
     old: bool = False  # idle or stale for long
     platform: str = ""
     tools: int = 0
@@ -165,8 +185,14 @@ class _Node:
     job: Job
     started: float
     active: float
-    said: tuple[str, str] = ("", "")  # state and `now` of its own events, before its sub-agents count
+    said: str = ""  # state by its own events, before its sub-agents count
     kids: list[_Node] = dataclasses.field(default_factory=list)
+
+
+def _waits_for(wait: dict[str, Any]) -> str:
+    """What a session elsewhere waits for: the word of its CLI, in plain words where it is known."""
+    what = {"permission prompt": "a permission prompt", "input needed": "an answer", "dialog open": "an open dialog"}.get(wait["for"])
+    return (what or wait["for"] or "it waits for you") + (", in its own terminal" if wait["kind"] == "interactive" else "")
 
 
 def _rank(j: Job) -> int:
@@ -174,7 +200,7 @@ def _rank(j: Job) -> int:
         return 0
     if j.state == "running":
         return 2 if j.quiet is None else 1
-    if j.state == "failed" and j.new:
+    if (j.state == "failed" or j.turn) and j.new:
         return 3
     return 4 if j.state in ("idle", "stale") else 5
 
@@ -207,6 +233,10 @@ class Model(top.Model):
         self.roots: list[Live] = []
         self.looked: dict[str, object] = {}
         self.recent: dict[str, deque[tuple[str, str]]] = {}  # row id -> (tool, detail) of its last calls
+        self.calls: dict[str, dict[str, tuple[str, str, float]]] = {}  # row id -> call id -> (tool, words, start) of its open calls
+        self.ended: dict[str, tuple[str, float]] = {}  # row id -> (words, end) of its last call
+        self.turns: dict[str, str] = {}  # main row -> how its last turn ended, own account only
+        self.waits: dict[str, dict[str, Any]] = {}  # session id -> what it waits for, from the CLI's own registry
         self.busy: set[str] = set()  # rows inside a shell command
         self.active: dict[str, tuple[object, float]] = {}  # conversation id -> (what it looked like, when it changed)
         self.transcripts: OrderedDict[str, Any] = OrderedDict()
@@ -255,15 +285,36 @@ class Model(top.Model):
         key = str(ev.get("agent_id") or f"main:{ev.get('session_id') or ''}")
         if ev.get("event") == "UserPromptSubmit" and not str(ev.get("input") or "").lstrip().startswith(_MACHINE):
             self.asked[key] = _epoch(ev.get("ts"))
+            self.turns.pop(key, None)
+        if ev.get("event") == "Stop" and uid == top._uid():
+            self.turns[key] = _first_line(str(ev.get("output") or "")) or "its turn ended"
         if ev.get("pool", "claude") == "claude":  # before the line of this event is written: it names the role
             name, tool = ev.get("event"), str(ev.get("tool_name") or "")[:60]
             if name == "PreToolUse":
                 head = _detail(ev["input"]) if isinstance(ev.get("input"), str) else ""
                 self.recent.setdefault(key, deque(maxlen=20)).append((tool, head))
+                said = _own_words(tool, ev["input"]) if uid == top._uid() and isinstance(ev.get("input"), str) else ""
+                words = chat.clean(_wrole.now(tool, head, said))
+                at = _epoch(ev.get("ts"))
+                # some calls never report their end: a much later one of the same agent tells that they are over
+                before = self.calls.get(key, {}).items()
+                calls = {i: c for i, c in before if at - c[2] <= TOGETHER or c[0].lower() in ("agent", "task")}
+                self.calls[key] = calls
+                calls[str(ev.get("tool_use_id"))] = (tool, words, at)
+                if len(calls) > 50:
+                    del calls[next(iter(calls))]
                 if tool.lower() in _SHELL:
                     self.busy.add(key)
             else:
                 self.busy.discard(key)
+                call = self.calls.get(key, {}).pop(str(ev.get("tool_use_id")), None)
+                if call:
+                    self.ended[key] = (call[1], _epoch(ev.get("ts")))
+                if name in ("UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd"):  # a refused call has no end of its own
+                    self.calls.pop(key, None)
+                    self.ended.pop(key, None)
+                if name in ("UserPromptSubmit", "SubagentStart"):
+                    self.ended[key] = ("thinking", _epoch(ev.get("ts")))
                 if name == "PostToolUse" and uid == top._uid() and isinstance(ev.get("input"), str):
                     chat.todo(self.todos.setdefault(key, {}), tool, ev["input"], str(ev.get("output") or ""))
 
@@ -334,7 +385,7 @@ class Model(top.Model):
                 n.job.quiet = None
         trees += self._row_trees(wall)
         out: list[top.Job] = [*_ordered(trees)]
-        return [j for j in out if j.state == "running"] if only_run else out
+        return [j for j in out if j.state == "running" or cast(Job, j).needs_you] if only_run else out
 
     def _conv_job(self, c: chat.Conv, clock: float) -> Job:
         root = c.root if isinstance(c, Kid) else cast(Live, c)
@@ -365,6 +416,10 @@ class Model(top.Model):
             said = next((i.text for i in reversed(c.items) if i.kind == "text" and i.text.strip()), "")
             result = _first_line(c.error or said)
         token = (c.secs, len(c.items)) if done else None
+        fresh = not isinstance(c, Kid) or state == "failed" or not seen or clock - seen[1] < FRESH
+        needs = (f"allow {asks[0].tool}?" if not asks[0].question else "answer a question") if asks else ""
+        if not needs and c is root and root.sid and (wait := self.waits.get(root.sid.lower())):
+            needs = _waits_for(wait)  # its own CLI has it now
         return Job(
             c.id,
             state,
@@ -373,12 +428,12 @@ class Model(top.Model):
             role=role,
             model=chat.clean(str(getattr(c, "model", "") or "")),
             description=chat.clean(desc),
-            now=self._now(c, root, asks, running) if state == "running" or asks else "",
+            now=self._now(c, root, asks, running, silent) if state == "running" or asks else "",
             quiet=silent if silent > limit and not asks else None,
             idle=0.0 if running else silent,
             result=result,
-            new=done and self.looked.get(c.id) != token,
-            needs_you=chat.clean(f"allow {asks[0].tool}?" if not asks[0].question else "answer a question") if asks else "",
+            new=done and fresh and self.looked.get(c.id) != token,
+            needs_you=chat.clean(needs),
             platform=c.backend.name,
             tools=len(tools),
             step=step,
@@ -390,15 +445,19 @@ class Model(top.Model):
             session_title=" · ".join(filter(None, (root.title, _wrole._base(root.cwd)))),
         )
 
-    def _now(self, c: chat.Conv, root: Live, asks: list[Ask], running: list[chat.Item]) -> str:
+    def _now(self, c: chat.Conv, root: Live, asks: list[Ask], running: list[chat.Item], silent: float) -> str:
         if asks:
             return "waiting for your answer"
         helpers = sum(k.state == "running" and k.parent is c for k in root.kids.values())
         if helpers and (not running or running[-1].name.lower() in ("agent", "task")):
             return f"waiting for {helpers} helper{'s' if helpers > 1 else ''}"
         if running:
-            return chat.clean(_wrole.now(running[-1].name, _detail(running[-1].inp[:2000])))
-        return "writing the answer" if c.items and c.items[-1].kind == "text" else "thinking"
+            it = running[-1]
+            words = _wrole.now(it.name, _detail(it.inp[:2000]), _own_words(it.name, it.inp[:2000]))
+            return _aged(chat.clean(words), time.time() - it.__dict__.get("at", time.time()))
+        if c.items and c.items[-1].kind == "text":
+            return "writing the answer"
+        return f"thinking {_winboard._ago(silent)}" if silent > THINKING else "thinking"
 
     def _step(self, root: Live) -> tuple[str, tuple[int, int] | None]:
         """(what is shown, (finished steps, all steps)) of a playbook lead."""
@@ -415,18 +474,22 @@ class Model(top.Model):
     def _row_trees(self, wall: float) -> list[_Node]:
         own = {r.sid for r in self.roots if r.sid}  # a session resumed here is shown once, as its conversation
         nodes: dict[str, _Node] = {}
-        for key, r in self.rows.items():
+        rows = {**self._unheard(), **self.rows}
+        for key, r in rows.items():
             flow = key.startswith("flow:")
             listed = r["agent_type"] in ("plan", "plan_step") and r["status"] == "running"
             if (flow and not listed) or (not flow and r.get("session_id") in own):
                 continue
-            if not flow and not r["tool_calls"] and r["status"] != "running":
+            waits = key.startswith("main:") and r.get("uid") == top._uid() and self.waits.get(str(r.get("session_id")).lower())
+            if not flow and not waits and not r["tool_calls"] and r["status"] != "running":
                 if r["started_at"] == r["ended_at"] or (key.startswith("main:") and not r["role"]):
                     continue  # one stray end event, or a session without a prompt: no job
             nodes[key] = self._row_node(key, r, flow, wall)
+            if waits:
+                nodes[key].job.needs_you = _waits_for(waits)
         trees: list[_Node] = []
         for key, n in sorted(nodes.items(), key=lambda kv: kv[1].started):
-            parent = self.rows[key].get("parent_id") or (f"main:{self.rows[key].get('session_id')}" if key[:5] != "main:" else None)
+            parent = rows[key].get("parent_id") or (f"main:{rows[key].get('session_id')}" if key[:5] != "main:" else None)
             up = nodes.get(str(parent))
             (up.kids if up and up is not n else trees).append(n)
         for key, n in nodes.items():
@@ -442,19 +505,22 @@ class Model(top.Model):
             todo += x.kids
         for n in reversed(reach.values()):  # its turn may have ended: it goes on when its sub-agents are done
             active = [k for k in n.kids if k.job.state == "running"]
-            if active and n.job.state in ("idle", "stale"):
+            calls = self.calls.get(n.job.id, {})
+            if active and (n.job.state in ("idle", "stale") or (calls and list(calls.values())[-1][0].lower() in ("agent", "task"))):
                 n.job.state, n.job.old = "running", False
                 n.job.now = f"waiting for {len(active)} helper{'s' if len(active) > 1 else ''}"
             n.job.idle = min([n.job.idle, *(k.job.idle for k in active)])
             if any(k.job.quiet is None for k in active):
                 n.job.quiet = None
+            if n.job.state == "idle" and not n.job.old and not n.job.needs_you:
+                n.job.turn = self.turns.get(n.job.id, "")
+                n.job.token = (rows[n.job.id]["updated_at"], n.job.turn)
+                n.job.new = bool(n.job.turn) and self.looked.get(n.job.id) != n.job.token
         trees += [dataclasses.replace(n, kids=[]) for k, n in nodes.items() if k not in reach]  # a cycle of parents
-        for k in [k for k in self._nodes if k not in self.rows]:
-            del self._nodes[k]
-        for k in [k for k in self.asked if k not in self.rows]:
-            del self.asked[k]
-        for k in [k for k in self.todos if k not in self.rows]:
-            del self.todos[k]
+        kept: tuple[dict[str, Any], ...] = (self._nodes, self.asked, self.todos, self.calls, self.ended, self.turns)
+        for d in kept:
+            for k in [k for k in d if k not in rows]:
+                del d[k]
         return trees
 
     def _row_node(self, key: str, r: dict[str, Any], flow: bool, wall: float) -> _Node:
@@ -471,7 +537,8 @@ class Model(top.Model):
         n = got[1]
         n.kids = []
         j = n.job
-        j.state, j.now = n.said
+        j.state, j.now = n.said, self._doing(key, wall) if n.said == "running" and not flow else ""
+        j.needs_you, j.turn, j.token = "", "", r.get("ended_at") if n.said in _winboard.FINISHED else None
         if flow and r["agent_type"] == "plan":
             j.progress = self.progress(key)
         elif not flow:
@@ -480,8 +547,37 @@ class Model(top.Model):
         j.quiet = silent if silent > (QUIET_COMMAND if key in self.busy else QUIET) else None
         j.idle = 0.0 if key in self.busy else max(0.0, silent)
         j.old = j.state in ("idle", "stale") and wall - n.active > OLD
-        j.new = j.token is not None and _epoch(r.get("ended_at")) >= self.born and self.looked.get(key) != j.token
+        ended = _epoch(r.get("ended_at"))
+        fresh = ended >= self.born and (j.state == "failed" or wall - ended < FRESH) and not key.startswith("main:")
+        j.new = j.token is not None and fresh and self.looked.get(key) != j.token
         return n
+
+    def _doing(self, key: str, wall: float) -> str:
+        calls = self.calls.get(key)
+        if calls:
+            _, words, at = list(calls.values())[-1]
+            return _aged(words, wall - at)
+        words, at = self.ended.get(key, ("thinking", 0.0))
+        return f"thinking {_winboard._ago(wall - at)}" if at and wall - at > THINKING else words
+
+    def look_up_waits(self) -> bool:
+        """Which Claude sessions of this account wait for a person. True if that changed."""
+        from agent_system.observe import _wtrans
+
+        old, self.waits = self.waits, _wtrans.waiting()
+        return old != self.waits
+
+    def _unheard(self) -> dict[str, dict[str, Any]]:
+        """Rows for sessions that wait for a person but never sent an event."""
+        known = {k[5:].lower() for k in self.rows if k.startswith("main:")} if self.waits else set()
+        out = {}
+        for sid, w in self.waits.items():
+            if sid not in known:
+                ts = dt.datetime.fromtimestamp(w["started"] or time.time(), dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                ev = {"session_id": sid, "uid": top._uid(), "ts": ts, "source_tool": "claude-code"}
+                out[f"main:{sid}"] = roster._new(f"main:{sid}", ev, "main", None)
+                self.info[f"main:{sid}"] = {"cwd": w["cwd"]}
+        return out
 
     def _build_node(self, key: str, r: dict[str, Any], flow: bool) -> _Node:
         state = _WORDS.get(r["status"], r["status"])
@@ -512,7 +608,6 @@ class Model(top.Model):
             role=role,
             model=chat.clean(tier),
             description=chat.clean(desc),
-            now=chat.clean(_wrole.now(*recent[-1])) if recent and state == "running" else "",
             result=result,
             platform=str(r.get("source_tool") or r.get("pool") or "claude"),
             tools=int(r.get("tool_calls") or 0),
@@ -522,7 +617,7 @@ class Model(top.Model):
             session="flow" if flow else str(r.get("session_id") or key),
             session_title="task engine" if flow else self._session(r),
         )
-        return _Node(job, _epoch(r["started_at"]), updated, (job.state, job.now))
+        return _Node(job, _epoch(r["started_at"]), updated, job.state)
 
     def tasks_of(self, key: str) -> chat.Todos | None:
         """The task list of one of our own agents from elsewhere."""
@@ -615,7 +710,7 @@ class App(top.App):
         self._opened: Live | None = None
         self.pane_job = self.pane_sid = self.pane_hint = ""  # the job it was opened from, its session, what is said about it
         self._open_ids: list[str] = []
-        self._polled = 0.0
+        self._polled = self._waited = 0.0
         self._resume: dict[str, tuple[float, tuple[str, str, str]]] = {}
 
     # -- selection --
@@ -634,6 +729,11 @@ class App(top.App):
 
     def _target(self) -> chat.Conv | None:
         return next((c for c in self.m.convs if c.id == self.v.target), None)
+
+    def _elsewhere(self) -> bool:
+        """The target is no conversation of this window and no platform, so nothing may start for it; its row may be gone."""
+        t = self.v.target
+        return self._target() is None and (t in self.m.rows or (t not in self.m.backends and t != "claude"))
 
     def _conv(self) -> Live | None:
         job = self.selected()
@@ -993,7 +1093,7 @@ class App(top.App):
         """What "/" offers for the target: what its CLI reported, and what only the CLI's own window has."""
         c = self._target()
         root = c.root if isinstance(c, Kid) else cast("Live | None", c)
-        name = root.backend.name if root else "claude" if self.v.target in self.m.rows else self.v.target
+        name = root.backend.name if root else "claude" if self._elsewhere() else self.v.target
         known = (root.commands if root and root.commands else None) or self.known.get(name, {})
         be = self.m.backends.get(name) or next(iter(self.m.backends.values()), None)
         where = "takes this terminal" if sys.platform == "win32" else "opens here"  # no pty in the stdlib of Windows
@@ -1124,7 +1224,7 @@ class App(top.App):
     def _open_conversation(self) -> Live | None:
         """A new conversation of the target backend, or one that resumes the selected session; None = not possible."""
         v = self.v
-        if v.target in self.m.rows:
+        if self._elsewhere():
             why, sid, cwd = self._check(v.target)  # not the cached answer: a second process must never start
             if why:
                 v.msg = why
@@ -1278,6 +1378,9 @@ class App(top.App):
             if t:
                 changed |= bool(t.poll())
             changed |= self.m.look_up_titles()
+        if now - self._waited >= 1:
+            self._waited = now
+            changed |= self.m.look_up_waits()
         for a in self._asks():
             if "beeped" not in a.__dict__:
                 a.__dict__["beeped"] = changed = True
@@ -1436,7 +1539,7 @@ class App(top.App):
             text = f"{role} {'via' if relay else 'of'} {root.backend.name} #{root.n}{' (relay)' if relay else ''} · {c.title}"
         elif c:
             text = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", str(getattr(c, "model", "")), top._tilde(c.cwd))))
-        elif v.target in self.m.rows:
+        elif self._elsewhere():
             why, sid, cwd = self.resumable(v.target)
             text = f"nobody: {why}" if why else f"resume claude session {sid[:8]} · {top._tilde(cwd)}"
         else:
