@@ -613,6 +613,8 @@ class App(top.App):
         # typed, agents, files on the screen: a key means these, whatever came since
         self._drawn: tuple[str | None, list[tuple[str, str]], list[str]] = (None, [], [])
         self._opened: Live | None = None
+        self.pane_job = self.pane_hint = ""
+        self._after: tuple[str, str] | None = None  # (target, text) to send once the CLI in the pane has exited
         self._open_ids: list[str] = []
         self._polled = 0.0
         self._resume: dict[str, tuple[float, tuple[str, str, str]]] = {}
@@ -677,6 +679,12 @@ class App(top.App):
     # -- keys --
 
     def feed(self, keys: list[str]) -> None:
+        if self.focus and self.pane:
+            if "REDRAW" in keys:
+                self.redraw = True
+            if self.pane.keys("".join(k for k in keys if len(k) == 1)) is not None:
+                self.focus = False
+            return
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
             self.m.looked[self._seen.id] = self._seen.token
         if keys == ["\x19"] and not self.paste:
@@ -817,6 +825,10 @@ class App(top.App):
 
     def _stop(self) -> None:
         job = self.selected()
+        if self.pane and job and job.id == self.pane_job:
+            self._end_pane()
+            self.v.msg = f"closing {self.pane_hint.split(' ')[0]} in the pane…"
+            return
         c = job.conv if job else None
         if isinstance(c, Kid) and c.state == "running":
             c.stop()
@@ -983,7 +995,8 @@ class App(top.App):
         name = root.backend.name if root else "claude" if self.v.target in self.m.rows else self.v.target
         known = (root.commands if root and root.commands else None) or self.known.get(name, {})
         be = self.m.backends.get(name) or next(iter(self.m.backends.values()), None)
-        opens = {n: f"opens {be.name}: {h}" for n, h in getattr(be, "opens", {}).items()} if be else {}
+        where = "takes this terminal" if sys.platform == "win32" else "opens here"  # no pty in the stdlib of Windows
+        opens = {n: f"{be.name} {where}: {h}" for n, h in getattr(be, "opens", {}).items()} if be else {}
         return {**opens, **known, "cd": "folder of new conversations"}
 
     def _agents(self, typed: str) -> list[tuple[str, str]]:
@@ -1082,6 +1095,15 @@ class App(top.App):
         if m and m[1] not in (root.commands or self.known.get(root.backend.name, {})) and m[1] in root.backend.opens:
             self._open_window(root, m[1])
             return
+        if self.pane and self.pane_job == root.id:  # never two processes on one session
+            name = root.backend.name
+            if self.pane.busy and not self.pane.stop_at:
+                v.msg = f"{name} is still at work in the pane: ^O goes back to it, ^C ends it"
+            else:
+                self._after = v.target, v.buf
+                self._end_pane()
+                v.msg = f"{name} in the pane closes, then this is sent…"
+            return
         busy = root.state == "running"
         sent = root.tell(conv, text) if isinstance(conv, Kid) else root.send(text)
         if not sent:
@@ -1136,8 +1158,47 @@ class App(top.App):
 
     # -- the real CLI --
 
+    def start_pane(self, h: int, w: int) -> None:
+        """Run what `open` names inside the right pane."""
+        from agent_system.observe import _wpane
+
+        assert self.open and not self.pane
+        (argv, cwd, env), self.open = self.open, None
+        job = self._opened or self.selected()
+        self.pane_hint = self.why or argv[0]
+        try:
+            self.pane = _wpane.Pane(argv, cwd, env, *_winboard.pane_box(h, w)[2:])
+        except OSError as e:
+            self._opened, self.why, self.v.msg = None, "", f"cannot start {argv[0]}: {e.strerror}"
+            return
+        self.pane_job, self.focus, self.v.msg = job.id if job else "", True, ""
+
+    def _end_pane(self) -> None:
+        self.pane.stop(EXIT_SECS)
+        self.focus = False
+
+    def _pane_gone(self) -> None:
+        pane, self.pane, self.focus = self.pane, None, False
+        self.returned([])
+        if pane.proc.returncode and not pane.stop_at:  # its last words were on a screen that is gone now
+            self.v.msg = f"{self.pane_hint.split(' ')[0]} ended with an error: {chat.clean(pane.screen.said())}"
+        after, self._after = self._after, None
+        if after and after == (self.v.target, self.v.buf):
+            self.v.msg = ""
+            self.send()
+
+    def _in_pane(self, job_id: str) -> bool:
+        """A CLI is open in the pane: go to it if it is this one's, else say so."""
+        if self.pane and self.pane_job == job_id and not self.pane.stop_at:
+            self.focus = True
+        elif self.pane:
+            self.v.msg = f"{self.pane_hint.split(' ')[0]} is still open in another conversation: end it there with ^C first"
+        return bool(self.pane)
+
     def open_cli(self) -> None:
         v, job = self.v, self.selected()
+        if job and self._in_pane(job.id):
+            return
         root = self._conv()
         if root:
             if root.state == "running":
@@ -1154,8 +1215,10 @@ class App(top.App):
                 self.open = (cast(Driver, self.m.backends["claude"]).interactive(sid), cwd, dict(os.environ))
 
     def _open_window(self, root: Live, command: str) -> None:
-        """The CLI itself on that conversation, in this terminal. Its process must be gone: never two on one session."""
+        """The CLI itself on that conversation, in the pane (Windows: in this terminal). Its process must be gone: never two at once."""
         v, name = self.v, root.backend.name
+        if self._in_pane(root.id):
+            return
         if root.state == "running":
             v.msg = f"/{command} opens {name} itself: wait for the turn to end or stop it with ^C, then press Enter again"
             return
@@ -1181,6 +1244,8 @@ class App(top.App):
         self.open = (argv, c.cwd, chat.private_env())
         say = f" on /{command}" if f"/{command}" in argv else f": type /{command} there" if command else ""
         self.why = f"agent-top: opening {be.name}{say}. {be.leave} brings you back here."
+        if sys.platform != "win32":
+            self.why = f"{be.name}{say} · {be.leave} there ends it"
         return True
 
     def returned(self, argv: list[str]) -> None:
@@ -1213,6 +1278,11 @@ class App(top.App):
             if "beeped" not in a.__dict__:
                 a.__dict__["beeped"] = changed = True
                 self.beep()
+        if self.pane:
+            changed |= self.pane.pump() and self.pane.shown
+            if self.pane.ended():
+                self._pane_gone()
+                changed = True
         return self._open_pending() or changed
 
     def _stamp(self) -> None:
@@ -1236,17 +1306,28 @@ class App(top.App):
         """End every process started here; curses has ended by now, so this may print. A second ^C ends them at once."""
         for r in self.m.roots:
             r.quit()
-        left = sum(r.proc is not None for r in self.m.roots)
+        if self.pane:
+            self.pane.stop(EXIT_SECS)
+
+        def pane_left() -> bool:
+            if self.pane:
+                self.pane.pump()  # it may wait until somebody reads
+                self.pane = None if self.pane.ended() else self.pane
+            return self.pane is not None
+
+        left = sum(r.proc is not None for r in self.m.roots) + pane_left()
         if not left:
             return
         with contextlib.suppress(OSError):  # the terminal may be gone
             print(f"closing {left} conversation{'s' if left > 1 else ''}… (^C ends them now)", flush=True)
         end = time.monotonic() + EXIT_SECS + 4
-        while any(r.proc for r in self.m.roots) and time.monotonic() < end:
+        while any([pane_left(), *(r.proc for r in self.m.roots)]) and time.monotonic() < end:
             try:
                 any([r.pump() for r in self.m.roots])
                 time.sleep(0.05)
             except KeyboardInterrupt:
+                if self.pane:
+                    self.pane.stop(0)
                 for r in self.m.roots:
                     r.kills = max(r.kills, 2)
                     r._signal()

@@ -16,12 +16,13 @@ import datetime as dt
 import importlib
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import time
 from collections import defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from agent_system.observe import _wintui, chat, forwarder, roster
@@ -295,6 +296,7 @@ class View:
     fresh: int = 0  # lines that arrived below while scrolled up
     total: tuple[Any, int] = (None, 0)
     tick: int = 0  # 10 per second
+    caret: bool = True  # the cursor is shown
     moving: bool = False  # something on the board of the one-window app is animated
     hide: int = 0  # characters at the end of the stream not typed yet
     buf: str = ""
@@ -638,6 +640,8 @@ class App:
         self.quit = self.redraw = False
         self.page = 10
         self.why = ""  # said before it opens
+        self.pane: Any = None  # a CLI inside this window (`_wpane.Pane`), and whether it gets the keys
+        self.focus = False
         self.open: tuple[list[str], str, dict[str, str]] | None = None  # argv, cwd, env of the real CLI to run now
 
     def feed(self, keys: list[str]) -> None:
@@ -886,6 +890,9 @@ def run_tui(app: App) -> None:
 
     def keys(scr: Any, wait: int) -> list[str]:
         out: list[str] = []
+        if app.pane and app.pane.fd >= 0:  # what it draws is shown at once
+            select.select([sys.stdin, app.pane.fd], [], [], wait / 1000)
+            wait = 0
         scr.timeout(wait)
         while len(out) < 20_000:
             try:
@@ -940,9 +947,12 @@ def run_tui(app: App) -> None:
         if hasattr(curses, "set_escdelay"):  # windows-curses has none
             curses.set_escdelay(25)
         st = palette()
+        other: Callable[[str], int] = lambda _: st[""]  # noqa: E731
         draw = getattr(app, "draw", None)  # the all-in-one-window app
         if draw:
             st = _wintui.theme(curses)  # Dracula
+            other = _wintui.child_colours(curses)
+        raw = False
         scr.bkgd(" ", st[""])
         setup()
         start, polled, dirty = time.monotonic(), 0.0, True
@@ -969,21 +979,28 @@ def run_tui(app: App) -> None:
                 scr.erase()
                 for y, x, text, s in draw(h, w) if draw else frame(m, h, w, v):
                     try:
-                        scr.addstr(y, x, text, st.get(s, st[""]))
+                        scr.addstr(y, x, text, st[s] if s in st else other(s))
                     except curses.error:
                         pass  # bottom-right cell
                 if h > 2:
                     scr.move(*v.cursor)
                 cursor(0)  # else it is seen jumping over the screen while the frame is written
                 scr.refresh()
-                cursor(1)
+                if v.caret:
+                    cursor(1)
+            if raw != app.focus:  # the CLI in the pane gets the keys as they come, not curses' names for them
+                raw = app.focus
+                scr.keypad(not raw)
             got = keys(scr, max(1, 100 - int((time.monotonic() - now) * 1000)))
             dirty = bool(got)
             app.feed(got)
             if app.redraw:
                 scr.clear()
                 app.redraw = False
-            if app.open:
+            if app.open and draw and sys.platform != "win32":
+                getattr(app, "start_pane")(*scr.getmaxyx())  # noqa: B009
+                dirty = True
+            elif app.open:
                 real_cli(scr)
 
     try:

@@ -1,0 +1,286 @@
+"""The CLI inside the right pane: the screen model, what never gets out of it, and the process behind it."""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+if sys.platform == "win32":
+    pytest.skip("no pty on Windows", allow_module_level=True)
+
+from agent_system.observe import _wintop, _wpane, chat
+from agent_system.observe._winlive import Driver, Live
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def show(data: str, rows: int = 5, cols: int = 10, s: _wpane.Screen | None = None) -> list[str]:
+    s = s or _wpane.Screen(rows, cols)
+    s.feed(data.encode())
+    assert len(s.grid) == s.rows and all(len(r) == s.cols for r in s.grid)
+    return ["".join(t for t, _ in row).rstrip() for row in s.grid]
+
+
+@pytest.mark.parametrize(
+    ("data", "want"),
+    [
+        ("ab\r\ncd\x1b[1;2HX", ["aX", "cd", "", "", ""]),
+        ("0123456789ab", ["0123456789", "ab", "", "", ""]),  # it wraps only when the next character comes
+        ("0123456789\r\nab", ["0123456789", "ab", "", "", ""]),
+        ("\x1b[?7l0123456789ab", ["012345678b", "", "", "", ""]),
+        ("1\r\n2\r\n3\r\n4\r\n5\r\n6", ["2", "3", "4", "5", "6"]),
+        ("1\r\n2\r\n3\r\n4\r\n5\x1b[2;4r\x1b[4;1H\nx", ["1", "3", "4", "x", "5"]),  # a scroll region
+        ("1\r\n2\r\n3\x1b[2;4r\x1b[2;1H\x1bMx", ["1", "x", "2", "3", ""]),
+        ("1\r\n2\r\n3\x1b[2;1H\x1b[Lx", ["1", "x", "2", "3", ""]),
+        ("1\r\n2\r\n3\x1b[1;1H\x1b[M", ["2", "3", "", "", ""]),
+        ("1\r\n2\r\n3\x1b[S", ["2", "3", "", "", ""]),
+        ("abcdef\x1b[1;3H\x1b[2P", ["abef", "", "", "", ""]),
+        ("abcdef\x1b[1;3H\x1b[2@", ["ab  cdef", "", "", "", ""]),
+        ("abcdef\x1b[1;3H\x1b[2X", ["ab  ef", "", "", "", ""]),
+        ("abcdef\x1b[1;3H\x1b[K", ["ab", "", "", "", ""]),
+        ("abcdef\x1b[1;3H\x1b[1K", ["   def", "", "", "", ""]),
+        ("abc\r\ndef\x1b[1;2H\x1b[J", ["a", "", "", "", ""]),
+        ("a\x1b[3b", ["aaaa", "", "", "", ""]),
+        ("\x1b(0lqk\x1b(Bq", ["┌─┐q", "", "", "", ""]),
+        ("a日b\x1b[1;3HX", ["a Xb", "", "", "", ""]),  # half of a wide character never stays
+        ("123456789日", ["123456789", "日", "", "", ""]),
+        ("e\u0301\u200bx\ufe0f", ["e\u0301x", "", "", "", ""]),
+        ("main\x1b[?1049hother\x1b[?1049l!", ["main!", "", "", "", ""]),
+        ("a\tb\bc", ["a       c", "", "", "", ""]),
+    ],
+)
+def test_the_screen(data: str, want: list[str]) -> None:
+    assert show(data) == want
+    s = _wpane.Screen(5, 10)
+    for b in data.encode():  # sequences and characters may be cut anywhere
+        s.feed(bytes([b]))
+    assert show("", s=s) == want
+
+
+def test_colours_and_attributes() -> None:
+    s = _wpane.Screen(2, 40)
+    show("a\x1b[1;31mb\x1b[38;5;200mc\x1b[22;48;2;1;2;3md\x1b[38:2::9:8:7me\x1b[0mf\x1b[7;92mg\x1b[27;39mh", s=s)
+    assert [st for _, st in s.runs(0)][:7] == [
+        "", "pty 1 - b", "pty 200 - b", "pty 200 #010203 ", "pty #090807 #010203 ", "", "pty 10 - r"]  # fmt: skip
+    assert s.runs(0)[7][0].startswith("h") and s.runs(0)[7][1] == ""
+
+
+def test_queries_are_answered_and_nothing_else_is() -> None:
+    s = _wpane.Screen(5, 10)
+    for ask, answer in (
+        ("\x1b[3;4H\x1b[6n", "\x1b[3;4R"), ("\x1b[c", "\x1b[?62;22c"), ("\x1b[>c", "\x1b[>0;0;0c"), ("\x1b[5n", "\x1b[0n"),
+        ("\x1b]11;?\x07", "\x1b]11;rgb:2828/2a2a/3636\x1b\\"), ("\x1b[?2026$p", "\x1b[?2026;0$y"),
+        ("\x1b]52;c;?\x07", ""), ("\x1b[?u", ""), ("\x1b]2;title\x07", ""), ("\x1bP+q544e\x1b\\", ""), ("\x1b[21t", ""),
+    ):  # fmt: skip
+        s.reply = b""
+        s.feed(ask.encode())
+        assert s.reply.decode() == answer, ask
+
+
+@pytest.mark.parametrize(
+    "evil",
+    [
+        "\x1b]52;c;ZXZpbA==\x07", "\x1b]0;title\x1b\\", "\x1bPq#0;2;0;0;0~\x1b\\", "\x1b_Gf=100;AAAA\x1b\\", "\x1b^pm\x1b\\", "\x1bXsos\x1b\\",
+        "\x1b[?1000h\x1b[>1u\x1b[=5u", "\x9d52;c;ZQ==\x9c", "\u202e\u2066\u200d\ufeff", "\x1b[12\x07\x1b\x1b[m", "\x1b]52;c;" + "A" * 100_000 + "\x07",
+        "\x1b[" + "1;" * 5000 + "m", "\x1b[99999999999999999999A\x1b[0;0H", "\x1b]8;;http://x\x07",
+    ],
+)  # fmt: skip
+def test_no_sequence_gets_out(evil: str) -> None:
+    for size in (1, 7, 1 << 20):
+        s = _wpane.Screen(5, 20)
+        data = f"{evil}ok".encode()
+        for i in range(0, len(data), size):
+            s.feed(data[i : i + size])
+        out = "".join(t for y in range(5) for t, _ in s.runs(y))
+        assert out.isprintable() and "ok" in out and out == chat.clean(out)
+        assert all(style == "" or style.startswith("pty ") for y in range(5) for _, style in s.runs(y))
+
+
+def test_random_bytes_keep_the_grid_whole() -> None:
+    import random
+
+    rnd = random.Random(7)
+    parts = [
+        "\x1b[",
+        "\x1b",
+        ";",
+        "日",
+        "e\u0301",
+        "\n",
+        "\r",
+        "?",
+        *"ABCDHJKLMPSTXr@hlmbsu",
+        *"0123456789",
+        "a",
+        "\x1b[?1049h",
+        "\x1b[?1049l",
+        "\x1b[4h",
+    ]
+    for _ in range(300):
+        s = _wpane.Screen(rnd.randint(2, 6), rnd.randint(2, 12))
+        for _ in range(8):
+            show("".join(rnd.choice(parts) for _ in range(40)), s=s)
+            s.resize(rnd.randint(2, 6), rnd.randint(2, 12))
+            assert 0 <= s.y < s.rows and 0 <= s.x < s.cols
+            for y in range(s.rows):
+                assert chat.wid("".join(t for t, _ in s.grid[y])) in (s.cols, s.cols - 1, s.cols + 1)
+
+
+# -- the process --
+
+
+def wait(done: Any, secs: float = 10) -> None:
+    end = time.monotonic() + secs
+    while not done():
+        assert time.monotonic() < end, "timeout"
+        time.sleep(0.02)
+
+
+def pane(tmp_path: Path, code: str, **env: str) -> _wpane.Pane:
+    return _wpane.Pane([sys.executable, "-c", code], str(tmp_path), {**os.environ, **env}, 6, 40)
+
+
+def text(p: _wpane.Pane) -> str:
+    p.pump()
+    return "\n".join("".join(t for t, _ in row).rstrip() for row in p.screen.grid)
+
+
+def test_it_has_a_terminal_of_its_own_and_learns_its_size(tmp_path: Path) -> None:
+    code = (
+        "import os, signal, sys, time\n"
+        "def size(*_): print(*os.get_terminal_size(), os.getsid(0) == os.getpid() == os.tcgetpgrp(0), os.environ.get('TERM_PROGRAM'), flush=True)\n"
+        "signal.signal(signal.SIGWINCH, size); size()\n"
+        "open('/dev/tty').close()\n"
+        "while True: time.sleep(1)\n"
+    )
+    p = pane(tmp_path, code, TERM_PROGRAM="x")
+    wait(lambda: "40 6 True None" in text(p))
+    p.resize(8, 50)
+    wait(lambda: "50 8 True" in text(p))
+    p.stop(5)
+    wait(p.ended)
+    assert p.fd == -1 and p.ended()
+
+
+def test_a_deaf_process_and_what_it_started_are_killed(tmp_path: Path) -> None:
+    code = (
+        "import signal, subprocess, sys, time\n"
+        "for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, signal.SIG_IGN)\n"
+        "k = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print('kid', k.pid, flush=True); time.sleep(60)\n"
+    )
+    p = pane(tmp_path, code)
+    wait(lambda: "kid" in text(p))
+    kid = int(text(p).split()[1])
+    p.stop(0.2)
+
+    def gone() -> bool:
+        p.pump()
+        return p.ended()
+
+    wait(gone)
+    state = Path(f"/proc/{kid}/stat")
+    wait(lambda: not state.exists() or state.read_text().split()[2] == "Z")
+
+
+def test_keys_paste_and_mouse(tmp_path: Path) -> None:
+    p = pane(tmp_path, "import time; time.sleep(60)")
+    sent: list[bytes] = []
+    p._write = lambda: (sent.append(p._out), setattr(p, "_out", b""))  # type: ignore[method-assign, assignment, func-returns-value]
+    assert p.keys("a\x03\x1b[A") is None and sent[-1] == b"a\x03\x1b[A"
+    assert p.keys("x\x1dyz") == "yz" and sent[-1] == b"x"
+    assert p.keys("\x1b[200~a\x1db\x1b[201~") is None and sent[-1] == b"a\x1db"  # a paste cannot leave the pane
+    p.at = (2, 10)
+    p.keys("\x1b[<64;15;5M")
+    assert sent[-1] == b""  # it did not ask for the mouse
+    p.screen.feed(b"\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h")
+    p.keys("\x1b[A\x1b[200~q\x1b[201~\x1b[<64;15;5M\x1b[<64;5;5M")
+    assert sent[-1] == b"\x1bOA\x1b[200~q\x1b[201~\x1b[<64;5;3M"
+    p.stop(0)
+    wait(p.ended)
+
+
+class Fake(Driver):
+    opens = {"hooks": "configured hooks"}  # noqa: RUF012
+
+    def __init__(self) -> None:
+        super().__init__("claude")
+        self.why, self.sent = None, []  # type: ignore[var-annotated]
+
+    def launch(self, sid: str) -> list[str]:
+        return [sys.executable, "-c", "import sys; sys.stdin.read()"]
+
+    def interactive(self, sid: str) -> list[str]:
+        return [sys.executable, "-c", "print('\\x1b[2JOWN WINDOW', flush=True); print('got', input(), flush=True); input()"]
+
+    def prompt(self, conv: Live, text: str) -> None:
+        self.sent.append(text)
+
+    def interrupt(self, conv: Live) -> None:
+        pass
+
+    def read(self, conv: Any, d: dict[str, Any]) -> None:
+        pass
+
+
+def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    be = Fake()
+    m = _wintop.Model([], {}, "")
+    m.backends = {"claude": be}
+    a = _wintop.App(m, str(tmp_path))
+    a.v.target = "claude"
+
+    def screen() -> str:
+        a.pump()
+        rows = [[" "] * 120 for _ in range(30)]
+        for y, x, t, _ in a.draw(30, 120):
+            for i, ch in enumerate(t):
+                if x + i < 120:
+                    rows[y][x + i] = ch
+        return "\n".join("".join(r) for r in rows)
+
+    a.feed([*"/hooks", "\r"])
+    assert a.open
+    a.start_pane(30, 120)
+    conv = m.roots[0]
+    assert a.pane and a.focus and a.pane_job == conv.id and not conv.proc
+    wait(lambda: "OWN WINDOW" in screen())
+    out = screen()
+    assert "AGENTS" in out and "NEEDS YOU" in out and "^] back to agent-top" in out and "To:" not in out
+    a.feed([*"\x19hey\x11", "\r"])  # every key is for it, ^Y and ^Q too
+    wait(lambda: "hey" in screen() and "got" in screen())
+    assert not a.quit
+    a.feed(["\x1d"])
+    out = screen()
+    assert not a.focus and "To:" in out and "OWN WINDOW" in out and "^O goes back" in out
+    a.feed(["\x0f"])
+    assert a.focus
+    a.feed(["\x1d"])
+    # a message ends it first: never two processes on one session
+    a.feed([*"next", "\r"])
+    assert "at work" in a.v.msg and not be.sent
+    monkeypatch.setattr(_wpane, "QUIET", 0.0)
+    a.feed(["\r"])
+    assert a.pane and a.pane.stop_at and not be.sent and not conv.proc
+    wait(lambda: screen() and a.pane is None)
+    assert be.sent == ["next"] and conv.proc and "back from claude" in "".join(i.text for i in conv.items)
+    a.close()
+
+
+def test_quit_ends_the_cli_in_the_pane(tmp_path: Path) -> None:
+    m = _wintop.Model([], {}, "")
+    m.backends = {"claude": Fake()}
+    a = _wintop.App(m, str(tmp_path))
+    a.v.target = "claude"
+    a.feed([*"/hooks", "\r"])
+    a.start_pane(30, 120)
+    pid = a.pane.proc.pid
+    a.close()
+    assert a.pane is None
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)

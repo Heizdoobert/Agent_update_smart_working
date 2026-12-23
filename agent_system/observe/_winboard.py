@@ -98,6 +98,10 @@ class App(Protocol):
     page: int
     panel_scroll: int
     comp_row: int
+    pane: Any  # `_wpane.Pane`: a CLI inside the window
+    pane_job: str  # whose conversation it is in
+    pane_hint: str
+    focus: bool  # it gets the keys
 
     @property
     def steps_view(self) -> bool: ...
@@ -957,9 +961,55 @@ def _input(c: _Canvas, app: App, y: int, height: int, rows: list[str], row: int,
     v.cursor = (y + 1 + row - first, min(2 + col, w - 2))
 
 
+def _columns(w: int) -> tuple[int, int, int]:
+    """(width of the board or 0, first column and width of the right pane)."""
+    lw = 0 if w < WIDE else min(90, w * 45 // 100) if w >= 140 else max(36, w // 3)
+    return (lw, lw + 2, w - lw - 3) if lw else (0, 1, w - 2)
+
+
+def pane_box(h: int, w: int) -> tuple[int, int, int, int]:
+    """Where a CLI inside the window is drawn when it has the keys: row, column, rows, columns."""
+    lw, x, width = _columns(w)
+    return (2, x, max(2, h - 3), width) if lw else (2, 0, max(2, h - 3), max(2, w))
+
+
+def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> None:
+    """The screen of the CLI in the pane; the lower part of it if there is less room."""
+    pane, screen = app.pane, app.pane.screen
+    keys = "it has the keys" if app.focus else "^O goes back to it, ^C ends it"
+    name = app.pane_hint.split(" ")[0]
+    c.put(y, x, [(name.upper(), "bold"), (" · open here · ", "comment"), (keys, "greenb" if app.focus else "yel")], x + width)
+    y, height = y + 1, height - 1
+    first = max(0, min(screen.last() + 1, screen.rows) - height)
+    pane.at = (y - first, x)
+    for i in range(min(height, screen.rows - first)):
+        at = x
+        for text, style in screen.runs(first + i):
+            text = clip(text, x + width - at)  # only printable characters get into a cell: see _wpane
+            c.raw(y + i, at, text, style)
+            at += wid(text)
+    if app.focus:
+        row = y + screen.y - first
+        app.v.caret = 25 in screen.modes and y <= row < y + height and screen.x < width
+        app.v.cursor = (row, x + screen.x) if app.v.caret else (0, 0)
+
+
+def _focused(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None) -> None:
+    """The board and the CLI that has the keys, over the whole height; one line says how to get back."""
+    y, x, rows, width = pane_box(c.h, c.w)
+    lw = _columns(c.w)[0]
+    if lw:
+        _board(c, app, jobs, job, 1, 0, lw, c.h - 2)
+        for yy in range(1, c.h - 1):
+            c.raw(yy, lw, "│", "dark")
+    _window(c, app, y - 1, x, width, rows + 1)
+    line: Line = [("^] back to agent-top", "pinkb"), (f"   the keys go to {app.pane_hint}", "comment")]
+    c.put(c.h - 1, 1, line, c.w - 1)
+
+
 def draw(app: App, h: int, w: int) -> list[Op]:
     v = app.v
-    v.cursor = (0, 0)
+    v.cursor, v.caret = (0, 0), True
     if h < 14 or w < 60:
         text = clip(f"terminal too small ({w}x{h}), need 60x14", w)
         return [(0, 0, text, "hi")] if h > 0 and text else []
@@ -968,6 +1018,12 @@ def draw(app: App, h: int, w: int) -> list[Op]:
     job = selected(jobs, v)
     v.moving = any(moves(j) for j in jobs)
     _header(c, app, jobs)
+    if app.pane:
+        app.pane.resize(*pane_box(h, w)[2:])  # one size, with and without the keys: it does not draw all anew each time
+        app.pane.shown = app.focus or bool(job and job.id == app.pane_job)
+        if app.focus:
+            _focused(c, app, jobs, job)
+            return c.ops
 
     # the input box and the notice line above it
     rows, row, col = _input_rows(v.buf, v.pos, w - 4)
@@ -994,8 +1050,7 @@ def draw(app: App, h: int, w: int) -> list[Op]:
     if picker:
         _picker(c, app, picker, 1, mh)
         return c.ops
-    lw = 0 if one else min(90, w * 45 // 100) if w >= 140 else max(36, w // 3)
-    cx, cw = (1, w - 2) if one else (lw + 2, w - lw - 3)
+    lw, cx, cw = _columns(w)
     p = app.panel()
     ph, prows = 0, []
     if p:
@@ -1009,7 +1064,9 @@ def draw(app: App, h: int, w: int) -> list[Op]:
     elif not v.chat:
         conv_h = 0
         _board(c, app, jobs, job, 1, 0, w, mh - ph)
-    if conv_h >= 4:
+    if conv_h >= 4 and app.pane and app.pane.shown:
+        _window(c, app, 1, cx, cw, conv_h)
+    elif conv_h >= 4:
         _conversation(c, app, job, 1, cx, cw, conv_h, True)
     elif conv_h:
         c.put(1, cx, [("(conversation hidden behind the request)", "comment")], cx + cw)

@@ -25,6 +25,7 @@ if sys.platform == "win32":
 
 INTERRUPT_SECS = 6  # the CLI gets this long to end a turn before its job is ended
 EXIT_SECS = 15  # and this long to exit: claude needs 6 to 13 s with its session-end hooks
+WHERE = "in this terminal" if sys.platform == "win32" else "in the right pane"  # no pty in the stdlib of Windows
 Emit = Callable[[chat.Conv, str, str], None]
 
 

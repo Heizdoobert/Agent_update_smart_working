@@ -476,7 +476,7 @@ def test_a_command_of_the_real_cli_opens_it(tmp_path: Path, monkeypatch: pytest.
     a = app(tmp_path)
     a.v.target = "claude"
     a.feed([*"/ho"])
-    assert ("hooks", "opens claude: configured hooks") in a.completion()
+    assert ("hooks", "claude opens here: configured hooks") in a.completion()
     a.feed(["\x15", *"/hooks", "\r"])  # nothing was said yet: a fresh one in the chosen folder
     conv = a.m.roots[0]
     assert a.open and a.open[1] == str(tmp_path) and "type /hooks there" in a.why and "/exit" in a.why
