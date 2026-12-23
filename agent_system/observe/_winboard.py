@@ -1066,7 +1066,7 @@ def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> No
     pane, screen = app.pane, app.pane.screen
     keys = "it has the keys" if app.focus else "/open goes back to it, /stop ends it"
     if app.attached and not app.focus:
-        keys = "Enter goes back to it, Ctrl+C leaves it running"
+        keys = "Enter goes back to it, /stop ends it"
     name = app.pane_hint.split(" ")[0]
     c.put(y, x, [(name.upper(), "bold"), (" · open here · ", "comment"), (keys, "greenb" if app.focus else "yel")], x + width)
     y, height = y + 1, height - 1

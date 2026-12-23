@@ -1121,7 +1121,7 @@ def _tabs(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any]) -> None:
     running = sum(wb._sign(j)[0] == "*" for j in jobs)  # not one that is quiet
     notes = [(f"  {running} running", "green")] if running else []
     if hub.only and (hub.kanban or not hub.tab):
-        notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in (", Esc shows all", "")]
+        notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in ("" if hub.kanban else ", Esc shows all", "")]
     note: Line = next(([n] for n in notes if at + wid(n[0]) <= x + width), [])
     c.put(y, x + width - wb._width(note), note, x + width)
     c.raw(y + 1, x, "─" * width, "dark")
@@ -1495,6 +1495,8 @@ def _hints(app: Any) -> Line:
     hub, v = app.hub, app.v
     if app.picker or app.confirm or app.bar.state:  # they have keys of their own
         return []
+    if hub.area == "input" and v.buf and not app.panel() and app.completion():
+        return [(k + "  ", "") for k in ("[↑↓] Choose", "[Enter] Take it", "[Esc] Close the list")]
     if v.chat:
         view_only = bool(app.refusal(v.target))
         runs = getattr(getattr(app.selected(), "conv", None), "state", "") == "running"

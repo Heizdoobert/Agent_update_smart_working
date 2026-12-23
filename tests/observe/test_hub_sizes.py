@@ -165,7 +165,8 @@ def test_the_note_about_the_filter_is_only_where_it_filters(tmp_path: Path) -> N
     a.hub.only = True
     for view, there in (("flow", True), ("kanban", True), ("diff", False), ("trace", False)):
         show(a, "input", view)
-        assert ("only Builder, Esc shows all" in drawn(a, 45, 160)) is there
+        assert ("only Builder" in drawn(a, 45, 160)) is there
+        assert ("Esc shows all" in drawn(a, 45, 160)) is (view == "flow")  # elsewhere Esc closes the view first
     show(a, "input", "flow")
     a.feed(["\x1b"])
     assert "only Builder" not in drawn(a, 45, 160) and not a.hub.only

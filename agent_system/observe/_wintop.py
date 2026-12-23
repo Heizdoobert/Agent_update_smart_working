@@ -998,7 +998,7 @@ class App(top.App):
             self.enter("")  # the CLI goes on
             if left:
                 self._select(self.pane_job)
-                self.v.msg = "the session stays open: Enter goes back to it, Ctrl+C leaves it running"
+                self.v.msg = "the session stays open: Enter goes back to it, /stop ends it"
             keys = list(rest)
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
             self.m.looked[self._seen.id] = self._seen.token
@@ -1110,6 +1110,8 @@ class App(top.App):
                 self._drop_text()
             else:
                 v.msg = "Press Esc again to clear the text"
+        elif k == "ESC":  # nothing to close: the marked row stays
+            v.scroll = 0
         else:
             super()._key(k)
         self.bar.reached(place)
@@ -1339,6 +1341,7 @@ class App(top.App):
             return False
         if name.startswith("hub-") and name[4:] in theirs:
             name = name[4:]
+        name = "exit" if name == "quit" else name  # as in Claude Code
         if name not in (own := self._mine()):
             return False
         if name == "cd":
@@ -1377,7 +1380,8 @@ class App(top.App):
         key, title = job.id, chat.clip(chat.clean(self.m.scrub(job.description or job.id)), 60)
         mine = self._session(key)
         kids = sum(j.id != key and j.state == "running" and not j.conv and self._session(j.id) == mine for j in self.m.jobs())
-        now = chat.clip(chat.clean(self.m.scrub(str(job.now or job.state))), 60)
+        said = str(job.now or (job.turn and f"its turn is over, it said: {job.turn}") or job.state)
+        now = chat.clip(chat.clean(self.m.scrub(said)), 90)
 
         def run() -> None:
             wait: list[Any] = [key, sid, title, time.monotonic() + 40, None]
@@ -1392,7 +1396,8 @@ class App(top.App):
             [
                 f'Stop the background session "{title}"?',
                 f"claude session {sid} · {top._tilde(cwd)}",
-                f"now: {now} · {kids or 'no'} sub-agent{'' if kids == 1 else 's'} at work in it",
+                f"now: {now}",
+                f"{kids or 'no'} sub-agent{'' if kids == 1 else 's'} at work in it; commands in its background end too",
             ],
             "Yes, stop it and what runs in it",
             "not stopped",

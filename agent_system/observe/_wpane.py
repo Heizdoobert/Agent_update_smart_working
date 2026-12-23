@@ -531,7 +531,7 @@ class Pane:
             self._winsize()
 
     def keys(self, text: str) -> str | None:
-        """Send what was typed, up to ^]. Returns what came after that key, None without it."""
+        """Send what was typed, up to Ctrl+]. Returns what came after that key, None without it."""
         rest = None
         out = ""
         text, self._held = self._held + text, ""
