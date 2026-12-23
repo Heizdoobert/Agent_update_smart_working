@@ -108,7 +108,9 @@ _CAPSULE = b"tree_sitter.Language"  # module constant: the capsule keeps a point
 
 def _ctypes_language(name: str) -> Any | None:
     """Grammar loaded straight from the pack's cache dir by exact filename; no download, no input-derived path."""
-    if sys.platform == "win32":  # fail closed: owner and DACL of the library are not checked here
+    # user namespaces, the case this covers, are Linux-only; elsewhere the pack is the only loader (on Windows the
+    # owner and DACL of the library are not checked here, so it must stay closed)
+    if sys.platform != "linux":
         return None
     tslp = importlib.import_module("tree_sitter_language_pack")
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")

@@ -39,6 +39,7 @@ from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.scratchpad import WorkingScratchpad
 from agent_system.memory.semantic import SemanticMemory, checkout_of
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
+from agent_system.sdk import installer
 from agent_system.storage.sqlite_store import SQLiteStore
 
 BUDGET = ContextBudget.SCRATCHPAD_STEP_BYTES
@@ -163,7 +164,8 @@ def test_doctor_llm_patcher_env_switch(isolated_env: Path, monkeypatch: pytest.M
 def test_doctor_mcp_clients_detects_registered_configs(isolated_env: Path, tmp_path: Path) -> None:
     home = Path(os.environ["HOME"])
     registered = json.dumps({"mcpServers": {"agent-system": {"command": "x"}, "other": {}}})
-    desktop = home / ".config" / "Claude" / "claude_desktop_config.json"
+    desktop = installer.get_claude_desktop_config_path()  # per OS; the exact paths are pinned in the installer tests
+    assert desktop is not None and desktop.is_relative_to(home)
     desktop.parent.mkdir(parents=True)
     desktop.write_text(registered, encoding="utf-8")
     cursor = home / ".cursor" / "mcp.json"

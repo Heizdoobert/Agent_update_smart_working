@@ -10,7 +10,7 @@ from typing import Any
 from agent_system.observe import hook, roster
 
 FIXTURE = Path(__file__).parent / "fixtures" / "nested_capture.jsonl"
-CAPTURE = [json.loads(line) for line in FIXTURE.read_text().splitlines()]
+CAPTURE = [json.loads(line) for line in FIXTURE.read_text(encoding="utf-8").splitlines()]
 T0 = dt.datetime(2026, 12, 21, 10, 0, 0, tzinfo=dt.UTC)
 SID = "29990628-e068-481a-9d88-69b6045e0e96"
 MAIN, CHILD, GRAND = f"main:{SID}", "a0cd39de946df38f3", "a98db1a29e9960ea8"

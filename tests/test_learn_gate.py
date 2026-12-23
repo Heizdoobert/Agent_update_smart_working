@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import pty
 import select
 import signal
 import subprocess
@@ -14,6 +13,11 @@ from collections.abc import Mapping
 import pytest
 
 import agent_system.memory.learn_gate as g
+
+if sys.platform != "win32":
+    import pty
+
+posix_tty = pytest.mark.skipif(sys.platform == "win32", reason="no pty, ttyname or /dev/tty on Windows; human_tty is always False there")
 
 
 @pytest.mark.parametrize(
@@ -131,11 +135,13 @@ def test_human_tty_pipes_false() -> None:
     assert out.strip() == b"False"
 
 
+@posix_tty
 def test_human_tty_in_pty_true() -> None:
     # Not a control against a uid-1000 model: a pty without CLAUDECODE passes (R-B2W, closed by H-17).
     assert _in_pty({}) is True
 
 
+@posix_tty
 def test_human_tty_in_pty_claudecode_false() -> None:
     assert _in_pty({"CLAUDECODE": "1"}) is False
 
@@ -144,6 +150,7 @@ def test_human_tty_claudecode_in_explicit_env_false() -> None:
     assert g.human_tty({"CLAUDECODE": ""}) is False
 
 
+@posix_tty
 def test_human_tty_differing_ttyname_false(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(g.os, "isatty", lambda fd: True)
     monkeypatch.setattr(g.os, "ttyname", lambda fd: f"/dev/pts/{fd}")
@@ -151,6 +158,7 @@ def test_human_tty_differing_ttyname_false(monkeypatch: pytest.MonkeyPatch) -> N
     assert g.human_tty({}) is False
 
 
+@posix_tty
 def test_human_tty_oserror_false(monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(fd: int) -> str:
         raise OSError("no tty")
@@ -158,6 +166,13 @@ def test_human_tty_oserror_false(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(g.os, "isatty", lambda fd: True)
     monkeypatch.setattr(g.os, "ttyname", boom)
     assert g.human_tty({}) is False
+
+
+@pytest.mark.parametrize("env", [{}, {"CLAUDECODE": "1"}])
+def test_human_tty_fails_closed_on_windows(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
+    monkeypatch.setattr(g.sys, "platform", "win32")
+    monkeypatch.setattr(g.os, "isatty", lambda fd: True)  # a real console on both fds is still not enough
+    assert g.human_tty(env) is False
 
 
 # ── read_tty ─────────────────────────────────────────────────────────────────
@@ -168,6 +183,7 @@ class _NoStdin:
         raise RuntimeError("stdin touched")
 
 
+@posix_tty
 def test_read_tty_real_tty() -> None:
     pid, fd = pty.fork()
     if pid == 0:
