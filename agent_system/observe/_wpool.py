@@ -166,7 +166,7 @@ class Pool:
     # -- what happens --
 
     def _key(self, conv: chat.Conv) -> str:
-        return f"{self.name}/{conv.id}@{conv.started:.3f}"
+        return f"{self.name}/{conv.id}@{conv.started!r}"
 
     def _run(self, conv: chat.Conv) -> Run | None:
         """The present job of a conversation; None if it has no role of a team."""
