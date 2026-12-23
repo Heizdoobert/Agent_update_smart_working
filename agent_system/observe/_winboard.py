@@ -996,10 +996,11 @@ def columns(w: int, all_of_it: bool = False) -> tuple[int, int, int]:
 
 
 def pane_box(h: int, w: int) -> tuple[int, int, int, int]:
-    """Where a CLI inside the window is drawn: row, column, rows, columns; in the middle panel, below its tabs and a line."""
+    """Where a CLI with the keys is drawn: row, column, rows, columns; in the middle panel, below its tabs, if they fit, and a line."""
     x, width, _ = columns(w, True)
     air = int(h > 45)
-    return 6 + 2 * air, x + 2, max(2, h - 12 - 3 * air), max(2, width - 4)
+    tabs = 2 + air if h >= 16 else 0
+    return 4 + air + tabs, x + 2, max(2, h - 9 - 2 * air - tabs), max(2, width - 4)
 
 
 def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> None:
