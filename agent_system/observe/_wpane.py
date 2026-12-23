@@ -340,7 +340,7 @@ class Screen:
         elif c == "b":
             x = self.x if self.wrap else self.x - 1
             if x >= 0 and row[x][0]:
-                self._print(row[x][0][0] * min(n, self.cols * self.rows))
+                self._print(row[x][0][0] * min(n, self.cols))
         elif c == "s":
             self._save()
         elif c == "u":
@@ -469,8 +469,10 @@ _OUTER = (
 )
 _CTTY = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
 _MOUSE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b\[M(?s:...)")
+_CUT = re.compile(r"\x1b(?:\[(?:2(?:0[01]?)?)?)?\Z")
 BACK = "\x1d"  # ^]
-QUIET = 2.0  # a CLI at work moves its spinner: silent for this long means it only waits
+PUMP_SECS = 0.05
+MAX_REPLY = 65_536
 
 
 class Pane:
@@ -490,6 +492,7 @@ class Pane:
         self.fd, slave = pty.openpty()
         try:
             self._winsize()
+            self._no_suspend(slave)
             os.set_blocking(self.fd, False)
             # a controlling terminal without preexec_fn, which is unsafe here: this process has threads
             helper = [sys.executable, "-I", "-S", "-c", _CTTY, *argv]
@@ -499,9 +502,10 @@ class Pane:
             raise
         finally:
             os.close(slave)
-        self.started = self.heard = time.monotonic()
         self.stop_at = 0.0
         self.paste = False
+        self._held = ""
+        self.closed = False  # it is always "readable" then: do not wait for it
         self._out = b""
 
     def _winsize(self) -> None:
@@ -509,9 +513,17 @@ class Pane:
 
         termios.tcsetwinsize(self.fd, (self.screen.rows, self.screen.cols))
 
-    @property
-    def busy(self) -> bool:
-        return time.monotonic() - self.heard < QUIET
+    @staticmethod
+    def _no_suspend(slave: int) -> None:
+        """No key suspends the CLI: there is no shell here that could wake it. macOS has a second such key, ^Y."""
+        import termios
+
+        off = os.fpathconf(slave, "PC_VDISABLE")
+        mode = termios.tcgetattr(slave)
+        mode[6][termios.VSUSP] = bytes([off & 255])
+        if sys.platform == "darwin":
+            mode[6][getattr(termios, "VDSUSP", 11)] = bytes([off & 255])
+        termios.tcsetattr(slave, termios.TCSANOW, mode)
 
     def resize(self, rows: int, cols: int) -> None:
         if (max(2, rows), max(2, cols)) != (self.screen.rows, self.screen.cols) and self.fd >= 0:
@@ -522,15 +534,21 @@ class Pane:
         """Send what was typed, up to ^]. Returns what came after that key, None without it."""
         rest = None
         out = ""
-        for part in re.split(r"(\x1b\[20[01]~|\x1d)", text):
+        text, self._held = self._held + text, ""
+        if m := _CUT.search(text):  # a marker cut by the end of a read; a lone Esc is held only inside a paste
+            last = self.paste if (at := max(text.rfind("\x1b[200~"), text.rfind("\x1b[201~"))) < 0 else text[at + 4] == "0"
+            if last or len(m[0]) > 2:
+                text, self._held = text[: m.start()], m[0]
+        parts = re.split(r"(\x1b\[20[01]~|\x1d)", text)
+        for i, part in enumerate(parts):
             if part in ("\x1b[200~", "\x1b[201~"):
                 self.paste = part[4] == "0"
                 part = part if 2004 in self.screen.modes else ""
             elif part == BACK and not self.paste:
-                rest = text[text.index(BACK) + 1 :]
+                rest, self._held = "".join(parts[i + 1 :]) + self._held, ""
                 break
             elif not self.paste:
-                part = _MOUSE.sub(self._mouse, part)
+                part = _MOUSE.sub(self._mouse, part).replace("\x1a", "")  # claude suspends itself on ^Z, and no shell wakes it
                 if 1 in self.screen.modes:
                     part = re.sub(r"\x1b\[([ABCDHF])", "\x1bO\\1", part)
             out += part
@@ -553,18 +571,22 @@ class Pane:
     def pump(self) -> bool:
         """Read what it drew. True if there was something."""
         got = 0
-        while self.fd >= 0 and got < 262_144:  # the keys are not kept waiting by a flood
+        end = time.monotonic() + PUMP_SECS
+        while self.fd >= 0 and time.monotonic() < end:  # the keys are not kept waiting by a flood
             try:
-                data = os.read(self.fd, 65536)
-            except OSError:  # nothing now, or the other side is closed
+                data = os.read(self.fd, 4096)
+            except BlockingIOError:
                 break
+            except OSError:
+                data = b""
+            self.closed = not data  # nobody has the terminal open; that may change
             if not data:
                 break
             got += len(data)
             self.screen.feed(data)
-        if got:
-            self.heard = time.monotonic()
-        self._out, self.screen.reply = self._out + self.screen.reply, b""
+        if len(self._out) < MAX_REPLY:  # a process that asks and never reads gets no more answers
+            self._out += self.screen.reply
+        self.screen.reply = b""
         self._write()
         if self.stop_at and time.monotonic() > self.stop_at:
             self._signal(signal.SIGKILL)

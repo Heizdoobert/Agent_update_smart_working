@@ -615,8 +615,7 @@ class App(top.App):
         # typed, agents, files on the screen: a key means these, whatever came since
         self._drawn: tuple[str | None, list[tuple[str, str]], list[str]] = (None, [], [])
         self._opened: Live | None = None
-        self.pane_job = self.pane_hint = ""
-        self._after: tuple[str, str] | None = None  # (target, text) to send once the CLI in the pane has exited
+        self.pane_job = self.pane_sid = self.pane_hint = ""  # the job it was opened from, its session, what is said about it
         self._open_ids: list[str] = []
         self._polled = 0.0
         self._resume: dict[str, tuple[float, tuple[str, str, str]]] = {}
@@ -684,9 +683,11 @@ class App(top.App):
         if self.focus and self.pane:
             if "REDRAW" in keys:
                 self.redraw = True
-            if self.pane.keys("".join(k for k in keys if len(k) == 1)) is not None:
-                self.focus = False
-            return
+            rest = self.pane.keys("".join(k for k in keys if len(k) == 1))
+            if rest is None:
+                return
+            self.focus = False
+            keys = list(rest.replace("\x19", ""))  # ^Y counts only alone, on a request that is on the screen
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
             self.m.looked[self._seen.id] = self._seen.token
         if keys == ["\x19"] and not self.paste:
@@ -1087,6 +1088,9 @@ class App(top.App):
         if text == "/cd" or text.startswith("/cd "):
             super().send()
             return
+        if self.open:  # the loop starts that CLI right after these keys: a second process now would share its session
+            v.msg = "a CLI is just being opened: press Enter again when it has ended"
+            return
         conv = self._target()
         if conv is None:
             conv = self._open_conversation()
@@ -1103,14 +1107,12 @@ class App(top.App):
         if m and m[1] not in (root.commands or self.known.get(root.backend.name, {})) and m[1] in root.backend.opens:
             self._open_window(root, m[1])
             return
-        if self.pane and self.pane_job == root.id:  # never two processes on one session
+        if self.pane and (self.pane_job == root.id or root.sid and self.pane_sid == root.sid):  # never two processes on one session
             name = root.backend.name
-            if self.pane.busy and not self.pane.stop_at:
-                v.msg = f"{name} is still at work in the pane: ^O goes back to it, ^C ends it"
-            else:
-                self._after = v.target, v.buf
-                self._end_pane()
-                v.msg = f"{name} in the pane closes, then this is sent…"
+            if self.pane.stop_at:
+                v.msg = f"{name} in the pane is still closing: press Enter again in a moment"
+            else:  # it may be at work without a sign of it: only the user ends it
+                v.msg = f"not sent: {name} is open in the pane. ^C ends it first, ^O goes back to it"
             return
         busy = root.state == "running"
         sent = root.tell(conv, text) if isinstance(conv, Kid) else root.send(text)
@@ -1183,14 +1185,13 @@ class App(top.App):
 
         assert self.open and not self.pane
         (argv, cwd, env), self.open = self.open, None
-        job = self._opened or self.selected()
         self.pane_hint = self.why or argv[0]
         try:
             self.pane = _wpane.Pane(argv, cwd, env, *_winboard.pane_box(h, w)[2:])
         except OSError as e:
             self._opened, self.why, self.v.msg = None, "", f"cannot start {argv[0]}: {e.strerror}"
             return
-        self.pane_job, self.focus, self.v.msg = job.id if job else "", True, ""
+        self.focus, self.v.msg = True, ""
 
     def _end_pane(self) -> None:
         self.pane.stop(EXIT_SECS)
@@ -1201,10 +1202,8 @@ class App(top.App):
         self.returned([])
         if pane.proc.returncode and not pane.stop_at:  # its last words were on a screen that is gone now
             self.v.msg = f"{self.pane_hint.split(' ')[0]} ended with an error: {chat.clean(pane.screen.said())}"
-        after, self._after = self._after, None
-        if after and after == (self.v.target, self.v.buf):
-            self.v.msg = ""
-            self.send()
+        elif pane.stop_at:
+            self.v.msg = f"{self.pane_hint.split(' ')[0]} in the pane has ended"
 
     def _in_pane(self, job_id: str) -> bool:
         """A CLI is open in the pane: go to it if it is this one's, else say so."""
@@ -1217,6 +1216,9 @@ class App(top.App):
     def open_cli(self) -> None:
         v, job = self.v, self.selected()
         if job and self._in_pane(job.id):
+            return
+        if self._pending or self.open:
+            v.msg = "another CLI is just being opened: try again in a moment"
             return
         root = self._conv()
         if root:
@@ -1232,6 +1234,7 @@ class App(top.App):
                 v.msg = why
             else:
                 self.open = (cast(Driver, self.m.backends["claude"]).interactive(sid), cwd, dict(os.environ))
+                self.pane_job, self.pane_sid = job.id, sid
 
     def _open_window(self, root: Live, command: str) -> None:
         """The CLI itself on that conversation, in the pane (Windows: in this terminal). Its process must be gone: never two at once."""
@@ -1252,7 +1255,7 @@ class App(top.App):
 
     def _open_pending(self) -> bool:
         c = self._pending
-        if not c or c.proc:
+        if not c or c.proc or self.pane:
             return False
         be, command = c.backend, self._command
         self._pending, self.v.msg = None, be.refuse(c)
@@ -1261,6 +1264,7 @@ class App(top.App):
         self._opened = c
         argv = be.own_window(c, command)
         self.open = (argv, c.cwd, chat.private_env())
+        self.pane_job, self.pane_sid = c.id, c.sid
         say = f" on /{command}" if f"/{command}" in argv else f": type /{command} there" if command else ""
         self.why = f"agent-top: opening {be.name}{say}. {be.leave} brings you back here."
         if sys.platform != "win32":

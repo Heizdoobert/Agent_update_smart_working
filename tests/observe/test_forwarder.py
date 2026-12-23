@@ -20,10 +20,13 @@ import pytest
 from agent_system.observe import forwarder, hook
 
 FIXTURE = Path(__file__).parent / "fixtures" / "nested_capture.jsonl"
-CAPTURE = [json.loads(line) for line in FIXTURE.read_text().splitlines()]
+CAPTURE = [json.loads(line) for line in FIXTURE.read_text(encoding="utf-8").splitlines()]
 SECRET = "s3cr3t-VALUE-0123456789"
 T0 = dt.datetime(2026, 12, 21, 10, 0, 0, tzinfo=dt.UTC)
 SID = "29990628-e068-481a-9d88-69b6045e0e96"
+WIN = sys.platform == "win32"
+OTHER: Any = "S-1-5-21-1-2-3-4242" if WIN else 4242  # an owner that is not us and has no account name
+secret_files = pytest.mark.skipif(WIN, reason="the forwarder refuses to read a secret file on Windows (see test_secret_refused_on_windows)")
 
 
 # ---- local receiver --------------------------------------------------------
@@ -70,7 +73,9 @@ def rx() -> Iterator[Receiver]:
 
 
 @pytest.fixture
-def env(tmp_path: Path) -> dict[str, Path]:
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    if WIN:  # POSTing is off there; hand the loop a secret so that tailing, batching and commits are still tested
+        monkeypatch.setattr(forwarder, "read_secret", lambda path: SECRET)
     spool = tmp_path / "spool"
     spool.mkdir()
     secret = tmp_path / "secret"
@@ -253,6 +258,7 @@ def test_spool_event_source_tool_is_allowlisted() -> None:
     assert get(source_tool="rm -rf") == "unknown" and get(source_tool={"a": 1}) == "unknown" and get(source_tool=7) == "unknown"
 
 
+@pytest.mark.skipif(WIN, reason="one fixed spool dir on Windows, covered by test_windows.test_defaults")
 def test_default_spools(tmp_path: Path) -> None:
     var = tmp_path / "var"
     (var / "agent").mkdir(parents=True)
@@ -277,9 +283,9 @@ def test_once_posts_events_and_roster_then_commits(env: dict[str, Path], rx: Rec
     body = req["body"]
     assert [e["event"] for e in body["events"]] == [p["hook_event_name"] for p in CAPTURE]
     assert {r["agent_id"] for r in body["roster"]} == {f"main:{SID}", "a0cd39de946df38f3", "a98db1a29e9960ea8"}
-    st = json.loads(env["state"].read_text())
+    st = json.loads(env["state"].read_text(encoding="utf-8"))
     assert st["files"][str(env["spool"] / "events-20261221.jsonl")]["offset"] > 0 and f"main:{SID}" in st["roster"]
-    assert stat.S_IMODE(env["state"].stat().st_mode) == 0o600
+    assert WIN or stat.S_IMODE(env["state"].stat().st_mode) == 0o600
     assert list(env["state"].parent.iterdir()) == [env["state"]]  # no tmp leftovers
     # nothing new: no further POST
     assert forwarder.main(argv(env, rx, "--once")) == 0 and len(rx.requests) == 1
@@ -289,7 +295,7 @@ def test_once_posts_events_and_roster_then_commits(env: dict[str, Path], rx: Rec
     assert forwarder.main(argv(env, rx, "--once")) == 0 and len(rx.requests) == 2
     assert len(rx.requests[1]["body"]["events"]) == 1
     out = capsys.readouterr()
-    assert SECRET not in out.out + out.err and SECRET not in env["state"].read_text()
+    assert SECRET not in out.out + out.err and SECRET not in env["state"].read_text(encoding="utf-8")
 
 
 def test_post_failure_does_not_advance_and_retry_is_not_double_counted(env: dict[str, Path], rx: Receiver) -> None:
@@ -372,6 +378,7 @@ def test_dry_run_prints_batch_without_post_or_state(env: dict[str, Path], rx: Re
 # ---- secret file -----------------------------------------------------------
 
 
+@secret_files
 @pytest.mark.parametrize("mode", [0o640, 0o644, 0o666, 0o400, 0o700])
 def test_secret_file_bad_mode_refused(env: dict[str, Path], rx: Receiver, capsys: pytest.CaptureFixture[str], mode: int) -> None:
     env["secret"].chmod(mode)
@@ -382,6 +389,7 @@ def test_secret_file_bad_mode_refused(env: dict[str, Path], rx: Receiver, capsys
     assert rx.requests == [] and not env["state"].exists()
 
 
+@secret_files
 def test_secret_file_missing_symlink_empty_refused(env: dict[str, Path], rx: Receiver, capsys: pytest.CaptureFixture[str]) -> None:
     link = env["root"] / "link"
     link.symlink_to(env["secret"])
@@ -399,6 +407,7 @@ def test_secret_file_missing_symlink_empty_refused(env: dict[str, Path], rx: Rec
     assert SECRET not in out.out + out.err
 
 
+@secret_files
 def test_secret_owned_by_other_uid_refused(env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     real = os.getuid()
     monkeypatch.setattr(forwarder.os, "getuid", lambda: real + 1)
@@ -407,8 +416,20 @@ def test_secret_owned_by_other_uid_refused(env: dict[str, Path], monkeypatch: py
     assert SECRET not in str(e.value)
 
 
+@secret_files
 def test_read_secret_ok(env: dict[str, Path]) -> None:
     assert forwarder.read_secret(str(env["secret"])) == SECRET
+
+
+@pytest.mark.skipif(not WIN, reason="Windows only")
+def test_secret_refused_on_windows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    secret = tmp_path / "secret"
+    secret.write_text(SECRET, encoding="utf-8")
+    with pytest.raises(forwarder.SecretError):
+        forwarder.read_secret(str(secret))
+    assert forwarder.main(["--once", "--spool", str(tmp_path), "--secret-file", str(secret), "--state", str(tmp_path / "s.json")]) == 2
+    out = capsys.readouterr()
+    assert SECRET not in out.out + out.err and not (tmp_path / "s.json").exists()
 
 
 # ---- state -----------------------------------------------------------------
@@ -428,7 +449,7 @@ def test_state_prunes_missing_files_and_old_rows(env: dict[str, Path], rx: Recei
     env["state"].write_text(json.dumps({"files": {"/gone/file": {"inode": 1, "offset": 5}}, "roster": {"flow:x:task:1": old}, "pending": {}}))
     (env["spool"] / "events-20261221.jsonl").write_bytes(b"".join(spool_lines(1)))
     assert forwarder.main(argv(env, rx, "--once")) == 0
-    st = json.loads(env["state"].read_text())
+    st = json.loads(env["state"].read_text(encoding="utf-8"))
     assert "/gone/file" not in st["files"] and "flow:x:task:1" not in st["roster"]
 
 
@@ -530,6 +551,7 @@ def in_thread(fn: Any, timeout: float = 5.0) -> Any:
     return out[0]
 
 
+@pytest.mark.skipif(WIN, reason="no FIFOs in the Windows file system")
 def test_b2_fifo_does_not_hang(env: dict[str, Path], rx: Receiver) -> None:
     fifo = env["spool"] / "events-20261221.jsonl"
     os.mkfifo(fifo)
@@ -553,10 +575,10 @@ def test_b2_symlink_hardlink_and_foreign_owner_skipped(env: dict[str, Path], rx:
     err = capsys.readouterr().err
     assert str(env["spool"] / "events-20261220.jsonl") in err and "events-20261221" in err
     assert "event_id" not in err and "session" not in err  # paths only, no content
-    uid = os.getuid()
+    uid = forwarder._owner(str(env["spool"]))
     mine = env["spool"] / "events-20261222.jsonl"
     assert forwarder.read_new(str(mine), None, 5, 1 << 20, owner=uid)[1] is not None
-    assert forwarder.read_new(str(mine), None, 5, 1 << 20, owner=uid + 1) == ([], None)  # foreign owner
+    assert forwarder.read_new(str(mine), None, 5, 1 << 20, owner=OTHER) == ([], None)  # foreign owner
     assert forwarder.read_new(str(env["spool"] / "events-20261220.jsonl"), None, 5, 1 << 20, owner=uid) == ([], None)
 
 
@@ -565,13 +587,14 @@ def test_f4_spool_event_rebuilt_from_allowlist_with_trusted_uid_user() -> None:
     forged.update(uid=0, user="root", host="h" * 500, pool="flow_skill", evil="x", sha256={"input": "a" * 500, "zz": 1},
                   session_id="s" * 1000, agent_id=["not", "a", "str"], v=9, truncated="yes")  # fmt: skip
     forged["meta"] = {"api_key": "k", "ok": "v"}
-    ev = forwarder.spool_event(json.dumps(forged).encode(), 4242)
+    ev = forwarder.spool_event(json.dumps(forged).encode(), OTHER)
     assert ev is not None and "evil" not in ev and "zz" not in ev["sha256"]
-    assert ev["uid"] == 4242 and ev["user"] == "4242" and ev["pool"] == "claude" and ev["v"] == 1
+    assert ev["uid"] == OTHER and ev["user"] == str(OTHER) and ev["pool"] == "claude" and ev["v"] == 1
     assert len(ev["host"]) <= 128 and len(ev["session_id"]) <= 256 and ev["agent_id"] is None and ev["truncated"] is False
     assert len(ev["sha256"].get("input", "")) <= 64 and ev["meta"] == {"api_key": "[REDACTED]", "ok": "v"}
-    mine = forwarder.spool_event(json.dumps(forged).encode(), os.getuid())
-    assert mine is not None and mine["user"] == forwarder._user()
+    me = forwarder.ident()["uid"]
+    mine = forwarder.spool_event(json.dumps(forged).encode(), me)
+    assert mine is not None and mine["user"] == forwarder._user_of(me) and (WIN or mine["user"] == forwarder._user())
     assert set(mine) <= {"v", "event_id", "ts", "host", "uid", "user", "pool", "source_tool", "session_id", "agent_id", "agent_type", "event", "tool_name",
                          "tool_use_id", "prompt_id", "model", "cwd", "transcript_path", "input", "output", "meta", "truncated", "orig_len", "sha256"}  # fmt: skip
 
@@ -582,7 +605,7 @@ def test_f4_spool_event_repacks_text_and_fits() -> None:
     forged["output"] = "API_TOKEN=abc123 " + "o" * 3000
     forged["meta"] = {"a": "m" * 3000, "b": "m" * 3000, "c": "m" * 3000}
     forged["meta"] = {"a": "m" * 2500, "b": "m" * 2500}
-    ev = forwarder.spool_event(json.dumps(forged).encode(), 1)
+    ev = forwarder.spool_event(json.dumps(forged).encode(), OTHER)
     assert ev is not None and "abc123" not in json.dumps(ev) and len(ev["input"].encode()) <= 2048 and ev["truncated"] is True
     assert len(json.dumps(ev, ensure_ascii=False).encode()) <= 8192
 
@@ -593,8 +616,9 @@ def test_f4_forged_uid_in_file_is_replaced_end_to_end(env: dict[str, Path], rx: 
     (env["spool"] / "events-20261221.jsonl").write_bytes(json.dumps(f).encode() + b"\n")
     assert forwarder.main(argv(env, rx, "--once")) == 0
     (e,) = rx.requests[0]["body"]["events"]
-    assert e["uid"] == os.getuid() and e["user"] == forwarder._user()
-    assert all(r["uid"] == os.getuid() for r in rx.requests[0]["body"]["roster"])
+    owner = forwarder._owner(str(env["spool"]))  # us, or Administrators in an elevated Windows session
+    assert e["uid"] == owner and e["user"] == forwarder._user_of(owner) and (WIN or owner == os.getuid())
+    assert all(r["uid"] == owner for r in rx.requests[0]["body"]["roster"])
 
 
 def flow_log_file(env: dict[str, Path], text: str) -> Path:
@@ -662,11 +686,11 @@ def test_f14_directory_fsynced_after_replace(tmp_path: Path, monkeypatch: pytest
 
     monkeypatch.setattr(forwarder.os, "fsync", spy)
     forwarder.save_state(str(tmp_path / "d" / "s.json"), {"files": {}, "roster": {}, "pending": {}})
-    assert kinds == ["file", "dir"]
+    assert kinds == (["file"] if WIN else ["file", "dir"])  # a folder cannot be fsynced on Windows
 
 
 def test_f24_standalone_sibling_import_appends_to_sys_path() -> None:
-    src = Path(forwarder.__file__).read_text()
+    src = Path(forwarder.__file__).read_text(encoding="utf-8")
     assert "sys.path.append(" in src and "sys.path.insert(" not in src
 
 
@@ -782,7 +806,7 @@ def test_bridge_unreadable_or_absent_or_disabled_is_skipped_silently(
     for b in (str(bridge / "missing"), ""):
         assert forwarder.main(bargv(env, rx, b, "--once")) == 0
     assert rx.requests == []
-    if os.getuid() != 0:
+    if not WIN and os.getuid() != 0:  # chmod 000 does not lock a folder on Windows
         (bridge / "reports").chmod(0)
         try:
             assert forwarder.main(bargv(env, rx, bridge, "--once")) == 0

@@ -23,11 +23,12 @@ import pytest
 OBS = Path(__file__).resolve().parents[2] / "agent_system" / "observe"
 FIXTURE = Path(__file__).parent / "fixtures" / "nested_capture.jsonl"
 PY311 = "/usr/bin/python3.11"
+WIN = sys.platform == "win32"
 sys.path.insert(0, str(OBS))
 hook = importlib.import_module("hook")
 redact = importlib.import_module("redact")
 
-CAPTURE = [json.loads(line) for line in FIXTURE.read_text().splitlines()]
+CAPTURE = [json.loads(line) for line in FIXTURE.read_text(encoding="utf-8").splitlines()]
 NOW = dt.datetime(2026, 12, 21, 10, 0, 0, 123456, tzinfo=dt.UTC)
 
 
@@ -39,7 +40,7 @@ def test_common_fields_and_ts_format() -> None:
     ev = hook.build_event(by("SessionStart"), NOW)
     assert ev["v"] == 1 and ev["pool"] == "claude" and ev["ts"] == "2026-12-21T10:00:00.123Z"
     assert len(ev["event_id"]) == 32 and ev["event"] == "SessionStart"
-    assert ev["uid"] == os.getuid() and isinstance(ev["host"], str) and isinstance(ev["user"], str)
+    assert ev["uid"] == hook._uid() and (WIN or ev["uid"] == os.getuid()) and isinstance(ev["host"], str) and isinstance(ev["user"], str)
     assert ev["session_id"] == "29990628-e068-481a-9d88-69b6045e0e96"
     assert ev["agent_id"] is None and ev["input"] is None and ev["output"] is None
     assert ev["meta"] == {"source": "startup"}
@@ -66,7 +67,7 @@ def test_source_tool_cli_arg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         for f in tmp_path.glob("events-*.jsonl"):
             f.unlink()
         assert hook.main(argv) == 0
-        got = [json.loads(x) for f in tmp_path.glob("events-*.jsonl") for x in f.read_text().splitlines()]
+        got = [json.loads(x) for f in tmp_path.glob("events-*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]
         assert [e["source_tool"] for e in got] == [want], argv
 
 
@@ -144,6 +145,7 @@ def test_garbage_payload_returns_none() -> None:
         assert hook.parse(bad) is None
 
 
+@pytest.mark.skipif(WIN, reason="one fixed spool dir on Windows, covered by test_windows.test_defaults")
 def test_spool_dir_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     var = tmp_path / "var"
     monkeypatch.setattr(hook, "VAR_BASE", str(var))
@@ -165,9 +167,10 @@ def test_append_creates_dir_0700_file_0640_and_appends(tmp_path: Path) -> None:
     assert hook.append(str(d), b'{"x":2}\n', NOW) is True
     f = d / "events-20261221.jsonl"
     assert f.read_bytes() == b'{"x":1}\n{"x":2}\n'
-    assert stat.S_IMODE(f.stat().st_mode) == 0o640 and stat.S_IMODE(d.stat().st_mode) == 0o700
+    assert WIN or stat.S_IMODE(f.stat().st_mode) == 0o640 and stat.S_IMODE(d.stat().st_mode) == 0o700
 
 
+@pytest.mark.skipif(WIN, reason="no umask or group bits on Windows; the folder DACL is covered by test_windows")
 def test_append_forces_group_read_despite_umask(tmp_path: Path) -> None:
     old = os.umask(0o077)
     try:
@@ -233,6 +236,7 @@ def test_rotation_size_cap_and_today_file_cap(tmp_path: Path, monkeypatch: pytes
     assert today.read_bytes() == b"y" * 51
 
 
+@pytest.mark.skipif(WIN, reason="fakes a POSIX uid; owners are SIDs on Windows")
 def test_rotation_skips_files_of_other_uid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _touch(tmp_path / "events-20261201.jsonl", 10, NOW)
     other = os.getuid() + 1
@@ -258,6 +262,8 @@ def installed(tmp_path: Path) -> Path:
 
 def run_hook(py: str, installed: Path, stdin: bytes, env_dir: str | None, cwd: Path) -> tuple[subprocess.CompletedProcess[bytes], float]:
     env = {"PATH": "/usr/bin:/bin", "HOME": str(cwd)}
+    if WIN:  # Python cannot start without it
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     if env_dir is not None:
         env["AGENT_EVENTS_DIR"] = env_dir
     t = time.perf_counter()
@@ -269,11 +275,11 @@ def run_hook(py: str, installed: Path, stdin: bytes, env_dir: str | None, cwd: P
 def test_subprocess_spools_capture_no_stdout(py: str, installed: Path, tmp_path: Path) -> None:
     spool = tmp_path / "spool"
     elapsed = []
-    for line in FIXTURE.read_text().splitlines():
+    for line in FIXTURE.read_text(encoding="utf-8").splitlines():
         r, dt_s = run_hook(py, installed, line.encode(), str(spool), tmp_path)
         assert r.returncode == 0 and r.stdout == b"" and r.stderr == b""
         elapsed.append(dt_s)
-    lines = [json.loads(x) for f in spool.glob("events-*.jsonl") for x in f.read_text().splitlines()]
+    lines = [json.loads(x) for f in spool.glob("events-*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]
     assert [e["event"] for e in lines] == [p["hook_event_name"] for p in CAPTURE]
     assert max(elapsed) < 2.0, elapsed  # generous: slow disks / loaded CI
 
@@ -289,7 +295,7 @@ def test_subprocess_garbage_and_unwritable_exit_zero_silent(py: str, installed: 
     ro.mkdir()
     ro.chmod(0o500)
     try:
-        good = FIXTURE.read_text().splitlines()[0].encode()
+        good = FIXTURE.read_text(encoding="utf-8").splitlines()[0].encode()
         for target in (str(ro / "sub"), "/proc/nope/x", str(ro)):
             r, _ = run_hook(py, installed, good, target, tmp_path)
             assert r.returncode == 0 and r.stdout == b"" and r.stderr == b""
@@ -312,7 +318,7 @@ def test_subprocess_oversize_stdin_emits_metadata_only_event(py: str, installed:
     body = b'{"session_id":"S1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"T1","tool_response":"' + b"q" * ((16 << 20) + 5000) + b'"}'
     r, _ = run_hook(py, installed, body, str(spool), tmp_path)
     assert r.returncode == 0 and r.stdout == b"" and r.stderr == b""
-    (ev,) = [json.loads(x) for f in spool.glob("events-*.jsonl") for x in f.read_text().splitlines()]
+    (ev,) = [json.loads(x) for f in spool.glob("events-*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]
     assert ev["event"] == "PostToolUse" and ev["session_id"] == "S1" and ev["tool_name"] == "Bash" and ev["tool_use_id"] == "T1"
     assert ev["truncated"] is True and ev["input"] is None and ev["output"] is None
 
@@ -321,7 +327,7 @@ def test_subprocess_oversize_stdin_emits_metadata_only_event(py: str, installed:
 def test_subprocess_stdlib_not_shadowed_by_install_dir(py: str, installed: Path, tmp_path: Path) -> None:
     (installed / "hashlib.py").write_text("raise ImportError('shadowed')\n")
     spool = tmp_path / "spool"
-    good = FIXTURE.read_text().splitlines()[0].encode()
+    good = FIXTURE.read_text(encoding="utf-8").splitlines()[0].encode()
     r, _ = run_hook(py, installed, good, str(spool), tmp_path)
     assert r.returncode == 0 and r.stdout == b"" and r.stderr == b""
     assert len(list(spool.glob("events-*.jsonl"))) == 1

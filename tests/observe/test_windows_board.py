@@ -466,6 +466,8 @@ def test_a_percent_counts_finished_items_and_is_never_invented() -> None:
     assert gauge("running", (199, 200))[:2] == ("[#######-]", "99%")
     assert gauge("done", (7, 7)) == ("[########]", "100%", "done")
     assert gauge("done", (3, 5)) == ("[####----]", "60%", "done")  # it ended with tasks left
+    for state, bar in (("failed", "[xxxxxxxx]"), ("stopped", "[        ]")):  # all items ticked off, and yet it is not done
+        assert gauge(state, (5, 5)) == (bar, "", state)
     assert gauge("done") == ("[########]", "", "done")
     # no total, or all ticked off but still at work: a bar that slides, no number
     assert gauge("running") == ("[==      ]", "", "")

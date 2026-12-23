@@ -48,7 +48,8 @@ def git_toplevel(root: str | Path) -> Path | None:
         out = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",  # git prints paths in UTF-8 on every OS
+            errors="surrogateescape",
             timeout=5,
             check=False,
         )

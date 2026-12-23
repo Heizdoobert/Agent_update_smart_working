@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import io
 import json
-import stat
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -471,23 +471,17 @@ FOUR_MUTABLE_DEFAULTS = "def f(a=[], b={}, c=[], d={}) -> int:\n    return a\n"
 FIXED_CANDIDATE = "def f(a=None, b=None, c=None, d=None) -> int:\n    return a\n"
 
 
-def _fake_claude(tmp_path: Path, reply: str) -> Path:
+def _fake_claude(make_script: Callable[[Path, str], Path], tmp_path: Path, reply: str) -> Path:
     """Absolute, executable stand-in for ``claude -p``: reads the prompt, prints a JSON result."""
     payload = json.dumps({"result": reply, "is_error": False})
-    script = tmp_path / "fake-claude"
-    script.write_text(
-        f"#!{sys.executable}\nimport sys\nsys.stdin.read()\nsys.stdout.write({payload!r})\n",
-        encoding="utf-8",
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
-    return script
+    return make_script(tmp_path / "fake-claude", f"import sys\nsys.stdin.read()\nsys.stdout.write({payload!r})\n")
 
 
 def test_reflect_llm_patch_reports_review_and_persists_recipe_and_insight(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_script: Callable[[Path, str], Path]
 ) -> None:
     monkeypatch.setenv("AGENT_SYSTEM_LLM_PATCH", "1")
-    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", str(_fake_claude(tmp_path, FIXED_CANDIDATE)))
+    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", str(_fake_claude(make_script, tmp_path, FIXED_CANDIDATE)))
     (tmp_path / "c.py").write_text(FOUR_MUTABLE_DEFAULTS, encoding="utf-8")
 
     rc, out, err = run(
@@ -524,15 +518,10 @@ def test_reflect_llm_patch_reports_review_and_persists_recipe_and_insight(
 
 
 def test_reflect_without_llm_switch_never_calls_the_binary(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_script: Callable[[Path, str], Path]
 ) -> None:
     marker = tmp_path / "called"
-    script = tmp_path / "fake-claude"
-    script.write_text(
-        f"#!{sys.executable}\nimport pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n",
-        encoding="utf-8",
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    script = make_script(tmp_path / "fake-claude", f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n")
     monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", str(script))
     (tmp_path / "c.py").write_text(FOUR_MUTABLE_DEFAULTS, encoding="utf-8")
 

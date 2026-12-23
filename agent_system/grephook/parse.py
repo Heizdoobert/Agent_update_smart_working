@@ -17,6 +17,7 @@ MAX_LINE = 4096  # chars of one output line inspected (PATH_MAX); minified js/js
 MAX_SPLITS = 8  # candidate path/text splits tried per line
 _TOOLS = {"rg", "grep", "egrep", "fgrep", "ag", "ack"}
 _SEPARATORS = {"|", "||", "&&", ";", "&", "|&", ";;"}
+_CD = {"cd", "chdir", "pushd", "popd", "set-location", "sl", "push-location", "pop-location"}
 _NUM = re.compile(r":(\d+):")
 _BARE_NUM = re.compile(r"(\d+):")
 # Git Bash: an unquoted drive path (D:\src\a.py) whose backslashes must survive POSIX lexing
@@ -67,6 +68,23 @@ def is_grep_command(cmd: str, powershell: bool = False) -> bool:
     return bool(segs) and any(_is_grep_segment(s) for s in segs or [])
 
 
+def search_dir(cmd: str, cwd: str, powershell: bool = False) -> str | None:
+    """The folder the grep ran in: ``cwd``, or X after a leading ``cd /absolute/X``. None when it cannot be told.
+
+    A relative ``cd`` is not followed: the hook's cwd may already be the folder after it.
+    """
+    segs = _segments(cmd, powershell) or []
+    moves = sum(t.lower() in _CD for seg in segs for t in seg)
+    if any(_tool_name(a) == "git" and b.startswith("-C") for seg in segs for a, b in itertools.pairwise(seg)):
+        return None
+    if not moves:
+        return cwd
+    first = segs[0]
+    if moves == 1 and first[0].lower() in _CD and len(first) > 1 and os.path.isabs(first[1]) and os.path.isdir(first[1]):
+        return first[1]
+    return None
+
+
 def _has_line_numbers(seg: list[str]) -> bool:
     return any(t == "--line-number" or (t.startswith("-") and not t.startswith("--") and "n" in t[1:]) for t in seg)
 
@@ -74,6 +92,8 @@ def _has_line_numbers(seg: list[str]) -> bool:
 def default_path_from_command(cmd: str, cwd: str, powershell: bool = False) -> str | None:
     """The one file a single-file grep (run with -n) searched; its output then carries no path. Else None."""
     segs = _segments(cmd, powershell)
+    if segs and len(segs[0]) == 2 and segs[0][0].lower() in _CD:  # cwd is search_dir()
+        segs = segs[1:]
     if not segs or not _is_grep_segment(segs[0]) or not _has_line_numbers(segs[0]):  # a pipe-fed grep numbers the pipe
         return None
     files: list[str] = []
