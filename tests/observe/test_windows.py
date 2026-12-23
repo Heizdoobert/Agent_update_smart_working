@@ -167,9 +167,11 @@ def test_check_dir_creates_private_folders(tmp_path: Path) -> None:
             "$a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | "
             "ForEach-Object { $_.IdentityReference.Value }"
         )
+        # PowerShell 7 (the CI shell) exports a PSModulePath under which Windows PowerShell cannot load Get-Acl
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
         r = subprocess.run(
             ["powershell", "-NoProfile", "-Command", script],
-            env={**os.environ, "P": str(p), "LOCALAPPDATA": str(tmp_path)}, capture_output=True, text=True, timeout=60, check=True,
+            env={**env, "P": str(p), "LOCALAPPDATA": str(tmp_path)}, capture_output=True, text=True, timeout=60, check=True,
         )  # fmt: skip
         flag, *sids = r.stdout.split()
         assert flag == str(protected), p

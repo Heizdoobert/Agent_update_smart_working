@@ -392,7 +392,7 @@ def test_relative_path_entry_is_refused_with_exact_notes(
 ) -> None:
     relbin = rig.tmp / "relbin"
     relbin.mkdir()
-    shutil.copy(rig.script, relbin / "claude")
+    shutil.copy(rig.script, relbin / ("claude" + rig.script.suffix))  # Windows finds it on PATH only with its suffix
     monkeypatch.chdir(rig.tmp)
     monkeypatch.delenv("AGENT_SYSTEM_CLAUDE")
     monkeypatch.setenv("PATH", "relbin")
@@ -422,9 +422,9 @@ ALLOWED_NAMES = [
 ]
 if sys.platform == "win32":
     ALLOWED_NAMES = [n for n in ALLOWED_NAMES if n.isupper()]  # variable names are case-insensitive there
-    ALLOWED_NAMES += ["USERPROFILE", "USERNAME", "APPDATA", "LOCALAPPDATA", "COMSPEC"]
+    ALLOWED_NAMES += ["USERPROFILE", "USERNAME", "APPDATA", "LOCALAPPDATA"]
 # Not replaced by a sentinel: a Windows process cannot start, or make its temp dir, without the real value
-ALLOWED_AS_IS = ["SYSTEMROOT", "PATHEXT", "TEMP", "TMP"] if sys.platform == "win32" else []
+ALLOWED_AS_IS = ["SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP"] if sys.platform == "win32" else []
 ALLOWED_PREFIX_NAMES = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_X", "XDG_CONFIG_HOME"]
 WITHHELD_NAMES = [
     "SECRET_TOKEN", "NO_SANDBOX", "AGENT_SYSTEM_LLM_PATCH", "AGENT_SYSTEM_DB_DIR",

@@ -58,6 +58,8 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home.mkdir()
     monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(db))
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Path.home() on Windows
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))  # Claude Desktop config on Windows
     monkeypatch.setenv("AGENT_SYSTEM_NO_EMBED", "1")
     monkeypatch.delenv("AGENT_SYSTEM_LLM_PATCH", raising=False)
     monkeypatch.delenv("AGENT_SYSTEM_CLAUDE", raising=False)

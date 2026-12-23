@@ -9,6 +9,7 @@ the reflector, the CLI argv that controls cost and isolation, and the env gate.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,9 @@ import pytest
 
 from agent_system.core.contracts import DiagnosticItem
 from agent_system.reflection import llm_patcher as lp
+
+# abspath: a path with no drive is not absolute on Windows, and the patcher refuses it
+FAKE, CUSTOM, USR = (os.path.abspath(p) for p in ("/fake/claude", "/custom/bin/claude", "/usr/bin/claude"))
 
 
 class _Recorder:
@@ -34,7 +38,7 @@ class _Recorder:
 def fake_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Recorder:
     rec = _Recorder()
     monkeypatch.setattr(lp.subprocess, "run", rec)
-    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", "/fake/claude")
+    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", FAKE)
     monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path / "db"))  # isolate the cross-run spend ledger
     return rec
 
@@ -81,7 +85,7 @@ def test_cli_argv_pins_model_budget_timeout_and_isolation(fake_run: _Recorder) -
     lp.claude_patcher(model="sonnet", max_usd=0.3, timeout=45)("a", [_d("X")])
     call = fake_run.calls[0]
     argv = call["argv"]
-    assert argv[0] == "/fake/claude"
+    assert argv[0] == FAKE
     assert argv[1:] == [
         "-p", "--model", "sonnet", "--output-format", "json", "--no-session-persistence",
         "--max-budget-usd", "0.3", "--setting-sources", "project", "--strict-mcp-config",
@@ -133,17 +137,17 @@ def test_missing_result_key_falls_back_to_artifact(fake_run: _Recorder) -> None:
 
 
 def test_explicit_env_override_selects_binary(monkeypatch: pytest.MonkeyPatch, fake_run: _Recorder) -> None:
-    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", "/custom/bin/claude")
+    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", CUSTOM)
     lp.claude_patcher()("a", [_d("X")])
-    assert fake_run.calls[0]["argv"][0] == "/custom/bin/claude"
+    assert fake_run.calls[0]["argv"][0] == CUSTOM
 
 
 def test_default_binary_resolves_via_path_when_no_override(monkeypatch: pytest.MonkeyPatch, fake_run: _Recorder) -> None:
     # Line B hardening: no ~/.local/bin/claude.real preference; the binary comes from PATH (absolute only).
     monkeypatch.delenv("AGENT_SYSTEM_CLAUDE", raising=False)
-    monkeypatch.setattr(lp.shutil, "which", lambda name: "/usr/bin/claude" if name == "claude" else None)
+    monkeypatch.setattr(lp.shutil, "which", lambda name: USR if name == "claude" else None)
     lp.claude_patcher()("a", [_d("X")])
-    assert fake_run.calls[0]["argv"][0] == "/usr/bin/claude"
+    assert fake_run.calls[0]["argv"][0] == USR
 
 
 def test_default_binary_ignores_claude_real_under_home(monkeypatch: pytest.MonkeyPatch, fake_run: _Recorder, tmp_path: Path) -> None:
@@ -153,9 +157,9 @@ def test_default_binary_ignores_claude_real_under_home(monkeypatch: pytest.Monke
     real.parent.mkdir(parents=True)
     real.write_text("#!/bin/sh\n")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.setattr(lp.shutil, "which", lambda name: "/usr/bin/claude" if name == "claude" else None)
+    monkeypatch.setattr(lp.shutil, "which", lambda name: USR if name == "claude" else None)
     lp.claude_patcher()("a", [_d("X")])
-    assert fake_run.calls[0]["argv"][0] == "/usr/bin/claude"
+    assert fake_run.calls[0]["argv"][0] == USR
 
 
 def test_default_patcher_off_without_env_flag(monkeypatch: pytest.MonkeyPatch) -> None:

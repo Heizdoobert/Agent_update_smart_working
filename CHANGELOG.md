@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 - agent-top on Windows, Flow: each row shows the tokens in the context of its agent, where known, and the titles of sub-agents are coloured by depth.
+### Fixed
+- Windows: the setup wizard, `agent_plugin.json` and merged client configs are written with LF line endings; a config that already uses CRLF keeps it.
 
 ### Docs
 - README: new layout with original pixel art, a short agent-top guide with one table of keys and one of commands, and folded reference parts. Links to files that do not exist are gone.

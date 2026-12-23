@@ -36,7 +36,11 @@ def c_ctype_locale() -> Iterator[None]:
     saved = locale.setlocale(locale.LC_CTYPE)
     locale.setlocale(locale.LC_CTYPE, "C")
     try:
-        assert codecs.lookup(locale.getencoding()).name == "ascii", "setlocale C did not make the default ASCII"
+        name = codecs.lookup(locale.getencoding()).name
+        if sys.platform == "win32" and name == "utf-8":
+            pytest.skip("the ANSI code page is UTF-8, and setlocale cannot change it on Windows")
+        # Windows keeps the ANSI code page (cp1252 on CI) whatever LC_CTYPE says: still a non-UTF-8 default
+        assert name == "ascii" or sys.platform == "win32", "setlocale C did not make the default ASCII"
         yield
     finally:
         locale.setlocale(locale.LC_CTYPE, saved)
