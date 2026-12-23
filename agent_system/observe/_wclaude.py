@@ -75,6 +75,7 @@ _HELP += " These open claude itself, " + _winlive.WHERE + ": " + ", ".join(f"/{n
 
 class Claude(_winlive.Driver):
     opens = _OPENS
+    own = _MAPPED
 
     def __init__(self) -> None:
         super().__init__("claude")

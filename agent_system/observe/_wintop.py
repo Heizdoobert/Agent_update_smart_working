@@ -24,7 +24,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from agent_system.observe import _wbar, _wfiles, _whub, _winboard, _wpool, _wrole, _wteam, _wusage, chat, redact, roster, top
-from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
+from agent_system.observe._winlive import EXIT_SECS, WHERE, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
@@ -793,6 +793,7 @@ class App(top.App):
         # typed, agents, files on the screen: a key means these, whatever came since
         self._drawn: tuple[str | None, list[tuple[str, str]], list[str]] = (None, [], [])
         self._opened: Live | None = None
+        self._aside = False  # it was asked for from one of its sub-agents
         self.pane_job = self.pane_sid = self.pane_hint = ""  # the job it was opened from, its session, what is said about it
         self.attached = False  # the pane shows a session that runs on without it
         self._next: Callable[[], Any] | None = None  # what to open once an attached session is left
@@ -1412,7 +1413,7 @@ class App(top.App):
             "flow": ("the list of all agents", flow(0)),
             "history": ("Flow: older sessions too, or only what is live", history),
             "kanban": ("Flow: the jobs in columns", flow(3)),
-            "open": ("the CLI itself on this session, inside this window", self.open_cli),
+            "open": (f"the CLI itself on the main conversation, {WHERE}", self.open_cli),
             "parents": ("Flow: sort by parent or by role", parents),
             "pool": ("Flow: the results of all roles, and whether the Chief of Staff has them", pool),
             "platforms": ("look for platforms again and choose one", platforms),
@@ -1852,12 +1853,15 @@ class App(top.App):
             v.msg = f"not sent: {why}"
             return
         root = conv.root if isinstance(conv, Kid) else cast(Live, conv)
+        m = _SLASH.match(text)
+        if m and isinstance(conv, Kid) and m[1] in root.backend.own:  # relayed, it would be plain text to the lead
+            v.msg = f"nothing sent: /{m[1]} is for the main conversation, {root.backend.name} #{root.n}, not for a sub-agent"
+            return
         if root is self._pending:
             v.msg = "it is being opened in its own CLI"
             return
         if self._unusable(root.backend):
             return
-        m = _SLASH.match(text)
         if m and m[1] not in (root.commands or self.known.get(root.backend.name, {})) and m[1] in root.backend.opens:
             self._open_window(root, m[1])
             return
@@ -2119,13 +2123,16 @@ class App(top.App):
         if root not in self.m.roots:
             self.m.roots.append(root)
         self.hub.only = False  # else its row, and with it the way back, may be hidden
+        job = self.selected()
+        self._aside = isinstance(self._target() if v.chat else job.conv if job else None, Kid)
         if command:
             v.buf, v.pos = "", 0
         if not v.chat or v.target != root.id:
             self.enter(root.id)
         root.release()
         self._pending, self._command = root, command
-        v.msg = f"opening {name} when its process has exited (up to {EXIT_SECS} s)…"
+        what = f"the main conversation, {name} #{root.n}," if self._aside else name
+        v.msg = f"opening {what} when its process has exited (up to {EXIT_SECS} s)…"
         self._open_pending()
 
     def _open_pending(self) -> bool:
@@ -2141,9 +2148,10 @@ class App(top.App):
         self.open = (argv, c.cwd, chat.private_env())
         self.pane_job, self.pane_sid = c.id, c.sid
         say = f" on /{command}" if f"/{command}" in argv else f": type /{command} there" if command else ""
-        self.why = f"agent-top: opening {be.name}{say}. {be.leave} brings you back here."
+        name = f"the main conversation, {be.name} #{c.n}," if self._aside else be.name  # it was asked for from a sub-agent
+        self.why = f"agent-top: opening {name}{say}. {be.leave} brings you back here."
         if sys.platform != "win32":
-            self.why = f"{be.name}{say} · {be.leave} there ends it"
+            self.why = f"{name}{say} · {be.leave} there ends it"
         return True
 
     def returned(self, argv: list[str]) -> None:

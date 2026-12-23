@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any, NamedTuple
 
 from agent_system.observe import chat
@@ -65,6 +65,7 @@ class Driver(chat.Backend):
     """One CLI. `launch` builds the command; the other methods write to `conv` or read one message of it."""
 
     opens: Mapping[str, str] = {}  # commands that only its own window has -> what they do
+    own: Collection[str] = ()  # commands that act on the conversation itself: a sub-agent has none of them
     leave = "/exit"  # how to leave that window
     expands = True  # the CLI puts the file behind "@path" into the message
     relays = True  # a message to a sub-agent goes through its parent; False = the CLI takes it directly
