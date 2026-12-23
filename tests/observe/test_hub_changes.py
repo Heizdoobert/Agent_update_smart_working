@@ -133,6 +133,31 @@ def test_long_lines_go_on_and_the_position_stays(folder: Path) -> None:
     assert 0 < app.hub.scroll < 5000
 
 
+def test_secrets_are_masked_before_the_diff_is_cut(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    token, key = "ghp_" + "a1B2" * 9, "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIhunter\n" * 40 + "-----END RSA PRIVATE KEY-----\n"
+    git(folder, "checkout", "-qb", f"use-{token}")
+    (folder / "a.txt").write_text(f"api_key = {token}\n{key}after\n")
+    (folder / f"new-{token}.txt").write_text("x")
+    repo = _whub.Repo()
+    head, lines = read(folder, repo)
+    text = screen(str(folder), repo, 60, 160)[0]
+    assert lines and "+after" in lines and "REDACTED" in head and head.endswith("1 changed, 1 new") and "REDACTED" in text
+    monkeypatch.setattr(_whub, "MOST", 10)  # the key would lose its end, by which it is known
+    cut = read(folder, repo)[1]
+    monkeypatch.setattr(_whub, "_call", lambda *_: (0, f"+api_key = {token}\n+{key}"))
+    repo.show(_whub.Pull(str(folder), 1, "", "a" * 40, "main", 1, 1, 0, ""))
+    wait_until(lambda: repo.preview != (1, ["loading…"]))
+    for shown in (head, *lines, *(cut or ()), text, *(repo.preview or (0, []))[1]):
+        assert token not in shown and "hunter" not in shown
+
+
+def wait_until(done: Any) -> None:
+    end = time.monotonic() + 5
+    while not done():
+        assert time.monotonic() < end
+        time.sleep(0.01)
+
+
 def test_a_big_diff_is_cut(folder: Path) -> None:
     (folder / "a.txt").write_text("line\n" * 20_000)
     lines = read(folder)[1]

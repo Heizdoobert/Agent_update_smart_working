@@ -383,21 +383,23 @@ class Repo:
             elif branch.startswith("No commits yet on "):  # compared with the empty tree, which each hash function names differently
                 base = self._git(folder, "hash-object", "-t", "tree", "--stdin")[1].strip()
             head = f"{branch} · {len(rest) - len(new)} changed, {len(new)} new"
-            lines = [f"new file  {n}" for n in new[:20]] + ([f"new file  … and {len(new) - 20} more"] if len(new) > 20 else [])
+            lines = [f"new file  {redact.mask_text(n)}" for n in new[:20]]
+            lines += [f"new file  … and {len(new) - 20} more"] if len(new) > 20 else []
             if len(rest) > len(new):
                 if folder not in self.changes:
-                    self.head[folder], self.dirty = head, True
+                    self.head[folder], self.dirty = redact.mask_text(head), True
                 code, diff = self._git(folder, *DIFF, base, "--")
                 if code:
                     head += f" · no diff: {_line(diff).removeprefix('fatal: ')}"
                     lines = None
                 else:
-                    text = diff.rstrip("\n").split("\n")
+                    text = redact.mask_text(diff).rstrip("\n").split("\n")  # as a whole: a key can go over many lines
                     lines += text[:MOST]
                     if len(text) > MOST or len(diff.encode()) >= BYTES:
                         lines.append("… the diff is longer: the rest is not shown")
         if self.want != folder:
             return
+        head = redact.mask_text(head)
         got = None if lines is None else tuple(lines)
         if got is None and code == -1:  # a slow moment: what was read before stays
             got = self.changes.get(folder)
@@ -432,7 +434,7 @@ class Repo:
         def work() -> None:
             code, said = _call(["gh", "pr", "diff", str(p.number)], p.folder, 60)
             if self.preview is mine:  # else it was closed, or another one was asked for
-                self.preview = p.number, said.split("\n")[:MOST] if code == 0 else [f"cannot be shown: {_line(said)}"]
+                self.preview = p.number, redact.mask_text(said).split("\n")[:MOST] if code == 0 else [f"cannot be shown: {_line(said)}"]
                 self.dirty = True
 
         threading.Thread(target=work, daemon=True).start()
@@ -466,7 +468,7 @@ class Repo:
 
 
 def _line(text: str) -> str:
-    return clean(next((ln for ln in text.split("\n") if ln.strip()), "no reason given"))[:200]
+    return redact.mask_text(clean(next((ln for ln in text.split("\n") if ln.strip()), "no reason given")))[:200]
 
 
 # ---- the state of the window -------------------------------------------------
