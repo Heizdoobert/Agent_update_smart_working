@@ -604,7 +604,7 @@ def test_sessions_keep_their_place_when_a_helper_starts() -> None:
 
 def test_a_heading_counts_each_job_once() -> None:
     j = Job("n", description="asks", state="idle", needs_you="an open dialog")
-    j.__dict__.update(group="coder", session="s", session_title="t", began=1.0)
+    j.__dict__.update(group="Engineer / Builder", session="s", session_title="t", began=1.0)
     a = App([j])
     a.tree = False
     out = render(a, 30, 160)

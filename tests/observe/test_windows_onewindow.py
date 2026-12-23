@@ -859,7 +859,8 @@ def test_running_only_keeps_who_needs_you(tmp_path: Path, state: str) -> None:
     assert not a.m.jobs(only_run=True)
     a.m.waits = {SESSION: {"for": "permission prompt", "kind": "interactive", "cwd": "", "started": 0.0}}
     a.v.only_run = True
-    assert [j.id for j in a.m.jobs(only_run=True)] == [f"main:{SESSION}"] and "NEEDS YOU 1" in screen(a)
+    assert [j.id for j in a.m.jobs(only_run=True)] == [f"main:{SESSION}"]
+    assert re.search(r"\b1 needs? you", screen(a).split("\n")[0], re.I)
 
 
 def test_a_call_without_an_end_does_not_come_back(tmp_path: Path) -> None:
