@@ -435,8 +435,9 @@ def test_role_view_groups_by_role_and_session_with_the_urgent_ones_first() -> No
     a.tree = False
     text = render(a, 50, 160)
     order = ["REVIEWER", "asks", "CODER", "title s1", "writes it", "title s2", "other work", "TESTER"]
-    at = [text.index(x) for x in order]
-    assert at == sorted(at) and "+ 1 old" in text[at[-1] :], text
+    at = 0
+    for x in [*order, "+ 1 old"]:
+        at = text.index(x, at)  # each one after the last
     assert "2 running" in text and "3/5 fix" in text and "├─" in text and "└─" in text
     ids = [r.id for r in wb.rows(cast(Any, a), cast(Any, jobs), None) if r.id]
     assert {"asks", "writes it", "other work"} <= set(ids)  # never folded

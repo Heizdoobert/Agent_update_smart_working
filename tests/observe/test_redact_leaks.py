@@ -123,3 +123,8 @@ def test_new_patterns_are_fast(unit: str) -> None:
     t = time.perf_counter()
     redact.mask_text(text)
     assert time.perf_counter() - t < 2.0  # quadratic backtracking would take far longer
+
+
+@pytest.mark.parametrize("text", ["default password = Zq7Kp2Wm9Xv4", "login bob password = Zq7Kp2Wm9Xv4", "setx API_KEY Bearer Zq7Kp2Wm9Xv4"])
+def test_the_value_goes_not_the_word_before_it(text: str) -> None:
+    assert "Zq7Kp2Wm9Xv4" not in redact.mask_text(text)

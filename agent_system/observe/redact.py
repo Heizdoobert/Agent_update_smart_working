@@ -135,10 +135,6 @@ def mask_text(s: str) -> str:
     if _env_dump(s):
         return f"[REDACTED env dump len={len(s)}]"
     s = _PEM.sub(REDACTED, s)
-    low = s.lower()
-    for needle, pattern, repl in _EXTRA:
-        if needle in low:
-            s = re.sub(pattern, repl, s)  # re caches the compiled pattern
     s = _TOKENS.sub(REDACTED, s)
     s = _COOKIE_LINE.sub(rf"\1{REDACTED}", s)
     s = _NAME_VALUE.sub(rf"\1{REDACTED}", s)
@@ -146,7 +142,12 @@ def mask_text(s: str) -> str:
     for seg, flag in _CMDS:
         if seg.search(s):
             s = seg.sub(lambda m, flag=flag: flag.sub(rf"\1{REDACTED}", m.group(0)), s)  # type: ignore[misc]
-    return _PASS_FLAG.sub(rf"\1{REDACTED}", s)
+    s = _PASS_FLAG.sub(rf"\1{REDACTED}", s)
+    low = s.lower()
+    for needle, pattern, repl in _EXTRA:  # last: they take the word after a name, which may be "=" or "Bearer"
+        if needle in low:
+            s = re.sub(pattern, repl, s)  # re caches the compiled pattern
+    return s
 
 
 def mask(obj: Any, depth: int = 0) -> Any:
