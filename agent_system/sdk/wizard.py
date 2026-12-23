@@ -150,7 +150,7 @@ class OnboardingWizard:
                 f"## Critic Expectations\n"
                 f"- Enforce compliance with `{critic_req}` criteria before handoff.\n"
             )
-            rules_file.write_text(rules_md, encoding="utf-8")
+            rules_file.write_text(rules_md, encoding="utf-8", newline="\n")
             self._created_paths.append(rules_file)
 
             # File 2: agent_plugin.json
@@ -166,7 +166,7 @@ class OnboardingWizard:
                 "metadata": {"scaffolded_by": "agent-system-wizard"},
             }
             manifest_file = self.target_dir / "agent_plugin.json"
-            manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8", newline="\n")
             self._created_paths.append(manifest_file)
 
             # File 3: plugin.py
@@ -203,7 +203,7 @@ class OnboardingWizard:
                 f"        return []\n"
             )
             plugin_file = self.target_dir / "plugin.py"
-            plugin_file.write_text(plugin_code, encoding="utf-8")
+            plugin_file.write_text(plugin_code, encoding="utf-8", newline="\n")
             self._created_paths.append(plugin_file)
 
             self._print("✅ Successfully configured project SDK!")

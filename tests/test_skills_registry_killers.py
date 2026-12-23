@@ -23,7 +23,7 @@ from agent_system.skills.registry import (
 
 def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
     return path
 
 
@@ -267,7 +267,7 @@ def test_content_change_with_same_stat_signature_is_served_from_cache(tmp_path: 
     reg = SkillRegistry([tmp_path])
     first = reg.register_skill_file(path)
     st = path.stat()
-    path.write_text("---\nname: c3\n---\nBBBB", encoding="utf-8")
+    path.write_text("---\nname: c3\n---\nBBBB", encoding="utf-8", newline="\n")
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
     assert path.stat().st_size == st.st_size
     assert reg.register_skill_file(path) is first
@@ -280,7 +280,7 @@ def test_content_change_with_new_size_reparses_and_drops_vector(tmp_path: Path) 
     reg.register_skill_file(path)
     key = str(path.resolve())
     reg._vec_cache[key] = ("stale", [1.0])
-    path.write_text("---\nname: c4\n---\nmuch longer new body", encoding="utf-8")
+    path.write_text("---\nname: c4\n---\nmuch longer new body", encoding="utf-8", newline="\n")
     updated = reg.register_skill_file(path)
     assert updated.instructions == "much longer new body"
     assert updated.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()

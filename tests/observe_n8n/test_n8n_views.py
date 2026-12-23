@@ -38,7 +38,7 @@ def code_of(wf: dict[str, Any], node: str) -> str:
 
 def run_js(code: str, items: list[dict[str, Any]], upstream: dict[str, list[dict[str, Any]]] | None = None) -> list[dict[str, Any]]:
     payload = json.dumps({"code": code, "items": items, "upstream": upstream or {}, "now": FIXED_NOW})
-    out = subprocess.run(["node", "-e", HARNESS], input=payload, capture_output=True, text=True, check=True, timeout=30)
+    out = subprocess.run(["node", "-e", HARNESS], input=payload, capture_output=True, encoding="utf-8", check=True, timeout=30)
     res = json.loads(out.stdout)
     assert isinstance(res, list)
     return [r["json"] for r in res]

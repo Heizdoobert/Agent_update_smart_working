@@ -18,6 +18,10 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(embedder, "embed", lambda texts, query=False: None)  # BM25 only, no model download
 
 
+# the stored form of a tag; on Windows a raw "/repo/a" is not what search() compares against
+REPO_A, REPO_B = checkout_key("/repo/a"), checkout_key("/repo/b")
+
+
 def _repo(path):
     path.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(path)], check=True)
@@ -125,22 +129,22 @@ def test_dedup_never_merges_across_checkouts(tmp_path, monkeypatch):
     monkeypatch.setattr(embedder, "embed", _same_vector_embed)
     store = SQLiteStore(tmp_path / "d.db")
     mem = SemanticMemory(store=store)
-    mem.index_document("a-doc", "zebra alpha notes", metadata={"checkout": "/repo/a"})
-    mem.index_document("b-doc", "zebra beta notes", metadata={"checkout": "/repo/b"})
+    mem.index_document("a-doc", "zebra alpha notes", metadata={"checkout": REPO_A})
+    mem.index_document("b-doc", "zebra beta notes", metadata={"checkout": REPO_B})
     assert dict(_rows(store, "SELECT item_id, content FROM semantic_memories")) == {
         "a-doc": "zebra alpha notes",
         "b-doc": "zebra beta notes",
     }
-    assert {r.item_id for r in mem.search("zebra", checkout="/repo/a")} == {"a-doc"}
-    assert {r.item_id for r in mem.search("zebra", checkout="/repo/b")} == {"b-doc"}
+    assert {r.item_id for r in mem.search("zebra", checkout=REPO_A)} == {"a-doc"}
+    assert {r.item_id for r in mem.search("zebra", checkout=REPO_B)} == {"b-doc"}
 
 
 def test_dedup_still_merges_within_one_checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(embedder, "embed", _same_vector_embed)
     store = SQLiteStore(tmp_path / "d.db")
     mem = SemanticMemory(store=store)
-    mem.index_document("a-1", "zebra alpha notes", metadata={"checkout": "/repo/a"})
-    mem.index_document("a-2", "zebra alpha notes updated", metadata={"checkout": "/repo/a"})
+    mem.index_document("a-1", "zebra alpha notes", metadata={"checkout": REPO_A})
+    mem.index_document("a-2", "zebra alpha notes updated", metadata={"checkout": REPO_A})
     assert _rows(store, "SELECT item_id, reinforcement_count FROM semantic_memories") == [("a-1", 2)]
 
 
@@ -149,7 +153,7 @@ def test_untagged_and_tagged_rows_do_not_merge(tmp_path, monkeypatch):
     store = SQLiteStore(tmp_path / "d.db")
     mem = SemanticMemory(store=store)
     mem.index_document("legacy", "zebra legacy notes")
-    mem.index_document("a-1", "zebra alpha notes", metadata={"checkout": "/repo/a"})
+    mem.index_document("a-1", "zebra alpha notes", metadata={"checkout": REPO_A})
     assert sorted(r[0] for r in _rows(store, "SELECT item_id FROM semantic_memories")) == ["a-1", "legacy"]
     mem.index_document("legacy-2", "zebra legacy again")  # untagged still dedups with untagged
     assert sorted(_rows(store, "SELECT item_id, reinforcement_count FROM semantic_memories")) == [("a-1", 1), ("legacy", 2)]
@@ -215,11 +219,11 @@ def test_format_for_prompt_and_priors_accept_a_checkout(tmp_path):
     from agent_system.reasoning.priors import MemoryPriorEstimator
 
     mem = SemanticMemory(store=SQLiteStore(tmp_path / "f.db"))
-    mem.index_document("a", "zebra alpha act_x", metadata={"checkout": "/repo/a"})
-    mem.index_document("b", "zebra beta act_x", metadata={"checkout": "/repo/b"})
-    block = mem.format_for_prompt(query="zebra", checkout="/repo/a")
+    mem.index_document("a", "zebra alpha act_x", metadata={"checkout": REPO_A})
+    mem.index_document("b", "zebra beta act_x", metadata={"checkout": REPO_B})
+    block = mem.format_for_prompt(query="zebra", checkout=REPO_A)
     assert "zebra alpha" in block and "zebra beta" not in block
-    hit = MemoryPriorEstimator(semantic_memory=mem, checkout="/repo/b")._best_semantic_match("act_x", "")
+    hit = MemoryPriorEstimator(semantic_memory=mem, checkout=REPO_B)._best_semantic_match("act_x", "")
     assert hit is not None and hit.item_id == "b"
 
 
@@ -266,13 +270,13 @@ def test_mcp_plan_priors_scoped_by_checkout(tmp_path, monkeypatch):
 def test_untagged_write_cannot_take_over_a_tagged_id(tmp_path):
     store = SQLiteStore(tmp_path / "w.db")
     mem = SemanticMemory(store=store)
-    mem.index_document("readme", "zebra alpha readme", metadata={"checkout": "/repo/a"})
+    mem.index_document("readme", "zebra alpha readme", metadata={"checkout": REPO_A})
     with pytest.raises(ValueError, match="another checkout"):
         mem.index_document("readme", "zebra untagged readme")  # no metadata: must not drop A's tag
     assert _rows(store, "SELECT content, metadata_json FROM memories WHERE item_id = 'readme'")[0][0] == "zebra alpha readme"
-    assert json.loads(_rows(store, "SELECT metadata_json FROM memories WHERE item_id = 'readme'")[0][0])["checkout"] == "/repo/a"
-    assert {r.item_id for r in mem.search("zebra", checkout="/repo/b")} == set()  # invisible from B
-    assert {r.item_id for r in mem.search("zebra", checkout="/repo/a")} == {"readme"}
+    assert json.loads(_rows(store, "SELECT metadata_json FROM memories WHERE item_id = 'readme'")[0][0])["checkout"] == REPO_A
+    assert {r.item_id for r in mem.search("zebra", checkout=REPO_B)} == set()  # invisible from B
+    assert {r.item_id for r in mem.search("zebra", checkout=REPO_A)} == {"readme"}
     mem.index_document("legacy", "zebra legacy note")
     mem.index_document("legacy", "zebra legacy note v2")  # untagged onto untagged is still a normal overwrite
 
@@ -294,21 +298,21 @@ def test_reflector_insight_collision_is_skipped_not_raised(tmp_path, capsys):
     assert iid == cap.ids[0]
 
     mem = SemanticMemory(store=SQLiteStore(tmp_path / "r.db"))
-    mem.index_document(iid, "insight written by another repo", metadata={"checkout": "/repo/a"})
+    mem.index_document(iid, "insight written by another repo", metadata={"checkout": REPO_A})
     got = SelfReflector(critic=None, semantic=mem, task_id="t")._record_insight(report, True, "ok")
     assert got is None  # skipped, the caller's flow goes on
     assert "skipped" in capsys.readouterr().err
-    assert {r.item_id for r in mem.search("insight", checkout="/repo/a")} == {iid}
+    assert {r.item_id for r in mem.search("insight", checkout=REPO_A)} == {iid}
 
 
 def test_distiller_collision_is_skipped_not_raised(tmp_path, capsys):
     from agent_system.distillation.distiller import DistillationEngine, PromptCandidate
 
     mem = SemanticMemory(store=SQLiteStore(tmp_path / "d.db"))
-    mem.index_document("distilled:task-1:p1:0", "other repo example", metadata={"checkout": "/repo/a"})
+    mem.index_document("distilled:task-1:p1:0", "other repo example", metadata={"checkout": REPO_A})
     cand = PromptCandidate(prompt_id="p1", system_prompt="s", few_shot_examples=[{"input": "i", "output": "o"}])
     engine = object.__new__(DistillationEngine)
     assert engine.persist_distilled_to_semantic(mem, cand, task_id="task-1") == 0  # untagged caller: skipped
     assert "skipped" in capsys.readouterr().err
-    assert {r.item_id for r in mem.search("other", checkout="/repo/a")} == {"distilled:task-1:p1:0"}
-    assert engine.persist_distilled_to_semantic(mem, cand, task_id="task-1", checkout="/repo/a") == 1
+    assert {r.item_id for r in mem.search("other", checkout=REPO_A)} == {"distilled:task-1:p1:0"}
+    assert engine.persist_distilled_to_semantic(mem, cand, task_id="task-1", checkout=REPO_A) == 1
