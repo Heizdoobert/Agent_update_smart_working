@@ -153,6 +153,8 @@ def run(kind: str, r: dict[str, Any], brief: str, job: Job, beat: Any) -> tuple[
         why = redact.mask_text(err.strip()[-1500:])
         end = "was stopped" if job.gone else f"failed (exit code {p.returncode})" if p.returncode else "gave no answer"
         return f"{head}\n\n{name} {end}.\n{said}\n{why}".strip(), False
+    if r["platform"] == "codex" and (why := _wcodex.refused(err, duty.writes, len(job.err) < 2 * LOG)):
+        return f"{head}\n\n{name} failed: {why}.\n{said}", False
     return f"{head}\n\n{said}", True
 
 
