@@ -208,6 +208,20 @@ def test_a_role_that_is_off_is_named_nowhere(off: str) -> None:
     assert ("--model" in flags) == (off != "chief-of-staff")
 
 
+def test_the_screen_claims_no_more_than_the_tools_enforce(app: _wintop.App) -> None:
+    app.feed(["\x12"])
+    assert app.team
+    for row, (kind, role) in enumerate(_wteam.ROLES.items()):
+        app.team.row = row
+        writes = not role.tools or bool({"Edit", "Write", "Bash", "PowerShell"} & set(role.tools))
+        text = screen(app, 24, 80)
+        assert re.search(r"tools +can " if writes else r"tools +cannot write files", text), kind
+        caveat = _wteam.limits(kind).split(". ")[0]
+        assert caveat in text and role.duty in text and len(role.duty) <= 56
+        assert not writes or not re.search("nothing|never|none|stays", role.duty.lower())
+    assert "through the shell; no Edit/Write" in _wteam.limits("reviewer") and "shell" in _wteam.limits("researcher")
+
+
 def test_all_off_starts_nothing(app: _wintop.App) -> None:
     cfg = _wteam.defaults()
     for own in cfg.values():

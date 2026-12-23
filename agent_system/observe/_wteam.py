@@ -57,7 +57,7 @@ ROLES: dict[str, Role] = {
     ),
     CHIEF: Role(
         "Coordinator",
-        "Scopes your goal, hands out work. Does none itself.",
+        "Scopes your goal, hands out work. Told not to do it.",
         "opus",
         (),
         "You take the user's goal, settle its scope and hand the work to your team.\n"
@@ -68,7 +68,7 @@ ROLES: dict[str, Role] = {
     ),
     "engineering-lead": Role(
         "Lead",
-        "Cuts work into tasks with checks. Never writes code.",
+        "Cuts work into tasks with checks. Cannot write files.",
         "opus",
         READ,
         "You break a technical goal down into tasks.\n"
@@ -79,7 +79,7 @@ ROLES: dict[str, Role] = {
     ),
     "researcher": Role(
         "Specialist",
-        "Digs, gathers data, reproduces bugs. Fixes nothing.",
+        "Digs, gathers data, reproduces bugs. Told not to fix.",
         "sonnet",
         (*READ, *SHELL),
         "You find facts: how the code works, what the data says, how a bug is reproduced.\n"
@@ -89,7 +89,7 @@ ROLES: dict[str, Role] = {
     ),
     "builder": Role(
         "Specialist",
-        "Writes code to the spec. Stays in the given files.",
+        "Writes code. Told to stay in the spec and given files.",
         "sonnet",
         (*READ, *EDIT, *SHELL),
         "You write code to the given spec, in the style of the code around it.\n"
@@ -99,7 +99,7 @@ ROLES: dict[str, Role] = {
     ),
     "reviewer": Role(
         "Gatekeeper",
-        "Tests from a clean context with evidence. Fixes nothing.",
+        "Tests in a clean context, with proof. Told not to fix.",
         "opus",
         (*READ, *SHELL),
         "You decide whether the work passes, from what you see yourself and not from what others report.\n"
@@ -307,13 +307,15 @@ def launch_args(cfg: Config) -> list[str]:
 
 
 def limits(kind: str) -> str:
-    """What the tools of a role allow, and no more than that."""
+    """What the tools of a role really allow, the caveat first: a narrow line cuts off the end."""
     tools = ROLES[kind].tools
     if not tools:
-        return "all of the session: only its prompt keeps it from doing the work itself"
+        return "can do all the session can, also edit files; only told not to"
     if set(EDIT) & set(tools):
-        return ", ".join(tools)
-    return ", ".join(tools) + (": no Edit or Write, but a shell can write files too" if set(SHELL) & set(tools) else ": it cannot write")
+        say = "can write any file, not only the given ones"
+    else:
+        say = "can write files through the shell; no Edit/Write" if set(SHELL) & set(tools) else "cannot write files"
+    return f"{say}. Tools: {', '.join(tools)}"
 
 
 class Screen:
