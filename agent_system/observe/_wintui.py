@@ -64,6 +64,16 @@ def resized(curses: Any, scr: Any) -> bool:
     return bool(scr.getmaxyx() != before)  # no repaint every tick for a size curses will not take
 
 
+def forget_colours(scr: Any, other: int, base: int) -> None:
+    """After another program had the screen. PDCurses writes a colour only where it differs from the last one it wrote,
+    and Windows Terminal has dropped that one by then: every cell up to the first change kept the terminal's own
+    background. So end one frame on another background; the next one then has to name its own."""
+    scr.bkgd(" ", other)
+    scr.clear()
+    scr.refresh()
+    scr.bkgd(" ", base)
+
+
 # Catppuccin Mocha (catppuccin.com), with the two backgrounds of the hub: a selected row and the gate
 PALETTE = {
     "bg": 0x1E1E2E,
