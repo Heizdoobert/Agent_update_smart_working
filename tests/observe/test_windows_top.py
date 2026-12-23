@@ -43,12 +43,16 @@ def test_once_is_utf8_lf_through_a_cp1252_pipe(tmp_path: Path) -> None:
     assert not p.stdout.decode("utf-8").isascii()
 
 
-def test_tui_draws_and_quits_on_ctrl_c_twice(tmp_path: Path) -> None:
+def test_tui_draws_and_reads_the_history_and_quits_on_ctrl_c_twice(tmp_path: Path) -> None:
     pytest.importorskip("curses")
     from wincon import Console
 
     cmd = [sys.executable, "-m", "agent_system.observe.top", *argv(tmp_path, spool(tmp_path))]
     with Console(cmd, cols=100, rows=30, env=environ(), pythonpath=ROOT) as con:
+        con.wait_for("3 older: /history", 60)  # its one session is over
+        con.keys("/history")
+        con.wait_for("older sessions too", 20)  # the list of commands
+        con.keys("enter")
         screen = con.wait_for("CHIEF OF STAFF ", 60)
         assert "AGENT HUB" in screen and "TEAM ROLES" in screen and "new claude conversation" in screen, screen
         con.keys("^c", "^c")
