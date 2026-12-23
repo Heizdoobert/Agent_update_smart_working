@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import time
 from pathlib import Path
@@ -133,6 +134,13 @@ def test_role(kind: str, desc: str, tools: list[tuple[str, str]], want: str) -> 
         ("Edit", r"D:\x\chat.py", "editing chat.py"),
         ("Bash", "pytest -q", "running tests"),
         ("Bash", "git log --oneline -3", "running git log"),
+        ("Bash", "# set up\nD='/tmp/a b'; . $D/env && timeout -k 5 100 ./bin/build.sh -v all", "running build.sh all"),
+        ("Bash", "sleep 90; tail -5 log", "running tail log"),
+        ("Bash", "sleep 90", "waiting"),
+        ("Bash", "a=" * 100, "running a command"),
+        ("SubagentHandback", "x", "reporting back"),
+        ("SendMessage", "x", "writing to another agent"),
+        ("mcp__files__read_all", "", "using read_all of files"),
         ("Grep", "x", "searching for 'x'"),
         ("↳ Read", "/a/top.py", "reading top.py"),
     ],
@@ -646,3 +654,91 @@ def test_a_result_stays_new_until_somebody_is_there(tmp_path: Path) -> None:
     assert jobs(a)[0].new
     a.feed(["x"])
     assert not jobs(a)[0].new
+
+
+OTHER = SID[:-1] + "2"
+
+
+def own_event(name: str, ago: float, **more: Any) -> dict[str, Any]:
+    return {**event(name, 0, **more), "ts": stamp(ago)}
+
+
+def stamp(ago: float) -> str:
+    return (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=ago)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def test_what_an_agent_does_in_its_own_words(tmp_path: Path) -> None:
+    a = app(tmp_path)
+
+    def now() -> str:
+        return jobs(a)[0].now
+
+    call = json.dumps({"command": "D=/tmp/x; . $D/env", "description": "Run the installer"})
+    a.m.ingest(own_event("UserPromptSubmit", 200, input="go"))
+    a.m.ingest(own_event("PreToolUse", 130, tool_name="Bash", tool_use_id="1", input=call))
+    assert now() == "Run the installer 2m"
+    a.m.ingest(own_event("PreToolUse", 30, tool_name="Read", tool_use_id="2", input='{"file_path": "/a/b.py"}'))
+    a.m.ingest(own_event("PostToolUse", 5, tool_name="Read", tool_use_id="2", input="{}"))
+    assert now() == "Run the installer 2m"  # that one is still open
+    a.m.ingest(own_event("PostToolUse", 5, tool_name="Bash", tool_use_id="1", input="{}"))
+    assert now() == "Run the installer"
+    a.m.ended[f"main:{SESSION}"] = ("x", time.time() - 40)
+    assert now() == "thinking 40s"
+    assert a.m.recent[f"main:{SESSION}"][0] == ("Bash", "D=/tmp/x; . $D/env")  # the role follows from the command
+    b = app(tmp_path)
+    b.m.ingest({**own_event("PreToolUse", 5, tool_name="Bash", tool_use_id="1", input=call), "uid": OTHER})
+    assert "installer" not in jobs(b)[0].now  # another account
+
+
+def test_a_helpers_result_folds_by_itself_but_a_failure_stays(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.m.born = 0
+    a.m.ingest(own_event("UserPromptSubmit", 2000, input="go"))
+    for key, ago in (("early", 700), ("late", 500), ("bad", 700)):
+        a.m.ingest(own_event("SubagentStart", ago + 5, agent_id=key, agent_type="worker"))
+        a.m.ingest(own_event("SubagentStop", ago, agent_id=key))
+    a.m.rows["bad"]["status"] = "failed"
+    assert {j.id for j in jobs(a) if j.new} == {"late", "bad"}
+    a.m.ingest(own_event("SessionEnd", 1))
+    assert not next(j for j in jobs(a) if j.id == f"main:{SESSION}").new  # its user closed it
+
+
+def test_your_turn_is_told_apart_from_idle(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.m.ingest(own_event("UserPromptSubmit", 50, input="go"))
+    a.m.ingest(own_event("Stop", 20, output="\nThe report is ready\nmore"))
+    j = jobs(a)[0]
+    assert (j.state, j.turn, j.new) == ("idle", "The report is ready", True)
+    out = screen(a)
+    assert "your turn 1" in out and "your turn: The report is ready" in out
+    a.feed(["x"])
+    assert not jobs(a)[0].new and "your turn 1" not in screen(a)
+    a.m.ingest(own_event("UserPromptSubmit", 10, input="again"))
+    assert not jobs(a)[0].turn
+    b = app(tmp_path)
+    b.m.ingest({**own_event("UserPromptSubmit", 10, input="go"), "uid": OTHER})
+    b.m.ingest({**own_event("Stop", 5, output="secret"), "uid": OTHER})
+    assert not jobs(b)[0].turn and "secret" not in screen(b)  # another account
+
+
+def test_a_session_elsewhere_that_waits_needs_you(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_system.observe import _wtrans
+
+    a = app(tmp_path)
+    a.m.ingest(own_event("UserPromptSubmit", 50, input="go"))
+    waits = {"for": "permission prompt", "kind": "interactive", "cwd": str(tmp_path), "started": time.time() - 9}
+    silent = "00000000-1111-2222-3333-444444444444"
+    monkeypatch.setattr(_wtrans, "waiting", lambda: {SESSION.lower(): waits, silent: {**waits, "for": "some new word", "kind": "bg"}})
+    a._waited = 0.0
+    assert a.pump()
+    got = {j.id: j.needs_you for j in jobs(a)}
+    assert got == {f"main:{SESSION}": "a permission prompt, in its own terminal", f"main:{silent}": "some new word"}
+    assert "NEEDS YOU 2" in screen(a)
+    a.feed(["\x19"])  # it is never answered from here
+    monkeypatch.setattr(_wtrans, "waiting", dict)
+    a._waited = 0.0
+    a.pump()
+    assert [j.needs_you for j in jobs(a)] == [""]
+    a.m.rows[f"main:{SESSION}"]["uid"] = OTHER
+    a.m.waits = {SESSION.lower(): waits}
+    assert [j.needs_you for j in jobs(a)] == [""]  # a row of another account is left as it is
