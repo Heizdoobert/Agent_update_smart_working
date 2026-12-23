@@ -131,6 +131,17 @@ def test_random_bytes_keep_the_grid_whole() -> None:
                 assert chat.wid("".join(t for t, _ in s.grid[y])) in (s.cols, s.cols - 1, s.cols + 1)
 
 
+@pytest.mark.parametrize("name", ["claude", "codex", "opencode"])
+def test_recorded_first_screens(name: str) -> None:
+    """What the three CLIs wrote to an 80x24 pty with an empty home (no account); the text was checked against pyte."""
+    data = (FIXTURES / f"pane_{name}.raw").read_bytes()
+    for size in (13, len(data)):
+        s = _wpane.Screen(24, 80)
+        for i in range(0, len(data), size):
+            s.feed(data[i : i + size])
+        assert "\n".join(show("", s=s)) + "\n" == (FIXTURES / f"pane_{name}.txt").read_text()
+
+
 # -- the process --
 
 
@@ -270,6 +281,37 @@ def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     wait(lambda: screen() and a.pane is None)
     assert be.sent == ["next"] and conv.proc and "back from claude" in "".join(i.text for i in conv.items)
     a.close()
+
+
+def test_colours_of_the_pane_fit_the_terminal() -> None:
+    from agent_system.observe import _wintui
+
+    class Curses:
+        COLOR_PAIRS = 65536
+        COLOR_BLACK, COLOR_RED, COLOR_GREEN, COLOR_YELLOW, COLOR_BLUE, COLOR_MAGENTA, COLOR_CYAN, COLOR_WHITE = range(8)
+        A_BOLD, A_DIM, A_UNDERLINE, A_REVERSE, A_INVIS, A_ITALIC = (1 << n for n in range(20, 26))
+
+        def __init__(self, colours: int) -> None:
+            self.COLORS, self.pairs = colours, dict[int, tuple[int, int]]()
+
+        def has_colors(self) -> bool:
+            return self.COLORS > 0
+
+        def init_pair(self, n: int, fg: int, bg: int) -> None:
+            assert 48 <= n < 256 and 0 <= fg < self.COLORS and 0 <= bg < self.COLORS
+            self.pairs[n] = fg, bg
+
+        def color_pair(self, n: int) -> int:
+            return n << 8
+
+    for colours in (256, 8):
+        c = Curses(colours)
+        attribute = _wintui.child_colours(c)
+        for i in range(600):  # more than there are pairs
+            attribute(f"pty {i % 256} #{i * 4099 % 0xFFFFFF:06x} ")
+        assert attribute("pty 1 - bu") & ~0xFF00 == c.A_BOLD | c.A_UNDERLINE
+        assert c.pairs[attribute("pty #ff0000 0 ") >> 8 & 255] == ((196, 0) if colours == 256 else (1, 0))
+    assert _wintui.child_colours(Curses(0))("pty 1 2 r") == Curses.A_REVERSE
 
 
 def test_quit_ends_the_cli_in_the_pane(tmp_path: Path) -> None:
