@@ -493,6 +493,15 @@ def test_secrets_are_masked_before_anything_is_cut(app: _wintop.App) -> None:
     assert "hunter" not in _wintop._first_line("x" * 180 + f' {PASSWORD}{long}"')
 
 
+def test_a_command_given_as_a_list_is_shown(app: _wintop.App) -> None:
+    def listed(n: int, *words: Any) -> chat.Item:
+        return chat.Item("tool", "out", f"t{n}", "shell", json.dumps({"command": words}), "ok")
+
+    text = trace(app, [reviewer(1)], [listed(1, "bash", "-lc", "pytest -q"), listed(2, "git", "log", "a b", PASSWORD + '"')], height=40)
+    assert "$ pytest -q" in text and "$ git log 'a b'" in text and "hunter" not in text
+    assert _winboard._summary((("shell", json.dumps({"command": ["bash", "-lc", "pytest -q"]}), "ok"),), 90)[2][0] == "ran tests"
+
+
 def test_output_cannot_reach_the_terminal_raw(app: _wintop.App) -> None:
     trace(app, [reviewer(1)], [ran(1, "echo \x1b]0;t\x07a\u202eb", "\x1b[2Jred\x9b1m\r50%\r100%\x00\x1b")])
     c = _winboard._Canvas(20, 90)

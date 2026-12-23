@@ -10,6 +10,7 @@ import dataclasses
 import datetime as dt
 import json
 import re
+import shlex
 import time
 import unicodedata
 from collections.abc import Sequence
@@ -591,12 +592,19 @@ _KEYS = ("command", "file_path", "pattern", "query", "url", "path", "description
 _FIELD = re.compile(r'"(' + "|".join(_KEYS) + r')"\s*:\s*"((?:[^"\\]|\\.){0,300})')
 
 
+def plain(value: Any) -> str:
+    """A value of a tool's input as text; a command can also be a list of words."""
+    if isinstance(value, list) and value and all(isinstance(x, str) for x in value):
+        return str(value[2]) if len(value) == 3 and re.fullmatch("-l?c", value[1]) else shlex.join(value)  # bash -lc "…"
+    return value if isinstance(value, str) else ""
+
+
 @lru_cache(maxsize=8192)
 def _target(inp: str) -> str:
     """What a tool call acts on. The input may be cut off, so it is not always JSON."""
     try:
         d = json.loads(inp)
-        found = {k: d[k] for k in _KEYS if isinstance(d.get(k), str)}
+        found = {k: text for k in _KEYS if (text := plain(d.get(k)))}
     except (ValueError, AttributeError, TypeError, RecursionError):
         found = {}
         for k, raw in _FIELD.findall(inp[:2000]):
@@ -634,7 +642,7 @@ def _words(it: chat.Item) -> str:
 def _ran(inp: str) -> str:
     """What a shell call did, in the words of the board: "ran tests", "ran touch a.txt"."""
     try:
-        command = str(json.loads(inp)["command"])
+        command = plain(json.loads(inp)["command"])
     except (ValueError, KeyError, TypeError, RecursionError):  # cut off, or still being written
         command = _target(inp)
     words = _wrole.now("bash", command[:200])

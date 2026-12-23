@@ -1080,7 +1080,7 @@ def _evidence(name: str, inp: str, text: str) -> tuple[str, list[str]]:
         d = json.loads(inp)
         if redact.sensitive_input(name, d):
             return "it reads or writes a file with secrets: not shown", []
-        d = {k: _masked(v.strip()) for k, v in d.items() if isinstance(v, str)}
+        d = {k: _masked(said.strip()) for k, v in d.items() if (said := wb.plain(v))}
         command = wb._target(json.dumps(d)) + (" …" if "\n" in d.get("command", "") else "")
     except (ValueError, AttributeError, TypeError, RecursionError):  # it is still being written
         command = wb._target(_masked(inp))
