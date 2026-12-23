@@ -769,9 +769,9 @@ class App(top.App):
     def _check(self, job_id: str) -> tuple[str, str, str]:
         r = self.m.rows.get(job_id)
         sid = job_id[5:]
-        if not r:
+        if not r and sid.lower() not in self.m.waits:  # one that waits is listed without a row
             return "this agent is no longer listed", "", ""
-        if not job_id.startswith("main:") or r["status"] != "done":
+        if not r or not job_id.startswith("main:") or r["status"] != "done":
             return "it belongs to its own terminal and takes no input here", "", ""
         if r.get("uid") != top._uid():
             return "it belongs to another user and takes no input here", "", ""
