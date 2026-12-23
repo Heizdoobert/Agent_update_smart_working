@@ -21,14 +21,8 @@ Merged pull requests:
 | #51 | Every session has its own screen |
 | #52 | Enter leads into sessions that ended or never reported their end |
 | #54 | The hub uses the keys of Claude Code |
-
-Finished, but still open as drafts when this was written:
-
-| PR | What it brings |
-|---|---|
-| #53 | Roles of the team on Codex and OpenCode. Its branch also contains #55 and #56 |
-| #55 | Only live sessions at the start, the rest with `/history` |
 | #56 | Current 5h and 7d account usage in the status bar |
+| #53 | Roles of the team on Codex and OpenCode; only live sessions at the start, the rest with `/history` (#55) |
 
 ## Architecture of the hub
 
@@ -84,12 +78,11 @@ CI runs on Linux, macOS and Windows. For a change of the screen, also open the h
 
 ## Open work
 
-1. **Merge the drafts:** #53 brings #55 and #56 along. The README and this file go last.
-2. **PR #15** (security remediation): large, old, aimed at the branch `dev`, and in conflict. Decide what is still needed and split it.
-3. **PR #32** (softer wording of the instructions that the installer writes): a draft, to review.
-4. **B3 memory install:** the code is merged (#29), the install on the host is postponed. Pin the current commit first, then run `deploy/trust_boundary/b3/b3_setup.sh`, which is a dry run by default. `b3_undo.sh` takes it back.
-5. **Agents under their own account:** agents still run as the user. The accounts and rules are prepared in `deploy/trust_boundary/`; moving the daily work there is not done.
-6. **Windows CI:** repair the old failures, so that red means something again.
+1. **PR #15** (security remediation): large, old, aimed at the branch `dev`, and in conflict. Decide what is still needed and split it.
+2. **PR #32** (softer wording of the instructions that the installer writes): a draft, to review.
+3. **B3 memory install:** the code is merged (#29), the install on the host is postponed. Pin the current commit first, then run `deploy/trust_boundary/b3/b3_setup.sh`, which is a dry run by default. `b3_undo.sh` takes it back.
+4. **Agents under their own account:** agents still run as the user. The accounts and rules are prepared in `deploy/trust_boundary/`; moving the daily work there is not done.
+5. **Windows CI:** repair the old failures, so that red means something again.
 
 ## What only a person can do
 
