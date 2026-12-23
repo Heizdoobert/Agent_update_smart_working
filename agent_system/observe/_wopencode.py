@@ -13,6 +13,7 @@ import difflib
 import fnmatch
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -240,7 +241,7 @@ class OpenCode(Driver):
         if not tag:
             return
         res, err = d.get("result") or {}, d.get("error") or {}
-        msg = str(err.get("message") or err) if err else ""
+        msg = _refused(str(err.get("message") or err)) if err else ""
         if tag == "hello":
             if msg:
                 self._fail(conv, msg)
@@ -410,6 +411,14 @@ class OpenCode(Driver):
             conv.write({"jsonrpc": "2.0", "id": rid, "result": {"outcome": outcome}})
 
         conv.ask(Ask(str(rid), who, str(call.get("name") or call.get("kind") or "tool"), body, reply))
+
+
+def _refused(msg: str) -> str:
+    """An error that is about the provider's key says what to do about it."""
+    if not re.search(r"\b401\b|authenticat|unauthorized", msg, re.I):
+        return msg
+    first = msg.strip().split("\n")[0][:120]
+    return f"401, the key of this model is refused ({first}): pick another model with ^K or renew the key"
 
 
 def _content(blocks: Sequence[dict[str, Any]]) -> str:

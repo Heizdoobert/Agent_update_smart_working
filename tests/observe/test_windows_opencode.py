@@ -274,3 +274,11 @@ def test_no_rules_no_process(make: Make, monkeypatch: pytest.MonkeyPatch) -> Non
     c.send("x")
     pump(c, lambda: not c.proc and c.state != "running")
     assert c.state == "failed" and "permission rules" in c.error
+
+
+def test_a_refused_key_says_what_to_do() -> None:
+    from agent_system.observe._wopencode import _refused
+
+    said = _refused("Authentication required: provider authentication required\nstack")
+    assert said.startswith("401") and "^K" in said and "\n" not in said
+    assert _refused("no such model") == "no such model"
