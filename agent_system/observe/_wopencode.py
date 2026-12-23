@@ -382,6 +382,8 @@ class OpenCode(Driver):
         for o in res.get("configOptions") or []:
             if o.get("id") == "model":
                 conv.model = str(o.get("currentValue") or conv.model)
+            elif o.get("id") == "mode":
+                conv.mode = str(o.get("currentValue") or "")
 
     # -- messages from the CLI --
 

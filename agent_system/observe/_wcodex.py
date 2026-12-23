@@ -12,7 +12,7 @@ import sys
 from typing import Any
 
 from agent_system.observe import chat
-from agent_system.observe._winlive import Ask, Driver, Duty, Kid, Live
+from agent_system.observe._winlive import Ask, Driver, Duty, Kid, Limit, Live
 
 # never wider than this: no full access, no session grants, no policy amendments
 RULES = {"approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "workspace-write"}
@@ -176,6 +176,8 @@ class Codex(Driver):
                 return
             conv.sid = conv.mem["tid"] = res["thread"]["id"]
             conv.model = res.get("model") or conv.model
+            policy = res.get("approvalPolicy")
+            conv.effort, conv.mode = str(res.get("reasoningEffort") or ""), policy if isinstance(policy, str) else ""
             conv.mem["ready"] = True
             self._turn(conv)
         elif what == "turn":
@@ -257,6 +259,9 @@ class Codex(Driver):
         if method == "serverRequest/resolved":
             conv.drop_ask(str(p["requestId"]))
             return
+        if method == "account/rateLimits/updated":
+            self._limits(p["rateLimits"])
+            return
         if method == "thread/started":
             if m["tid"]:
                 self._thread(conv, p["thread"])
@@ -306,6 +311,14 @@ class Codex(Driver):
             who.add(chat.Item("note", str(p["message"])[:2000]))
         elif method == "error" and p.get("willRetry"):
             who.add(chat.Item("note", f"retrying: {p['error'].get('message')}"[:2000]))
+
+    def _limits(self, d: dict[str, Any]) -> None:
+        if d.get("limitId") not in (None, "codex"):  # that of one model only
+            return
+        for w in (d.get("primary"), d.get("secondary")):  # None = nothing new
+            name = {300: "5h", 10080: "7d"}.get(w.get("windowDurationMins")) if w else None
+            if w and name and w.get("resetsAt"):
+                self.limits[name] = Limit(w["usedPercent"], w["resetsAt"])
 
     def _completed(self, conv: Live, who: chat.Conv, tid: str, turn: dict[str, Any]) -> None:
         m = conv.mem

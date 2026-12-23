@@ -289,7 +289,7 @@ class View:
     sel: str | None = None  # selected job id; None follows the most active one
     auto: str | None = None
     target: str = "claude"  # backend name (new conversation) or the id of a conversation started here
-    chat: bool = False  # main area: conversation view instead of the shell stream
+    chat: bool = False  # main area: conversation view instead of the shell stream; in the one-window app: inside the session `target`
     only_run: bool = False
     expand: bool = False
     scroll: int = 0  # lines above the newest one
@@ -305,6 +305,7 @@ class View:
     msg: str = ""
     cwd: str = ""
     cursor: tuple[int, int] = (0, 0)
+    spots: list[tuple[int, int, int, str]] = dataclasses.field(default_factory=list)  # (y, from x, to x, the row of the board there)
 
 
 def pick(jobs: list[Job], v: View) -> Job | None:
@@ -840,6 +841,7 @@ def run_tui(app: App) -> None:
         curses.KEY_BACKSPACE: "BACKSPACE", curses.KEY_BTAB: "BACKTAB", curses.KEY_ENTER: "ENTER",
     }  # fmt: skip
     wheel_down = getattr(curses, "BUTTON5_PRESSED", 0x200000)
+    click = curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED
     if sys.platform == "win32":
         keymap.update(_wintui.keypad(curses))
 
@@ -887,7 +889,7 @@ def run_tui(app: App) -> None:
 
     def setup() -> None:
         curses.raw()  # ^C, ^Q, ^S, ^Z are keys
-        curses.mousemask(curses.BUTTON4_PRESSED | wheel_down)  # Shift-drag still selects text
+        curses.mousemask(curses.BUTTON4_PRESSED | wheel_down | click)  # Shift-drag still selects text
         curses.mouseinterval(0)
         if sys.platform != "win32":  # PDCurses reads no escape sequences: see _wintui.mark_paste
             curses.nonl()  # Enter is "\r", so that ^J ("\n") can be a new line
@@ -912,10 +914,11 @@ def run_tui(app: App) -> None:
                 out.append(k)
             elif k == curses.KEY_MOUSE:
                 try:
-                    b = curses.getmouse()[4]
+                    _, x, y, _, b = curses.getmouse()
                 except curses.error:
                     continue
-                out.append("WHEELUP" if b & curses.BUTTON4_PRESSED else "WHEELDOWN" if b & wheel_down else "")
+                at = f"CLICK {y} {x}" if b & click else ""
+                out.append("WHEELUP" if b & curses.BUTTON4_PRESSED else "WHEELDOWN" if b & wheel_down else at)
             else:
                 if sys.platform == "win32" and k == curses.KEY_RESIZE:
                     curses.resize_term(0, 0)  # PDCurses keeps the old size until told

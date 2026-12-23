@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import uuid
 from typing import Any
 
@@ -16,6 +17,10 @@ from agent_system.observe import _winlive, chat
 
 _ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}  # task status -> kid state
 _BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
+_WINDOWS = {"5h": "five_hour", "7d": "seven_day"}
+_KINDS = {"local_bash": "shell", "local_agent": "agent"}
+_KEPT = 30  # finished background tasks
+_OUT = 1 << 16  # characters of the output of one
 _LOCAL = re.compile(r"\s*<local-command-(stdout|stderr)>(.*)</local-command-\1>", re.S)
 _SLASH = re.compile(r"/([\w:.-]+)(?:\s+(.*))?\Z", re.S)  # "/usr/bin is broken" is no command
 TOOL = "mcp__agent-top-team__"  # of `_wteamrun`, and then the role
@@ -118,6 +123,7 @@ class Claude(_winlive.Driver):
 
     def begin(self, conv: _winlive.Live) -> None:
         conv.mem["asked"] = self._request(conv, {"subtype": "initialize"})
+        conv.tasks = conv.tasks or {}
 
     def prompt(self, conv: _winlive.Live, text: str) -> None:
         if text.lstrip().startswith("/"):
@@ -192,7 +198,7 @@ class Claude(_winlive.Driver):
                 conv.waiting.insert(0, (rest, rest))
             self._local(conv, f"permission mode: {got.get('mode')}")
         elif name == "model":
-            conv.model = got.get("model") or arg
+            conv.model, conv.effort = got.get("model") or arg, ""
             self._local(conv, f"model: {conv.model}")
         elif name == "btw":
             conv.add(chat.Item("text", str(got.get("response") or "no answer")))
@@ -205,6 +211,7 @@ class Claude(_winlive.Driver):
             else:
                 self._local(conv, f"no diff: {got.get('noDiffReason') or 'no changes'}")
         else:
+            conv.effort = arg if name == "effort" else conv.effort
             self._local(conv, f"{'effort' if name == 'effort' else 'session renamed'}: {arg}")
 
     def interrupt(self, conv: _winlive.Live) -> None:
@@ -223,6 +230,10 @@ class Claude(_winlive.Driver):
             return False  # a tool call: it ends with the turn
         self._request(conv, {"subtype": "stop_task", "task_id": kid.key})
         return True
+
+    def peek(self, conv: _winlive.Live, task: _winlive.Task) -> None:
+        if task.kind != "agent":  # the CLI has no output of those; what they said is in the Kid
+            conv.mem.setdefault("peeks", {})[self._request(conv, {"subtype": "get_task_output", "task_id": task.key})] = task
 
     def tell(self, conv: _winlive.Live, kid: _winlive.Kid, text: str) -> str | None:
         if kid.backend is not self:
@@ -264,10 +275,16 @@ class Claude(_winlive.Driver):
             self._system(conv, d)
         elif typ == "result":
             self._result(conv, d)
+        elif typ == "rate_limit_event":
+            self._limits(d["rate_limit_info"])
         elif typ == "control_response":
             self._response(conv, d["response"])
 
     def _response(self, conv: _winlive.Live, r: dict[str, Any]) -> None:
+        if task := conv.mem.get("peeks", {}).pop(r.get("request_id"), None):
+            if r.get("subtype") == "success":
+                task.out = str(r["response"].get("output") or "")[-_OUT:]
+            return
         cmd = conv.mem.get("cmd")
         if cmd and r.get("request_id") == cmd[0]:
             del conv.mem["cmd"]
@@ -276,9 +293,48 @@ class Claude(_winlive.Driver):
         if r.get("request_id") != conv.mem.get("asked"):
             return
         del conv.mem["asked"]
+        self._mode(conv, (r.get("response") or {}).get("current_permission_mode"))
         self._learn(conv, (r.get("response") or {}).get("commands") or [])  # many seconds after the start
         if held := conv.mem.pop("held", ""):
             self.prompt(conv, held)
+
+    @staticmethod
+    def _mode(conv: _winlive.Live, mode: Any) -> None:
+        conv.mode = mode if isinstance(mode, str) else conv.mode
+
+    def _limits(self, info: dict[str, Any]) -> None:
+        for name, key in _WINDOWS.items():
+            w = (info.get("unifiedWindows") or {}).get(key) or {}
+            if isinstance(w.get("utilization"), (int, float)) and isinstance(w.get("resetsAt"), (int, float)):
+                self.limits[name] = _winlive.Limit(100 * w["utilization"], w["resetsAt"])
+
+    def _effort(self, conv: _winlive.Live) -> None:
+        """The stream does not say it, but the CLI writes it beside each answer in its transcript."""
+        from agent_system.observe import _wtrans
+
+        if conv.sid and (answer := conv.mem.pop("answer", "")):
+            path = conv.mem.get("path") or _wtrans.find(conv.sid)
+            if path:
+                conv.mem["path"] = path
+                conv.effort = _wtrans.effort(path, answer) or conv.effort
+
+    def _background(self, conv: _winlive.Live, now: list[dict[str, Any]]) -> None:
+        """`now` is all that runs in the background at this moment."""
+        tasks = conv.tasks = conv.tasks or {}
+        for t in now:
+            key, kind, began = str(t["task_id"]), str(t.get("task_type") or "task"), t.get("start_time")
+            old = tasks.get(key)
+            if not old or old.state != "running":  # a sub-agent can go on after its end
+                what = ": ".join(str(t[k]) for k in ("subagent_type", "description") if t.get(k))
+                start = began / 1000 if isinstance(began, (int, float)) else 0.0
+                tasks[key] = _winlive.Task(key, _KINDS.get(kind, kind.removeprefix("local_")), what, start)
+        running = {str(t["task_id"]) for t in now}
+        for task in tasks.values():
+            if task.state == "running" and task.key not in running:  # how it ended is said before this
+                task.state, task.ended = "done", time.time()
+        ended = [k for k, t in tasks.items() if t.state != "running"]
+        for k in ended[:-_KEPT]:
+            del tasks[k]
 
     def _learn(self, conv: _winlive.Live, commands: list[dict[str, Any]]) -> None:
         if not commands:
@@ -338,6 +394,10 @@ class Claude(_winlive.Driver):
                 if who is not conv or not sub:
                     who.model = model
                     who.used = chat.tokens(msg.get("usage")) or who.used
+                if who is conv and not sub:
+                    if not conv.effort:
+                        self._effort(conv)  # of the answer before
+                    conv.mem["answer"] = str(msg.get("id") or "")
         for b in blocks:
             if b["type"] == "tool_use":
                 conv.owner[b["id"]] = who
@@ -383,6 +443,7 @@ class Claude(_winlive.Driver):
         if sub == "init":  # one per turn, also of a turn the CLI starts itself
             conv.sid = d.get("session_id") or conv.sid
             conv.model = d.get("model") or conv.model
+            self._mode(conv, d.get("permissionMode"))
             for name in map(str, d.get("slash_commands") or []):
                 conv.mem.get("known", set()).add(name)
                 self._offer(conv, name, "")
@@ -394,12 +455,22 @@ class Claude(_winlive.Driver):
                 self._taken(conv, [uid])
         elif sub == "permission_denied":
             conv.owner.get(d["tool_use_id"], conv).tool(d["tool_use_id"], d.get("tool_name") or "", status="denied")
+        elif sub == "status":
+            self._mode(conv, d.get("permissionMode"))
+        elif sub == "compact_boundary":
+            conv.used = 0  # not known until the next answer
+        elif sub == "background_tasks_changed":
+            self._background(conv, d["tasks"])
         elif sub == "task_started":
             self._started(conv, d)
         elif sub in ("task_updated", "task_notification"):
             kid = conv.kids.get(d.get("task_id") or "")  # shell tasks report here too: they are no sub-agents
             patch = d.get("patch") or d
             state = _ENDED.get(patch.get("status") or "")
+            task = (conv.tasks or {}).get(d.get("task_id") or "")
+            if task and state and task.state == "running":
+                task.state, task.ended = state, time.time()
+                self.peek(conv, task)  # now, while there is a process that can be asked
             if kid and state:
                 kid.end(state, str(patch.get("error") or "") if state == "failed" else "")
 
@@ -418,6 +489,7 @@ class Claude(_winlive.Driver):
 
     def _result(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
         conv.sid = d.get("session_id") or conv.sid
+        self._effort(conv)
         if isinstance(d.get("total_cost_usd"), (int, float)):
             conv.cost = d["total_cost_usd"]
         for model, use in (d.get("modelUsage") or {}).items():

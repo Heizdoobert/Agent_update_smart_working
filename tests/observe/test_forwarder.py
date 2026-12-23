@@ -150,7 +150,9 @@ def test_read_new_inode_change_and_truncation_restart(tmp_path: Path) -> None:
 WHO = {"host": "h", "uid": 1, "user": "u"}
 
 
-def flow(line: str, offset: int = 0, path: str = "/x/logs/flow_engine.log", pool: str = "flow_skill", cache: dict[str, Any] | None = None) -> Any:
+def flow(
+    line: str, offset: int = 0, path: str = "/x/logs/flow_engine.log", pool: str = "flow_skill", cache: dict[str, Any] | None = None
+) -> Any:
     return forwarder.flow_event(pool, path, 7, offset, line.encode(), WHO, {} if cache is None else cache)
 
 
@@ -167,7 +169,9 @@ def test_flow_json_exec_event() -> None:
 
 
 def test_flow_text_line_and_legacy_form() -> None:
-    ev = flow("[2026-11-06T07:00:31Z] [TASK:1793948431557054717] task:[Kiểm tra stream] -> ✅ Task stored in Redis with ID 1793948431557054717")
+    ev = flow(
+        "[2026-11-06T07:00:31Z] [TASK:1793948431557054717] task:[Kiểm tra stream] -> ✅ Task stored in Redis with ID 1793948431557054717"
+    )
     assert ev["event"] == "task_submitted" and ev["input"] == "task:[Kiểm tra stream]" and ev["ts"] == "2026-11-06T07:00:31.000Z"
     assert ev["meta"] == {"task_id": "1793948431557054717"}
     cur = flow("[2026-11-06T07:00:31Z] [TASK:12] do it -> stored")
@@ -214,9 +218,15 @@ def test_flow_plan_events_read_plan_json_best_effort(tmp_path: Path) -> None:
     logs = tmp_path / "logs"
     (tmp_path / "plans" / pid).mkdir(parents=True)
     logs.mkdir()
-    (tmp_path / "plans" / pid / "plan.json").write_text(json.dumps({"goal": "Ship it", "steps": [{"id": "s1", "title": "Step one"}, "junk"]}))
+    (tmp_path / "plans" / pid / "plan.json").write_text(
+        json.dumps({"goal": "Ship it", "steps": [{"id": "s1", "title": "Step one"}, "junk"]})
+    )
     path, cache = str(logs / "flow_engine.log"), {}
-    step = flow(json.dumps({"ts": "2026-11-09T10:57:59Z", "event": "plan_step", "plan": pid, "step": "s1", "status": "done"}), path=path, cache=cache)
+    step = flow(
+        json.dumps({"ts": "2026-11-09T10:57:59Z", "event": "plan_step", "plan": pid, "step": "s1", "status": "done"}),
+        path=path,
+        cache=cache,
+    )
     assert step["meta"] == {"plan": pid, "step": "s1", "status": "done", "goal": "Ship it", "title": "Step one"}
     plan = flow(json.dumps({"ts": "2026-11-09T10:58:08Z", "event": "plan", "plan": pid, "status": "failed"}), path=path, cache=cache)
     assert plan["meta"]["goal"] == "Ship it" and "title" not in plan["meta"]
@@ -446,7 +456,9 @@ def test_load_state_tolerates_garbage(tmp_path: Path) -> None:
 def test_state_prunes_missing_files_and_old_rows(env: dict[str, Path], rx: Receiver) -> None:
     old = {"agent_id": "flow:x:task:1", "status": "done", "updated_at": "2020-01-01T00:00:00.000Z"}
     env["state"].parent.mkdir()
-    env["state"].write_text(json.dumps({"files": {"/gone/file": {"inode": 1, "offset": 5}}, "roster": {"flow:x:task:1": old}, "pending": {}}))
+    env["state"].write_text(
+        json.dumps({"files": {"/gone/file": {"inode": 1, "offset": 5}}, "roster": {"flow:x:task:1": old}, "pending": {}})
+    )
     (env["spool"] / "events-20261221.jsonl").write_bytes(b"".join(spool_lines(1)))
     assert forwarder.main(argv(env, rx, "--once")) == 0
     st = json.loads(env["state"].read_text(encoding="utf-8"))
@@ -562,7 +574,9 @@ def test_b2_fifo_does_not_hang(env: dict[str, Path], rx: Receiver) -> None:
     assert in_thread(lambda: forwarder.read_new(str(fifo), None, 5, 100, owner=os.getuid())) == ([], None)
 
 
-def test_b2_symlink_hardlink_and_foreign_owner_skipped(env: dict[str, Path], rx: Receiver, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_b2_symlink_hardlink_and_foreign_owner_skipped(
+    env: dict[str, Path], rx: Receiver, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     target = tmp_path / "bashrc"
     target.write_bytes(b"".join(spool_lines(2)))
     (env["spool"] / "events-20261220.jsonl").symlink_to(target)

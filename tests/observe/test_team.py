@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _winlive, _wintop, _wrole, _wteam, chat, top
+from agent_system.observe import _wclaude, _wcodex, _winlive, _wintop, _wopencode, _wrole, _wteam, chat, top
 
 
 @pytest.fixture(autouse=True)
@@ -380,9 +380,9 @@ def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
     conv.todos["1"] = ("pending", "a task")
     jobs = {j.id: j for j in app.m.jobs()}
     assert [jobs[c.id].group for c in (conv, kid)] == ["Chief of Staff", "Engineering Lead"]  # type: ignore[attr-defined]
+    app.feed(["LEFT"])
     assert "0% 0/1" in screen(app) and "ENGINEERING LEAD" in screen(app)
-    app.feed(["\x15"])
-    app.v.target = "claude"
+    assert app.v.target == "claude"
     press(app, *"next", "\r")
     assert not app.m.roots[1].team and "--agents" not in app.m.roots[1].extra  # one conversation per start
 
@@ -461,15 +461,40 @@ def test_start_opens_a_conversation_with_the_role(app: _wintop.App, name: str, m
     (conv,) = app.m.roots
     assert (conv.backend.name, conv.model, conv.extra) == (name, model, _wteam.solo_args(cfg, "builder"))
     assert conv.duty == _wteam.duty(cfg, "builder") and app.v.target == conv.id and app.hub.area == "input"
+    out = screen(app)
+    assert app.v.chat and "TEAM ROLES" not in out and f"{name.upper()} #1" in out and "type a message" in out  # its own screen
     assert next(j for j in app.m.jobs() if j.id == conv.id).group == "Engineer / Builder"  # type: ignore[attr-defined]
     bind(app, "builder", "start")
     press(app, "\r")
     assert app.m.roots == [conv]  # nothing was said in it: no second one
     app.hub.open(name)  # the screen of the platform itself has no role: it is another conversation
     assert app._opened in app.m.roots and app._opened is not conv
-    app.open, app.v.target, app.v.sel, app.hub.area = None, conv.id, conv.id, "input"
-    press(app, "\x15", *"do it", "\r")
+    app.open = None
+    app.enter("")
+    press(app, *"for later")
+    bind(app, "builder", "start")
+    press(app, "\r", *"do it", "\r")
     assert conv.state == "running" and [i.text for i in conv.items if i.kind == "user"] == ["do it"]
+    assert len(app.m.roots) == 2 and app.v.target == conv.id  # no new one, and what was typed in Flow is still there
+    app.enter("")
+    assert app.v.buf == "for later" and app.v.sel == conv.id and app.v.target != conv.id
+
+
+def test_the_own_screen_of_a_cli_does_not_drop_a_role(app: _wintop.App) -> None:
+    app.m.backends.update(codex=_wcodex.Codex(), opencode=_wopencode.OpenCode())
+    for be in app.m.backends.values():
+        be.why = None
+    for name, why in (("codex", "send the first message here"), ("opencode", "opencode")):
+        conv = _winlive.Live(len(app.m.roots) + 1, app.m.backends[name], app.v.cwd, [], app.m.conv_event)  # type: ignore[arg-type]
+        conv.duty = _wteam.duty(_wteam.defaults(), "builder")
+        app.m.roots.append(conv)
+        app.enter(conv.id)
+        assert "^O real CLI" not in screen(app)
+        press(app, "\x0f")
+        assert not app.open and not app._pending and why in app.v.msg, name
+        conv.sid = "x"
+        app.v.msg = ""
+        assert ("^O real CLI" in screen(app)) == (name == "codex"), name
 
 
 def test_no_start_of_a_role_that_cannot_run(config: Path, app: _wintop.App) -> None:

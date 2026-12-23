@@ -40,6 +40,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _wintop.App:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
     monkeypatch.setattr(_wtrans, "SESSIONS", str(tmp_path / "sessions"))
+    monkeypatch.setattr(_wtrans, "JOBS", str(tmp_path / "jobs"))
     monkeypatch.setattr(_wtrans, "ROOT", str(tmp_path / "projects"))
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     for name in NAMES:
@@ -96,9 +97,12 @@ def test_there_and_back_and_there_again(app: _wintop.App, name: str) -> None:
     pane = app.pane
     assert app.focus and "^] back to agent-top" in screen(app)
     app.feed(["\x1d"])
-    out = screen(app)
-    assert not app.focus and f"{name.upper()} SCREEN" in out and "^O goes back to it" in out and "▶ PLATFORMS" in out
-    app.feed(["\r"])  # the same row again
+    assert not app.focus and not app.v.chat and app.v.sel == app.pane_job and "[1] Flow" in screen(app)
+    mark(app, name)
+    app.feed(["\r"])  # the same platform again
+    assert app.focus and app.pane is pane and not app.open
+    app.feed(["\x1d", "\r"])
+    app.feed(["\r"])  # its row in the list
     assert app.focus and app.pane is pane and not app.open
     app.feed(["\x1d", "\x0f"])
     assert app.pane is pane
@@ -167,6 +171,8 @@ def test_ollama_opens_a_model_or_says_what_is_missing(app: _wintop.App, monkeypa
     app.feed(["\r"])
     assert app.open and app.open[0] == ["ollama", "run", "qwen3:" + "8" * 60]  # its whole name: another one would be downloaded
     app.open = None
+    app.enter("")
+    mark(app, "ollama")
     for answer, said in (({"models": []}, "ollama pull NAME"), ({}, "its server is off. In a terminal: ollama serve")):  # noqa: B007
         scan._ollama()
         app.feed(["\r"])
@@ -211,9 +217,9 @@ def test_a_new_conversation_by_message_needs_no_other_keys(app: _wintop.App) -> 
     app.feed([*"@"])
     assert [n for n, _ in app.completion() if "new" in n] == ["@claude: new conversation", "@codex: new conversation"]
     app.feed([*"cod"])
-    assert app.completion()[0] == ("@codex: new conversation", "talk to it")
+    assert app.completion()[0] == ("@codex: new conversation", "the next message starts it")
     app.feed(["RIGHT"])
-    assert app.short_target() == "@codex (new)" and app.v.sel is None and not app.v.buf
+    assert app.short_target() == "new codex conversation" and app.v.sel is None and not app.v.buf
 
 
 def test_open_is_never_silent(app: _wintop.App) -> None:
@@ -251,7 +257,7 @@ def test_the_picker_takes_the_chosen_platform(app: _wintop.App, right: list[str]
     app.feed(["\x0b"])
     app.feed(right)
     app.feed(["\r"])
-    assert app.short_target() == "@codex (new)"
+    assert app.short_target() == "new codex conversation"
 
 
 @linux

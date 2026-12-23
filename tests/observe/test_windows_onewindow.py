@@ -9,6 +9,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -55,6 +56,7 @@ class Proc:
 def no_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))  # not the team of whoever runs the tests
     monkeypatch.setattr(_wtrans, "SESSIONS", str(tmp_path / "sessions"))  # nor the sessions: this path is fixed before HOME is
+    monkeypatch.setattr(_wtrans, "JOBS", str(tmp_path / "jobs"))
     monkeypatch.setattr(_wtrans, "ROOT", str(tmp_path / "projects"))
 
     def start(self: Live) -> bool:
@@ -81,8 +83,15 @@ def say(a: _wintop.App, text: str) -> None:
     a.feed([*text, "\r"])
 
 
+def new(a: _wintop.App, name: str = "claude") -> None:
+    """To Flow, where the text starts a conversation."""
+    if a.v.chat:
+        a.enter("")
+    a.v.target = name
+
+
 def started(a: _wintop.App, text: str = "fix the parser") -> Live:
-    a.v.target = "claude"
+    new(a)
     say(a, text)
     return a.m.roots[-1]
 
@@ -173,13 +182,14 @@ def test_tree_order(tmp_path: Path) -> None:
     assert [c.id for c in a.m.convs] == [one.id, two.id, kid.id, inner.id, three.id]
     assert got[0].needs_you == "allow Bash?" and got[1].now == "waiting for 1 helper"
     assert got[2].role == "searcher" and got[4].new and got[4].state == "done"
-    a._select(one.id)
+    a.enter(one.id)
     screen(a)
     a.feed(["NONE"])
     assert not jobs(a)[4].new
+    a.enter("")
     a._select(three.id)
     a.feed(["\x0e"])
-    assert a.v.sel == a.v.target == two.id
+    assert a.v.sel == two.id and a.v.target == "claude"
 
 
 def test_running_agents_come_before_old_ones(tmp_path: Path) -> None:
@@ -191,6 +201,7 @@ def test_running_agents_come_before_old_ones(tmp_path: Path) -> None:
     a.m.ingest(event("Stop", -3990))
     got = jobs(a)
     assert [(j.state, j.old) for j in got] == [("running", False), ("idle", True)] and got[0].id == one.id
+    a.enter("")
     assert "+ done 0, idle 1" in screen(a)
     a._select("done:fold")
     a.feed(["\r"])
@@ -207,7 +218,7 @@ def test_main_roles_plan_progress_and_stop_message(tmp_path: Path) -> None:
     conv.playbook = "bug-fix"
     assert jobs(a)[0].role == "bug-fix"
     conv.backend.name = "codex"
-    a._select(kid.id)
+    a.enter(kid.id)
     a.feed(["\x03"])
     assert "if codex #1 stays running" in a.v.msg
     for name, more in (("plan", {"step_count": 3}), ("plan_step", {"step": "s1", "status": "done"})):
@@ -245,12 +256,12 @@ def test_rows_from_elsewhere_and_no_sid_drawn(tmp_path: Path, monkeypatch: pytes
     lines = ["".join(t for t, _ in e.segs) for e in a.m.stream]
     assert any(x.startswith("tester·sonnet") and x.endswith("$ Bash") for x in lines)
     for job in (main, sub):
-        a._select(job.id)
+        a.enter(job.id)
         drawn = screen(a) + str(a.meta(job)) + a.header() + "".join(lines)
         assert "S-1-5" not in drawn
     assert dict(a.meta(sub))["account"] == "user-1001"
     say(a, "hello")
-    assert "takes no input here" in a.v.msg and len(a.m.roots) == 1
+    assert "folder is not known" in a.v.msg and len(a.m.roots) == 1
 
 
 # -- permissions --
@@ -279,23 +290,26 @@ def test_allow_needs_the_end_seen_time_and_a_lone_key(tmp_path: Path) -> None:
 def test_default_is_deny_and_the_second_request_waits(tmp_path: Path) -> None:
     a = app(tmp_path)
     one, two = started(a, "one"), started(a, "two")
-    first, second = ask(one), ask(two)
+    second = ask(two)
+    a.enter("")
+    assert not a.current_ask()  # the list only says that one waits
+    a.enter(one.id)
+    first, third = ask(one), ask(one)
     shown = a.current_ask()
     panel = a.panel()
     assert panel and "#1" in panel.title and panel.waiting == 2
-    third = ask(one)
     assert a.current_ask() is shown
     screen(a)
     a.feed(["\r"])
     assert first == [(False, "")] and not second and not third
     a.feed(["\x04"])
-    assert not second  # it was not on the screen yet
+    assert not third  # it was not on the screen yet
     screen(a)
     a.feed(["\x04"])
-    assert second == [(False, "")]
-    a._select(one.id)
+    assert third == [(False, "")] and not second  # that of the other session waits there
+    a.enter(two.id)
     a.feed(["\x03"])
-    assert third == [(False, "")]
+    assert second == [(False, "")]
 
 
 def test_question_takes_the_text_and_control_characters_are_shown_safely(tmp_path: Path) -> None:
@@ -318,16 +332,18 @@ def test_tab_relay_and_queue(tmp_path: Path) -> None:
     conv = started(a)
     kid = conv.kid("k1", role="coder", desc="do it")
     ring = []
-    a.v.target = "claude"
-    for _ in range(4):
+    a.feed(["\t"])
+    assert a.v.target == conv.id  # inside a session nothing changes who gets the text
+    new(a)
+    for _ in range(2):
         a.feed(["\t"])
         ring.append(a.v.target)
-    assert ring == ["codex", conv.id, kid.id, "claude"]
-    a._select(kid.id)
+    assert ring == ["codex", "claude"]
+    a.enter(kid.id)
     assert a.header().startswith("Engineer / Builder via claude #1 (relay)")
     say(a, "also this")
     assert a.queued() == "queued: 1 message" and "queued" in a.v.msg
-    a.v.target = "codex"
+    new(a, "codex")
     say(a, "hi")
     assert "not on PATH" in a.v.msg and len(a.m.roots) == 1
 
@@ -393,19 +409,19 @@ def elsewhere(a: _wintop.App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, l
     a.m.ingest(event("SessionStart", 0, cwd=str(tmp_path), meta={"source": "startup"}))
     a.m.ingest(event("UserPromptSubmit", 0, cwd=str(tmp_path), input="old words"))
     a.m.ingest(event("SessionEnd", 1, cwd=str(tmp_path)))
-    a._select(f"main:{SESSION}")
+    a.enter(f"main:{SESSION}")
     return f"main:{SESSION}"
 
 
 def test_resume_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     a = app(tmp_path)
     row = elsewhere(a, monkeypatch, tmp_path)
-    assert a.header().startswith("resume claude session 12345678")
+    assert a.header().startswith("sending resumes claude session 12345678")
     say(a, "go on")
     conv = a.m.roots[0]
     assert conv.sid == SESSION and [i.text for i in conv.items][:2] == ["old words", "go on"]
     assert [j.id for j in a.m.jobs()] == [conv.id]
-    a.v.target = row
+    a.enter(row)
     say(a, "more")
     assert len(a.m.roots) == 1 and conv.waiting
 
@@ -414,7 +430,8 @@ def test_resume_refused_while_it_runs_elsewhere(tmp_path: Path, monkeypatch: pyt
     a = app(tmp_path)
     elsewhere(a, monkeypatch, tmp_path, live="it runs in process 7")
     say(a, "go on")
-    assert "process 7" in a.v.msg and not a.m.roots
+    assert "not sent: open in another terminal" in a.v.msg and a.v.buf == "go on" and not a.m.roots
+    assert "process 7" in screen(a) and a.short_target() == "view only"
 
 
 def test_open_releases_first_and_close_quits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -531,13 +548,21 @@ def test_a_request_out_of_sight_is_not_allowed(tmp_path: Path) -> None:
     screen(a, 30, 80)
     assert a._ask_end
     a._ask_at = 0.0
-    a.hub.area = "roles"  # in a narrow window that panel takes the place of the request
-    assert "PERMISSION" not in screen(a, 30, 80)
+    conv = a.v.target
+    a.feed(["LEFT"])  # in the list its row says so, and no key answers it there
+    out = screen(a, 30, 80)
+    assert "PERMISSION" not in out and "needs you: allow Bash?" in out
     a.feed(["\x19"])
-    assert not got and "only just appeared" in a.v.msg
     a.feed(["\x04"])
-    assert not got and "not denied" in a.v.msg and a.hub.area == "input"
+    assert not got and not a.v.chat
+    a.feed(["\r"])
+    assert a.v.target == conv and a.current_ask()
+    a.feed(["\x19"])
+    assert not got and "only just appeared" in a.v.msg  # seen before does not count
+    a.feed(["\x04"])
+    assert not got and "not denied" in a.v.msg
     assert "PERMISSION" in screen(a, 30, 80)
+    a._ask_at = 0.0
     a.feed(["\x19"])
     assert got == [(True, "")]
 
@@ -645,17 +670,17 @@ def test_at_completes_files_and_picks_agents(tmp_path: Path) -> None:
     (tmp_path / "my dir" / "auth.py").write_text("")
     a = app(tmp_path)
     conv = started(a, "fix the parser")
-    a.v.target = "claude"
+    kid = conv.kid("k1", role="coder", desc="fix the lexer")
     a.feed([*"look at @auth"])
     wait_for_files(a)
     assert a.completion() == [("@my dir/auth.py", "")]
     assert "> @my dir/auth.py" in screen(a)
     a.feed(["\t"])
     assert a.v.buf == 'look at @"my dir/auth.py" ' and a.v.pos == len(a.v.buf) and not a.completion()
-    a.feed(["\x15", *"see @pars"])
-    assert a.completion()[0][0].endswith(": fix the parser")
+    a.feed(["\x15", *"see @lex"])
+    assert a.completion()[0][0].endswith(": fix the lexer")
     a.feed(["\t"])
-    assert a.v.target == conv.id and a.v.buf == "see "
+    assert a.v.target == conv.id != kid.id and "fix the lexer" in a.v.buf  # it is named, and the text still goes to the session
     a.feed([*"mail@auth"])
     assert not a.completion()
     a.feed(["\x15", *"@auth"])
@@ -719,7 +744,7 @@ def test_tab_takes_the_agent_that_was_shown(tmp_path: Path) -> None:
     screen(a)
     conv.kid("k2", desc="review parser")  # it would be the first row now
     a.feed(["\t"])
-    assert a.v.target == first.id
+    assert "edit parser" in a.v.buf and a.v.target == first.root.id
 
 
 def test_odd_events_of_others_end_nothing(tmp_path: Path) -> None:
@@ -831,6 +856,11 @@ def test_your_turn_is_told_apart_from_idle(tmp_path: Path) -> None:
     out = screen(a)
     assert "1 your turn" in out and "your turn: The report is ready" in out
     a.feed(["x"])
+    assert jobs(a)[0].new  # the list is not the session
+    a.feed(["\x15"])
+    a.feed(["\r"])
+    screen(a)
+    a.feed(["LEFT"])
     assert not jobs(a)[0].new and "1 your turn" not in screen(a)
     a.m.ingest(own_event("UserPromptSubmit", 10, input="again"))
     assert not jobs(a)[0].turn
@@ -867,16 +897,17 @@ def test_text_for_a_waiting_session_starts_nothing(tmp_path: Path) -> None:
     a = app(tmp_path)
     sid = "00000000-1111-2222-3333-444444444444"
     a.m.waits = {sid: {"for": "permission prompt", "kind": "interactive", "cwd": str(tmp_path), "started": time.time() - 9}}
-    a._select(f"main:{sid}")
-    for why in ("takes no input here", "no longer listed"):  # the second time it does not wait any more and its row is gone
-        assert a.header().startswith("nobody: ") and a.short_target() == "@nobody"
+    a.enter(f"main:{sid}")
+    for why in ("open in another terminal", "no longer listed"):  # the second time it does not wait any more and its row is gone
+        assert a.short_target() == "view only" and why in screen(a)
         say(a, "yes")
         assert not a.m.roots and a.v.buf == "yes" and why in a.v.msg
-        a.m.waits, a.v.buf, a.v.pos = {}, "", 0
-    a._select("a-helper-whose-row-is-gone")
-    assert "@nobody" in screen(a)
+        a.m.waits, a.v.buf, a.v.pos, a._resume = {}, "", 0, {}
+    started(a, "another")
+    a.enter("a-helper-whose-row-is-gone")
+    assert "view only" in screen(a) and a.selected() is None and "another" not in screen(a)  # no other one takes its place
     say(a, "yes")
-    assert not a.m.roots and a.header().startswith("nobody: ") and "no longer listed" in a.v.msg
+    assert len(a.m.roots) == 1 and "no longer listed" in a.v.msg
 
 
 @pytest.mark.parametrize("state", ["stale", "idle"])
@@ -942,16 +973,36 @@ def alive(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_enter_opens_a_running_background_session(tmp_path: Path, alive: None, key: str) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)
-    assert a.short_target() == "@claude (running: Enter opens it)" and "nobody" not in screen(a)
     a.feed([key])
     assert a.open and a.open[:2] == (["claude", "attach", JOB], str(tmp_path)) and not a.m.roots
 
 
-def test_text_for_a_running_background_session_is_kept(tmp_path: Path, alive: None) -> None:
+def test_a_session_that_goes_to_the_background_while_it_is_read_opens_from_there(tmp_path: Path, alive: None) -> None:
+    """Text for it is kept, and nothing on the screen calls it view only or nobody."""
+    for text in ("", "go on"):
+        a = app(tmp_path)
+        in_background(a, tmp_path, kind="interactive")
+        a.feed(["\r"])
+        assert a.v.chat and not a.open and "type /bg there" in screen(a)
+        in_background(a, tmp_path)
+        a._resume.clear()
+        assert a.short_target() == "@claude (running: Enter opens it)" and "Enter opens it" in a.refusal(a.v.target)
+        assert "nobody" not in screen(a) and "view only" not in screen(a)
+        say(a, text) if text else a.feed(["\r"])
+        assert a.open and a.v.buf == text and ("your text is kept" in a.why) == bool(text) and not a.m.roots
+
+
+def test_a_click_opens_a_running_session_and_leaving_it_goes_back_to_its_row(tmp_path: Path, alive: None) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)
-    say(a, "go on")
-    assert a.open and a.v.buf == "go on" and "your text is kept" in a.why and not a.m.roots
+    a.v.sel, a.v.buf, a.v.pos = None, "half", 4
+    screen(a)
+    y, x = next((y, x) for y, x, _, i in a.v.spots if i == f"main:{SESSION}")
+    a.feed([f"CLICK {y} {x}"])
+    assert a.open and a.open[0] == ["claude", "attach", JOB]
+    a.open, a.pane, a.focus = None, cast(Any, SimpleNamespace(stop_at=None, keys=lambda text: "")), True
+    a.feed(["\x1d"])
+    assert not a.focus and not a.v.chat and a.v.sel == f"main:{SESSION}" and a.pane and a.v.buf == "half"  # it goes on
 
 
 def test_a_sub_agent_opens_its_running_lead(tmp_path: Path, alive: None) -> None:
@@ -959,7 +1010,7 @@ def test_a_sub_agent_opens_its_running_lead(tmp_path: Path, alive: None) -> None
     in_background(a, tmp_path)
     kid = next(j.id for j in jobs(a) if not j.id.startswith("main:"))
     a._select(kid)
-    assert "its lead runs" in a.short_target() and a.note(next(j for j in jobs(a) if j.id == kid)).endswith("of its lead")
+    assert a.note(next(j for j in jobs(a) if j.id == kid)).endswith("of its lead")
     a.feed(["\r"])
     assert a.open and a.open[0][2] == JOB and "of this sub-agent" in a.why and a.v.sel == a.pane_job == f"main:{SESSION}"
 
@@ -972,7 +1023,7 @@ def test_a_running_session_without_a_valid_id_is_not_opened(tmp_path: Path, aliv
     a = app(tmp_path)
     in_background(a, tmp_path, **more)
     a.feed(["\r"])
-    assert not a.open and ("type /bg there" in a.v.msg) == ("kind" in more)
+    assert not a.open and a.v.chat and ("type /bg there" in screen(a)) == ("kind" in more)
     say(a, "go on")
     assert not a.open and not a.m.roots and a.v.buf == "go on"
 
@@ -984,3 +1035,94 @@ def test_a_row_of_another_user_or_a_dead_process_is_not_opened(tmp_path: Path, a
     in_background(a, tmp_path)
     a.m.rows[f"main:{SESSION}"]["uid"] = OTHER
     assert not a.attach(f"main:{SESSION}") and not a.open
+
+
+def ended(a: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str = "", ago: int = 600, **state: Any) -> str:
+    """A session that never said it ended, with one sub-agent, and no process. `job`: it was in the background."""
+    (tmp_path / "sessions").mkdir()
+    monkeypatch.setattr(_wtrans, "find", lambda sid, agent="": str(tmp_path / "t.jsonl"))
+    a.m.ingest(own_event("UserPromptSubmit", ago + 9, cwd=str(tmp_path), input="go"))
+    a.m.ingest(own_event("SubagentStart", ago + 8, agent_id="a1", agent_type="Explore"))
+    a.m.ingest(own_event("Stop", ago))
+    if job:
+        folder = tmp_path / "jobs" / job
+        folder.mkdir(parents=True)
+        (folder / "state.json").write_text(json.dumps({"resumeSessionId": SESSION, "cwd": str(tmp_path), **state}))
+    a._select(f"main:{SESSION}")
+    return next(j.id for j in jobs(a) if not j.id.startswith("main:"))
+
+
+def test_a_stopped_background_session_is_attached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for n, on_kid in enumerate((False, True)):
+        a, folder = app(tmp_path), tmp_path / str(n)
+        folder.mkdir()
+        monkeypatch.setattr(_wtrans, "SESSIONS", str(folder / "sessions"))
+        monkeypatch.setattr(_wtrans, "JOBS", str(folder / "jobs"))
+        kid = ended(a, folder, monkeypatch, JOB, ago=5)  # claude itself starts it: it need not have been quiet
+        if on_kid:
+            a._select(kid)
+        assert "Enter opens the stopped session" in a.note(a.selected()) and "it is stopped" in a.refusal(a.v.sel)
+        a.feed(["\r"])
+        assert a.open and a.open[0] == ["claude", "attach", JOB] and a.pane_job == f"main:{SESSION}" and not a.m.roots
+
+
+def test_text_for_a_session_that_was_stopped_since_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    ended(a, tmp_path, monkeypatch)
+    a.enter(f"main:{SESSION}")
+    monkeypatch.setattr(_wtrans, "ended_job", lambda sid: (JOB, str(tmp_path)))
+    say(a, "go on")
+    assert a.open and a.open[0] == ["claude", "attach", JOB] and a.v.buf == "go on" and not a.m.roots
+
+
+@pytest.mark.parametrize(("job", "state"), [("--help", {}), ("0123abcd", {"resumeSessionId": "x"}), ("0123abcd", {"resumeSessionId": None})])
+def test_a_job_record_that_does_not_fit_is_not_attached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str, state: dict[str, Any]
+) -> None:
+    a = app(tmp_path)
+    ended(a, tmp_path, monkeypatch, job, **state)
+    a.feed(["\r"])
+    assert not a.open and a.short_target() == "@claude (resume)"
+
+
+@pytest.mark.parametrize("on_kid", [False, True])
+def test_a_session_that_never_said_it_ended_is_resumed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_kid: bool) -> None:
+    a = app(tmp_path)
+    kid = ended(a, tmp_path, monkeypatch)
+    if on_kid:
+        a._select(kid)
+    a.feed(["\r"])
+    for h, w in ((24, 80), (45, 160)):
+        assert "@claude (resume)  type a message: it resumes this session" in screen(a, h, w)
+    assert a.v.chat and a.v.target == f"main:{SESSION}" and ("lead of that sub-agent" in a.v.msg) == on_kid and not a.m.roots
+    say(a, "go on")
+    assert [r.sid for r in a.m.roots] == [SESSION]
+
+
+def test_a_session_that_may_be_live_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    ended(a, tmp_path, monkeypatch, ago=5)
+    a.enter(f"main:{SESSION}")
+    say(a, "go on")
+    assert "a moment ago" in a.v.msg and not a.m.roots and a.v.buf == "go on"
+    a.m.rows[f"main:{SESSION}"]["updated_at"] = "2020-01-01T00:00:00.000000Z"
+    monkeypatch.setattr(_wtrans, "find", lambda sid, agent="": None)
+    a._resume.clear()
+    a.feed(["\r"])
+    assert "transcript is not here" in a.v.msg and not a.m.roots
+    monkeypatch.setattr(_wtrans, "find", lambda sid, agent="": "t")
+    a._resume.clear()
+    assert a.refusal(a.v.target) == ""
+    monkeypatch.setattr(_wtrans, "live_elsewhere", lambda sid, own=(): "it runs in process 7")  # started since the label was drawn
+    a.feed(["\r"])
+    assert "in another terminal" in a.v.msg and not a.m.roots and not a.open and a.v.buf == "go on"
+
+
+def test_a_session_whose_folder_is_gone_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    ended(a, tmp_path, monkeypatch)
+    a.m.info[f"main:{SESSION}"]["cwd"] = str(tmp_path / "gone")
+    a.feed(["\r"])
+    assert a.v.chat and "its folder is gone" in screen(a)
+    say(a, "go on")
+    assert "its folder is gone" in a.v.msg and not a.m.roots

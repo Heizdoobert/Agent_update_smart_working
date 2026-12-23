@@ -21,6 +21,7 @@ from typing import Any
 from agent_system.observe import chat
 
 ROOT = os.path.join(os.path.expanduser("~"), ".claude", "projects")
+JOBS = os.path.join(os.path.expanduser("~"), ".claude", "jobs")
 SESSIONS = os.path.join(os.path.expanduser("~"), ".claude", "sessions")
 TAIL = 2 << 20  # bytes of an existing transcript that the first read shows
 STEP = 4 << 20  # bytes read by one later poll
@@ -298,6 +299,27 @@ def title(path: str) -> str:
     return t.title.strip()
 
 
+def effort(path: str, answer: str) -> str:
+    """The reasoning effort that the CLI wrote beside the answer with this id, "" if it is not near the end."""
+    try:
+        fd, size, _, _ = _open(ROOT, path)
+        try:
+            tail = _pread(fd, 4 * PEEK, max(0, size - 4 * PEEK))
+        finally:
+            os.close(fd)
+    except (_No, OSError):
+        return ""
+    for ln in reversed(tail.split(b"\n")):
+        if answer.encode() in ln and b'"effort"' in ln:
+            try:
+                d = json.loads(ln)
+                if d["type"] == "assistant" and d["message"]["id"] == answer:
+                    return _short(d.get("effort"), 20)
+            except (ValueError, TypeError, KeyError, RecursionError):
+                pass  # cut off
+    return ""
+
+
 # ---- who runs a session -----------------------------------------------------
 
 
@@ -398,9 +420,23 @@ def running(sid: str) -> tuple[str, str] | None:
             continue
         if d.get("kind") == "bg" and isinstance(job, str) and _JOB.fullmatch(job):
             return job, cwd if isinstance(cwd, str) else ""
-        if d.get("kind") == "interactive":
+        if d.get("kind") == "interactive" and d.get("entrypoint", "cli") == "cli":  # not one without a screen, as claude -p
             out = "", ""
     return out
+
+
+def ended_job(sid: str) -> tuple[str, str] | None:
+    """(id for `claude attach`, folder) of the background session that holds `sid` now, by the record claude keeps until `claude rm`."""
+    for path in _subdirs(JOBS):
+        try:
+            d = json.loads(_small(JOBS, os.path.join(path, "state.json")))
+        except (_No, OSError, ValueError, RecursionError):
+            continue
+        # resumeSessionId is what attach opens; sessionId stays the first one after a /clear
+        if isinstance(d, dict) and str(d.get("resumeSessionId")).lower() == sid.lower() and _JOB.fullmatch(job := os.path.basename(path)):
+            cwd = d.get("cwd")
+            return job, cwd if isinstance(cwd, str) else ""
+    return None
 
 
 def live_elsewhere(sid: str, own: Collection[int] = ()) -> str:
@@ -489,7 +525,7 @@ class Transcript(chat.Conv):
 
     def poll(self) -> bool:
         """Read what is new. True if anything changed."""
-        before = (self.state, self.model, self.role, self.desc, self.cwd)
+        before = (self.state, self.model, self.role, self.desc, self.cwd, self.mode)
         self._changed, problem = False, ""
         stamp = self._look()
         if self.problem or stamp != self._stamp or self._more:  # else nothing to open: this runs on the screen's thread
@@ -516,7 +552,7 @@ class Transcript(chat.Conv):
             if self.agent and not problem:
                 self._meta()
         self._state()
-        return self._changed or before != (self.state, self.model, self.role, self.desc, self.cwd)
+        return self._changed or before != (self.state, self.model, self.role, self.desc, self.cwd, self.mode)
 
     def _look(self) -> tuple[tuple[int, int, int], ...]:
         """Size, time and id of the transcript and of its description: enough to see that nothing happened."""
@@ -585,6 +621,8 @@ class Transcript(chat.Conv):
 
     def _record(self, d: dict[str, Any]) -> None:
         typ = d.get("type")
+        if typ in ("user", "permission-mode"):
+            self.mode = _short(d.get("permissionMode"), 20) or self.mode
         if typ not in ("user", "assistant", "attachment") or (d.get("isSidechain") and not self.agent):
             return
         uid = d.get("uuid")
@@ -608,6 +646,7 @@ class Transcript(chat.Conv):
             self._assistant(d, at)
         elif d.get("isCompactSummary"):
             self._note("the conversation was compacted here")
+            self.used = 0  # not known until the next answer
         elif not d.get("isMeta") and not d.get("isVisibleInTranscriptOnly"):
             content = d["message"]["content"]
             for b in content if isinstance(content, list) else ():
@@ -645,6 +684,7 @@ class Transcript(chat.Conv):
         if model != "<synthetic>":
             self.model = _short(model, 60) or self.model
             self.used = chat.tokens(m.get("usage")) or self.used
+            self.effort = _short(d.get("effort"), 20)
         error = bool(d.get("isApiErrorMessage"))
         for b in m["content"]:
             kind = b.get("type")

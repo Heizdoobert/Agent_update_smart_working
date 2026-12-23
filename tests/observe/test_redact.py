@@ -193,7 +193,7 @@ def test_fit_shrinks_output_then_input_then_meta() -> None:
         ("mysql -u root -pHunt3r2 db", "Hunt3r2"),
         ("curl -u user:pass http://x", "user:pass"),
         ("tool --password 'my secret' go", "secret"),
-        ("tool --password \"my secret\" go", "secret"),
+        ('tool --password "my secret" go', "secret"),
     ],
 )
 def test_gap_cases_masked(text: str, secret: str) -> None:
@@ -233,8 +233,19 @@ def test_structural_keys_never_masked() -> None:
 
 
 def _adversarial() -> str:
-    parts = ["redis-cli " * 20, "A" * 300 + " ", "TOKEN" * 100, "Bearer " + "x" * 100 + " ",
-             "://" * 30, "pass" * 50, "mysql " * 20, "curl " * 20, "api_key " * 20, "a=b;" * 50, "\n"]
+    parts = [
+        "redis-cli " * 20,
+        "A" * 300 + " ",
+        "TOKEN" * 100,
+        "Bearer " + "x" * 100 + " ",
+        "://" * 30,
+        "pass" * 50,
+        "mysql " * 20,
+        "curl " * 20,
+        "api_key " * 20,
+        "a=b;" * 50,
+        "\n",
+    ]
     unit = "".join(parts)
     return (unit * (1_048_576 // len(unit) + 1))[:1_048_576]
 

@@ -38,6 +38,28 @@ class Duty(NamedTuple):
     shell: bool  # it may run commands
 
 
+@dataclasses.dataclass
+class Limit:
+    """How much of a usage window of the account is used, as the CLI reported it."""
+
+    used: float  # percent
+    resets: float  # Unix time
+    at: float = dataclasses.field(default_factory=time.time)  # when it was reported
+
+
+@dataclasses.dataclass
+class Task:
+    """Work that goes on in the background of a session."""
+
+    key: str
+    kind: str  # shell | agent | what the CLI calls it
+    what: str
+    began: float  # Unix time; 0 = not known
+    state: str = "running"  # | done | failed | stopped
+    ended: float = 0.0
+    out: str = ""  # the end of its output, not masked yet
+
+
 class Driver(chat.Backend):
     """One CLI. `launch` builds the command; the other methods write to `conv` or read one message of it."""
 
@@ -48,6 +70,7 @@ class Driver(chat.Backend):
 
     def __init__(self, name: str) -> None:
         super().__init__(name, self.launch, self.read, self.interactive)
+        self.limits: dict[str, Limit] = {}  # "5h", "7d": of the account, whatever session reported them
 
     def launch(self, sid: str) -> list[str]:
         raise NotImplementedError
@@ -101,6 +124,9 @@ class Driver(chat.Backend):
     def stop_kid(self, conv: Live, kid: Kid) -> bool:
         """End one sub-agent. False = this CLI cannot."""
         return False
+
+    def peek(self, conv: Live, task: Task) -> None:
+        """Ask for the output of a background task; it arrives in `task.out`."""
 
     def tell(self, conv: Live, kid: Kid, text: str) -> str | None:
         """A message for a sub-agent: "" if it was sent directly, None if it takes none, else the prompt that asks the parent to
@@ -184,6 +210,7 @@ class Live(chat.Conv):
         self.kids: dict[str, Kid] = {}  # in order of appearance
         self.owner: dict[str, chat.Conv] = {}  # tool call id -> the agent that made it
         self.asks: list[Ask] = []
+        self.tasks: dict[str, Task] | None = None  # in the background; None = this CLI does not tell
         self.waiting: list[tuple[str, str]] = []  # (what is shown, what is sent), one turn each
         self.unread: dict[str, str] = {}  # sent into the running turn, not yet taken by the CLI: id -> what is shown
         self.mem: dict[str, Any] = {}  # the driver's own state for the current process; empty after each start
@@ -379,6 +406,9 @@ class Live(chat.Conv):
             self.drop_unread()
             for kid in self.kids.values():
                 kid.end("stopped", "" if self.leaving else "its process ended")
+            for task in (self.tasks or {}).values():
+                if task.state == "running":
+                    task.state, task.ended = "stopped", time.time()
             self.stop_at, self.kills, self.leaving = 0.0, 0, False
             if not self.closing:
                 self._next()
