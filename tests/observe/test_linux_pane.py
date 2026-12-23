@@ -240,6 +240,7 @@ class Fake(Driver):
 
 
 def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     be = Fake()
     m = _wintop.Model([], {}, "")
     m.backends = {"claude": be}
@@ -262,13 +263,13 @@ def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert a.pane and a.focus and a.pane_job == conv.id and not conv.proc
     wait(lambda: "OWN WINDOW" in screen())
     out = screen()
-    assert "AGENTS" in out and "NEEDS YOU" in out and "^] back to agent-top" in out and "To:" not in out
+    assert "AGENT HUB" in out and "TEAM ROLES" in out and "^] back to agent-top   the keys go to claude" in out and "it has the keys" in out
     a.feed([*"\x19hey\x11", "\r"])  # every key is for it, ^Y and ^Q too
     wait(lambda: "hey" in screen() and "got" in screen())
     assert not a.quit
     a.feed(["\x1d"])
     out = screen()
-    assert not a.focus and "To:" in out and "OWN WINDOW" in out and "^O goes back" in out
+    assert not a.focus and "^] back" not in out and "type a message" in out and "OWN WINDOW" in out and "^O goes back" in out
     a.feed(["\x0f"])
     assert a.focus
     a.feed(["\x1d"])
