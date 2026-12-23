@@ -1,0 +1,336 @@
+"""Live conversations for agent-top on Windows: one CLI process per conversation, kept over many turns.
+
+`Live` is the conversation and owns the process; `Kid` is one of its sub-agents (nested to any depth); `Ask` is a permission
+request that waits for the user. A `Driver` speaks the protocol of one CLI. Everything runs on the TUI thread from `pump`,
+except the writer thread, which only copies queued bytes to the CLI. Nothing is ever allowed without a key press for it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+from agent_system.observe import chat
+
+if sys.platform == "win32":
+    from agent_system.observe import _winproc
+
+INTERRUPT_SECS = 6  # the CLI gets this long to end a turn before its job is ended
+EXIT_SECS = 15  # and this long to exit: claude needs 6 to 13 s with its session-end hooks
+Emit = Callable[[chat.Conv, str, str], None]
+
+
+class Driver(chat.Backend):
+    """One CLI. `launch` builds the command; the other methods write to `conv` or read one message of it."""
+
+    relays = True  # a message to a sub-agent goes through its parent; False = the CLI takes it directly
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name, self.launch, self.read, self.interactive)
+
+    def launch(self, sid: str) -> list[str]:
+        raise NotImplementedError
+
+    def interactive(self, sid: str) -> list[str]:
+        """The CLI's own window on that session (the old ^O)."""
+        raise NotImplementedError
+
+    def extra(self, conv: Live) -> list[str]:
+        """Arguments added to the command; a CLI that takes the model in its protocol returns []."""
+        return conv.extra
+
+    def env(self, conv: Live) -> dict[str, str]:
+        """Environment of the process. A setting that a .cmd shim cannot take as an argument goes here."""
+        return chat.private_env()
+
+    def refuse(self, conv: Live) -> str:
+        """Why a process must not be started for this conversation now ("" = it may), e.g. the session is live elsewhere."""
+        return ""
+
+    def begin(self, conv: Live) -> None:
+        """Handshake, right after the process started. A prompt may follow before any answer came."""
+
+    def prompt(self, conv: Live, text: str) -> None:
+        raise NotImplementedError
+
+    def read(self, conv: Any, d: dict[str, Any]) -> None:
+        """One JSON message from the CLI."""
+        raise NotImplementedError
+
+    def interrupt(self, conv: Live) -> None:
+        """End the running turn; the process stays."""
+        raise NotImplementedError
+
+    def stop_kid(self, conv: Live, kid: Kid) -> bool:
+        """End one sub-agent. False = this CLI cannot."""
+        return False
+
+    def tell(self, conv: Live, kid: Kid, text: str) -> str:
+        """A message for a sub-agent: "" if it was sent directly, else the prompt that asks the parent to relay it."""
+        return f"Relay this message from the user to your sub-agent {kid.key} ({kid.role}: {kid.desc}), word for word:\n\n{text}"
+
+
+@dataclasses.dataclass
+class Ask:
+    """A request that waits for the user. `reply(allow, text)` writes the answer to the CLI; call it only through `Live.answer`."""
+
+    id: str
+    who: chat.Conv  # the conversation or the sub-agent that asks
+    tool: str
+    body: str  # the full input, never shortened
+    reply: Callable[[bool, str], None]
+    why: str = ""
+    question: bool = False  # it wants typed text, not only a yes or no
+    since: float = dataclasses.field(default_factory=time.monotonic)
+
+
+def _never_headless(state: str) -> str:
+    """The base class calls a denied tool "permission" and advises to leave for the real CLI; here the user was asked."""
+    return "done" if state == "permission" else state
+
+
+class Kid(chat.Conv):
+    """A sub-agent. It has no process of its own; its driver fills it through the inherited `add`, `text` and `tool`."""
+
+    def __init__(self, root: Live, key: str, parent: chat.Conv, role: str, desc: str) -> None:
+        super().__init__(root.n, root.backend, root.cwd, [], root.emit)
+        self.root, self.key, self.parent, self.role, self.desc, self.model = root, key, parent, role, desc, ""
+        self.state, self.started = "running", time.monotonic()
+
+    @property
+    def id(self) -> str:
+        return f"conv:{self.n}/{self.key}"
+
+    @property
+    def title(self) -> str:
+        return chat.clip(chat.clean(f"{self.role}: {self.desc}"[:200]), 60)
+
+    @property
+    def depth(self) -> int:
+        return self.parent.depth + 1 if isinstance(self.parent, Kid) else 1
+
+    def send(self, prompt: str) -> bool:
+        return self.root.tell(self, prompt)
+
+    def pump(self) -> bool:
+        return False
+
+    def stop(self) -> None:
+        if self.state == "running":
+            self.root.stop_kid(self)
+
+    def wake(self) -> None:
+        if self.state != "running":
+            self.state, self.error, self.started = "running", "", time.monotonic()
+
+    def finish(self, state: str, error: str = "") -> None:
+        super().finish(_never_headless(state), error)
+
+    def end(self, state: str = "done", error: str = "") -> None:
+        if self.state == "running":
+            self.finish(state, error)
+
+
+class Live(chat.Conv):
+    backend: Driver
+
+    def __init__(self, n: int, backend: Driver, cwd: str, extra: list[str], emit: Emit, sid: str = "") -> None:
+        super().__init__(n, backend, cwd, extra, emit)
+        self.sid = sid
+        self.model = ""
+        self.playbook = ""  # a name from _wplaybook; its arguments are part of `extra`
+        self.commands: dict[str, str] = {}  # what may follow "/" (without it) -> one-line help, as the CLI reported it
+        self.kids: dict[str, Kid] = {}  # in order of appearance
+        self.owner: dict[str, chat.Conv] = {}  # tool call id -> the agent that made it
+        self.asks: list[Ask] = []
+        self.waiting: list[tuple[str, str]] = []  # (what is shown, what is sent), one turn each
+        self.mem: dict[str, Any] = {}  # the driver's own state for the current process; empty after each start
+        self._outbox: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
+        self.leaving = False  # this process was told to exit
+        self.closing = False  # and no other may start
+
+    # -- for the user interface --
+
+    def send(self, prompt: str, shown: str = "") -> bool:
+        """Start a turn, or queue it behind the running one."""
+        if self.closing:
+            return False
+        self.waiting.append((shown or prompt, prompt))
+        self._next()
+        return True
+
+    def tell(self, kid: Kid, text: str) -> bool:
+        relay = self.backend.tell(self, kid, text) if self.proc or self.backend.relays else None
+        if relay is None:
+            return False
+        kid.add(chat.Item("user", text))
+        if relay:
+            kid.add(chat.Item("note", f"sent to {self.backend.name} #{self.n}, which was asked to relay it", status="hint"))
+            return self.send(relay, f"[relay to {kid.title}] {text}")
+        kid.wake()
+        return True
+
+    def answer(self, ask: Ask, allow: bool, text: str = "") -> None:
+        if ask in self.asks:
+            self.asks.remove(ask)
+            ask.who.add(chat.Item("note", f"{'allowed' if allow else 'denied'} by you: {ask.tool}", status="" if allow else "fail"))
+            ask.reply(allow, text)
+
+    def stop(self) -> None:
+        """End the turn and the sub-agents. The process stays for the next message unless it does not react."""
+        self._deny_all()
+        self.waiting.clear()
+        if not self.proc:
+            return
+        if self.stop_at:  # asked twice
+            self._signal()
+            return
+        if self.state == "running":
+            self.stop_at, self.kills = time.monotonic() + INTERRUPT_SECS, 1  # step 1 of _winproc.stop ends the whole job
+            self.backend.interrupt(self)
+        for kid in self.kids.values():
+            if kid.state == "running":
+                self.backend.stop_kid(self, kid)
+
+    def stop_kid(self, kid: Kid) -> None:
+        for ask in [a for a in self.asks if a.who is kid]:
+            self.answer(ask, False)
+        if not self.proc or not self.backend.stop_kid(self, kid):
+            kid.add(chat.Item("note", f"{self.backend.name} cannot stop one sub-agent: stop #{self.n} instead", status="hint"))
+
+    def finish(self, state: str, error: str = "") -> None:
+        super().finish(_never_headless(state), error)
+
+    def release(self) -> None:
+        """Deny what is open and let the CLI exit; its job is ended if it takes too long. `proc` becomes None when it is gone.
+
+        The next message starts a new process that resumes the session.
+        """
+        self._deny_all()
+        self.waiting.clear()
+        if self.proc and not self.leaving:
+            self.leaving = True
+            self.stop_at, self.kills = time.monotonic() + EXIT_SECS, 1
+            if self.state == "running":
+                self.backend.interrupt(self)
+            self._outbox.put(None)
+
+    def quit(self) -> None:
+        """`release` for good: agent-top itself ends."""
+        self.closing = True
+        self.release()
+
+    # -- for drivers --
+
+    def write(self, d: dict[str, Any]) -> None:
+        """Queue one JSON line for the CLI."""
+        self._outbox.put(json.dumps(d).encode() + b"\n")
+
+    def kid(self, key: str, parent: chat.Conv | None = None, role: str = "", desc: str = "") -> Kid:
+        """The sub-agent with this id, created on first use; later calls fill in what was not known yet."""
+        k = self.kids.get(key)
+        if not k:
+            k = self.kids[key] = Kid(self, key, parent or self, role or "sub-agent", desc)
+            self.emit(k, "SubagentStart", "")
+        elif parent and parent is not k and k.parent is self:
+            k.parent = parent
+        k.role = role or k.role
+        k.desc = desc or k.desc
+        return k
+
+    def ask(self, ask: Ask) -> None:
+        self.asks.append(ask)
+        if self.leaving or self.stop_at:
+            self.answer(ask, False)
+
+    def drop_ask(self, ask_id: str) -> None:
+        """The CLI withdrew the request."""
+        self.asks = [a for a in self.asks if a.id != ask_id]
+
+    def wake(self) -> None:
+        """The CLI started a turn by itself, e.g. because a background sub-agent finished."""
+        if self.state != "running":
+            self.state, self.error, self.started = "running", "", time.monotonic()
+
+    def turn_done(self, error: str = "") -> None:
+        if self.state == "running":
+            self.finish("failed" if error else "done", error)
+        if not self.leaving:
+            self.stop_at, self.kills = 0.0, 0
+            self._next()
+
+    # -- process --
+
+    def _deny_all(self) -> None:
+        for ask in list(self.asks):
+            self.answer(ask, False)
+
+    def _next(self) -> None:
+        if self.state == "running" or self.leaving or not self.waiting:  # a process on its way out: `pump` goes on after it
+            return
+        shown, prompt = self.waiting.pop(0)
+        self.add(chat.Item("user", shown))
+        self.state, self.error, self.started, self.stop_at, self.kills = "running", "", time.monotonic(), 0.0, 0
+        self.emit(self, "Start", "")
+        if self.proc or self._start():
+            self.backend.prompt(self, prompt)
+
+    def _start(self) -> bool:
+        why = self.backend.refuse(self)
+        if not why:
+            try:
+                pipe, argv = subprocess.PIPE, [*chat.resolve(self.backend.launch(self.sid)), *self.backend.extra(self)]
+                popen: Any = subprocess.Popen
+                if sys.platform == "win32":
+                    popen = _winproc.popen
+                self.proc = popen(argv, cwd=self.cwd, env=self.backend.env(self), stdin=pipe, stdout=pipe, stderr=pipe)
+            except OSError as e:
+                why = f"cannot start {self.backend.name}: {e.strerror}"
+        if why or not self.proc:
+            self.waiting.clear()
+            self.finish("failed", why)
+            return False
+        self.out, self.err, self.skip, self.mem, self._outbox = b"", b"", False, {}, queue.SimpleQueue()
+        for f in (self.proc.stdout, self.proc.stderr):
+            assert f
+            os.set_blocking(f.fileno(), False)
+        threading.Thread(target=self._drain, args=(self.proc, self._outbox), daemon=True).start()
+        self.backend.begin(self)
+        return True
+
+    @staticmethod
+    def _drain(proc: subprocess.Popen[bytes], box: queue.SimpleQueue[bytes | None]) -> None:
+        assert proc.stdin
+        try:
+            with proc.stdin as f:
+                while (data := box.get()) is not None:
+                    f.write(data)
+                    f.flush()
+        except OSError, ValueError:
+            pass  # the CLI is gone; `pump` reports how it ended
+
+    def pump(self) -> bool:
+        if not self.proc:
+            return False
+        busy = self.state == "running" and not self.stop_at
+        changed = super().pump()
+        if not self.proc:  # it ended
+            if busy and self.state == "done":
+                self.state = "failed"
+                self.add(chat.Item("note", f"{self.backend.name} exited in the middle of the turn", status="fail"))
+            self._outbox.put(None)
+            self.asks.clear()
+            for kid in self.kids.values():
+                kid.end("stopped", "" if self.leaving else "its process ended")
+            self.stop_at, self.kills, self.leaving = 0.0, 0, False
+            if not self.closing:
+                self._next()
+        return changed

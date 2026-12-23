@@ -74,8 +74,12 @@ MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_p
 ## agent-top (terminal dashboard)
 
 Live view of every agent on this host, plus a prompt line to talk to `claude` and `opencode`. Stdlib curses, no network of
-its own. It reads the observe spools (`~/.local/state/agent-events`, `/var/lib/agent-events/*`, `/var/lib/agent-bridge/events/*`),
+its own. On Linux it reads the observe spools (`~/.local/state/agent-events`, `/var/lib/agent-events/*`, `/var/lib/agent-bridge/events/*`),
 the flow_engine logs and the agent-bridge ledgers; unreadable sources are shown as `unavailable`.
+
+On Windows the same command opens one window instead: see [On Windows: one window](#on-windows-one-window).
+
+### On Linux
 
 ```bash
 python3.14 -m agent_system.observe.top          # or: agent-top
@@ -98,12 +102,44 @@ Options: `--cwd DIR` (where new conversations run, default: here), `--model clau
 
 The mouse wheel is captured, so hold **Shift** while dragging to select and copy text.
 
-- **Other agents:** metadata only (event type, tool name, Agent `description`, ids, cwd). Their text is never read or shown.
+- **Other agents (Linux):** metadata only (event type, tool name, Agent `description`, ids, cwd). Their text is never read or shown.
 - **Conversations started here:** full text, in memory only. They run with `AGENT_EVENTS_DIR=/dev/null`, so the observe hook does
   not spool them and they are absent from n8n. The CLIs still keep their own session files; `--resume` needs those.
 - **Permissions:** headless runs cannot ask. A denied tool is marked and ^O goes on in the real CLI. No bypass flag is ever passed.
 - **STALE:** the agent's session ended or restarted without it, or it sent nothing for 30 minutes and has no live child. Its next
   event turns it back to RUN.
+
+### On Windows: one window
+
+On Windows, `python -m agent_system.observe.top` (or `agent-top`) opens one window with the agent board, the conversation and the input line. `--once` prints one plain-text frame, as on Linux. The window needs at least 60x14 characters; it fills the console and redraws on resize.
+
+- **Left, the agent board:** role, description, state, model, tool count and age; a second line says what the agent does now, its result, or `needs you`. Sub-agents are nested under their parent. Finished agents fold into `+ done N` (Enter shows them).
+- **Right, the conversation** with the selected agent. `^T` switches to the steps view (tool calls as steps).
+- **Bottom, the input box.** Its `To:` header names the target.
+- **Below 90 columns** there is one column; `^T` moves between board, chat and steps.
+
+| Key | Action |
+|---|---|
+| type, Enter | send to the target in `To:`; Ctrl-Enter new line; Up/Down history; Esc or ^U clear; ^W delete word; `/cd DIR` sets the folder of new conversations |
+| Tab | next target: a new conversation of each platform, then each conversation started here |
+| ^K | picker (below) |
+| ^N / ^P | select the next / previous agent; Esc on an empty prompt returns to the automatic choice |
+| ^T | steps view (wide); board, chat, steps in turn (narrow) |
+| PgUp, PgDn, Home, End, wheel | scroll; End follows the newest text |
+| ^E | expand or fold tool input and output |
+| ^O | open in the real CLI; only when the conversation is not running |
+| ^C | stop the selected conversation or sub-agent |
+| ^Y, ^D | allow once, deny the pending permission request |
+| ^F, ^L, ^Q | running only, redraw, quit (quit stops the conversations started here) |
+
+- **^K picker.** The *new conversation* tab asks for platform, model, folder and playbook. A platform that cannot run is listed with its reason (`unavailable: ...`, or `checking` while it is probed). Model empty means the CLI default; Left/Right pick from the list or type a name. Folder defaults to the current one. Playbook (claude only) is picked with Left/Right. Enter chooses; the next message opens the conversation, and the choice is kept for that platform. The *switch to* tab lists the open conversations.
+- **Conversations started here** run as one persistent CLI process each (`claude -p` with stream-json, `codex app-server`, opencode over JSON-RPC). Messages sent during a turn are queued. Sub-agents are nested and shown with their full text. As on Linux, the process gets `AGENT_EVENTS_DIR` set to the null device, so the observe hook does not spool it.
+- **Permission requests** show the whole input in a panel above the conversation, wrapped and scrolled with PgUp/PgDn, with the CLI's reason when one is given. ^Y allows once, but only after the end of the request was on screen for at least 0.5 s; a ^Y that comes with other keys is ignored. ^D or an empty Enter denies. No bypass or permission-mode flag is ever passed, and the allow reply carries no rule, so no rule is saved. A question from the CLI takes a number or your own text, then Enter.
+- **Messages to a sub-agent** go directly when the CLI accepts direct input for it (codex: its thread reports `canAcceptDirectInput`). Otherwise they are relayed through the parent, and the header says `(relay)`. Claude and opencode always relay.
+- **Agents started elsewhere** appear from their events. When selected, their text is read from transcripts under `%USERPROFILE%\.claude\projects`, own account only: read-only, links and junctions on the way are refused, nothing is written. Agents of other accounts show events only. Input works only by resuming a session that has ended and runs in no other process; the next message resumes it.
+- **Slash commands and skills.** `/` opens a completion list (Tab or Right completes) with the CLI's own commands and skills, plus `/cd`. Run as control requests with no turn: `/plan [off]`, `/effort low|medium|high|xhigh|max`, `/model NAME`, `/btw QUESTION`, `/diff`, `/rename TITLE`, `/help`. Refused with the reason: `/resume`, `/rewind`, `/hooks`, `/permissions`, `/memory`, `/status`. Hidden: `agents`, `workflow-launch-exec`, names starting with `__`. A name the CLI does not list is not sent. Other commands and skills go to the CLI as text; settings, hooks and CLAUDE.md load as usual, since it runs as a normal `claude` process in the folder.
+- **Known limits.** codex: after one of its sub-agents is stopped, the parent keeps running until it is stopped too (^C on the parent). opencode: one sub-agent cannot be stopped; select the parent and press ^C. opencode: denying a permission ends the turn.
+- **Playbooks** (claude only). A playbook makes the conversation a lead that briefs sub-agents by role and runs the steps in order; the lead does not edit files itself. Playbooks: `investigation`, `bug-fix`, `feature`, `refactoring`, `perf-issue`, `hillclimb`, `forensics`, `prototype`, `plan`. Roles and models: searcher (haiku), planner (opus), debugger (opus), coder (sonnet), tester (sonnet), reviewer (opus), docs (haiku). A playbook grants no permission.
 
 ### Install the event hook
 

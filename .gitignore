@@ -82,3 +82,7 @@ mutmut-stats.json
 
 # graphify output
 graphify-out/
+# local tooling output
+.claude/
+.codex/
+/g.py

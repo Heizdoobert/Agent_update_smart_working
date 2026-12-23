@@ -1,0 +1,205 @@
+"""agent-top on Windows fills its console window at any size, in Dracula colours. Real (hidden) conhost windows.
+
+In some runs every console call of a program in a hidden window took 15-25 ms (seen there, not in a visible conhost;
+the reason is not known), so one repaint of a large window could take 20 s: the timeouts are long on purpose.
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+
+if sys.platform == "win32":
+    sys.path.insert(0, str(Path(__file__).parent))
+    from wincon import Console
+
+ROOT = Path(__file__).parents[2]
+# The base App, without the Windows one-window app. "lose" makes it lose resize events: while the file "hold" exists it
+# reads no input, and then throws away what queued up, as after another program (the CLI of ^O) has read the console.
+STARTER = """
+import curses, os, sys, time
+sys.stderr = open(sys.argv[1], "w")
+from agent_system.observe import top
+assert top.__file__.startswith(sys.argv[2]), top.__file__
+if sys.argv[3] == "lose":
+    import ctypes
+    from pathlib import Path
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetStdHandle.restype = ctypes.c_void_p
+
+    def pump(self):
+        if Path("hold").exists():
+            Path("held").touch()
+            while Path("hold").exists():
+                time.sleep(0.05)
+            kernel.FlushConsoleInputBuffer(ctypes.c_void_p(kernel.GetStdHandle(-10)))
+        return False
+
+    top.App.pump = pump
+args = top.argparse.Namespace(spool=[sys.argv[4]], flow_log=["x=none"], bridge="")
+m = top.build_model(args)
+m.backends = top.chat.backends()
+top.run_tui(top.App(m, os.getcwd()))
+"""
+
+
+def start(tmp_path: Path, cols: int, rows: int, mode: str = "plain") -> Any:
+    pytest.importorskip("curses")
+    (tmp_path / "spool").mkdir(exist_ok=True)
+    argv = [sys.executable, "-c", STARTER, str(tmp_path / "stderr.txt"), str(ROOT), mode, str(tmp_path / "spool")]
+    return Console(argv, cols=cols, rows=rows, pythonpath=ROOT, cwd=tmp_path)
+
+
+def fills(screen: dict[str, Any]) -> bool:
+    """The status bar is the last row, its clock ends one cell before the right edge, a rule spans the full width."""
+    text, cols = screen["text"], screen["cols"]
+    last = text[-1]
+    return "0:shell" in last and len(last.rstrip()) == cols - 1 and any("┬" in row and len(row.rstrip()) == cols for row in text)
+
+
+def settled(con: Any, cols: int, rows: int, timeout: float = 90, check: Callable[[dict[str, Any]], bool] | None = None) -> None:
+    end = time.monotonic() + timeout
+    while True:
+        s = con.screen()
+        if (s["cols"], s["rows"]) == (cols, rows) and (check or fills)(s):
+            return
+        assert con.returncode() is None and time.monotonic() < end, f"wanted {cols}x{rows}, got {s['cols']}x{s['rows']}\n{con.text()}"
+        time.sleep(0.5)
+
+
+def board_fills(screen: dict[str, Any]) -> bool:
+    """The one-window board: its counts in the first row, the whole bottom border of the input box in the last one."""
+    text, cols = screen["text"], screen["cols"]
+    last = text[-1].rstrip()
+    return text[0].lstrip().startswith("NEEDS YOU") and last.startswith("└") and last.endswith("┘") and len(last) == cols
+
+
+@pytest.mark.parametrize(("cols", "rows"), [(80, 24), (120, 30), (200, 60)])
+def test_the_real_app_fills_the_window(tmp_path: Path, cols: int, rows: int) -> None:
+    pytest.importorskip("curses")
+    (tmp_path / "spool").mkdir()
+    boot = "import sys; sys.stderr = open(sys.argv.pop(1), 'w'); from agent_system.observe import top; sys.exit(top.main())"
+    argv = [sys.executable, "-c", boot, str(tmp_path / "stderr.txt"), "--spool", str(tmp_path / "spool")]
+    argv += ["--flow-log", "x=none", "--bridge", "", "--cwd", str(tmp_path)]
+    with Console(argv, cols=cols, rows=rows, pythonpath=ROOT, cwd=tmp_path) as con:
+        settled(con, cols, rows, check=board_fills)
+        for w, h in ((cols + 30, rows + 3), (cols - 10, rows - 4)):
+            con.resize(w, h)
+            settled(con, w, h, check=board_fills)
+        big = con.maximize()
+        settled(con, big["cols"], big["rows"], check=board_fills)
+        quit_(con, tmp_path)
+
+
+def test_driver_reads_wide_characters_and_sends_a_paste_and_page_keys(tmp_path: Path) -> None:
+    child = (
+        "import msvcrt\n"
+        "print('a\\u4f60\\u597db|', flush=True)\n"
+        "got = ''\n"
+        "while not got.endswith('q'):\n"
+        "    got += msvcrt.getwch()\n"
+        "print(ascii(got), flush=True)\n"
+        "input()\n"
+    )
+    with Console([sys.executable, "-c", child], cols=80, rows=10) as con:
+        con.wait_for("a\u4f60\u597db|")  # each wide character once
+        con.paste("one\ntwo")
+        con.keys("pgup", "pgdn", "q")
+        # msvcrt gives a page key as a prefix and a scan code: I is PgUp, Q is PgDn
+        con.wait_for(ascii("one\rtwo\xe0I\xe0Qq"))
+        con.keys("enter")
+        assert con.wait(30) == 0
+
+
+def quit_(con: Any, tmp_path: Path) -> None:
+    con.keys("^q")
+    assert con.wait(60) == 0, (tmp_path / "stderr.txt").read_text(errors="replace")
+
+
+@pytest.mark.parametrize(("cols", "rows"), [(80, 24), (120, 30), (200, 60)])
+def test_fills_the_window_at_start_and_after_resizing(tmp_path: Path, cols: int, rows: int) -> None:
+    with start(tmp_path, cols, rows) as con:
+        settled(con, cols, rows)
+        for w, h in ((cols + 30, rows + 3), (cols - 10, rows - 4)):
+            got = con.resize(w, h)
+            assert (got["cols"], got["rows"]) == (w, h), got
+            settled(con, w, h)
+        big = con.maximize()
+        assert big["cols"] > cols - 10
+        settled(con, big["cols"], big["rows"])
+        quit_(con, tmp_path)
+
+
+def test_follows_the_window_when_the_resize_event_is_lost(tmp_path: Path) -> None:
+    with start(tmp_path, 100, 30, "lose") as con:
+        settled(con, 100, 30)
+        for w, h in ((130, 40), (90, 26)):
+            (tmp_path / "held").unlink(missing_ok=True)
+            (tmp_path / "hold").touch()
+            end = time.monotonic() + 60
+            while not (tmp_path / "held").exists():
+                assert time.monotonic() < end
+                time.sleep(0.1)
+            con.resize(w, h)
+            (tmp_path / "hold").unlink()
+            settled(con, w, h)
+        quit_(con, tmp_path)
+
+
+def test_dracula_leaves_the_console_palette_alone(tmp_path: Path) -> None:
+    with Console([sys.executable, "-c", "import time; time.sleep(60)"]) as con:
+        before = con.info()["palette"]
+    with start(tmp_path, 100, 30) as con:
+        settled(con, 100, 30)
+        assert con.info()["palette"] == before  # the theme defines colours 16 and up only
+        quit_(con, tmp_path)
+
+
+def test_theme_has_every_style_in_256_and_8_colours() -> None:
+    curses = pytest.importorskip("curses")
+    from agent_system.observe import _wintui
+
+    class Fake:
+        error = curses.error
+        A_BOLD, A_DIM, A_REVERSE = 1 << 30, 1 << 29, 1 << 28
+
+        def __init__(self, colors: int, change: bool) -> None:
+            self.COLORS, self.change = colors, change
+            self.defined: dict[int, tuple[int, ...]] = {}
+            self.pairs: dict[int, tuple[int, int]] = {}
+            for name in ("BLACK", "BLUE", "GREEN", "CYAN", "RED", "MAGENTA", "YELLOW", "WHITE"):
+                setattr(self, f"COLOR_{name}", getattr(curses, f"COLOR_{name}"))
+
+        def has_colors(self) -> bool:
+            return True
+
+        def can_change_color(self) -> bool:
+            return self.change
+
+        def init_color(self, n: int, *rgb: int) -> None:
+            self.defined[n] = rgb
+
+        def init_pair(self, n: int, fg: int, bg: int) -> None:
+            self.pairs[n] = fg, bg
+
+        def color_pair(self, n: int) -> int:
+            return n
+
+    names = ["", "dim", "dark", "bold", "pink", "pinkb", "yel", "hi", "fail", "code"]
+    names += [c + b for c in ("green", "orange", "purple", "cyan", "red", "comment") for b in ("", "b")]
+    for colors, change in ((768, True), (256, False), (8, False)):
+        fake = Fake(colors, change)
+        st = _wintui.theme(fake)
+        assert {n + s for n in names for s in ("", "_row", "_bar")} | {"badge", "tab", "base_row", "base_bar"} <= set(st)
+        assert all(0 <= c < colors for pair in fake.pairs.values() for c in pair)
+        if colors >= 256:  # A_BOLD would turn colour n into n|8
+            assert not any(v & fake.A_BOLD for v in st.values())
+        assert set(fake.defined) == (set(range(16, 27)) if change else set())
