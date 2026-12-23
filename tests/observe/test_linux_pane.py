@@ -411,3 +411,15 @@ def test_a_flood_does_not_hold_up_the_keys(tmp_path: Path) -> None:
         assert time.monotonic() - start < 0.5
     p.stop(0)
     wait(lambda: (p.pump(), p.ended())[1])
+
+
+def test_answers_do_not_pile_up_for_a_process_that_never_reads(tmp_path: Path) -> None:
+    p = pane(tmp_path, "import time; time.sleep(60)")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(p, "_write", lambda: None)
+        for _ in range(100):
+            p.screen.feed(b"\x1b[c" * 1000)
+            p.pump()
+    assert 0 < len(p._out) < 80_000 and not p.screen.reply
+    p.stop(0)
+    wait(p.ended)

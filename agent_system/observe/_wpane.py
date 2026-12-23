@@ -471,6 +471,7 @@ _CTTY = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); o
 _MOUSE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b\[M(?s:...)")
 BACK = "\x1d"  # ^]
 PUMP_SECS = 0.05
+MAX_REPLY = 65_536
 
 
 class Pane:
@@ -558,7 +559,9 @@ class Pane:
                 break
             got += len(data)
             self.screen.feed(data)
-        self._out, self.screen.reply = self._out + self.screen.reply, b""
+        if len(self._out) < MAX_REPLY:  # a process that asks and never reads gets no more answers
+            self._out += self.screen.reply
+        self.screen.reply = b""
         self._write()
         if self.stop_at and time.monotonic() > self.stop_at:
             self._signal(signal.SIGKILL)
