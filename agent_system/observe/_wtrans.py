@@ -21,6 +21,7 @@ from typing import Any
 from agent_system.observe import chat
 
 ROOT = os.path.join(os.path.expanduser("~"), ".claude", "projects")
+JOBS = os.path.join(os.path.expanduser("~"), ".claude", "jobs")
 SESSIONS = os.path.join(os.path.expanduser("~"), ".claude", "sessions")
 TAIL = 2 << 20  # bytes of an existing transcript that the first read shows
 STEP = 4 << 20  # bytes read by one later poll
@@ -398,9 +399,23 @@ def running(sid: str) -> tuple[str, str] | None:
             continue
         if d.get("kind") == "bg" and isinstance(job, str) and _JOB.fullmatch(job):
             return job, cwd if isinstance(cwd, str) else ""
-        if d.get("kind") == "interactive":
+        if d.get("kind") == "interactive" and d.get("entrypoint", "cli") == "cli":  # not one without a screen, as claude -p
             out = "", ""
     return out
+
+
+def ended_job(sid: str) -> tuple[str, str] | None:
+    """(id for `claude attach`, folder) of the background session that holds `sid` now, by the record claude keeps until `claude rm`."""
+    for path in _subdirs(JOBS):
+        try:
+            d = json.loads(_small(JOBS, os.path.join(path, "state.json")))
+        except (_No, OSError, ValueError, RecursionError):
+            continue
+        # resumeSessionId is what attach opens; sessionId stays the first one after a /clear
+        if isinstance(d, dict) and str(d.get("resumeSessionId")).lower() == sid.lower() and _JOB.fullmatch(job := os.path.basename(path)):
+            cwd = d.get("cwd")
+            return job, cwd if isinstance(cwd, str) else ""
+    return None
 
 
 def live_elsewhere(sid: str, own: Collection[int] = ()) -> str:

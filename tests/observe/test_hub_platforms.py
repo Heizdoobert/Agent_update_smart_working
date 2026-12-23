@@ -40,6 +40,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _wintop.App:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
     monkeypatch.setattr(_wtrans, "SESSIONS", str(tmp_path / "sessions"))
+    monkeypatch.setattr(_wtrans, "JOBS", str(tmp_path / "jobs"))
     monkeypatch.setattr(_wtrans, "ROOT", str(tmp_path / "projects"))
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     for name in NAMES:

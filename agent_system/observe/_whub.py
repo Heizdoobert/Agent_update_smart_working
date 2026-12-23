@@ -720,7 +720,7 @@ class Hub:
             self.tab = 0 if self.kanban else self.tab
             self.area, self.kanban, v.chat = "input", False, True
             if not self.tab and (job := app.selected()):
-                app.attach(job.id)
+                app.enter(job.id)
 
     def closed(self, p: Platform) -> str:
         """Why the screen of a platform cannot be opened, "" if it can."""

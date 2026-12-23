@@ -29,6 +29,7 @@ from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
 MODELS = {"claude": ["opus", "sonnet", "haiku"]}  # for drivers without models()
 IN_TERMINAL = "it runs in another terminal: type /bg there, then press Enter here"
+JUST_NOW = 60  # an unended session that reported something so recently may still be starting, or run without being registered
 FRESH = 600  # a result of a helper that nobody opened is folded away after this many seconds; a failed one stays
 TOGETHER = 10  # parallel calls of one message start within so many seconds (at most 5.4 in 362 recorded ones)
 THINKING, LONG = 10, 60  # seconds after its last tool until an agent "thinks"; a call open for longer shows its age
@@ -783,12 +784,39 @@ class App(top.App):
             got = self._resume[f"running {job_id}"] = (time.monotonic(), self._look_running(job_id))
         return got[1]
 
+    def ended(self, job_id: str) -> tuple[str, str, str]:
+        """("", id for `claude attach`, folder) if that row's session is a background one without a process, else all ""."""
+        got = self._resume.get(f"ended {job_id}")
+        if not got or time.monotonic() - got[0] > 1:
+            got = self._resume[f"ended {job_id}"] = (time.monotonic(), self._look_ended(job_id))
+        return got[1]
+
+    def enter(self, job_id: str) -> None:
+        """Enter on a row: into its session, or say why not."""
+        if self.attach(job_id) or not self.m.rows.get(job_id):
+            return
+        why, sid, _ = self._check(job_id)
+        if not why and f"main:{sid}" in self.m.rows:
+            self._select(f"main:{sid}")
+        self.v.msg = why or f"type a message: it resumes this session{'' if job_id.startswith('main:') else ', the lead of that sub-agent'}"
+
+    def _look_ended(self, job_id: str) -> tuple[str, str, str]:
+        from agent_system.observe import _wtrans
+
+        why, sid, cwd = self._check(job_id)  # never while a process may have it
+        found = None if why or self._own(sid) else _wtrans.ended_job(sid)
+        return ("", found[0], found[1] if os.path.isdir(found[1]) else cwd) if found else ("", "", "")
+
+    def _own(self, sid: str) -> Live | None:
+        """The conversation of this window on that session."""
+        return next((r for r in self.m.roots if r.sid and r.sid.lower() == sid.lower()), None)
+
     def _look_running(self, job_id: str) -> tuple[str, str, str]:
         from agent_system.observe import _wtrans
 
         r, sid = self.m.rows.get(job_id), self._session(job_id)
         ours = r.get("uid") == top._uid() if r else sid.lower() in self.m.waits
-        found = _wtrans.running(sid) if ours else None
+        found = _wtrans.running(sid) if ours and not self._own(sid) else None
         if not found:
             return "", "", ""
         if not found[0]:
@@ -796,12 +824,19 @@ class App(top.App):
         return "", found[0], found[1] if os.path.isdir(found[1]) else os.path.expanduser("~")
 
     def attach(self, job_id: str) -> bool:
-        """Open the running session of that row in the pane; False if none runs. Whatever ends the pane only detaches from it."""
+        """Open the background session of that row in the pane; False if it is none. Whatever ends the pane only detaches from it."""
         v, sid = self.v, self._session(job_id)
         main = f"main:{sid}"
         if self.pane and not self.pane.stop_at and self.pane_job in (job_id, main):
             return self._in_pane(self.pane_job)
+        if own := self._own(sid):
+            self._select(own.id)
+            v.chat = True
+            return True
         why, job, cwd = self._look_running(job_id)  # not the cached answer
+        word = "running" if job else "reopened"
+        if not job and not why:
+            why, job, cwd = self._look_ended(job_id)
         if not job:
             v.msg = why or v.msg
             return bool(why)
@@ -814,7 +849,7 @@ class App(top.App):
         if self._pending or self.open:
             v.msg = "another CLI is just being opened: try again in a moment"
             return True
-        self.why = f"claude in the running session{' of this sub-agent' if main != job_id else ''}; Ctrl+C there interrupts its turn"
+        self.why = f"claude in the {word} session{' of this sub-agent' if main != job_id else ''}; Ctrl+C there interrupts its turn"
         self.why += "; your text is kept in agent-top" if v.buf.strip() else ""
         if main in self.m.rows:
             self._select(main)
@@ -825,24 +860,39 @@ class App(top.App):
         return True
 
     def _check(self, job_id: str) -> tuple[str, str, str]:
-        r = self.m.rows.get(job_id)
+        r, sid = self.m.rows.get(job_id), self._session(job_id)
         if why := self._look_running(job_id)[0]:
             return why, "", ""
-        sid = job_id[5:]
         if not r and sid.lower() not in self.m.waits:  # one that waits is listed without a row
             return "this agent is no longer listed", "", ""
-        if not r or not job_id.startswith("main:") or r["status"] != "done":
+        if not r:
             return "it belongs to its own terminal and takes no input here", "", ""
         if r.get("uid") != top._uid():
             return "it belongs to another user and takes no input here", "", ""
-        t = self.m.transcripts.get(job_id)
-        cwd = self.m.info.get(job_id, {}).get("cwd") or (t.cwd if t else "")
-        if not _SESSION.fullmatch(sid) or not os.path.isdir(cwd):
-            return "its session id or folder is not known", "", ""
+        if r.get("pool", "claude") != "claude":
+            return "it is no session of claude: Enter in PLATFORMS opens its platform", "", ""
+        main = f"main:{sid}"
+        t = self.m.transcripts.get(main)
+        cwd = self.m.info.get(main, {}).get("cwd") or (t.cwd if t else "")
+        if cwd and not os.path.isdir(cwd):
+            return f"its folder is gone: make {top._tilde(cwd)} again, then press Enter here", "", ""
+        if not _SESSION.fullmatch(sid) or not cwd:
+            return "its session id or folder is not known: claude --resume in its folder lists what can be opened", "", ""
+        if self._own(sid):
+            return "", sid, cwd
         from agent_system.observe import _wtrans
 
         why = _wtrans.live_elsewhere(sid, ())
-        return (f"not resumed: {why}" if why else ""), sid, cwd
+        if why:
+            return f"not resumed: {why}", sid, cwd
+        lead = self.m.rows.get(main, r)
+        if lead["status"] != "done" and not _wtrans.ended_job(sid):  # it never said that it ended: killed, or retired
+            if not _wtrans.find(sid):  # of another claude folder, whose list of running sessions is not read here
+                return "its transcript is not here, so it cannot be told whether it still runs", sid, cwd
+            now = dt.datetime.now(dt.UTC).timestamp()
+            if now - dt.datetime.fromisoformat(lead["updated_at"].replace("Z", "+00:00")).timestamp() < JUST_NOW:
+                return "it was at work a moment ago and may still run: try again in a minute", sid, cwd
+        return "", sid, cwd
 
     # -- keys --
 
@@ -985,7 +1035,7 @@ class App(top.App):
             else:
                 v.chat = True
                 if (job := self.selected()) and not self.aimed():
-                    self.attach(job.id)
+                    self.enter(job.id)
         elif ask and ask.question:
             if not self._ask_visible or self._ask_at is None or time.monotonic() - self._ask_at < MIN_SHOWN:
                 v.msg = "the question was not on the screen long enough: press Enter again"
@@ -1365,16 +1415,19 @@ class App(top.App):
         """A new conversation of the target backend, or one that resumes the selected session; None = not possible."""
         v = self.v
         if self._elsewhere():
+            own = self._own(self._session(v.target))
+            if own:
+                return own
             if self.attach(v.target):  # the text stays in the input
                 return None
             why, sid, cwd = self._check(v.target)  # not the cached answer: a second process must never start
             if why:
                 v.msg = why
                 return None
-            old = next((r for r in self.m.roots if r.sid == sid), None)
+            old = self._own(sid)
             if old:
                 return old
-            t = self.m.transcript(next((j for j in self.m.jobs() if j.id == v.target), None))
+            t = self.m.transcript(next((j for j in self.m.jobs() if j.id == f"main:{sid}"), None))
             be = cast(Driver, self.m.backends["claude"])
             conv = Live(len(self.m.roots) + 1, be, cwd, list(self.extra.get(be.name, [])), self.m.conv_event, sid=sid)
             if t:
@@ -1490,7 +1543,7 @@ class App(top.App):
         elif not job:
             v.msg = "nothing is selected. Enter in PLATFORMS opens a platform"
         elif not self.attach(job.id) and not self._in_pane(job.id):
-            why, sid, cwd = self.resumable(job.id)
+            why, sid, cwd = self._check(job.id)  # not the cached answer
             if why:
                 v.msg = why
             else:
@@ -1695,9 +1748,12 @@ class App(top.App):
         if c:
             return f"@{c.backend.name}#{c.n}"
         if self._elsewhere():
+            main = t.startswith("main:")
             if self.running(t)[1]:
-                return f"@claude ({'running' if t.startswith('main:') else 'its lead runs'}: Enter opens it)"
-            return "@nobody" if self.resumable(t)[0] else "@claude (resume)"
+                return f"@claude ({'running' if main else 'its lead runs'}: Enter opens it)"
+            if self.ended(t)[1]:
+                return f"@claude ({'stopped' if main else 'its lead stopped'}: Enter opens it)"
+            return "@nobody" if self.resumable(t)[0] else "@claude (resume)" if main else "@claude (resume its lead)"
         return f"@{t if t in self.m.backends else next(iter(self.m.backends), 'nobody')} (new)"
 
     def items(self, job: top.Job) -> list[chat.Item]:
@@ -1757,10 +1813,11 @@ class App(top.App):
     def note(self, job: top.Job) -> str:
         if job.conv:
             return ""
-        if self.running(job.id)[1]:
-            return "Enter opens the running session" + ("" if job.id.startswith("main:") else " of its lead")
+        lead = "" if job.id.startswith("main:") else " of its lead"
+        if self.running(job.id)[1] or self.ended(job.id)[1]:
+            return f"Enter opens the {'running' if self.running(job.id)[1] else 'stopped'} session{lead}"
         why = self.resumable(job.id)[0]
-        return "sending resumes it" if not why else f"view only: {why}"
+        return f"view only: {why}" if why else f"sending resumes the session{lead}" if lead else "sending resumes it"
 
     def meta(self, job: top.Job) -> list[tuple[str, str]]:
         c, r = job.conv, job.row
@@ -1794,11 +1851,12 @@ class App(top.App):
         elif c:
             text = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", str(getattr(c, "model", "")), top._tilde(c.cwd))))
         elif self._elsewhere():
-            job, folder = self.running(v.target)[1:]
+            word = "running" if self.running(v.target)[1] else "stopped"
+            job, folder = (self.running if word == "running" else self.ended)(v.target)[1:]
             why, sid, cwd = self.resumable(v.target)
             text = f"nobody: {why}" if why else f"resume claude session {sid[:8]} · {top._tilde(cwd)}"
             if job:
-                text = f"running claude session {job} · {top._tilde(folder)}"
+                text = f"{word} claude session {job} · {top._tilde(folder)}"
         else:
             name = v.target if v.target in self.m.backends else next(iter(self.m.backends), "")
             be = self.m.backends.get(name)
