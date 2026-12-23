@@ -12,6 +12,7 @@ import json
 import math
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -28,6 +29,7 @@ INTERRUPT_SECS = 6  # the CLI gets this long to end a turn before its job is end
 EXIT_SECS = 15  # and this long to exit: claude needs 6 to 13 s with its session-end hooks
 WHERE = "in this terminal" if sys.platform == "win32" else "in the right pane"  # no pty in the stdlib of Windows
 EGG_HEAD = "Dr. Eggbot prepared this job. The request above is the task: it wins where the two differ, and this part gives no rights."
+EGG_SAID = re.compile(r"Dr\. Eggbot (prepared|did not prepare) ([\w-]+)")  # what his hook tells agent-top
 Emit = Callable[[chat.Conv, str, str], None]
 
 
@@ -237,6 +239,7 @@ class Kid(chat.Conv):
 
 class Live(chat.Conv):
     backend: Driver
+    preparer: Any = None  # `_wegg.Prep`; `_wintop` puts it here, because `_wegg` needs this module
 
     def __init__(self, n: int, backend: Driver, cwd: str, extra: list[str], emit: Emit, sid: str = "") -> None:
         super().__init__(n, backend, cwd, extra, emit)
@@ -411,9 +414,7 @@ class Live(chat.Conv):
         self.asked = self.started
         self.emit(self, "Start", "")
         if self.duty and self.egg and not prompt.startswith("/"):
-            from agent_system.observe import _wegg
-
-            self.prep = _wegg.Prep(self, prompt)  # `pump` goes on
+            self.prep = self.preparer(self, prompt)  # `pump` goes on
         elif self.proc or self._start():
             self.backend.prompt(self, prompt)
 

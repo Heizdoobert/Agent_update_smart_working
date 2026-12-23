@@ -497,10 +497,8 @@ class Claude(_winlive.Driver):
             egg.egg_done("Dr. Eggbot did not run, or was cut off: the role got its brief as it was.", False)
 
     def _hook(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
-        from agent_system.observe import _wegg
-
         out = str(d.get("stdout") or "")
-        if d.get("hook_event") != "PreToolUse" or not (m := _wegg.SAID.search(out)) or not (egg := conv.kids.get(f"egg:{m[2]}")):
+        if d.get("hook_event") != "PreToolUse" or not (m := _winlive.EGG_SAID.search(out)) or not (egg := conv.kids.get(f"egg:{m[2]}")):
             return
         new = json.loads(out)["hookSpecificOutput"]["updatedInput"]
         given = next(i.text for i in egg.items if i.kind == "user")

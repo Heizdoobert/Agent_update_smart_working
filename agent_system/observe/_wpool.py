@@ -70,6 +70,16 @@ class Run:
     to: str = ""  # the conversation it was sent to
 
 
+def _said(i: chat.Item) -> str:
+    """What an agent answered; a helper of claude can hand its report over with a tool instead."""
+    if i.kind == "tool" and i.name == "SubagentHandback":
+        try:
+            return str(json.loads(i.inp)["message"]).strip()
+        except (ValueError, KeyError, TypeError):
+            return ""
+    return i.text.strip() if i.kind == "text" else ""
+
+
 def masked(text: str) -> str:
     """Without control characters first: one in the middle of a secret would hide it."""
     return redact.mask_text("\n".join(chat.clean(ln) for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))
@@ -206,8 +216,6 @@ class Pool:
                     self._dirty.add(r.folder)
 
     def _over(self, conv: chat.Conv) -> None:
-        from agent_system.observe._whub import _said  # it draws the pool
-
         run = self._run(conv)
         if not run or run.state in OVER:
             return

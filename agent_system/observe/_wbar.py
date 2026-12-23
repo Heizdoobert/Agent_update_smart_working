@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from agent_system.observe import _whub, _winboard, top
+from agent_system.observe import _whub, _winboard, _wpool, top
 from agent_system.observe._winlive import Kid, Limit, Live, Task
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -212,4 +212,4 @@ class Bar:
     @staticmethod
     def _output(root: Live, t: Task) -> str:
         kid = root.kids.get(t.key)
-        return next((s for i in reversed(kid.items) if (s := _whub._said(i))), "") if kid else t.out
+        return next((s for i in reversed(kid.items) if (s := _wpool._said(i))), "") if kid else t.out

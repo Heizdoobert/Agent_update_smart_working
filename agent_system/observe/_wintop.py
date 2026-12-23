@@ -23,8 +23,10 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Any, cast
 
-from agent_system.observe import _wbar, _wfiles, _whub, _winboard, _wpool, _wrole, _wteam, _wusage, chat, redact, roster, top
+from agent_system.observe import _wbar, _wegg, _wfiles, _whub, _winboard, _wpool, _wrole, _wteam, _wusage, chat, redact, roster, top
 from agent_system.observe._winlive import EXIT_SECS, WHERE, Ask, Driver, Kid, Live
+
+Live.preparer = _wegg.Prep
 
 # one line per backend: (module, class)
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
