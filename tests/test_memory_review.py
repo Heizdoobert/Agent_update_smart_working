@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ def _no_prompt(prompt: str) -> str:
     raise AssertionError(f"unexpected prompt {prompt!r}")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 def test_poisoned_row_is_never_published(dbs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     inbox, appr = dbs
     good = inbox_add("Use pytest -q", "t", inbox)
@@ -64,6 +66,7 @@ def test_poisoned_row_is_never_published(dbs: tuple[Path, Path], monkeypatch: py
     assert sorted(p.name for p in appr.parent.iterdir()) == ["approved.db", "inbox.db"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 @pytest.mark.parametrize("approve_all", [False, True])
 def test_approval_is_bound_to_the_displayed_sha(dbs: tuple[Path, Path], approve_all: bool, capsys: pytest.CaptureFixture[str]) -> None:
     inbox, appr = dbs
@@ -79,6 +82,7 @@ def test_approval_is_bound_to_the_displayed_sha(dbs: tuple[Path, Path], approve_
     assert not appr.exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 def test_approve_one_then_it_is_not_pending(dbs: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
     inbox, appr = dbs
     a, b = inbox_add("one", "t", inbox), inbox_add("two\tx", "t", inbox)
@@ -124,12 +128,14 @@ def test_wrong_count_approves_nothing(dbs: tuple[Path, Path]) -> None:
     assert not appr.exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 def test_nothing_to_approve(dbs: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
     inbox, appr = dbs
     assert review.cmd_review(_args(approve_all=True, inbox=inbox, approved=appr), read_tty=_no_prompt) == 0
     assert capsys.readouterr().out.endswith("approved 0\n")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 def test_row_added_at_the_prompt_stays_pending(dbs: tuple[Path, Path]) -> None:
     inbox, appr = dbs
     first = inbox_add("first", "t", inbox)
@@ -152,6 +158,7 @@ def test_symlinked_inbox_is_refused(dbs: tuple[Path, Path], tmp_path: Path) -> N
     assert review.cmd_review(_args(inbox=inbox, approved=appr)) == 3
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 def test_approve_all_shows_the_whole_row_before_the_prompt(dbs: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
     inbox, appr = dbs
     text = "harmless " * 400 + "PAYLOAD"
@@ -170,6 +177,7 @@ def test_approve_all_shows_the_whole_row_before_the_prompt(dbs: tuple[Path, Path
     assert not appr.exists()  # a bare Enter approves nothing
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 def test_oversized_inbox_is_refused(dbs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     inbox, appr = dbs
     inbox_add("ok", "t", inbox)
@@ -180,6 +188,7 @@ def test_oversized_inbox_is_refused(dbs: tuple[Path, Path], monkeypatch: pytest.
     assert "larger than" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 @pytest.mark.parametrize(
     "ddl",
     [
@@ -206,6 +215,7 @@ def test_usage_errors(flags: list[str]) -> None:
     assert main(["memory", "review", *flags]) == 2
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 def test_default_read_tty(dbs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     inbox, appr = dbs
     inbox_add("ok", "t", inbox)

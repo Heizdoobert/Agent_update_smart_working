@@ -31,7 +31,8 @@ def test_inbox_add_returns_row_sha_and_dedups(tmp_path: Path) -> None:
     assert sha == inbox.row_sha("mem", "", "Use ruff for linting.", "session-1")
     assert inbox.inbox_add("Use ruff for linting.", "session-1", db) == sha
     assert _rows(db) == [(sha, "mem", "", "Use ruff for linting.", "session-1")]
-    assert stat.S_IMODE(os.stat(db).st_mode) == 0o644
+    if sys.platform != "win32":  # no POSIX permission bits there
+        assert stat.S_IMODE(os.stat(db).st_mode) == 0o644
     con = sqlite3.connect(db)
     try:
         assert con.execute("PRAGMA journal_mode").fetchone()[0] == "delete"

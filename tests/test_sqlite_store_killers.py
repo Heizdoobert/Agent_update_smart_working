@@ -212,6 +212,7 @@ def test_default_db_dir_prefers_env_then_home_dot_dir(tmp_path: Path, monkeypatc
 
     monkeypatch.delenv("AGENT_SYSTEM_DB_DIR")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # Path.home() on Windows
     default = SQLiteStore()
     assert default.db_path == tmp_path / "home" / ".agent_system" / "agent_system.db"
     assert default.db_path.exists()
