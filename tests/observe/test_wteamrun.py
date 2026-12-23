@@ -90,13 +90,15 @@ class Lead:
 
 @pytest.fixture
 def lead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Lead]:
-    (tmp_path / "fake.py").write_text(FAKE)
+    path = tmp_path / "bin"  # not where the job works: Windows would find it there first, and `_winproc` refuses that
+    path.mkdir()
+    (path / "fake.py").write_text(FAKE)
     if sys.platform == "win32":  # as npm installs it
-        (tmp_path / "codex.cmd").write_text(f'@"{sys.executable}" "%~dp0fake.py" %*\n')
+        (path / "codex.cmd").write_text(f'@"{sys.executable}" "%~dp0fake.py" %*\n')
     else:
-        (tmp_path / "codex").write_text(f"#!/bin/sh\nexec '{sys.executable}' '{tmp_path}/fake.py' \"$@\"\n")
-        (tmp_path / "codex").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+        (path / "codex").write_text(f"#!/bin/sh\nexec '{sys.executable}' '{path}/fake.py' \"$@\"\n")
+        (path / "codex").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{path}{os.pathsep}{os.environ['PATH']}")
     one = Lead(tmp_path)
     try:
         yield one
