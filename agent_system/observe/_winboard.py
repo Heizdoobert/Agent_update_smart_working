@@ -172,6 +172,7 @@ class Row:
     second: str = ""
     title: str | None = None  # instead of the job's own
     where: str = ""  # its session, if that has no line of its own
+    spare: bool = False  # left out when the board is full
 
 
 def team(j: Any, short: bool = False) -> str:
@@ -243,7 +244,7 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
         if TIERS.get(role, "") != tier:  # what is urgent goes first, so a tier can come twice
             tier = TIERS.get(role, "")
             if tier and not tight:
-                out.append(Row(text=[(f"── {tier}", "comment")]))
+                out.append(Row(text=[(f"── {tier}", "comment")], spare=True))
         old = [j for j in mine if foldable(j) and not _own(j)]
         shown = [j for j in mine if role in app.opened or j.id == sel or _own(j) or not foldable(j)]
         fold = f"+ {len(old)} old"
@@ -547,6 +548,8 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
         c.put(y, x + 2, [("no agents yet", "comment")], x + width)
         c.put(y + 1, x + 2, [("^K starts a conversation", "comment")], x + width)
         return
+    if sum(2 if r.job else 1 for r in entries) > height:
+        entries = [r for r in entries if not r.spare]
     sizes = [2 if r.job else 1 for r in entries]
     if sum(sizes) > height:
         v.tight = True  # Up and Down go through the same list
