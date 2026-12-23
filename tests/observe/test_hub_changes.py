@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -104,14 +105,15 @@ def test_without_commits_detached_and_no_git(folder: Path, tmp_path: Path) -> No
 def test_odd_names_and_bytes(folder: Path) -> None:
     (folder / "\x1b[31mred\n.txt").touch()
     (folder / "tên.txt").touch()
-    with open(os.fsencode(folder) + b"/\xff\x9b2J.txt", "wb"):
-        pass
+    new = 2
+    with contextlib.suppress(OSError), open(os.fsencode(folder) + b"/\xff\x9b2J.txt", "wb"):  # macOS takes no such name
+        new = 3
     (folder / "a.txt").write_bytes(b"one\n\x1b]52;c;ZQ==\x07\x1b[2Jx\n\tt\x00ab\n".replace(b"\x00", b"") + "\u202e\x9b日本\r\n".encode())
     (folder / "b.bin").write_bytes(b"\0\1\2")
     git(folder, "add", "b.bin")
     repo = _whub.Repo()
     head, lines = read(folder, repo)
-    assert head == "main · 2 changed, 3 new" and lines
+    assert head == f"main · 2 changed, {new} new" and lines
     text = screen(str(folder), repo, 40, 100)[0]
     assert "<U+001B>]52;c;ZQ==<U+0007><U+001B>[2Jx" in text and "+    tab" in text and "<U+202E><U+009B>日" in text
     assert "tên.txt" in text and r"\033[31mred\n.txt" in text and "Binary files /dev/null and b/b.bin differ" in text
