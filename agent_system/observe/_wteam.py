@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import unicodedata
@@ -135,6 +136,10 @@ def models(backends: Mapping[str, Any]) -> list[tuple[str, str]]:
 # ---- the file ---------------------------------------------------------------
 
 
+class _Bad(ValueError):
+    """Why the file is not used."""
+
+
 def path() -> str:
     base = os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if sys.platform == "win32" else "") or ""
     return os.path.join(base if os.path.isabs(base) else os.path.expanduser("~/.config"), "agent-top", "team.json")
@@ -165,44 +170,73 @@ def problem(d: Any) -> str:
     return ""
 
 
-def load() -> tuple[Config, str]:
-    """The saved team, or the defaults and why the file is not used. It is never written here."""
+def read() -> tuple[Config, str, object]:
+    """The saved team, or the defaults and why the file is not used; and what was on disk, for `save` (None = no file)."""
     name = path()
+    seen: object = None
     try:
-        if os.path.exists(name) and not os.path.isfile(name):
-            raise ValueError("it is no file")
+        st = os.stat(name)
+        seen = (st.st_ino, st.st_mtime_ns, st.st_size)  # for what cannot be read, or not whole
+        if not stat.S_ISREG(st.st_mode):
+            raise _Bad("it is no file")
         with open(name, "rb") as f:
             raw = f.read(MAX_FILE + 1)
         if len(raw) > MAX_FILE:
-            raise ValueError("it is too big")
+            raise _Bad("it is too big")
+        seen = raw
         d = json.loads(raw)
         why = problem(d)
     except FileNotFoundError:
-        return defaults(), ""
+        return defaults(), "", None
     except OSError as e:
         why = str(e.strerror)
-    except (ValueError, RecursionError) as e:
-        why = str(e) if str(e).startswith("it is") else "it is no JSON"
-    return (defaults(), f"team.json not used, defaults shown: {why}") if why else (d, "")
+    except _Bad as e:
+        why = str(e)
+    except (ValueError, RecursionError):
+        why = "it is no JSON"
+    return (defaults(), f"team.json not used, defaults shown: {why}", seen) if why else (d, "", seen)
 
 
-def save(cfg: Config) -> None:
-    """Whole or not at all, for this account only. Raises OSError, or ValueError for a team that `load` would not take."""
+def load() -> tuple[Config, str]:
+    """The saved team, or the defaults and why the file is not used. It is never written here."""
+    return read()[:2]
+
+
+def save(cfg: Config, seen: object) -> tuple[object, str]:
+    """Whole or not at all, for this account only. `seen` is what `read` or the last `save` gave: another file is never lost.
+
+    Gives what is on disk now, and the name a file that was not valid was moved to ("" if none). Raises OSError, or
+    ValueError if `load` would not take the team, the file is a link, or it changed since `seen`: then nothing is written.
+    """
     if why := problem(cfg):
         raise ValueError(why)
-    name = os.path.realpath(path())  # a link stays one
+    name, raw, bad = path(), json.dumps(cfg, ensure_ascii=False, indent=2).encode(), ""
     os.makedirs(os.path.dirname(name), mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(name), prefix=".team-")  # mode 600
     try:
-        with open(fd, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        with open(fd, "wb") as f:
+            f.write(raw)
             f.flush()
             os.fsync(f.fileno())
+        # ponytail: no lock, so a write of another program in the next few microseconds is lost
+        if os.path.islink(name):
+            raise ValueError("team.json is a link, nothing saved")
+        _, why, now = read()
+        if now != seen:
+            raise ValueError("team.json changed on disk, nothing saved: reopen it")
+        if why:
+            if not os.path.isfile(name):
+                raise ValueError("team.json is no file, nothing saved")
+            n = 1
+            while os.path.lexists(bad := f"{name}.bad{n if n > 1 else ''}"):
+                n += 1
+            os.rename(name, bad)
         os.replace(tmp, name)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    return raw, os.path.basename(bad)
 
 
 # ---- what claude gets -------------------------------------------------------
@@ -287,7 +321,7 @@ class Screen:
 
     def __init__(self, app: Any) -> None:
         self.app = app
-        self.saved, self.bad = load()
+        self.saved, self.bad, self.seen = read()
         self.cfg: Config = {k: dict(v) for k, v in self.saved.items()}
         self.row = 0
         self.field = ""  # prompt | constraints, while one is edited: its text is then in v.buf
@@ -376,14 +410,16 @@ class Screen:
             v.msg = "recommended models are set" + (": s saves" if self.dirty else "")
         elif k == "s":
             try:
-                save(self.cfg)
+                self.seen, moved = save(self.cfg, self.seen)
             except (OSError, ValueError) as e:
                 v.msg = f"cannot save: {getattr(e, 'strerror', None) or e}"
                 return
             self.saved, self.bad = {n: dict(x) for n, x in self.cfg.items()}, ""
-            v.msg = f"saved in {top._tilde(path())}"
+            v.msg = f"saved; the old file is now {moved}" if moved else f"saved in {top._tilde(path())}"
         elif k == "n":
-            if self.dirty or self.bad:
+            if self.bad:
+                v.msg = f"{self.bad}. s saves them"
+            elif self.dirty:
                 v.msg = "save it first: a session gets the saved team"
             elif "claude" not in self.app.m.backends:
                 v.msg = "claude is not available"
