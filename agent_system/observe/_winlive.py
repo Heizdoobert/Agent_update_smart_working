@@ -73,6 +73,10 @@ class Driver(chat.Backend):
     def prompt(self, conv: Live, text: str) -> None:
         raise NotImplementedError
 
+    def steer(self, conv: Live, text: str) -> str:
+        """Send a message into the running turn. Its id, to find it in `Live.unread`; "" = not possible, so it is queued."""
+        return ""
+
     def read(self, conv: Any, d: dict[str, Any]) -> None:
         """One JSON message from the CLI."""
         raise NotImplementedError
@@ -165,6 +169,7 @@ class Live(chat.Conv):
         self.owner: dict[str, chat.Conv] = {}  # tool call id -> the agent that made it
         self.asks: list[Ask] = []
         self.waiting: list[tuple[str, str]] = []  # (what is shown, what is sent), one turn each
+        self.unread: dict[str, str] = {}  # sent into the running turn, not yet taken by the CLI: id -> what is shown
         self.mem: dict[str, Any] = {}  # the driver's own state for the current process; empty after each start
         self._outbox: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
         self.leaving = False  # this process was told to exit
@@ -173,9 +178,14 @@ class Live(chat.Conv):
     # -- for the user interface --
 
     def send(self, prompt: str, shown: str = "") -> bool:
-        """Start a turn, or queue it behind the running one."""
+        """Start a turn; while one runs, send it into that turn, or queue it if the CLI cannot take it now."""
         if self.closing:
             return False
+        if self.proc and self.state == "running" and not (self.waiting or self.leaving or self.stop_at):
+            if uid := self.backend.steer(self, prompt):
+                self.unread[uid] = shown or prompt
+                self.add(chat.Item("user", shown or prompt))
+                return True
         self.waiting.append((shown or prompt, prompt))
         self._next()
         return True
@@ -280,6 +290,12 @@ class Live(chat.Conv):
             self.stop_at, self.kills = 0.0, 0
             self._next()
 
+    def drop_unread(self) -> None:
+        """What was sent into the turn will not be read any more."""
+        for text in self.unread.values():
+            self.add(chat.Item("note", f"{self.backend.name} had not read this yet: {chat.clip(chat.clean(text), 200)}", status="hint"))
+        self.unread.clear()
+
     # -- process --
 
     def _deny_all(self) -> None:
@@ -344,6 +360,7 @@ class Live(chat.Conv):
                 self.add(chat.Item("note", f"{self.backend.name} exited in the middle of the turn", status="fail"))
             self._outbox.put(None)
             self.asks.clear()
+            self.drop_unread()
             for kid in self.kids.values():
                 kid.end("stopped", "" if self.leaving else "its process ended")
             self.stop_at, self.kills, self.leaving = 0.0, 0, False
