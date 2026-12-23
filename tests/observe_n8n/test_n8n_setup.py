@@ -145,7 +145,7 @@ def test_setup_creates_once_and_is_idempotent(n8n: tuple[Fake, str], tmp_path: P
     assert fake.creds[0]["data"] == {"name": "X-Agent-Events-Secret", "value": SECRET}
     assert fake.creds[1]["type"] == "httpBasicAuth" and fake.creds[1]["data"]["user"] == "viewer"
     assert sorted(w["name"] for w in fake.workflows.values()) == ["Agent events ingest", "Agent ledger pipeline", "Agent roster page"]
-    assert len(fake.published) == 2  # ingest + roster page; the sub-workflow pipeline is never published
+    assert len(fake.published) == 3  # n8n refuses to publish ingest while its sub-workflow (pipeline) is unpublished
     ids_path = tmp_path / "ids.json"
     assert oct(ids_path.stat().st_mode & 0o777) == "0o600"
     ids = json.loads(ids_path.read_text(encoding="utf-8"))
@@ -153,10 +153,10 @@ def test_setup_creates_once_and_is_idempotent(n8n: tuple[Fake, str], tmp_path: P
 
     assert _run(url, tmp_path) == 0
     assert len(fake.tables) == 2 and len(fake.creds) == 2 and len(fake.workflows) == 3
-    assert len(fake.published) == 4
+    assert len(fake.published) == 6
     for key in ("workflow_id", "pipeline_workflow_id", "roster_page_workflow_id"):
         assert ("PUT", f"/api/v1/workflows/{ids[key]}") in fake.log
-    assert ids["pipeline_workflow_id"] not in fake.published
+    assert fake.published.index(ids["pipeline_workflow_id"]) < fake.published.index(ids["workflow_id"])
     out = capsys.readouterr()
     assert SECRET not in out.out + out.err and API_KEY not in out.out + out.err
 

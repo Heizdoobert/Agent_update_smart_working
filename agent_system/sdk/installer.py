@@ -177,13 +177,14 @@ def _run_config_write(item: dict[str, Any], write: Callable[[], object]) -> None
 def inject_opencode_mcp_json(path: Path, command: str, args: list[str]) -> None:
     """Insert or update the ``agent-system`` MCP server in OpenCode config.
 
-    V2 schema (``mcp.servers``) preferred; V1 fallback (``mcp`` direct).
-    Preserves every other key in the file. Raises ConfigParseError on unparseable content.
+    Writes the V2 schema (``mcp.servers``). Preserves every other key in the file. Raises ConfigParseError on unparseable content.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     data = _load_json_object(path)
-    if not isinstance(data.get("mcp"), dict) or not isinstance(data["mcp"].get("servers"), dict):
-        data["mcp"] = {"servers": {}}
+    if not isinstance(data.get("mcp"), dict):
+        data["mcp"] = {}
+    if not isinstance(data["mcp"].get("servers"), dict):
+        data["mcp"]["servers"] = {}  # V1 entries (``mcp.<name>``) stay: OpenCode reads both
     entry: dict[str, Any] = {"type": "local", "command": [command, *args]}
     data["mcp"]["servers"]["agent-system"] = entry
     _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
@@ -237,6 +238,40 @@ def inject_mcp_config(config_path: Path, server_name: str = "agent-system") -> b
     data["mcpServers"][server_name] = get_mcp_server_entry()
     _atomic_write_text(config_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return True
+
+
+_HOOK_EVENTS = (
+    "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart", "SubagentStop", "Stop", "SessionEnd",
+)
+
+
+def install_claude_hooks(path: Path | None = None) -> bool:
+    """Add the observe and grep-symbol hooks to Claude Code's settings.json; True when the file changed.
+
+    A hook that is already there in any form (another path, another interpreter) is left as it is.
+    """
+    path = path or Path.home() / ".claude" / "settings.json"
+    data = _load_json_object(path)
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ConfigParseError(f"refusing to change {path}: \"hooks\" is not an object")
+    observe = Path(__file__).resolve().parents[1] / "observe" / "hook.py"
+    events: dict[str, Any] = {"type": "command", "command": f'"{sys.executable}" -s -P "{observe.as_posix()}"', "async": True, "timeout": 10}
+    grep: dict[str, Any] = {"type": "command", "command": f'"{sys.executable}" -I -m agent_system.grephook.claude', "timeout": 5}
+    wanted: list[tuple[str, str, dict[str, Any]]] = [(e, r"(observe|agent-events)/hook\.py", {"hooks": [events]}) for e in _HOOK_EVENTS]
+    wanted.append(("PostToolUse", "grephook", {"matcher": "Bash|Grep", "hooks": [grep]}))
+    changed = False
+    for event, known, group in wanted:
+        groups = hooks.setdefault(event, [])
+        if not isinstance(groups, list):
+            raise ConfigParseError(f"refusing to change {path}: hooks.{event} is not a list")
+        if not re.search(known, json.dumps(groups)):
+            groups.append(group)
+            changed = True
+    if changed:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    return changed
 
 
 def install_agent_environment(
