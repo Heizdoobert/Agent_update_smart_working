@@ -43,6 +43,10 @@ class Job:
 
 
 class App:
+    pane: Any = None
+    pane_job = pane_hint = ""
+    focus = False
+
     def __init__(self, jobs: list[Job], items: list[chat.Item] | None = None) -> None:
         self.v = top.View(cwd="D:\\work\\chat")
         self._jobs, self._items = jobs, items or []
