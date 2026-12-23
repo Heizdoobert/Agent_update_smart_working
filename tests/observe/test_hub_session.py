@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +50,7 @@ def screen(a: _wintop.App, h: int = 45, w: int = 160) -> str:
 
 
 def elsewhere(a: _wintop.App, sid: str, ended: bool = True, **more: Any) -> str:
-    base = {"session_id": sid, "uid": os.getuid(), "cwd": a.v.cwd, **more}
+    base = {"session_id": sid, "uid": top._uid(), "cwd": a.v.cwd, **more}
     for i, name in enumerate(("SessionStart", "UserPromptSubmit", *(["SessionEnd"] if ended else []))):
         a.m.ingest({**base, "ts": f"2026-12-23T10:00:0{i}.000Z", "event": name, "input": "go", "tool_calls": 1})
     a.m.rows[f"main:{sid}"]["tool_calls"] = 1
@@ -210,7 +209,7 @@ def test_who_takes_no_text_says_why_and_nobody_else_gets_it(
     more = {"other user": {"uid": 1 << 20}, "codex": {"source_tool": "codex"}}.get(what, {})
     row = elsewhere(app, SIDS[0], what != "runs", **more)
     if what == "helper":
-        app.m.ingest({"session_id": SIDS[0], "uid": os.getuid(), "ts": "2026-12-23T10:00:05.000Z", "event": "SubagentStart",
+        app.m.ingest({"session_id": SIDS[0], "uid": top._uid(), "ts": "2026-12-23T10:00:05.000Z", "event": "SubagentStart",
                       "agent_id": "a1", "agent_type": "Explore"})  # fmt: skip
         row = "a1"
     if what == "gone":
