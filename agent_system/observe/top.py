@@ -643,6 +643,7 @@ class App:
         self.why = ""  # said before it opens
         self.pane: Any = None  # a CLI inside this window (`_wpane.Pane`), and whether it gets the keys
         self.focus = False
+        self.ascii = False  # no signs that this terminal may not have
         self.open: tuple[list[str], str, dict[str, str]] | None = None  # argv, cwd, env of the real CLI to run now
 
     def feed(self, keys: list[str]) -> None:
@@ -817,6 +818,8 @@ def run_tui(app: App) -> None:
     import signal
 
     locale.setlocale(locale.LC_ALL, "")
+    if sys.platform != "win32":
+        app.ascii = locale.nl_langinfo(locale.CODESET).upper() != "UTF-8" or os.environ.get("TERM") == "linux"
     if sys.platform == "win32":  # no nl_langinfo there
         locale.setlocale(locale.LC_CTYPE, ".UTF-8")
     elif locale.nl_langinfo(locale.CODESET).upper() != "UTF-8":
@@ -832,7 +835,7 @@ def run_tui(app: App) -> None:
     keymap = {
         curses.KEY_UP: "UP", curses.KEY_DOWN: "DOWN", curses.KEY_LEFT: "LEFT", curses.KEY_RIGHT: "RIGHT", curses.KEY_PPAGE: "PGUP",
         curses.KEY_NPAGE: "PGDN", curses.KEY_HOME: "HOME", curses.KEY_END: "END", curses.KEY_DC: "DELETE",
-        curses.KEY_BACKSPACE: "BACKSPACE", curses.KEY_ENTER: "ENTER",
+        curses.KEY_BACKSPACE: "BACKSPACE", curses.KEY_BTAB: "BACKTAB", curses.KEY_ENTER: "ENTER",
     }  # fmt: skip
     wheel_down = getattr(curses, "BUTTON5_PRESSED", 0x200000)
     if sys.platform == "win32":
@@ -1004,9 +1007,16 @@ def run_tui(app: App) -> None:
             elif app.open:
                 real_cli(scr)
 
+    restore = _wintui.true_colour() if hasattr(app, "draw") else lambda: None
+
+    def begin(scr: Any) -> None:
+        restore()
+        loop(scr)
+
     try:
-        curses.wrapper(loop)
+        curses.wrapper(begin)
     finally:
+        restore()
         if sys.platform != "win32":
             for sig in (signal.SIGTERM, signal.SIGHUP):  # a second one must not cut `close` short: it is bounded
                 signal.signal(sig, signal.SIG_IGN)

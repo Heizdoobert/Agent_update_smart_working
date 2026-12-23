@@ -1,8 +1,12 @@
-"""The Dracula theme of the agent-top TUI, and what it needs only on Windows (PDCurses through windows-curses)."""
+"""The colours of the agent-top TUI (Catppuccin Mocha), and what it needs only on Windows (PDCurses through windows-curses)."""
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
@@ -60,25 +64,31 @@ def resized(curses: Any, scr: Any) -> bool:
     return bool(scr.getmaxyx() != before)  # no repaint every tick for a size curses will not take
 
 
-# Dracula (draculatheme.com)
-DRACULA = {
-    "bg": 0x282A36,
-    "line": 0x44475A,
-    "fg": 0xF8F8F2,
-    "comment": 0x6272A4,
-    "cyan": 0x8BE9FD,
-    "green": 0x50FA7B,
-    "orange": 0xFFB86C,
-    "pink": 0xFF79C6,
-    "purple": 0xBD93F9,
-    "red": 0xFF5555,
-    "yellow": 0xF1FA8C,
+# Catppuccin Mocha (catppuccin.com), with the two backgrounds of the hub: a selected row and the gate
+PALETTE = {
+    "bg": 0x1E1E2E,
+    "line": 0x313244,
+    "fg": 0xCDD6F4,
+    "comment": 0x9399B2,
+    "cyan": 0x89DCEB,
+    "green": 0xA6E3A1,
+    "orange": 0xFAB387,
+    "pink": 0xF5C2E7,
+    "purple": 0xCBA6F7,
+    "red": 0xF38BA8,
+    "yellow": 0xF9E2AF,
+    "dark": 0x585B70,
+    "border": 0x7F849C,
+    "gold": 0xF5CB7B,
+    "sel": 0x494D7C,
+    "gate": 0x3B3632,
 }
 # style name -> colour, bold; every name also comes as name_row and name_bar
 _STYLES = {
     "": ("fg", False),
-    "dim": ("comment", False),
-    "dark": ("line", False),
+    "dim": ("border", False),
+    "dark": ("dark", False),
+    "border": ("border", False),
     "b": ("fg", True),
     "bold": ("fg", True),
     "pink": ("pink", False),
@@ -88,8 +98,43 @@ _STYLES = {
     "hi": ("yellow", True),
     "fail": ("red", True),
     "code": ("cyan", False),
-    **{n + b: (n, bool(b)) for n in ("green", "orange", "purple", "cyan", "red", "comment") for b in ("", "b")},
+    **{n + b: (n, bool(b)) for n in ("green", "orange", "purple", "cyan", "red", "comment", "gold") for b in ("", "b")},
 }
+_ON_SEL = ("", "bold", "comment", "green", "purple", "cyan", "gold", "orange", "red")  # what is drawn on a selected row
+_ON_GATE = ("", "bold", "comment", "gold", "goldb", "green", "red")
+
+
+def true_colour() -> Callable[[], None]:
+    """Call before curses starts, and what it returns right after: curses then reads a copy of the terminal's description
+    that takes RGB values as colour numbers, if the terminal says it can (COLORTERM). Nothing in the terminal is
+    redefined, and the children get the old environment."""
+    old = {k: os.environ.get(k) for k in ("TERM", "TERMINFO")}
+    name, able = old["TERM"] or "", os.environ.get("COLORTERM") in ("truecolor", "24bit")
+    if sys.platform == "win32" or not able or not name.endswith("-256color") or not (shutil.which("tic") and shutil.which("infocmp")):
+        return lambda: None
+    folder = tempfile.mkdtemp(prefix="agent-top-")
+
+    def back() -> None:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(folder, ignore_errors=True)
+
+    try:
+        text = subprocess.run(["infocmp", "-1", "-x", name], capture_output=True, text=True, timeout=5, check=True).stdout
+        drop = ("ccc", "initc", "oc", "colors", "pairs", "setaf", "setab", "RGB")
+        lines = [ln for ln in text.split("\n") if ln.strip() and not ln.startswith("#")]
+        lines = [ln for ln in lines if ln.strip(" \t,").split("=")[0].split("#")[0] not in drop]
+        rgb = "%p1%{65536}%/%d;%p1%{256}%/%{255}%&%d;%p1%{255}%&%dm"
+        more = ("RGB", "colors#0x1000000", "pairs#0x7fff", f"setaf=\\E[38;2;{rgb}", f"setab=\\E[48;2;{rgb}")
+        source = "\n".join([*lines, *(f"\t{x}," for x in more)]) + "\n"
+        subprocess.run(["tic", "-x", "-o", folder, "-"], input=source, capture_output=True, text=True, timeout=5, check=True)
+        os.environ["TERMINFO"] = folder
+    except (OSError, subprocess.SubprocessError):
+        pass  # then it is the closest of 256 colours
+    return back
 
 
 @lru_cache(maxsize=4096)
@@ -100,6 +145,11 @@ def _nearest(rgb: int) -> int:
     table += [(232 + i, (8 + 10 * i,) * 3) for i in range(24)]
     want = (rgb >> 16, rgb >> 8 & 255, rgb & 255)
     return min(table, key=lambda t: sum((a - b) ** 2 for a, b in zip(t[1], want, strict=True)))[0]
+
+
+# the first 16 colours, for a child on a terminal that takes RGB values only
+_FIRST: tuple[int, ...] = (0x45475A, 0xF38BA8, 0xA6E3A1, 0xF9E2AF, 0x89B4FA, 0xF5C2E7, 0x94E2D5, 0xBAC2DE)
+_FIRST += (0x6C7086, 0xF38BA8, 0xA6E3A1, 0xF9E2AF, 0x89B4FA, 0xF5C2E7, 0x94E2D5, 0xCDD6F4)
 
 
 def child_colours(curses: Any) -> Callable[[str], int]:
@@ -114,6 +164,9 @@ def child_colours(curses: Any) -> Callable[[str], int]:
         if text == "-":
             return number[default]
         rgb = int(text[1:], 16) if text[0] == "#" else None
+        if curses.COLORS > 256:
+            n = int(text) if rgb is None else 0
+            return rgb if rgb is not None else _rgb(n) if n > 15 else _FIRST[n]
         if curses.COLORS >= 256:
             return int(text) if rgb is None else _nearest(rgb)
         if rgb is None:
@@ -155,30 +208,50 @@ def _rgb(n: int) -> int:
 
 
 def _numbers(curses: Any) -> dict[str, int]:
-    """A colour number for every Dracula name: defined exactly if the console allows it, else the closest one."""
+    """A colour number for every name of the palette: defined exactly if the console allows it, else the closest one."""
+    if curses.COLORS > 256:
+        return dict(PALETTE)
     if curses.COLORS >= 256:
         if sys.platform == "win32" and curses.can_change_color():  # elsewhere the terminal would keep our palette after a crash
             # from 16 up: the user's 16 colours stay as they are. It is also the only way that works when Windows
             # Terminal is the default terminal: there a redefined colour below 16 is not shown.
             try:
-                for n, rgb in enumerate(DRACULA.values(), 16):
+                for n, rgb in enumerate(PALETTE.values(), 16):
                     curses.init_color(n, *(round(c * 1000 / 255) for c in (rgb >> 16, rgb >> 8 & 255, rgb & 255)))
-                return {name: n for n, name in enumerate(DRACULA, 16)}
+                return {name: n for n, name in enumerate(PALETTE, 16)}
             except curses.error:
                 pass
-        return {name: _nearest(rgb) for name, rgb in DRACULA.items()}
+        return {name: _nearest(rgb) for name, rgb in PALETTE.items()}
     blue, red, green = curses.COLOR_BLUE, curses.COLOR_RED, curses.COLOR_GREEN
     cyan, magenta, yellow, white = curses.COLOR_CYAN, curses.COLOR_MAGENTA, curses.COLOR_YELLOW, curses.COLOR_WHITE
-    eight = (curses.COLOR_BLACK, blue, white, cyan, cyan, green, yellow, magenta, magenta, red, yellow)
-    return dict(zip(DRACULA, eight, strict=True))
+    eight: tuple[int, ...] = (
+        curses.COLOR_BLACK,
+        blue,
+        white,
+        cyan,
+        cyan,
+        green,
+        yellow,
+        magenta,
+        magenta,
+        red,
+        yellow,
+        white,
+        white,
+        yellow,
+        blue,
+    )
+    eight += (curses.COLOR_BLACK,)
+    return dict(zip(PALETTE, eight, strict=True))
 
 
 def theme(curses: Any) -> dict[str, int]:
-    """The styles of run_tui's palette() in Dracula colours, plus those the Windows board uses. Call after start_color."""
+    """The styles of run_tui's palette() in this palette, plus those of the hub. Call after start_color."""
     if not curses.has_colors():
-        plain = {k: curses.A_BOLD if b else curses.A_DIM if c in ("comment", "line") else 0 for k, (c, b) in _STYLES.items()}
-        st = {k + s: a for k, a in plain.items() for s in ("", "_row", "_bar")}
-        return {**st, "badge": curses.A_REVERSE, "tab": curses.A_REVERSE, "base_row": 0, "base_bar": 0}
+        plain = {k: curses.A_BOLD if b else curses.A_DIM if c in ("comment", "dark", "border") else 0 for k, (c, b) in _STYLES.items()}
+        st = {k + s: a for k, a in plain.items() for s in ("", "_row", "_bar", "_gate")}
+        st |= {k + "_sel": a | curses.A_REVERSE for k, a in plain.items()}
+        return {**st, "badge": curses.A_REVERSE, "tab": curses.A_REVERSE, "base_row": 0, "base_bar": 0, "base_gate": 0}
     number = _numbers(curses)
     # PDCurses makes bold by setting bit 8 of the colour number: with 256 colours that is another colour altogether
     bold = curses.A_BOLD if curses.COLORS < 256 or sys.platform != "win32" else 0
@@ -194,12 +267,16 @@ def theme(curses: Any) -> dict[str, int]:
     st = {}
     for name, (colour, b) in _STYLES.items():
         for suffix, bg in (("", "bg"), ("_row", "line"), ("_bar", "line")):
-            fg = "comment" if colour == bg else colour  # a line drawn on the current line stays visible
-            st[name + suffix] = pair(fg, bg) | (bold if b else 0)
+            st[name + suffix] = pair(colour, bg) | (bold if b else 0)
+    for names, bg in ((_ON_SEL, "sel"), (_ON_GATE, "gate")):
+        for name in names:
+            st[f"{name}_{bg}"] = pair(_STYLES[name][0], bg) | (bold if _STYLES[name][1] else 0)
     return {
         **st,
         "badge": pair("bg", "pink") | bold,
         "tab": pair("bg", "purple") | bold,
+        "base_sel": pair("fg", "sel"),
+        "base_gate": pair("fg", "gate"),
         "base_row": pair("fg", "line"),
         "base_bar": pair("fg", "line"),
     }
