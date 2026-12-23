@@ -70,6 +70,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Probe P13 covers the full B1 fence (#16):** it now also checks local UDP and IPv6 `::1` rejects for both uids, that the `127.0.0.53` DNS stub still answers, and, as `flowexec`, that an unlisted local TCP port is rejected while `127.0.0.53:53` stays reachable.
 
 ### Fixed
+- Team roles on Codex under Windows: the user's own `[windows] sandbox` (`elevated` or `unelevated`, no other key) is passed to `codex exec`, which otherwise rejected every command and ran read-only. A job with a narrower sandbox than asked for, or with every command rejected, is now a failure (`isError`) with the reason.
 - Windows: the spend ledger lock uses `msvcrt` instead of an unconditional `fcntl` import, and `memory review` says it is unsupported instead of raising `AttributeError`.
 - **A crashing critic no longer fails `CriticEngine`:** it adds a `CRITIC_CRASHED` error diagnostic, scores 0 for that critic, and the aggregate result is REJECT. The other critics still run.
 - **Probe P13 accepts EPERM for rejected local UDP (#16):** when nft rejects locally generated UDP in the output hook, the kernel fails the send with EPERM (Python `PermissionError`), not `ECONNREFUSED`. P13 now accepts both for UDP. TCP still requires a refused connection, and a silently dropped packet still fails.
