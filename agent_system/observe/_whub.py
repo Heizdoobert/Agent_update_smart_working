@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import string
 import subprocess
 import tempfile
 import threading
@@ -392,7 +393,7 @@ class Repo:
                     head += f" · no diff: {_line(diff).removeprefix('fatal: ')}"
                     lines = None
                 else:
-                    text = redact.mask_text(diff).rstrip("\n").split("\n")  # as a whole: a key can go over many lines
+                    text = mask_lines(diff.rstrip("\n"))
                     lines += text[:MOST]
                     if len(text) > MOST or len(diff.encode()) >= BYTES:
                         lines.append("… the diff is longer: the rest is not shown")
@@ -433,7 +434,7 @@ class Repo:
         def work() -> None:
             code, said = _call(["gh", "pr", "diff", str(p.number), "--repo", p.repo], p.folder, 60)
             if self.preview is mine:  # else it was closed, or another one was asked for
-                self.preview = p.number, redact.mask_text(said).split("\n")[:MOST] if code == 0 else [f"cannot be shown: {_line(said)}"]
+                self.preview = p.number, mask_lines(said)[:MOST] if code == 0 else [f"cannot be shown: {_line(said)}"]
                 self.dirty = True
 
         threading.Thread(target=work, daemon=True).start()
@@ -464,6 +465,37 @@ class Repo:
 
         self.merging = p
         threading.Thread(target=work, daemon=True).start()
+
+
+_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----|PuTTY-User-Key-File-\d:")
+_KEY_END = re.compile(r"-----END [A-Z ]{0,32}PRIVATE KEY-----|Private-(?:MAC|Hash):.*")
+_KEY_HEAD = re.compile(
+    r"[-+ ]?\s*(?:(?:Proc-Type|DEK-Info|Encryption|Comment|Public-Lines|Private-Lines|Key-Derivation|Argon2-[A-Za-z]+): [^;(){}]*)?"
+)
+_BASE64 = string.ascii_letters + string.digits + "+/="
+_KEY_DATA = re.compile(r"""[\s"'(]*([A-Za-z0-9+/=]+)(?:\\n)?[\s"'+,;)\\]*""")
+
+
+def mask_lines(text: str) -> list[str]:
+    """The lines of a diff without secrets. Each is masked by itself, and none is ever left out: a pattern that went on
+    into the next lines would hide code from the person who is about to merge it."""
+    lines, out, inside = text.split("\n"), [], False
+    for i, ln in enumerate(lines):
+        if _KEY_BEGIN.search(ln):
+            inside = not _KEY_END.search(ln)
+        elif inside:
+            sign = ln[:1] if ln[:1] in ("+", "-", " ") else ""
+            data = _KEY_DATA.fullmatch(ln, len(sign))
+            # a line of a key is long; only its last one can be as short as a word of code
+            last = i + 1 == len(lines) or _KEY_END.search(lines[i + 1])
+            if end := _KEY_END.search(ln):
+                ln, inside = sign[: end.start()] + ln[len(sign) : end.start()].rstrip(_BASE64) + redact.REDACTED + ln[end.end() :], False
+            elif data and (len(data[1]) >= 20 or last):
+                ln = sign + redact.REDACTED
+            else:
+                inside = bool(_KEY_HEAD.fullmatch(ln))
+        out.append(redact.mask_text(ln))
+    return out
 
 
 def _line(text: str) -> str:
