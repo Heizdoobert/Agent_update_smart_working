@@ -650,7 +650,7 @@ class Claude(_winlive.Driver):
             from agent_system.observe import _wteam
 
             kid = conv.kids[call]
-            why = _wteam.handover(kid.role, kid.backend.name, kid.model)
+            why = _wteam.handover(kid.role, kid.backend.name, kid.model, conv.trees)
         if tool == "AskUserQuestion" and inp.get("questions"):
             self._question(conv, rid, who, inp, why, {})
             return

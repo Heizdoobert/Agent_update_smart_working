@@ -17,7 +17,7 @@ import sys
 import threading
 from typing import Any
 
-from agent_system.observe import _wclaude, _wcodex, _whold, _wopencode, _wpool, _wteam, chat, redact
+from agent_system.observe import _wclaude, _wcodex, _whold, _wopencode, _wpool, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Duty
 from agent_system.observe._wrole import TEAM
 
@@ -182,11 +182,19 @@ def main(raw: str, pool: str = '""') -> int:
         if kind not in roles or not isinstance(brief, str) or not brief.strip():
             text, ok = "unknown role" if kind not in roles else "the brief is empty", False
         else:
+            r = roles[kind]
             try:
+                why = ""
+                if r.get("worktree"):
+                    job.cwd, why = _wtree.make(os.getcwd(), str(kind))
                 known = _wpool.digest(_wpool.read(folder), POOL)[0] if folder else ""
-                text, ok = run(str(kind), roles[kind], f"{brief}\n\n{known}".strip(), job, beat)
+                if why:  # never in the shared folder instead
+                    text, ok = f"the job was not started, no git worktree for it: {why}", False
+                else:
+                    text, ok = run(str(kind), r, f"{brief}\n\n{known}".strip(), job, beat)
             except Exception as e:  # unanswered, the lead would wait for ever
                 text, ok = f"the job could not be run: {type(e).__name__}", False
+            text = f"{text}\n\n{_wtree.note(job.cwd or '')}".strip()
         jobs.pop(rid, None)
         if not job.gone:
             say({"id": rid, "result": {"content": [{"type": "text", "text": text}], "isError": not ok}})
