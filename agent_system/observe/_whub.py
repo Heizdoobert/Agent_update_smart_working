@@ -910,7 +910,8 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
         body = max(2, min(len(rows), height * 2 // 3 - 7))
         app.panel_scroll = max(0, min(app.panel_scroll, len(rows) - body))
         first = app.panel_scroll
-        title: Line = [("◈ PERMISSION · " + p.title, "goldb_gate"), (f"  1 of {p.waiting}" if p.waiting > 1 else "", "gold_gate")]
+        count = f" 1 of {p.waiting}" if p.waiting > 1 else ""  # before the title, which may be cut
+        title: Line = [("◈ PERMISSION", "goldb_gate"), (count, "gold_gate"), (" · " + p.title, "goldb_gate")]
         more = f"   lines {first + 1}-{first + body} of {len(rows)} · PgUp/PgDn" if len(rows) > body else ""
         keys = [(p.keys, "bold_gate"), (more, "gold_gate")]
         text: list[Line] = [[(t, "_gate")] for t in rows[first : first + body]]
