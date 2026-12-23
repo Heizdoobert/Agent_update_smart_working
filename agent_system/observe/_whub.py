@@ -167,7 +167,8 @@ class Scan:
             p.ok, p.about = False, "not installed"
             return
         try:
-            with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=1) as r:
+            local = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # http_proxy is not for this PC
+            with local.open("http://127.0.0.1:11434/api/tags", timeout=1) as r:
                 self.models = [clean(str(m["name"]))[:40] for m in json.loads(r.read(1 << 20))["models"]]
             p.ok, p.about = True, f"{len(self.models)} models"
         except (OSError, ValueError, KeyError, TypeError):

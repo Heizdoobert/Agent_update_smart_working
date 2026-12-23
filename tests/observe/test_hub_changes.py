@@ -153,6 +153,21 @@ def test_secrets_are_masked_before_the_diff_is_cut(folder: Path, monkeypatch: py
         assert token not in shown and "hunter" not in shown
 
 
+def test_ollama_is_not_asked_for_through_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, int]] = []
+
+    def connect(self: Any) -> None:
+        asked.append((self.host, self.port))
+        raise OSError
+
+    monkeypatch.setenv("http_proxy", "http://proxy.example:8080")
+    monkeypatch.setattr("http.client.HTTPConnection.connect", connect)
+    monkeypatch.setattr(_whub.shutil, "which", lambda name: name)
+    scan = _whub.Scan("/")
+    scan._ollama()
+    assert asked == [("127.0.0.1", 11434)] and scan.ollama.ok is False
+
+
 def wait_until(done: Any) -> None:
     end = time.monotonic() + 5
     while not done():
