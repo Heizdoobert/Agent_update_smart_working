@@ -33,9 +33,7 @@ SAFE_KEYS = frozenset(
 
 # The optional prefix is a line number as printed by cat -n, grep -n and file readers.
 _ENV_LINE = re.compile(r"^(?:[ \t]{0,16}\d{1,9}[\t:|\u2192-][ \t]{0,8})?[A-Z_][A-Z0-9_]*=", re.M)
-_PEM = re.compile(
-    r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----(?:[\s\S]{0,2048}?-----END [A-Z ]{0,32}PRIVATE KEY-----|[\s\S]*)"
-)
+_PEM = re.compile(r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----(?:[\s\S]{0,2048}?-----END [A-Z ]{0,32}PRIVATE KEY-----|[\s\S]*)")
 _URL_CRED = re.compile(r"://[^/\s:@]{0,256}:[^/\s@]{1,256}@")
 # Every quantifier below is bounded so no pattern can go quadratic on adversarial input.
 _NAME_VALUE = re.compile(
@@ -66,35 +64,35 @@ _ARG = r"(?:'[^'\r\n]{0,4096}'|\"[^\"\r\n]{0,4096}\"|[^\s;&|\"']{1,4096})"
 # (literal that must be present in the lowercased text, pattern, replacement). The literal check keeps the hook
 # fast: the hook is a new process per event, so a pattern is compiled and run only on text that can match it.
 _EXTRA = (
-        ("aiza", r"AIza[0-9A-Za-z_-]{30,4096}", REDACTED),
-        ("eyj", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,4096}\.eyJ[A-Za-z0-9_-]{2,8192}\.[A-Za-z0-9_-]{0,4096}", REDACTED),
-        ("xapp-", r"xapp-[A-Za-z0-9-]{8,4096}", REDACTED),
-        ("npm_", r"npm_[A-Za-z0-9]{30,4096}", REDACTED),
-        ("hf_", r"hf_[A-Za-z0-9]{30,4096}", REDACTED),
-        ("_live_", r"(?:sk|rk)_live_[A-Za-z0-9]{8,4096}", REDACTED),
-        (":aa", r"(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,64}", REDACTED),
-        ("hooks.slack.com", r"(?i)(hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/)[A-Za-z0-9_/-]{8,4096}", rf"\1{REDACTED}"),
-        ("/webhooks/", r"(?i)(discord(?:app)?\.com/api/(?:v\d{1,3}/)?webhooks/)[A-Za-z0-9_/-]{8,4096}", rf"\1{REDACTED}"),
-        ("://", r"(?i)(https?://)[^/\s:@?#\"']{8,4096}@", rf"\1{REDACTED}@"),
-        ("sig=", r"(?i)([?&]sig=)[^&#\s\"']{1,4096}", rf"\1{REDACTED}"),
-        ("sshpass", r"(\bsshpass(?:\s{1,8}-[A-Za-oq-z]{1,8}){0,4}\s{1,8}-p\s{0,8})" + _ARG, rf"\1{REDACTED}"),
-        ("setx", r"(?i)(\bsetx(?:\.exe)?(?:\s{1,8}/m)?\s{1,8}[\w.()-]{1,256}[ \t]{1,8})" + _ARG, rf"\1{REDACTED}"),
-        (
-            "user",
-            r"(?i)(\bnet1?(?:\.exe)?[ \t]{1,8}user[ \t]{1,8}(?!/)" + _ARG + r"[ \t]{1,8})(?![/*>])" + _ARG,
-            rf"\1{REDACTED}",
-        ),
-        (
-            "password",
-            r"((?<![\w-])(?:(?:machine|login)\s{1,8}\S{1,256}|default)\s{1,64}"
-            r"(?:account\s{1,8}\S{1,256}\s{1,64})?password\s{1,8})\S{1,4096}",
-            rf"\1{REDACTED}",
-        ),
-        (
-            "putty-user-key-file",
-            r"PuTTY-User-Key-File-\d:(?:[\s\S]{0,16384}?Private-(?:MAC|Hash):[^\r\n]{0,256}|[\s\S]*)",
-            REDACTED,
-        ),
+    ("aiza", r"AIza[0-9A-Za-z_-]{30,4096}", REDACTED),
+    ("eyj", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,4096}\.eyJ[A-Za-z0-9_-]{2,8192}\.[A-Za-z0-9_-]{0,4096}", REDACTED),
+    ("xapp-", r"xapp-[A-Za-z0-9-]{8,4096}", REDACTED),
+    ("npm_", r"npm_[A-Za-z0-9]{30,4096}", REDACTED),
+    ("hf_", r"hf_[A-Za-z0-9]{30,4096}", REDACTED),
+    ("_live_", r"(?:sk|rk)_live_[A-Za-z0-9]{8,4096}", REDACTED),
+    (":aa", r"(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,64}", REDACTED),
+    ("hooks.slack.com", r"(?i)(hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/)[A-Za-z0-9_/-]{8,4096}", rf"\1{REDACTED}"),
+    ("/webhooks/", r"(?i)(discord(?:app)?\.com/api/(?:v\d{1,3}/)?webhooks/)[A-Za-z0-9_/-]{8,4096}", rf"\1{REDACTED}"),
+    ("://", r"(?i)(https?://)[^/\s:@?#\"']{8,4096}@", rf"\1{REDACTED}@"),
+    ("sig=", r"(?i)([?&]sig=)[^&#\s\"']{1,4096}", rf"\1{REDACTED}"),
+    ("sshpass", r"(\bsshpass(?:\s{1,8}-[A-Za-oq-z]{1,8}){0,4}\s{1,8}-p\s{0,8})" + _ARG, rf"\1{REDACTED}"),
+    ("setx", r"(?i)(\bsetx(?:\.exe)?(?:\s{1,8}/m)?\s{1,8}[\w.()-]{1,256}[ \t]{1,8})" + _ARG, rf"\1{REDACTED}"),
+    (
+        "user",
+        r"(?i)(\bnet1?(?:\.exe)?[ \t]{1,8}user[ \t]{1,8}(?!/)" + _ARG + r"[ \t]{1,8})(?![/*>])" + _ARG,
+        rf"\1{REDACTED}",
+    ),
+    (
+        "password",
+        r"((?<![\w-])(?:(?:machine|login)\s{1,8}\S{1,256}|default)\s{1,64}"
+        r"(?:account\s{1,8}\S{1,256}\s{1,64})?password\s{1,8})\S{1,4096}",
+        rf"\1{REDACTED}",
+    ),
+    (
+        "putty-user-key-file",
+        r"PuTTY-User-Key-File-\d:(?:[\s\S]{0,16384}?Private-(?:MAC|Hash):[^\r\n]{0,256}|[\s\S]*)",
+        REDACTED,
+    ),
 )
 
 # Files whose content is a secret as a whole.
@@ -157,10 +155,7 @@ def mask(obj: Any, depth: int = 0) -> Any:
     if isinstance(obj, str):
         return mask_text(obj)
     if isinstance(obj, dict):
-        return {
-            str(k): v if str(k) in SAFE_KEYS else (REDACTED if KEY_RE.search(str(k)) else mask(v, depth + 1))
-            for k, v in obj.items()
-        }
+        return {str(k): v if str(k) in SAFE_KEYS else (REDACTED if KEY_RE.search(str(k)) else mask(v, depth + 1)) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [mask(v, depth + 1) for v in obj]
     return obj

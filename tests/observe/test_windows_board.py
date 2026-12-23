@@ -93,6 +93,9 @@ class App:
     def refusal(self, job_id: str) -> str:
         return ""
 
+    def aimed(self) -> str:
+        return ""
+
     def folder(self, job: Job) -> str:
         return ""
 

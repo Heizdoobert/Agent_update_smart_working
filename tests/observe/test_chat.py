@@ -94,7 +94,9 @@ def until(a: top.App, cond: Any, sec: float = 15) -> None:
 def test_claude_stream() -> None:
     c = replay("claude_stream.jsonl", "claude")
     assert [(i.name, i.status) for i in c.items if i.kind == "tool"] == [("Read", "ok"), ("Bash", "ok")]
-    assert [i.text for i in c.items if i.kind == "text"] == ["Done. `a.txt` contains `hello`. `touch b.txt` created `/tmp/agent-top-scratch/b.txt` (0 bytes)."]
+    assert [i.text for i in c.items if i.kind == "text"] == [
+        "Done. `a.txt` contains `hello`. `touch b.txt` created `/tmp/agent-top-scratch/b.txt` (0 bytes)."
+    ]
     assert c.state == "done" and c.sid.startswith("fc9d20e6") and c.cost and c.cost > 0
     assert "touch b.txt && ls" in shown(c) and "hello\n" not in shown(c)  # one line per tool call …
     assert "│ 1    hello" in shown(c, expand=True)  # … until expanded
@@ -118,7 +120,15 @@ def test_opencode_run_and_denied() -> None:
 def test_parsers_survive_garbage() -> None:
     for name in ("claude", "opencode"):
         c = conv(name)
-        for line in (b"", b"plain", b"[]", b'{"type":"assistant"}', b'{"type":"stream_event","event":null}', b'{"type":"tool_use"}', b"\xff{"):
+        for line in (
+            b"",
+            b"plain",
+            b"[]",
+            b'{"type":"assistant"}',
+            b'{"type":"stream_event","event":null}',
+            b'{"type":"tool_use"}',
+            b"\xff{",
+        ):
             c._line(line)
         assert c.state == "running"
 
