@@ -515,7 +515,7 @@ class Pane:
 
     @staticmethod
     def _no_suspend(slave: int) -> None:
-        """No key suspends the CLI: there is no shell here that could wake it. macOS has a second such key, ^Y."""
+        """No key suspends the CLI: there is no shell here that could wake it. macOS has a second such key, Ctrl+Y."""
         import termios
 
         off = os.fpathconf(slave, "PC_VDISABLE")
@@ -531,7 +531,7 @@ class Pane:
             self._winsize()
 
     def keys(self, text: str) -> str | None:
-        """Send what was typed, up to ^]. Returns what came after that key, None without it."""
+        """Send what was typed, up to Ctrl+]. Returns what came after that key, None without it."""
         rest = None
         out = ""
         text, self._held = self._held + text, ""
@@ -548,7 +548,7 @@ class Pane:
                 rest, self._held = "".join(parts[i + 1 :]) + self._held, ""
                 break
             elif not self.paste:
-                part = _MOUSE.sub(self._mouse, part).replace("\x1a", "")  # claude suspends itself on ^Z, and no shell wakes it
+                part = _MOUSE.sub(self._mouse, part).replace("\x1a", "")  # claude suspends itself on Ctrl+Z, and no shell wakes it
                 if 1 in self.screen.modes:
                     part = re.sub(r"\x1b\[([ABCDHF])", "\x1bO\\1", part)
             out += part

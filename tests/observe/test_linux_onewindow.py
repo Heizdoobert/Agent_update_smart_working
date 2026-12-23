@@ -144,7 +144,7 @@ def test_modules_parse_on_python_311() -> None:
         ast.parse(p.read_text(encoding="utf-8"), str(p), feature_version=(3, 11))
 
 
-@pytest.mark.parametrize("end", ["^Q", "hangup"])
+@pytest.mark.parametrize("end", ["Ctrl+C", "hangup"])
 def test_the_real_app_draws_quits_and_restores_the_terminal(tmp_path: Path, end: str) -> None:
     master, slave = os.openpty()
     termios.tcsetwinsize(slave, (30, 100))
@@ -171,8 +171,10 @@ def test_the_real_app_draws_quits_and_restores_the_terminal(tmp_path: Path, end:
 
     try:
         until(lambda: b"AGENT HUB" in out and b"new claude conversation" in out, read)
-        if end == "^Q":
-            os.write(master, b"\x11")
+        if end == "Ctrl+C":
+            os.write(master, b"\x03")
+            time.sleep(0.3)
+            os.write(master, b"\x03")
         else:
             os.kill(pid, signal.SIGHUP)
         got: list[int] = []
