@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from agent_system.memory.inbox import APPROVED_DB
+from agent_system.utf8 import utf8_stdio
 
 __all__ = ["Hit", "approved_search", "main", "open_approved"]
 
@@ -51,6 +52,7 @@ def approved_search(query: str, top_k: int = 5, path: Path = APPROVED_DB) -> lis
 
 
 def main(argv: list[str] | None = None) -> int:
+    utf8_stdio()
     parser = argparse.ArgumentParser(prog="python -m agent_system.memory.approved")
     parser.add_argument("--query", required=True)
     parser.add_argument("--top-k", type=int, default=5)

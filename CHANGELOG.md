@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- Windows: `agent-system`, `python -m agent_system.memory.approved` and the forwarder dry run write UTF-8 to a pipe. Before, Vietnamese text ended them with `UnicodeEncodeError`.
+
 ### Docs
 - README: new layout with original pixel art, a short agent-top guide with one table of keys and one of commands, and folded reference parts. Links to files that do not exist are gone.
 - `docs/HANDOVER.md`: state of the work, how to install, update, go back and test, known limits and open work.
