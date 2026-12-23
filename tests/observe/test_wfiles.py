@@ -159,9 +159,13 @@ def test_names_that_cannot_be_typed_are_left_out(tmp_path: Path, repo: bool) -> 
         git(tmp_path, "init", "-q")
     nfd = unicodedata.normalize("NFD", "chú.txt")
     make(tmp_path, "ok", nfd, "a\x1b[2Jb", "a\nb", "a\tb", 'a"b', "a\u202eb", "a\u200bb", "bad\x07/inner")
-    with open(os.fsencode(tmp_path) + b"/\xff", "wb"):
-        pass
-    assert wf.load(str(tmp_path)) == sorted(["ok", nfd])
+    if sys.platform != "darwin":  # it refuses such a name
+        with open(os.fsencode(tmp_path) + b"/\xff", "wb"):
+            pass
+    if repo and sys.platform == "darwin":  # git there gives composed names; the file system opens either form
+        nfd = unicodedata.normalize("NFC", nfd)
+    shown = unicodedata.normalize("NFC", nfd) if repo and sys.platform == "darwin" else nfd  # git composes names there
+    assert wf.load(str(tmp_path)) == sorted(["ok", shown])
 
 
 def test_caps(tmp_path: Path, no_git: None, monkeypatch: pytest.MonkeyPatch) -> None:

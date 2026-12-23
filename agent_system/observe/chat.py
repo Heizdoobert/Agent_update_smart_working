@@ -6,6 +6,7 @@ keeps the observe hook from spooling these conversations; every other hook of th
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import errno
 import json
@@ -208,7 +209,8 @@ def _end_group(proc: subprocess.Popen[bytes]) -> None:
     Asked before the exit is collected: until then no other group can get this id.
     """
     if sys.platform != "win32" and proc.returncode is None and os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
-        os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(PermissionError, ProcessLookupError):  # macOS: only the exited CLI is left in it
+            os.killpg(proc.pid, signal.SIGKILL)
 
 
 class Conv:
@@ -346,7 +348,8 @@ class Conv:
                 self.kills, self.stop_at = self.kills + 1, time.monotonic() + 3
             return
         if self.proc and self.proc.poll() is None:
-            os.killpg(self.proc.pid, (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)[min(self.kills, 2)])
+            with contextlib.suppress(PermissionError, ProcessLookupError):  # it exited just now
+                os.killpg(self.proc.pid, (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)[min(self.kills, 2)])
             self.kills, self.stop_at = self.kills + 1, time.monotonic() + 3
 
     # -- content --

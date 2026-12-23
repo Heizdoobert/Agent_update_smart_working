@@ -7,6 +7,7 @@ import json
 import os
 import select
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -21,7 +22,7 @@ if sys.platform != "linux":
 import pwd
 import termios
 
-from agent_system.observe import _wintop, _wintui, _wtrans, top
+from agent_system.observe import _wintop, _wintui, _wtrans, chat, top
 from agent_system.observe._winlive import Driver, Live
 
 REPO = Path(__file__).parents[2]
@@ -195,3 +196,18 @@ def test_the_real_app_draws_quits_and_restores_the_terminal(tmp_path: Path, end:
 def test_top_keeps_enter_and_ctrl_j_apart() -> None:
     assert (_wintop.KEY_NAMES["\r"], _wintop.KEY_NAMES["\n"]) == ("ENTER", "NEWLINE")
     assert top.NAMES["\n"] == "ENTER"
+
+
+def test_a_group_that_cannot_be_signalled_ends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS answers EPERM when only the exited CLI is left in the group."""
+    proc = subprocess.Popen([sys.executable, "-c", ""], start_new_session=True)
+    os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+    asked: list[int] = []
+
+    def refuse(pid: int, _sig: int) -> None:
+        asked.append(pid)
+        raise PermissionError
+
+    monkeypatch.setattr(os, "killpg", refuse)
+    chat._end_group(proc)
+    assert asked == [proc.pid] and proc.wait() == 0
