@@ -27,6 +27,7 @@ from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 # one line per backend: (module, class)
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
 MODELS = {"claude": ["opus", "sonnet", "haiku"]}  # for drivers without models()
+IN_TERMINAL = "it runs in another terminal: type /bg there, then press Enter here"
 FRESH = 600  # a result of a helper that nobody opened is folded away after this many seconds; a failed one stays
 TOGETHER = 10  # parallel calls of one message start within so many seconds (at most 5.4 in 362 recorded ones)
 THINKING, LONG = 10, 60  # seconds after its last tool until an agent "thinks"; a call open for longer shows its age
@@ -715,6 +716,8 @@ class App(top.App):
         self._drawn: tuple[str | None, list[tuple[str, str]], list[str]] = (None, [], [])
         self._opened: Live | None = None
         self.pane_job = self.pane_sid = self.pane_hint = ""  # the job it was opened from, its session, what is said about it
+        self.attached = False  # the pane shows a session that runs on without it
+        self._next = ""  # the row to attach to once the pane is gone
         self._open_ids: list[str] = []
         self._polled = self._waited = 0.0
         self._resume: dict[str, tuple[float, tuple[str, str, str]]] = {}
@@ -767,8 +770,61 @@ class App(top.App):
             got = self._resume[job_id] = (time.monotonic(), self._check(job_id))
         return got[1]
 
+    def _session(self, job_id: str) -> str:
+        """The session of a row; for a sub-agent that of its lead."""
+        return str((self.m.rows.get(job_id) or {}).get("session_id") or job_id.removeprefix("main:"))
+
+    def running(self, job_id: str) -> tuple[str, str, str]:
+        """(why it cannot be opened or "", id for `claude attach`, folder) if a process elsewhere runs that row's session, else all ""."""
+        got = self._resume.get(f"running {job_id}")
+        if not got or time.monotonic() - got[0] > 1:
+            got = self._resume[f"running {job_id}"] = (time.monotonic(), self._look_running(job_id))
+        return got[1]
+
+    def _look_running(self, job_id: str) -> tuple[str, str, str]:
+        from agent_system.observe import _wtrans
+
+        r, sid = self.m.rows.get(job_id), self._session(job_id)
+        ours = r.get("uid") == top._uid() if r else sid.lower() in self.m.waits
+        found = _wtrans.running(sid) if ours else None
+        if not found:
+            return "", "", ""
+        if not found[0]:
+            return IN_TERMINAL, "", ""
+        return "", found[0], found[1] if os.path.isdir(found[1]) else os.path.expanduser("~")
+
+    def attach(self, job_id: str) -> bool:
+        """Open the running session of that row in the pane; False if none runs. Whatever ends the pane only detaches from it."""
+        v, sid = self.v, self._session(job_id)
+        main = f"main:{sid}"
+        if self.pane and not self.pane.stop_at and self.pane_job in (job_id, main):
+            return self._in_pane(self.pane_job)
+        why, job, cwd = self._look_running(job_id)  # not the cached answer
+        if not job:
+            v.msg = why or v.msg
+            return bool(why)
+        if self.pane and self.attached:
+            self._next = job_id
+            self._end_pane()
+            return True
+        if self._in_pane(main):
+            return True
+        if self._pending or self.open:
+            v.msg = "another CLI is just being opened: try again in a moment"
+            return True
+        self.why = f"claude in the running session{' of this sub-agent' if main != job_id else ''}; Ctrl+C there interrupts its turn"
+        self.why += "; your text is kept in agent-top" if v.buf.strip() else ""
+        if main in self.m.rows:
+            self._select(main)
+            job_id = main
+        self.open = (["claude", "attach", job], cwd, dict(os.environ))
+        self.pane_job, self.pane_sid, self.attached = job_id, sid, True
+        return True
+
     def _check(self, job_id: str) -> tuple[str, str, str]:
         r = self.m.rows.get(job_id)
+        if why := self._look_running(job_id)[0]:
+            return why, "", ""
         sid = job_id[5:]
         if not r and sid.lower() not in self.m.waits:  # one that waits is listed without a row
             return "this agent is no longer listed", "", ""
@@ -921,6 +977,8 @@ class App(top.App):
                 self.toggle_fold()
             else:
                 v.chat = True
+                if job := self.selected():
+                    self.attach(job.id)
         elif ask and ask.question:
             if not self._ask_visible or self._ask_at is None or time.monotonic() - self._ask_at < MIN_SHOWN:
                 v.msg = "the question was not on the screen long enough: press Enter again"
@@ -972,6 +1030,8 @@ class App(top.App):
         if self.pane and job and job.id == self.pane_job:
             self._end_pane()
             self.v.msg = f"closing {self.pane_hint.split(' ')[0]} in the pane…"
+            if self.attached:
+                self.v.msg = "leaving the session: it keeps running"
             return
         c = job.conv if job else None
         if isinstance(c, Kid) and c.state == "running":
@@ -1295,6 +1355,8 @@ class App(top.App):
         """A new conversation of the target backend, or one that resumes the selected session; None = not possible."""
         v = self.v
         if self._elsewhere():
+            if self.attach(v.target):  # the text stays in the input
+                return None
             why, sid, cwd = self._check(v.target)  # not the cached answer: a second process must never start
             if why:
                 v.msg = why
@@ -1353,7 +1415,7 @@ class App(top.App):
         try:
             self.pane = _wpane.Pane(argv, cwd, env, *_winboard.pane_box(h, w)[2:])
         except OSError as e:
-            self._opened, self.why, self.v.msg = None, "", f"cannot start {argv[0]}: {e.strerror}"
+            self._opened, self.attached, self.why, self.v.msg = None, False, "", f"cannot start {argv[0]}: {e.strerror}"
             return
         self.focus, self.v.msg = True, ""
 
@@ -1366,8 +1428,16 @@ class App(top.App):
         self.returned([])
         if pane.proc.returncode and not pane.stop_at:  # its last words were on a screen that is gone now
             self.v.msg = f"{self.pane_hint.split(' ')[0]} ended with an error: {chat.clean(pane.screen.said())}"
+        elif self.attached:
+            self.v.msg = "you left the session: it keeps running, Enter opens it again" if pane.stop_at else ""
         elif pane.stop_at:
             self.v.msg = f"{self.pane_hint.split(' ')[0]} in the pane has ended"
+        if self.attached and self.hub.tab == 1:  # where the pane was: back to the list
+            self.hub.tab = 0
+        self.attached = False
+        job_id, self._next = self._next, ""
+        if job_id:
+            self.attach(job_id)
 
     def _in_pane(self, job_id: str) -> bool:
         """A CLI is open in the pane: go to it if it is this one's, else say so."""
@@ -1379,7 +1449,7 @@ class App(top.App):
 
     def open_cli(self) -> None:
         v, job = self.v, self.selected()
-        if job and self._in_pane(job.id):
+        if job and (self._in_pane(job.id) or (job.row and self.attach(job.id))):
             return
         if self._pending or self.open:
             v.msg = "another CLI is just being opened: try again in a moment"
@@ -1558,6 +1628,8 @@ class App(top.App):
         if c:
             return f"@{c.backend.name}#{c.n}"
         if self._elsewhere():
+            if self.running(t)[1]:
+                return f"@claude ({'running' if t.startswith('main:') else 'its lead runs'}: Enter opens it)"
             return "@nobody" if self.resumable(t)[0] else "@claude (resume)"
         return f"@{t if t in self.m.backends else next(iter(self.m.backends), 'nobody')} (new)"
 
@@ -1618,6 +1690,8 @@ class App(top.App):
     def note(self, job: top.Job) -> str:
         if job.conv:
             return ""
+        if self.running(job.id)[1]:
+            return "Enter opens the running session" + ("" if job.id.startswith("main:") else " of its lead")
         why = self.resumable(job.id)[0]
         return "sending resumes it" if not why else f"view only: {why}"
 
@@ -1653,8 +1727,11 @@ class App(top.App):
         elif c:
             text = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", str(getattr(c, "model", "")), top._tilde(c.cwd))))
         elif self._elsewhere():
+            job, folder = self.running(v.target)[1:]
             why, sid, cwd = self.resumable(v.target)
             text = f"nobody: {why}" if why else f"resume claude session {sid[:8]} · {top._tilde(cwd)}"
+            if job:
+                text = f"running claude session {job} · {top._tilde(folder)}"
         else:
             name = v.target if v.target in self.m.backends else next(iter(self.m.backends), "")
             be = self.m.backends.get(name)

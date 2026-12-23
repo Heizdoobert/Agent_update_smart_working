@@ -139,6 +139,7 @@ On Linux and on Windows it opens one window, the AGENT HUB. It needs at least 60
 | ^E | expand or fold tool input and output |
 | ^O | open the real CLI in tab 2; only when the conversation is not running. The board stays; the keys go to the CLI |
 | ^] | from the CLI in the pane back to agent-top; the CLI stays open: ^O goes back to it, ^C ends it. A message for that conversation is not sent before that |
+| Enter on a running agent | opens its session (`claude attach`) in tab 2, that of its lead for a sub-agent; only for a session that runs in the background: type /bg in the terminal of any other. Ctrl+] and Enter go out and in, Ctrl+C on the row or quitting leaves it, and the session keeps running. Inside, Ctrl+C belongs to claude: it interrupts the turn, twice in an idle session leaves it |
 | ^C | stop the selected conversation or sub-agent |
 | ^Y, ^D | allow once, deny the pending permission request |
 | ^F, ^L, ^Q | running only, redraw, quit (quit stops the conversations started here) |
