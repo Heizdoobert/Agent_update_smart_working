@@ -38,6 +38,7 @@ OLD = 3600  # an idle or stale agent without activity for this long is folded aw
 QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be silent for longer
 MIN_SHOWN = 0.5  # a request is this long on the screen before Enter counts
 TRANSCRIPTS = 8
+HELD = 1.0  # an Enter so soon after another one may be a held key: the first repeat comes after up to 0.7 s
 PANEL_STEP = 4
 AWAY = "open in another terminal: type there, or end it there first"
 LAST_WORDS = 12  # rows kept of the screen of a CLI that ended by itself
@@ -1056,7 +1057,9 @@ class App(top.App):
             self.armed = None
         if k == "ENTER":
             now = time.monotonic()
-            self._single, self._entered = self.hub.alone and now - self._entered >= _whub.CONFIRM[0], now
+            self._single, self._entered = self.hub.alone and now - self._entered >= HELD, now
+        elif k in ("UP", "DOWN"):  # whoever holds Enter presses no arrow
+            self._entered = 0.0
         if k in ("REDRAW", "NONE", "BACKTAB"):
             super()._key("NONE" if k == "BACKTAB" else k)
             return

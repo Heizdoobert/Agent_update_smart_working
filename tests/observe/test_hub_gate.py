@@ -593,6 +593,18 @@ def test_a_held_enter_never_answers(app: _wintop.App) -> None:
     assert not got
 
 
+def test_the_first_repeat_of_a_held_enter_does_not_answer_the_next_request(app: _wintop.App) -> None:
+    got = asked(app)
+    more = ask(app, "echo two")
+    press(app, "DOWN", "\r")
+    assert got == [True] and app._ask_at
+    app._ask_at -= 1
+    press(app, "\r", secs=0.7)
+    assert not more
+    press(app, "\r")
+    assert more == [False]
+
+
 def test_the_next_request_starts_with_deny(app: _wintop.App) -> None:
     got = asked(app)
     more = ask(app, "echo two")
