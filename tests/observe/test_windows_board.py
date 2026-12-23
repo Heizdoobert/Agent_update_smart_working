@@ -61,6 +61,7 @@ class App:
         self.picker: wb.Picker | None = None
         self.ask: wb.Panel | None = None
         self.waiting = ""
+        self.pane = None
         self.parts: list[wb.Part] = []
 
     def jobs(self) -> list[Job]:

@@ -298,6 +298,7 @@ class View:
     tick: int = 0  # 10 per second
     caret: bool = True  # the cursor is shown
     moving: bool = False  # something on the board of the one-window app is animated
+    tight: bool = False  # its list did not fit when it was last drawn
     hide: int = 0  # characters at the end of the stream not typed yet
     buf: str = ""
     pos: int = 0

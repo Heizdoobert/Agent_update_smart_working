@@ -132,7 +132,7 @@ def test_role(kind: str, desc: str, tools: list[tuple[str, str]], want: str) -> 
     [
         ("Edit", r"D:\x\chat.py", "editing chat.py"),
         ("Bash", "pytest -q", "running tests"),
-        ("Bash", "git log --oneline -3", "running git log --oneline"),
+        ("Bash", "git log --oneline -3", "running git log"),
         ("Grep", "x", "searching for 'x'"),
         ("↳ Read", "/a/top.py", "reading top.py"),
     ],

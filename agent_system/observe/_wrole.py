@@ -45,7 +45,16 @@ _WORDS = (  # in this order: the first word of the text that is found decides
 )
 _TEST = re.compile(r"\b(pytest|unittest|jest|vitest|(npm|yarn|pnpm|cargo|go|make|dotnet)\s+(run\s+)?test)\b")
 _DOC = re.compile(r"\.(md|rst|adoc)\b", re.I)
-_LEAD = re.compile(r"^(?:(?:cd|export)\s+(?:\"[^\"]*\"|'[^']*'|[^\s;&]+)\s*(?:&&|;)\s*)+")  # says nothing about the work
+# parts of a command that only prepare it: a comment, or one of these up to the next separator
+_VALUE = r"""(?:"[^"]*"|'[^']*'|\$\([^)]*\)|\$(?!\()|[^\s;&|"'$])*"""
+_SET = rf"\w+={_VALUE}"
+_SETUP = re.compile(
+    r"^(?:\s*(?:#[^\n]*(?:\n|$)|(?:(?:cd|export|source|\.|sleep|set|unset|umask)(?![\w./=-])[^;&|\n]*"
+    rf"|{_SET}(?:[ \t]+{_SET})*[ \t]*)(?:&&|;|\n|$)))+"
+)
+_PREFIX = re.compile(rf"^\s*(?:{_SET}\s+|(?:timeout|nohup|setsid|time|sudo|env)\s+(?:-\S+\s+)*(?:\d+[smhd]?\s+)*)*")
+_TOKEN = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
+_SEPARATOR = re.compile(r"[;|\n]|&&")
 _SHELL = ("bash", "shell", "powershell", "command", "exec_command")
 _EDIT = ("edit", "write", "multiedit", "notebookedit", "apply_patch", "patch", "file change")
 _LOOK = ("read", "grep", "glob", "search", "ls", "list", "view", "notebookread")
@@ -106,15 +115,23 @@ def _base(path: str) -> str:
     return re.split(r"[\\/]", path.rstrip("\\/"))[-1]
 
 
-def now(tool: str, detail: str) -> str:
-    """One tool call in plain words."""
+def _program(command: str) -> str:
+    """Program and first argument of the first command that does something."""
+    rest = _SETUP.sub("", command)
+    words = _TOKEN.findall(_SEPARATOR.split(_PREFIX.sub("", rest), maxsplit=1)[0])
+    if not words:
+        return "waiting" if re.search(r"\bsleep\b", command) else "running a command"
+    first = next((w for w in words[1:] if w[0] not in "-<>&012"), "")
+    return f"running {_base(words[0])} {first[:40]}".rstrip()
+
+
+def now(tool: str, detail: str, said: str = "") -> str:
+    """One tool call in plain words. `said`: how the agent itself described a shell command."""
     t, what = _tool(tool), detail.strip().split("\n")[0].strip()
     if t in _SHELL:
-        if _TEST.search(what):
-            return "running tests"
-        what = _LEAD.sub("", what) or what
-        head = " ".join(what.split()[:3])[:40]
-        return f"running {head}" if head else "running a command"
+        if said.strip():
+            return said.strip().split("\n")[0]
+        return "running tests" if _TEST.search(what) else _program(detail)
     if t in _EDIT:
         return f"editing {_base(what)}" if what else "editing a file"
     if t in ("read", "notebookread", "view"):
@@ -129,4 +146,12 @@ def now(tool: str, detail: str) -> str:
         return f"looking up {what[:40]}" if what else "looking something up"
     if t == "askuserquestion":
         return "asking you a question"
-    return f"using {tool.removeprefix('↳ ')}" if tool else ""
+    if t == "subagenthandback":
+        return "reporting back"
+    if t == "sendmessage":
+        return "writing to another agent"
+    name = tool.removeprefix("↳ ")
+    if name.startswith("mcp__") and name.count("__") > 1:
+        _, server, name = name.split("__", 2)
+        return f"using {name} of {server}"
+    return f"using {name}" if name else ""
