@@ -1258,7 +1258,7 @@ class App(top.App):
             return
         if root not in self.m.roots:
             self.m.roots.append(root)
-        if busy and (not isinstance(conv, Kid) or root.waiting):
+        if busy and root.waiting:
             v.msg = "queued: it is sent when the running turn ends"
         self.hist.append(v.buf)
         self.hidx = len(self.hist)
@@ -1671,8 +1671,15 @@ class App(top.App):
     def queued(self) -> str:
         c = self._target()
         root = c.root if isinstance(c, Kid) else cast("Live | None", c)
-        n = len(root.waiting) if root else 0
-        return f"queued: {n} message{'s' if n > 1 else ''}" if n else ""
+        if not root:
+            return ""
+        n, said = len(root.waiting), []
+        if sent := len(root.unread):
+            many, it = (f"{sent} ", "them") if sent > 1 else ("", "it")
+            said.append(f"{many}sent: {root.backend.name} reads {it} after the current step")
+        if n:
+            said.append(f"queued: {n} message{'s' if n > 1 else ''}")
+        return " · ".join(said)
 
     def cost(self) -> float | None:
         costs = [r.cost for r in self.m.roots if r.cost is not None]
