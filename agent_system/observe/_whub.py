@@ -25,7 +25,7 @@ from functools import lru_cache
 from typing import Any
 
 from agent_system.observe import _winboard as wb
-from agent_system.observe import _wpool, _wteam, chat, redact
+from agent_system.observe import _wpool, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Driver, Live
 from agent_system.observe._wrole import SHORT, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
@@ -41,7 +41,12 @@ KINDS = tuple(SHORT)
 # who has the keys; "input" is the text box and, while it is empty, the list above it
 AREAS = ("input", "platforms", "roles", "tabs", "binding", "gate")
 TABS = ("Flow", "Diff/Term", "QA Trace", "Kanban")
-ROWS = {"switch": "on or off", "best": "recommended models for all", "start": "start a conversation with the team"}
+ROWS = {
+    "switch": "on or off",
+    "tree": "own git worktree",
+    "best": "recommended models for all",
+    "start": "start a conversation with the team",
+}
 # (sign, style) of a role's state, the same on top and in the list
 SIGNS = {
     "idle": ("○", "dim"),
@@ -637,18 +642,31 @@ class Hub:
         elif why := _wteam.refusal(self.kind, name, app.m.backends):
             v.msg = f"{_wteam.PLATFORMS[name]} cannot run this role: {why}"
         elif not self._stale():
-            be, extra, roots = app.m.backends[name], _wteam.solo_args(self.cfg, self.kind), app.m.roots
+            cfg, bad = _wteam.apart(self.cfg, v.cwd) if own.get("worktree") else (self.cfg, "")
+            be, extra, roots = app.m.backends[name], _wteam.solo_args(cfg, self.kind), app.m.roots
             root = next((r for r in roots if r.duty and r.duty.kind == self.kind and blank(r) and not (r.sid or r.proc)), None)
+            cwd = v.cwd
+            if cfg[self.kind].get("worktree"):
+                old = root.cwd if root else ""
+                if old != cwd and _wtree.note(old) and _wpool.where(old) == _wpool.where(cwd) and os.path.isdir(old):
+                    cwd = old  # nothing was said in it: it still has its own
+                else:  # shortcut: the window waits for git, seconds in a very big repository
+                    cwd, bad = _wtree.make(v.cwd, self.kind)
+                if not cwd:  # never in the shared folder instead
+                    v.msg = f"not started, no git worktree for it: {bad}"
+                    return
             if not root:
-                root = Live(len(roots) + 1, be, v.cwd, extra, app.m.conv_event)
+                root = Live(len(roots) + 1, be, cwd, extra, app.m.conv_event)
                 roots.append(root)
-            root.backend, root.extra, root.cwd, root.duty = be, extra, v.cwd, _wteam.duty(self.cfg, self.kind)
+            root.backend, root.extra, root.cwd, root.duty = be, extra, cwd, _wteam.duty(cfg, self.kind)
             root.egg = _wteam.egg(self.cfg) if self.kind != "eggbot" else None
             root.model = own["model"]
             v.only_run = self.only = False  # else its row may be hidden on the way back
             app.enter(root.id)
             v.msg = f"{TEAM[self.kind][0]} on {_wteam.PLATFORMS[name]} {own['model']}: type its task, Enter sends it"
             v.msg += _wteam.BEYOND.get(name, "")
+            if said := f"in the git worktree {cwd}" if cwd != v.cwd else bad:
+                v.msg = f"{said}. {v.msg}"
 
     def start_team(self) -> None:
         app, v = self.app, self.app.v
@@ -676,7 +694,8 @@ class Hub:
         names = _wteam.models(name, self.app.m.backends)  # the chosen one is there also when the list is not
         out += [("model", m, m == own["model"], "") for m in ([] if own["model"] in names else [own["model"]]) + names]
         out += [("constraints", "", False, ""), ("prompt", "", False, "")]
-        return [*out, *(("team", text, False, self.no_claude if kind == "start" else "") for kind, text in ROWS.items())]
+        rows = [(key, text) for key, text in ROWS.items() if key != "tree" or _wteam.can_apart(self.kind)]
+        return [*out, *(("team", text, False, self.no_claude if key == "start" else "") for key, text in rows)]
 
     @property
     def bind(self) -> int:
@@ -688,6 +707,12 @@ class Hub:
     @bind.setter
     def bind(self, at: int) -> None:
         self._mark = self.entries()[at][:2]
+
+    def _tree(self) -> None:
+        own, v = dict(self.cfg[self.kind]), self.app.v
+        on = not own.pop("worktree", False)  # off is not written down: such a file is as it always was
+        if self.save({**self.cfg, self.kind: {**own, "worktree": True} if on else own}):
+            v.msg = "saved: each new job of it gets a git worktree and a branch from the last commit; you merge" if on else v.msg
 
     def _no_role(self, p: Platform) -> str:
         if p is self.scan.claude:
@@ -851,6 +876,8 @@ class Hub:
                 self.recommend()
             elif text == ROWS["start"]:
                 self.start_team()
+            elif text == ROWS["tree"]:
+                self._tree()
             elif kind == "team":
                 self.change(active=not self.cfg[self.kind]["active"])
                 if self.kind == "reviewer" and not self.cfg["reviewer"]["active"]:
@@ -1148,6 +1175,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         elif kind == "team":
             at = len(lines) if me else at
             text = ("switch it off" if on else "switch it on") if text == ROWS["switch"] else text
+            text += f": {'on' if own.get('worktree') else 'off'}" if text == ROWS["tree"] else ""
             lines.append(([("  " + text, ("comment" if why else "bold" if me else "") + bg)], bg))
         else:
             at = len(lines) if me else at

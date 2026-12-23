@@ -218,6 +218,16 @@ Each role of [the team](#the-team) can run on Claude, Codex or OpenCode. Choose 
 - A job on Codex or OpenCode takes one brief. You can read its session, but not write to it.
 - START opens a session that has one role itself. There a role on Codex or OpenCode can do more, because your yes to a request goes past these limits.
 
+**A git worktree for the Builder.** Off by default: then all roles work in the same folder, and builders that work at the same time can overwrite each other. `own git worktree` in the BINDING of the Builder switches it on for the next conversation. Each of its jobs then gets a new folder in `.claude/worktrees/` of the repository and a new branch.
+
+- It starts from the last commit. What you have not committed, and ignored files such as `.env` or `node_modules`, are not there.
+- agent-top never merges, and never removes a worktree that it made. The result of the job names the folder and the branch. `git worktree list` shows all of them.
+- To take the work over, commit what is open in that folder, then `git merge BRANCH` in yours. After that, `git worktree remove FOLDER` and `git branch -d BRANCH`: without force, git refuses both while work would be lost.
+- Builders on Codex and OpenCode usually leave their work uncommitted: the Codex sandbox does not write git's own files, and OpenCode has no commands.
+- For the sub-agents of the Chief of Staff on Claude, Claude Code makes the worktree and removes it by itself if the job changed nothing.
+- In a folder without git or without a commit, the Builder works in the folder itself, and agent-top says so. If git cannot make the worktree, the job does not start.
+- Git shows `.claude/worktrees/` as untracked unless your `.gitignore` has it.
+
 ### Known limits
 
 - **Codex Builder:** it can write some agent settings in its work folder (`.claude`, `.mcp.json`, `.opencode`, `opencode.json`). The next agent there may run what they say, so look at the diff first.
@@ -305,7 +315,7 @@ Each role of [the team](#the-team) can run on Claude, Codex or OpenCode. Choose 
   - OpenCode has no sandbox, only rules. A Builder there cannot edit `.git` or the settings of Claude, Codex and OpenCode by their names (other capitals are another name, except on Windows and macOS), but it does follow links that lead out of the folder, and project code that it edits can be run by a formatter, plugin or hook you have already.
   - When a job on another platform ends, whatever it started and left running is ended too. More than 1 MB of answer ends it.
   - A Claude session with a role from START that you go on with after agent-top was closed gets the tools and the model of that role again, and keeps the prompt it was started with. If BINDING has it on another platform by then, or `team.json` is not valid, it goes on without those limits; the line above it says so before you send.
-  - Saved in `$XDG_CONFIG_HOME/agent-top/team.json` (`~/.config`, on Windows `%APPDATA%`), mode 600: one object, role -> `{"model", "active", "prompt", "constraints"}`. A file that is not valid is left as it is and the defaults are used, with a line that says why; saving then moves it to `team.json.bad` (or the next free name). Nothing is saved or started if the file changed since it was read (`/team` reads it again), and nothing is saved if it is a link.
+  - Saved in `$XDG_CONFIG_HOME/agent-top/team.json` (`~/.config`, on Windows `%APPDATA%`), mode 600: one object, role -> `{"model", "active", "prompt", "constraints"}`, and for the Builder `"worktree": true` if that is on. A file that is not valid is left as it is and the defaults are used, with a line that says why; saving then moves it to `team.json.bad` (or the next free name). Nothing is saved or started if the file changed since it was read (`/team` reads it again), and nothing is saved if it is a link.
 
 </details>
 
