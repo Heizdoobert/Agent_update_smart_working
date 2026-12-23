@@ -437,7 +437,8 @@ def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
     row(app, "start")
     press(app, "\x15", *"do it", "\r")
     conv = app.m.roots[0]
-    assert conv.extra == _wteam.launch_args(got | {"builder": {**got["builder"], "model": "sonnet"}})
+    cfg = got | {"builder": {**got["builder"], "model": "sonnet"}}
+    assert conv.extra == _wteam.launch_args(cfg, app.m.pool.file(conv.cwd))
     kid = conv.kid("k1", role="engineering-lead", desc="cut the work")
     conv.todos["1"] = ("pending", "a task")
     jobs = {j.id: j for j in app.m.jobs()}

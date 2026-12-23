@@ -23,7 +23,7 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Any, cast
 
-from agent_system.observe import _wbar, _wfiles, _whub, _winboard, _wrole, _wteam, _wusage, chat, redact, roster, top
+from agent_system.observe import _wbar, _wfiles, _whub, _winboard, _wpool, _wrole, _wteam, _wusage, chat, redact, roster, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -276,6 +276,7 @@ class Model(top.Model):
         self._nodes: dict[str, tuple[object, _Node]] = {}  # rows as last built: most are unchanged between frames
         self.uids: set[str] = {str(top._uid())}
         self.born = time.time()
+        self.pool = _wpool.Pool()
         super().__init__(spools, flow_logs, bridge)
 
     @property
@@ -298,6 +299,10 @@ class Model(top.Model):
         pass  # `top.Model.__init__` assigns a list; here it follows from `roots`
 
     # -- events --
+
+    def conv_event(self, conv: chat.Conv, name: str, tool: str) -> None:
+        super().conv_event(conv, name, tool)
+        self.pool.event(conv, name)
 
     def ingest(self, ev: dict[str, Any]) -> None:
         try:
@@ -1373,6 +1378,10 @@ class App(top.App):
             flow(0)()
             self.hub.look_again()
 
+        def pool() -> None:
+            flow(0)()
+            self.hub.pool = True
+
         def leave() -> None:
             if self.v.chat:
                 self.enter("")
@@ -1405,6 +1414,7 @@ class App(top.App):
             "kanban": ("Flow: the jobs in columns", flow(3)),
             "open": ("the CLI itself on this session, inside this window", self.open_cli),
             "parents": ("Flow: sort by parent or by role", parents),
+            "pool": ("Flow: the results of all roles, and whether the Chief of Staff has them", pool),
             "platforms": ("look for platforms again and choose one", platforms),
             "start": ("new conversation: platform, model, folder, playbook", self._pick_open),
             "steps": ("the steps of this session, or its text", steps),
@@ -1855,7 +1865,7 @@ class App(top.App):
             v.msg = why
             return
         busy = root.state == "running"
-        sent = root.tell(conv, text) if isinstance(conv, Kid) else root.send(text)
+        sent = root.tell(conv, text) if isinstance(conv, Kid) else self.m.pool.send(root, text)
         if not sent:
             v.msg = f"{root.backend.name} cannot take a message for it now"
             return
@@ -1944,7 +1954,7 @@ class App(top.App):
             if bad or seen != self.hub.seen:  # another team than the one BINDING shows
                 v.msg = f"nothing sent: {bad or 'team.json changed on disk'}; /team opens the team"
                 return None
-            args = _wteam.launch_args(cfg)
+            args = _wteam.launch_args(cfg, self.m.pool.file(v.cwd))
             if not args:
                 v.msg = "every role of the team is off: /team opens it"
                 return None
@@ -2153,6 +2163,7 @@ class App(top.App):
         changed = any([r.pump() for r in self.m.roots]) | self.hub.pump()
         changed |= self.usage.dirty
         self.usage.dirty = False
+        changed |= self.m.pool.pump(self)
         self._stamp()
         for r in self.m.roots:
             if r.commands:
@@ -2202,6 +2213,7 @@ class App(top.App):
         self.usage.close()
         for r in self.m.roots:
             r.quit()
+        self.m.pool.save()
         if self.pane:
             self.pane.stop(EXIT_SECS)
 
