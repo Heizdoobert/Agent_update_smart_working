@@ -1761,3 +1761,36 @@ def test_bell_once_per_event_and_never_for_what_was_there_at_the_start(tmp_path:
     assert look() == 0
     ask(c)
     assert look() == 1 and "needs you" in a.v.msg
+
+
+def test_bell_for_a_sub_agent_and_a_session_elsewhere_that_waits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: dict[str, dict[str, Any]] = {}
+    other = SESSION.replace("1", "2")
+    monkeypatch.setattr(_wtrans, "waiting", lambda: dict(waits))
+    wait = {"for": "permission prompt", "kind": "interactive", "started": time.time(), "cwd": str(tmp_path)}
+    waits[SESSION] = wait
+    a = app(tmp_path)
+    rang: list[str] = []
+    a.beep = lambda: rang.append(a.v.msg)
+
+    def look() -> int:
+        before, a._waited = len(rang), 0.0
+        a.pump()
+        a.pump()
+        return len(rang) - before
+
+    def event(name: str) -> None:
+        at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        a.m.ingest({"event": name, "session_id": SESSION, "agent_id": "a1", "agent_type": "Explore", "uid": SID, "ts": at})
+
+    assert look() == 0  # it waited already when agent-top started
+    waits[other] = wait
+    assert look() == 1 and "needs you" in a.v.msg
+    del waits[other]
+    assert look() == 0
+    waits[other] = wait
+    assert look() == 1
+    event("SubagentStart")
+    assert look() == 0
+    event("SubagentStop")
+    assert look() == 1 and "finished" in a.v.msg

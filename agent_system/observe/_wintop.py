@@ -2234,13 +2234,14 @@ class App(top.App):
     def _news(self) -> list[str]:
         """What began to need the user, finished or failed since the last look; nothing of what was there at the start."""
         news: list[str] = []
+        told: dict[str, tuple[str, bool]] = {}  # only what is there now: a wait that is gone and back is new
         for j in cast("list[Job]", self.m.jobs()):
             was, needed = self.told.get(j.id, ("", False))
             if j.needs_you:  # a request of a conversation of this window is told by itself, in `pump`
                 root: Any = getattr(j.conv, "root", j.conv)
                 if not needed and not (root and any(a.who is j.conv for a in root.asks)):
                     news.append(f"{j.description[:40]}: needs you")
-                self.told[j.id] = was, True
+                told[j.id] = was, True
                 continue
             end = j.state if j.state in ("running", "done", "failed") else ""
             if not j.conv and end != "running":
@@ -2256,7 +2257,8 @@ class App(top.App):
                     fresh = _epoch(row.get("ended_at") or row.get("updated_at")) >= self.m.born
                 if fresh:
                     news.append(f"{j.description[:40]}: {'finished' if end == 'done' else 'failed'}")
-            self.told[j.id] = end, False
+            told[j.id] = end, False
+        self.told = told
         quiet, self._heard = not self._heard, self.m.loaded
         return [] if quiet else news
 
