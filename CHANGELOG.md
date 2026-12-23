@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 - **Windows support:** the observe hook, forwarder (`--dry-run` only), chat, `agent-top` and the grephook run natively, and the spend ledger lock works there. `windows-curses>=2.4.2` is a new dependency on Windows only.
 - **`agent-top`, the AGENT HUB:** one window on Linux and Windows that shows the live agents of this computer and lets you talk to them (Claude, Codex, OpenCode). No bypass flags are passed to the agents.
-    - **Layout:** platforms and team roles on the left, the list or the open session in the middle, the settings of a role (BINDING) on the right, the input box at the bottom. Four tabs: Flow, Diff/Term, QA Trace, Kanban.
+    - **Layout:** platforms and team roles on the left, the list or the open session in the middle, the settings of a role (BINDING, Right from the roles) on the right, the input box at the bottom. Four tabs: Flow, Diff/Term, QA Trace, Kanban.
     - **Keys are those of Claude Code:** Enter, Esc, the arrows, `/`, `@` and `?`. Ctrl+C interrupts or clears, a second press leaves. All else is a command: `/start`, `/stop`, `/open`, `/team`, `/steps`, `/flow`, `/changes`, `/trace`, `/kanban`, `/platforms`, `/history`, `/parents`, `/cd`, `/exit`.
     - **Live sessions only:** Flow and `--once` show what is live. `/history` also lists what is over, and only then reads its events.
     - **One session, one screen:** Enter or a click opens a session with an input that talks only to it. One that cannot take text says why.

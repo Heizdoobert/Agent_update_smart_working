@@ -804,6 +804,8 @@ class Hub:
             self.area = "tabs"
         elif self.area == "binding":
             self.area = "roles" if step < 0 else "binding"
+        elif self.area == "roles" and step > 0:
+            self.show_team()
         elif self.area in ("platforms", "roles"):
             self.area = "input" if step > 0 else self.area
         elif self.area == "input":
@@ -1626,7 +1628,7 @@ def _hints(app: Any) -> Line:
         starts = hub.area == "binding" and hub.entries()[hub.bind][:2] in (("start", ""), ("team", ROWS["start"]))
         keys = {
             "platforms": ["[↑↓] Choose", act, "[→] Back to the list"],
-            "roles": ["[↑↓] Choose", "[Enter] Its model and prompt", "[→] Back to the list"],
+            "roles": ["[↑↓] Choose", "[→] BINDING: model, prompt", "[Esc] Back to the list"],
             "tabs": ["[←→] View", "[↓] Into it"],
             "binding": ["[↑↓] Choose", "[Enter] Start it" if starts else "[Enter] Change", "[Esc] Back"],
             "gate": ["[↑↓] Choose", "[Enter] Do it", "[Esc] Back"],
