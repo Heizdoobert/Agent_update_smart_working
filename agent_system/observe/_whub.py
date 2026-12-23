@@ -1353,7 +1353,7 @@ def _shade(c: wb._Canvas, r: Rect, lines: Sequence[Line]) -> int:
 def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], int, int], who: str) -> None:
     hub, v, w = app.hub, app.v, c.w
     rows, row, col = text
-    mine = hub.area == "input" and not app.focus and not app.picker
+    mine = hub.area == "input" and not app.focus and not app.picker and not app.bar.state
     keys = _fit(_box_keys(app), w - 8)
     c.box(y, 0, height, w, "cyan" if mine else "border", [], [(keys, "dim")] if keys else [])
     info: Line = [(wb._cut(app.header(), w - 30), "dim")]
@@ -1433,7 +1433,7 @@ def _status(c: wb._Canvas, app: Any) -> None:
 def _hints(app: Any, w: int) -> Line:
     """The keys that do something now, and what."""
     hub, v = app.hub, app.v
-    if app.picker or hub.sure:  # they have keys of their own
+    if app.picker or hub.sure or app.bar.state:  # they have keys of their own
         return []
     job, ready = wb.selected(app.jobs(), v), not hub.no_claude
     shift = "Shift-Tab" if app.ascii else "⇧Tab"
@@ -1479,7 +1479,8 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     everyone = app.everyone()
     jobs = app.jobs()
     job = wb.selected(jobs, v)
-    v.moving = any(wb.moves(j) for j in everyone)
+    app.bar.look(job)
+    v.moving = any(wb.moves(j) for j in everyone) or app.bar.state == "list"
     _top(c, app, everyone, job)
 
     if app.team:
@@ -1496,8 +1497,12 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     text = wb._input_rows(v.buf, v.pos, w - 7 - wid(who))
     high = 3 if app.focus else max(1, min(6 if h >= 24 else 3, len(text[0]))) + 2
     air = int(h > 45)
-    y, stop = 2 + air, h - 1 - high - air  # the panels are between
-    _input(c, app, h - 1 - high, high, text, who)
+    app.bar.shown = h >= (34 if app.panel() else wb.BAR)  # in a low window a request needs the row
+    foot = 1 + int(app.bar.shown)
+    y, stop = 2 + air, h - foot - high - air  # the panels are between
+    _input(c, app, h - foot - high, high, text, who)
+    if app.bar.shown:
+        c.put(h - 2, 1, app.bar.line(job, w - 2), w - 1)
     _status(c, app)
     if app.picker:
         wb._picker(c, app, app.picker, y, stop - y)
@@ -1530,6 +1535,8 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
         inner = (y, x, height, width)
         if height < 1:
             pass
+        elif app.bar.state == "list" and not app.focus:
+            app.bar.draw(c, inner)
         elif hub.kanban:
             _kanban(c, jobs, job, inner)
         elif hub.tab == 1:

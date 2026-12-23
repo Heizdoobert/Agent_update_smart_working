@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _whub, chat, top
+from agent_system.observe import _wbar, _whub, chat, top
 from agent_system.observe import _winboard as wb
 
 SIZES = [(14, 60), (24, 80), (30, 100), (50, 160), (90, 300)]
@@ -78,8 +78,9 @@ class App:
         self.ask: wb.Panel | None = None
         self.waiting = ""
         self.parts: list[wb.Part] = []
-        self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)})
+        self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)}, transcript=lambda job: None)
         self.hub = _whub.Hub(self)
+        self.bar = _wbar.Bar(self)
 
     def jobs(self) -> list[Job]:
         return self._jobs
@@ -198,6 +199,9 @@ def test_every_size_is_filled_and_nothing_passes_the_edge(h: int, w: int) -> Non
     signs = [wb._sign(j)[0] for j in jobs()]  # a quiet agent is not counted as running too
     assert f" {signs.count('*')} running" in out or h < 24  # there is no row for the tabs then
     assert "Claude: Ready" in rows[-1] or ("Tab]" in rows[-1] and w < 80)  # the keys go before it
+    if h >= wb.BAR:
+        assert "ctx -" in rows[-2] and "5h -" in rows[-2] and "mode -" in rows[-2]
+        del rows[-2]
     assert rows[-2].startswith("╰─") and rows[-2].endswith("╯") and chat.wid(rows[-2]) == w and "^Q quit" in rows[-2]
     top_row = next(r for r in reversed(rows) if r.startswith("╭"))
     assert top_row.endswith("╮") and "claude #1 · opus" in top_row and chat.wid(top_row) == w and "^K" in rows[-2]
@@ -446,10 +450,10 @@ def test_input_box_grows_and_places_the_cursor() -> None:
     app.v.pos = len(app.v.buf)
     rows = render(app, 30, 100).split("\n")
     assert len([r for r in rows if r[left:].startswith("word")]) >= 5
-    assert app.v.cursor[0] == 30 - 3
+    assert app.v.cursor[0] == 30 - 4
     app.v.pos = 0
     render(app, 30, 100)
-    assert app.v.cursor == (30 - 8, left) and WHO in render(app, 30, 100)
+    assert app.v.cursor == (30 - 9, left) and WHO in render(app, 30, 100)
     render(app, 14, 60)
 
 

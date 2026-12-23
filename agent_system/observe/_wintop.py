@@ -22,7 +22,7 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Any, cast
 
-from agent_system.observe import _wfiles, _whub, _winboard, _wrole, _wteam, chat, redact, roster, top
+from agent_system.observe import _wbar, _wfiles, _whub, _winboard, _wrole, _wteam, chat, redact, roster, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -697,6 +697,7 @@ class App(top.App):
         self.picker: Picker | None = None
         self.team: _wteam.Editor | None = None
         self.hub = _whub.Hub(self)
+        self.bar = _wbar.Bar(self)
         self.warned = False  # that ^Q would lose text
         self.panel_scroll = 0
         self.comp_row = 0
@@ -901,6 +902,7 @@ class App(top.App):
 
     def _insert(self, k: str) -> None:
         p, self.warned = self.picker, False
+        self.bar.state = ""
         if self.team:
             self.team.insert(k)
         elif not p:
@@ -922,6 +924,9 @@ class App(top.App):
             self.warned, v.msg = True, "not saved: Esc saves, ^Q again quits without it"
             return
         self.warned = False
+        if self.bar.key(k):
+            return
+        place = self.bar.place(k)
         if k in ("QUIT", "REDRAW", "NONE"):
             super()._key(k)
         elif self.team:
@@ -972,6 +977,7 @@ class App(top.App):
             v.scroll = 0
         else:
             super()._key(k)
+        self.bar.reached(place)
 
     def _enter(self) -> None:
         v, ask = self.v, self.current_ask()
@@ -1598,6 +1604,7 @@ class App(top.App):
             if t:
                 changed |= bool(t.poll())
             changed |= self.m.look_up_titles()
+            self.bar.poll()
         if now - self._waited >= 1:
             self._waited = now
             changed |= self.m.look_up_waits()
@@ -1667,7 +1674,7 @@ class App(top.App):
         at = _wfiles.token(self.v.buf, self.v.pos)
         self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
         ops = _whub.draw(self, h, w)
-        flow = not (self.picker or self.team or self.hub.tab or self.hub.kanban or self.hub.small)
+        flow = not (self.picker or self.team or self.hub.tab or self.hub.kanban or self.hub.small or self.bar.state == "list")
         self._seen = self.selected() if flow and (self.v.chat or not self.narrow) else None
         return ops
 
