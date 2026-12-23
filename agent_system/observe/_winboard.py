@@ -350,12 +350,19 @@ class _Canvas:
             self.raw(yy, x + w - 1, "│", style)
 
 
+def _cut(text: str, width: int) -> str:
+    text = clean(text)
+    return text if wid(text) <= width else clip(text, width - 1) + "…"
+
+
 def _width(segs: Line) -> int:
     return sum(wid(clean(t)) for t, _ in segs)
 
 
 def _ago(sec: float) -> str:
     s = max(0, int(sec))
+    if s >= 360_000:  # six cells are enough for 99 days
+        return f"{s // 86400}d{s % 86400 // 3600:02d}h"
     return f"{s}s" if s < 60 else f"{s // 60}m" if s < 3600 else f"{s // 3600}h{s % 3600 // 60:02d}m"
 
 
@@ -461,14 +468,13 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     count = f"{tools} tool{'s' if tools != 1 else ''}" if isinstance(tools, int) else ""
     # every column has one width, so the bars of all rows stand under each other
     tint = ("purple" if sign != "!" and j.state == "running" and j.quiet is None else colour) + bg
-    tail.append((f" {bar:<10} {percent:>4} {clip(state, 7):<7}" if wide else f" {bar:<6} {percent:>4}", tint))
+    word = f" {clip(state, 7):<7}" if width >= 80 else ""  # the sign says it too
+    tail.append((f" {bar:<10} {percent:>4}{word}" if wide else f" {bar:<6} {percent:>4}", tint))
     if width >= 100:
         tail.append((f" {count:>10}", "comment" + bg))
-    if wide:
-        tail.append((f" {clip(_tier(clean(j.model or '')), 8):<8}", "cyan" + bg))
-        tail.append((f" {_ago(secs) if secs is not None else '':>6}", "comment" + bg))
-    else:  # the title needs the room: the time goes to the second line
-        count = " ".join(filter(None, (count, _ago(secs) if secs is not None else "")))
+    size = 8 if wide else 6
+    tail.append((f" {clip(_tier(clean(j.model or '')), size):<{size}}", "cyan" + bg))
+    tail.append((f" {_ago(secs) if secs is not None else '':>6}", "comment" + bg))
     tx = end - _width(tail)
     c.put(y, tx, tail, end)
     sign = _ROUND.get(sign, sign + " ") if c.round else sign + " "
@@ -477,7 +483,12 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     title = clean(j.description or j.role) if row.title is None else row.title
     turn = getattr(j, "turn", "")
     new = " NEW" if j.new and (j.state in FINISHED or turn) else ""
-    left = c.put(y, left, [(title, ("bold" if me or j.state not in FINISHED or j.new else "comment") + bg)], tx - len(new))
+    left = c.put(
+        y,
+        left,
+        [(_cut(title, tx - len(new) - left), ("bold" if me or j.state not in FINISHED or j.new else "comment") + bg)],
+        tx - len(new),
+    )
     left = c.put(y, left, [(new, "purpleb" + bg)], tx)
     if row.where and tx - left >= ROOM:
         left = c.put(y, left, [(f" · {row.where}", "comment" + bg)], tx)
