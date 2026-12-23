@@ -311,7 +311,14 @@ def selected(jobs: Sequence[Job], v: View) -> Job | None:
 # ---- small things -----------------------------------------------------------
 
 
+# the signs of the hub for those of `_sign`, and for the cells of a gauge
+_ROUND = {"!": "◈ ", "*": "◐ ", "+": "✔ ", "-": "✖ ", "·": "○ "}
+_CELLS = str.maketrans({"#": "▒", "=": "▒", "-": "░", "[": " ", "]": " "})
+
+
 class _Canvas:
+    round = False  # rounded corners and round signs
+
     def __init__(self, h: int, w: int) -> None:
         self.h, self.w = h, w
         self.ops: list[Op] = []
@@ -330,7 +337,8 @@ class _Canvas:
         return x
 
     def box(self, y: int, x: int, h: int, w: int, style: str, top: Line, bottom: Line, corner: Line | None = None) -> None:
-        for k, (yy, ends, title) in enumerate(((y, "┌┐", top), (y + h - 1, "└┘", bottom))):
+        corners = ("╭╮", "╰╯") if self.round else ("┌┐", "└┘")
+        for k, (yy, ends, title) in enumerate(((y, corners[0], top), (y + h - 1, corners[1], bottom))):
             self.raw(yy, x, ends[0] + "─" * (w - 2) + ends[1], style)
             end = x + w - 2
             if k == 0 and corner and _width(corner) + 12 < w:
@@ -463,7 +471,7 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     assert j
     sign, colour, word = _sign(j)
     if sign == "*" and moves(j):
-        sign = "*/|\\"[frame_of(tick) % 4]  # it moves while the agent runs
+        sign = ("◐◓◑◒" if c.round else "*/|\\")[frame_of(tick) % 4]  # it moves while the agent runs
     bg = "_row" if me else ""
     if me:
         for k in range(lines):
@@ -473,6 +481,8 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     tail: Line = []
     wide = width >= 60
     bar, percent, state = gauge(j, frame_of(tick), 8 if wide else 4)
+    if c.round:
+        bar = (bar.replace(" ", "-") if moves(j) else bar).translate(_CELLS)
     tools = getattr(j, "tools", None)
     count = f"{tools} tool{'s' if tools != 1 else ''}" if isinstance(tools, int) else ""
     # every column has one width, so the bars of all rows stand under each other
@@ -487,7 +497,8 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
         count = " ".join(filter(None, (count, _ago(secs) if secs is not None else "")))
     tx = end - _width(tail)
     c.put(y, tx, tail, end)
-    mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (f"{sign} ", ("hi" if colour == "yel" else colour + "b") + bg)]
+    sign = _ROUND.get(sign, sign + " ") if c.round else sign + " "
+    mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (sign, ("hi" if colour == "yel" else colour + "b") + bg)]
     left = c.put(y, x, mark, tx)
     title = clean(j.description or j.role) if row.title is None else row.title
     turn = getattr(j, "turn", "")
@@ -537,8 +548,9 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
     sel = job.id if job else v.sel
     v.tight = False
     entries = rows(app, jobs, sel)
-    c.put(y, x + 1, [("AGENTS", "purpleb"), ("  by parent" if app.tree else "  by role", "comment")], x + width)
-    y, height = y + 1, height - 1
+    if not c.round:
+        c.put(y, x + 1, [("AGENTS", "purpleb"), ("  by parent" if app.tree else "  by role", "comment")], x + width)
+        y, height = y + 1, height - 1
     if not entries:
         c.put(y, x + 2, [("no agents yet", "comment")], x + width)
         c.put(y + 1, x + 2, [("^K starts a conversation", "comment")], x + width)

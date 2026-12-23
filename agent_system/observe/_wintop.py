@@ -21,7 +21,7 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, cast
 
-from agent_system.observe import _wfiles, _winboard, _wrole, _wteam, chat, roster, top
+from agent_system.observe import _wfiles, _whub, _winboard, _wrole, _wteam, chat, roster, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -682,6 +682,7 @@ class App(top.App):
         self.opened: set[str] = set()  # roles whose old agents are shown
         self.picker: Picker | None = None
         self.team: _wteam.Screen | None = None
+        self.hub = _whub.Hub(self)
         self.panel_scroll = 0
         self.comp_row = 0
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
@@ -1442,16 +1443,33 @@ class App(top.App):
     # -- for the board --
 
     def draw(self, h: int, w: int) -> list[top.Op]:
-        self.narrow = w < _winboard.WIDE
+        self.narrow = _whub.low(h, w)
         self._ask_visible = False
         if self.team and not self.focus and h >= 14 and w >= 60:
             self._seen = None
             return self.team.draw(h, w)
         at = _wfiles.token(self.v.buf, self.v.pos)
         self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
-        ops = _winboard.draw(cast(Any, self), h, w)
+        ops = _whub.draw(self, h, w)
         self._seen = self.selected() if not self.picker and (self.v.chat or not self.narrow) else None
         return ops
+
+    def everyone(self) -> list[top.Job]:
+        return self.m.jobs(self.v.only_run)
+
+    def context(self, job: Any) -> tuple[int, int] | None:
+        return _whub.context(job, job.conv or self.m.transcript(job)) if job else None
+
+    def short_target(self) -> str:
+        """Who gets the text, as it stands before it."""
+        c, t = self._target(), self.v.target
+        if isinstance(c, Kid):
+            return f"@{self.m._conv_job(c, time.monotonic()).role}#{c.root.n}"
+        if c:
+            return f"@{c.backend.name}#{c.n}"
+        if t in self.m.rows:
+            return "@nobody" if self.resumable(t)[0] else "@claude (resume)"
+        return f"@{t if t in self.m.backends else next(iter(self.m.backends), 'nobody')} (new)"
 
     def items(self, job: top.Job) -> list[chat.Item]:
         if job.conv:
@@ -1581,5 +1599,6 @@ def run(args: argparse.Namespace) -> int:
     import curses
 
     app.beep = curses.beep
+    app.hub.scan.start()
     top.run_tui(app)
     return 0
