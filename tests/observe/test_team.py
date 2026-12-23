@@ -293,6 +293,15 @@ def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
     assert not app.m.roots[1].team and "--agents" not in app.m.roots[1].extra  # one conversation per start
 
 
+def test_no_start_with_another_team_than_shown(config: Path, app: _wintop.App) -> None:
+    app.feed(["\x12", "s"])
+    config.write_text(_with("builder", active=False))
+    app.feed(["n"])
+    assert app.team and "changed on disk" in app.v.msg and app.choice.get("claude", ("", ""))[1] == ""
+    app.feed(["\x1b", "\x12", "n"])
+    assert app.team is None and app.choice["claude"][1] == "team"
+
+
 def test_paste_is_no_command_and_an_empty_prompt_is_the_built_in_one(app: _wintop.App) -> None:
     app.feed(["\x12", "\x1b", *"[200~", *" rsn", "\x1b", *"[201~"])
     assert app.team and not app.team.dirty

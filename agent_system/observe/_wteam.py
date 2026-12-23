@@ -431,6 +431,8 @@ class Screen:
                 v.msg = f"{self.bad}. s saves them"
             elif self.dirty:
                 v.msg = "save it first: a session gets the saved team"
+            elif read()[2] != self.seen:
+                v.msg = "team.json changed on disk: reopen this screen first"
             elif "claude" not in self.app.m.backends:
                 v.msg = "claude is not available"
             else:
