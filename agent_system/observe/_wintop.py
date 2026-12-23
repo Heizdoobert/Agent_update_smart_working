@@ -38,6 +38,7 @@ OLD = 3600  # an idle or stale agent without activity for this long is folded aw
 QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be silent for longer
 MIN_SHOWN = 0.5  # a request is this long on the screen before Enter counts
 TRANSCRIPTS = 8
+HELD = 1.0  # an Enter so soon after another one may be a held key: the first repeat comes after up to 0.7 s
 PANEL_STEP = 4
 AWAY = "open in another terminal: type there, or end it there first"
 LAST_WORDS = 12  # rows kept of the screen of a CLI that ended by itself
@@ -753,7 +754,9 @@ class App(top.App):
         self.hub = _whub.Hub(self)
         self.bar = _wbar.Bar(self)
         self.armed: tuple[Any, float] | None = None  # what a second press does: (key, screen), and when it was announced
+        self.begun = ""  # the row that was marked when the text in Flow was begun
         self.killed = ""  # what Ctrl+K, U or W took last
+        self.cleared = False  # the last key cleared the text
         self.help = False  # the shortcuts are on the screen
         self.confirm: _whub.Confirm | None = None
         self._entered = 0.0  # the last Enter of any kind, and whether it came alone and not from a held key
@@ -763,6 +766,7 @@ class App(top.App):
         self._ask_moved = self._ask_shown = False  # an arrow chose it after the request came; it was drawn like that
         self.panel_scroll = 0
         self.comp_row = 0
+        self._comp_name = ("", "")  # the text in the box, and the entry of its list that was marked in the last frame
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
         self.choice: dict[str, tuple[str, str]] = {}  # backend -> (model, playbook) picked for new conversations
         self.beep: Any = lambda: None
@@ -1077,7 +1081,7 @@ class App(top.App):
                 self._insert(k)
 
     def _insert(self, k: str) -> None:
-        p, self.armed = self.picker, None
+        p, self.armed, self.cleared = self.picker, None, False
         self.bar.state = ""
         if self.confirm:
             self._refuse()
@@ -1090,9 +1094,12 @@ class App(top.App):
             if k == "?" and not self.v.buf and not self.paste and not self.current_ask():
                 self.help = not shown
                 return
+            if not self.v.chat and not self.v.buf:
+                job = self.selected()
+                self.begun = job.id if job else ""
             self.hub.area = "input"  # typed text is text, whoever has the keys
             super()._insert(k)
-            self.comp_row = 0
+            self.comp_row, self._comp_name = 0, ("", "")
         elif p.tab == "new" and k.isprintable():
             if p.field == 1:
                 p.model = (p.model + k)[:100]
@@ -1105,10 +1112,13 @@ class App(top.App):
             self.armed = None
         if k == "ENTER":
             now = time.monotonic()
-            self._single, self._entered = self.hub.alone and now - self._entered >= _whub.CONFIRM[0], now
+            self._single, self._entered = self.hub.alone and now - self._entered >= HELD, now
+        elif k in ("UP", "DOWN"):  # whoever holds Enter presses no arrow
+            self._entered = 0.0
         if k in ("REDRAW", "NONE", "BACKTAB"):
             super()._key("NONE" if k == "BACKTAB" else k)
             return
+        cleared, self.cleared = self.cleared, False
         if self.confirm:
             self._confirm_key(k)
             return
@@ -1129,11 +1139,16 @@ class App(top.App):
             self.team.key(k)
         elif self.picker:
             self._pick_key(k)
-        elif ask and not ask.question and k in ("UP", "DOWN"):
+        elif ask and not ask.question and k == "CLEAR" and v.buf.strip():  # as a whole: it has to go before the request is answered
+            self._drop_text()
+            v.msg = "the text is kept: Up brings it back after the request"
+        elif ask and not ask.question and k in ("UP", "DOWN") and not v.buf.strip():  # else they are for the text
             if self.hub.alone and self._ask_at is not None and time.monotonic() - self._ask_at >= MIN_SHOWN:  # not one meant for the text
                 self.ask_row, self._ask_moved, self._ask_shown = int(k == "DOWN"), True, False
         elif self.hub.area == "input" and self.completion() and self._complete_key(k):
             pass
+        elif k == "UP" and cleared:  # in Flow too, where an arrow on an empty line moves in the list
+            self._recall(k)
         elif self._edit(k):
             self.hub.area, self.ask_row, self._ask_moved, self._ask_shown = "input", 0, False, False
         elif not (k in ("PGUP", "PGDN") and ask) and self.hub.key(k):
@@ -1161,6 +1176,7 @@ class App(top.App):
         elif k == "ESC" and v.buf:
             if self._again(k):
                 self._drop_text()
+                self.cleared = True
             else:
                 v.msg = "Press Esc again to clear the text"
         elif k == "ESC":  # nothing to close: the marked row stays
@@ -1204,6 +1220,7 @@ class App(top.App):
                 did = f"{v.msg} "
             elif v.buf:
                 self._drop_text()
+                self.cleared = True
         v.msg = f"{did}Press {name} again to {then}"
 
     def _edit(self, k: str) -> bool:
@@ -1262,8 +1279,8 @@ class App(top.App):
     def _enter(self) -> None:
         v, ask = self.v, self.current_ask()
         if ask and not ask.question:
-            if v.buf.strip() and not self._ask_moved:
-                v.msg = "a request waits: choose with the arrows, then Enter. Your text is kept"
+            if v.buf.strip():
+                v.msg = "a request waits: Ctrl+U takes your text away first, it is kept"
             elif not self._single or not self._ask_shown:
                 v.msg = "not answered: the choice has only just appeared. Press Enter again"
             elif self.ask_row:
@@ -1415,6 +1432,8 @@ class App(top.App):
         v, job = self.v, self.selected()
         if not job:
             v.msg = "nothing to stop: no row is marked"
+        elif not v.chat and job.id != (v.sel or self.begun):  # `selected` takes another row when that one leaves the list
+            v.msg = "not stopped: the marked row is no longer in the list. Mark one first"
         elif job.conv or (self.pane and job.id == self.pane_job and not self.attached):
             self._stop()
         elif job.id.startswith("flow:"):
@@ -1438,6 +1457,8 @@ class App(top.App):
         kids = sum(j.id != key and j.state == "running" and not j.conv and self._session(j.id) == mine for j in self.m.jobs())
         said = str(job.now or (job.turn and f"its turn is over, it said: {job.turn}") or job.state)
         now = chat.clip(chat.clean(self.m.scrub(said)), 90)
+        folder = top._tilde(cwd)
+        folder = folder if len(folder) <= 26 else "…" + folder[-25:]  # its end, on one line with the id at 60 columns
 
         def run() -> None:
             wait: list[Any] = [key, sid, title, time.monotonic() + 40, None]
@@ -1451,15 +1472,16 @@ class App(top.App):
         self.confirm = _whub.Confirm(
             [
                 f'Stop the background session "{title}"?',
-                f"claude session {sid} · {top._tilde(cwd)}",
+                f"claude session {sid} · {folder}",
                 f"now: {now}",
-                f"{kids or 'no'} sub-agent{'' if kids == 1 else 's'} at work in it; commands in its background end too",
+                f"{kids or 'no'} sub-agent{'' if kids == 1 else 's'} at work in it; background jobs end too",
             ],
             "Yes, stop it and what runs in it",
             "not stopped",
             lambda: self._look_running(key)[1] == sid,
             run,
             self._asks(),
+            f"now: {now}",
         )
 
     def _stopped(self) -> bool:
@@ -1745,10 +1767,23 @@ class App(top.App):
         )
         return [(chat.clean(n), chat.clean(cmds[n][:200])) for n in hits]
 
+    def mark_hit(self, hits: list[tuple[str, str]]) -> bool:
+        """Keep the mark on its entry when others come into the list; False if that entry is gone."""
+        names, (buf, name) = [n for n, _ in hits], self._comp_name
+        row = min(self.comp_row, len(names) - 1)
+        same = buf != self.v.buf or names[row] == name
+        self.comp_row = row if same or name not in names else names.index(name)
+        self._comp_name = self.v.buf, names[self.comp_row]
+        return same or name in names
+
     def _complete_key(self, k: str) -> bool:
         v, hits = self.v, self.completion()
+        if not self.mark_hit(hits) and k in ("ENTER", "TAB", "RIGHT"):
+            v.msg = "the list has just changed: choose again"
+            return True
         if k in ("UP", "DOWN"):
             self.comp_row = max(0, min(len(hits) - 1, self.comp_row + (1 if k == "DOWN" else -1)))
+            self._comp_name = v.buf, hits[self.comp_row][0]
         elif k == "TAB" or (k == "RIGHT" and v.pos == len(v.buf)):
             at = _wfiles.token(v.buf, v.pos)
             if at:
@@ -1762,8 +1797,9 @@ class App(top.App):
             name = hits[min(self.comp_row, len(hits) - 1)][0]
             if at:
                 self._complete_at(at)
-            else:  # the marked command is run, as claude does
-                v.buf = f"/{name}" + (" " if name.removeprefix("hub-") == "cd" and name not in self._theirs() else "")
+            else:  # the marked command is run, as claude does; one that only has the typed letters inside is just put in
+                runs = name.lower().startswith(v.buf[1:].lower()) and (name.removeprefix("hub-") != "cd" or name in self._theirs())
+                v.buf = f"/{name}" + ("" if runs else " ")
                 v.pos = len(v.buf)
                 if not v.buf.endswith(" "):
                     self.send()
@@ -2169,11 +2205,13 @@ class App(top.App):
             c, was = self.confirm, self.confirm.drawn
             c.drawn = False
             new = any(all(a is not b for b in c.asks) for a in self._asks())
-            if new or (was and c.since is not None and time.monotonic() - c.since > _whub.CONFIRM[1]):
+            if new or self.focus or (was and c.since is not None and time.monotonic() - c.since > _whub.CONFIRM[1]):
                 self._refuse()
         self.help = self.help and not self.current_ask()
         at = _wfiles.token(self.v.buf, self.v.pos)
         self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
+        if hits := self.completion():
+            self.mark_hit(hits)
         ops = _whub.draw(self, h, w)
         flow = self.v.chat and not (self.picker or self.team or self.focus or self.hub.small or self.bar.state == "list")
         self._seen = self.selected() if flow else None

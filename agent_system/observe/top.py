@@ -436,7 +436,7 @@ def _agent_view(m: Model, job: Job | None) -> list[Line]:
     }  # fmt: skip
     out += [[(f"{k:<9}", "pink"), (clean(str(x)), "")] for k, x in pairs.items() if x]
     out += [[], [("This agent was not started here: only its metadata is shown, never its text.", "yel")]]
-    out += [[("Ctrl-O opens a finished Claude session in the real CLI.", "dim")], [], [("events", "hi")]]
+    out += [[], [("events", "hi")]]
     return out + [[(f"{_hhmm(e.ts, 8)}  ", "dim"), *e.segs] for e in m.stream if e.key == job.id]
 
 
@@ -669,7 +669,7 @@ def frame(m: Model, h: int, w: int, v: View | None = None, now: dt.datetime | No
     put(h - 2, cx, [(v.buf[v.pos :].replace("\n", "⏎"), "bold")])
     if not v.buf:
         bad = be.why if be and be.why != "checking" else None
-        hint = f"message for {head} in {_tilde(tgt.cwd if tgt else v.cwd)}  (Tab: other target)"
+        hint = f"message for {head} in {_tilde(tgt.cwd if tgt else v.cwd)}"
         put(h - 2, x + 1, [(f"unavailable: {bad}", "fail") if bad else (hint, "dim")])
 
     # 7. status bar
