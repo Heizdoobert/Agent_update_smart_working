@@ -26,6 +26,7 @@ from typing import Any
 
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wteam, chat, redact
+from agent_system.observe._winlive import Driver
 from agent_system.observe._wrole import SHORT, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -59,6 +60,22 @@ ASCII = str.maketrans(
 
 
 # ---- what is on this PC ------------------------------------------------------
+
+
+class Window(Driver):
+    """A CLI that takes no messages here: only its own screen, in the pane."""
+
+    def __init__(self, name: str, argv: list[str], leave: str) -> None:
+        super().__init__(name)
+        self.screen, self.leave, self.why = argv, leave, "it takes no messages here. Enter in PLATFORMS opens its own screen"
+
+    def interactive(self, sid: str) -> list[str]:
+        return self.screen
+
+
+def blank(conv: chat.Conv) -> bool:
+    """Nothing was said in it, as far as we know."""
+    return all(i.kind == "note" for i in conv.items)
 
 
 @dataclasses.dataclass
@@ -144,8 +161,6 @@ class Scan:
         for p in (self.claude, self.codex, self.opencode, self.agy, self.cursor):
             version = _version(p.name)
             p.ok, p.about = bool(version), version or "not installed"
-            if p is self.agy and version:
-                p.ok, p.about = False, f"{version} is installed, but agent-top has no driver for it yet"
             self.dirty = True
 
     def _system(self) -> None:
@@ -170,10 +185,11 @@ class Scan:
         try:
             local = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # http_proxy is not for this PC
             with local.open("http://127.0.0.1:11434/api/tags", timeout=1) as r:
-                self.models = [clean(str(m["name"]))[:40] for m in json.loads(r.read(1 << 20))["models"]]
-            p.ok, p.about = True, f"{len(self.models)} models"
+                names = [str(m["name"]) for m in json.loads(r.read(1 << 20))["models"]]
+            self.models = sorted((n for n in names if n == clean(n) and n[:1].isalnum()), key=lambda n: "embed" in n)  # those cannot chat
+            p.ok, p.about = True, f"{len(self.models)} models" if self.models else "no model yet. In a terminal: ollama pull NAME"
         except (OSError, ValueError, KeyError, TypeError):
-            p.ok, p.about = False, "installed, but its server on 127.0.0.1:11434 does not answer (ollama serve)"
+            p.ok, p.about = False, "its server is off. In a terminal: ollama serve"
 
 
 @dataclasses.dataclass
@@ -687,13 +703,7 @@ class Hub:
     def _enter(self) -> None:
         app, v = self.app, self.app.v
         if self.area == "platforms":
-            p = self.scan.rows[self.platform]
-            be = app.m.backends.get(p.name)
-            if be and not be.why:
-                v.target, v.sel, self.area = p.name, None, "input"
-                v.msg = f"type the first message for the new {p.name} conversation"
-            else:
-                v.msg = f"{p.label}: {be.why if be else p.about}" + ("" if be else "; it takes no messages here")
+            self.open(self.scan.rows[self.platform].name)
         elif self.area == "roles":
             self.only = not self.only
         elif self.area == "binding":
@@ -709,6 +719,29 @@ class Hub:
         else:  # in a low window the conversation takes the place of the list
             self.tab = 0 if self.kanban else self.tab
             self.area, self.kanban, v.chat = "input", False, True
+
+    def closed(self, p: Platform) -> str:
+        """Why the screen of a platform cannot be opened, "" if it can."""
+        be = self.app.m.backends.get(p.name)
+        why = str(be.why or "") if be else "" if p.ok else p.about
+        if p is self.scan.github:
+            return f"{p.about}. It has no screen to open: the hub itself uses gh for pull requests"
+        if why == "checking":
+            return "still being checked: try again in a moment"
+        if why in ("not installed", "not on PATH"):
+            return f"{why}. Install its command `{p.name}`, then [A] looks again"
+        return why or (p.about if p is self.scan.ollama and not self.scan.models else "")
+
+    def open(self, name: str) -> None:
+        """The CLI's own screen, in the pane."""
+        app, scan = self.app, self.scan
+        p = next(p for p in scan.rows if p.name == name)
+        if why := self.closed(p):
+            app.v.msg = f"{p.label}: {why}"
+        elif p is scan.ollama:  # ponytail: the newest model; `/load NAME` there takes another
+            app.open_new(Window(name, [name, "run", scan.models[0]], "/bye"))
+        else:
+            app.open_new(app.m.backends.get(name) or Window(name, [name], "/exit"))
 
     def char(self, k: str) -> None:
         """A letter or digit while a panel has the keys. Only alone: with others it is text that a terminal pasted unmarked."""
@@ -888,8 +921,10 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
         y += 1
     p = hub.scan.rows[hub.platform]
     if mine and gap:
-        for a, b in wb._layout(p.about, width - 4)[:2]:
-            c.put(y, x + 3, [(p.about[a:b], "green" if p.ok else "gold")], end)
+        be = hub.app.m.backends.get(p.name)
+        about = p.about + (f". @{p.name} in the text box: a message to it" if be and not be.why else "")
+        for a, b in wb._layout(about, width - 4)[:2]:
+            c.put(y, x + 3, [(about[a:b], "green" if p.ok else "gold")], end)
             y += 1
     return y - at
 
@@ -1354,8 +1389,10 @@ def _box_keys(app: Any) -> list[str]:
     runs = bool(conv and (conv.state == "running" or getattr(conv, "proc", None) or getattr(conv, "asks", None)))
     if app.pane:  # one at a time
         cli = here
+    elif app.aimed():
+        cli = not app.hub.closed(next(p for p in app.hub.scan.rows if p.name == app.aimed()))
     elif root:
-        cli = bool(getattr(root, "sid", "")) and root.state != "running"
+        cli = bool(getattr(root, "sid", "") or blank(root)) and root.state != "running"
     else:
         cli = bool(job and getattr(job, "row", None) and not app.resumable(job.id)[0])
     keys = (("^K new or change", True), ("^O real CLI", cli), ("^T chat/steps", bool(job)), ("^R team", True), ("^C stop", here or runs))
@@ -1413,8 +1450,7 @@ def _hints(app: Any, w: int) -> Line:
     after = AREAS[(AREAS.index(hub.area) + 1) % len(AREAS)]
     own: list[str] = []
     if hub.area == "platforms":
-        be = app.m.backends.get(hub.scan.rows[hub.platform].name)
-        own = ["[Enter] New conversation"] if be and not be.why else []
+        own = [] if hub.closed(hub.scan.rows[hub.platform]) else ["[Enter] Open it"]
     elif hub.area == "roles":
         own = ["[Enter] All jobs" if hub.only else "[Enter] Only its jobs", "[Space] On/off"]
     elif hub.area == "centre" and job and (hub.kanban or not hub.tab):

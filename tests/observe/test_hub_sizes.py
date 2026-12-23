@@ -26,6 +26,9 @@ class Fake(Driver):
         super().__init__(name)
         self.why = why
 
+    def interactive(self, sid: str) -> list[str]:
+        return [self.name]
+
 
 def job(n: int, state: str, kind: str = "builder", **more: Any) -> _wintop.Job:
     at = dt.datetime.now(dt.UTC) - dt.timedelta(hours=n * 9, minutes=7)
@@ -177,7 +180,7 @@ DOES: dict[str, Callable[[_wintop.App], Any]] = {
     "[⇧Tab] Centre": lambda a: a.hub.area == "centre",
     "[⇧Tab] Binding": lambda a: a.hub.area == "binding",
     "[⇧Tab] Text": lambda a: a.hub.area == "input",
-    "[Enter] New conversation": lambda a: a.hub.area == "input" and a.v.target == "claude",
+    "[Enter] Open it": lambda a: a.open and a.m.roots[0].backend.name == "claude",
     "[Enter] Only its jobs": lambda a: a.hub.only,
     "[Enter] All jobs": lambda a: not a.hub.only,
     "[Enter] Open": lambda a: a.v.chat and a.hub.area == "input" and not a.hub.kanban and not a.hub.tab,

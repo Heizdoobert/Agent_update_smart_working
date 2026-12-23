@@ -88,6 +88,9 @@ class App:
     def everyone(self) -> list[Job]:
         return self._jobs
 
+    def aimed(self) -> str:
+        return ""
+
     def folder(self, job: Job) -> str:
         return ""
 
