@@ -744,3 +744,18 @@ def test_a_session_elsewhere_that_waits_needs_you(tmp_path: Path, monkeypatch: p
     a.m.rows[f"main:{SESSION}"]["uid"] = OTHER
     a.m.waits = {SESSION.lower(): waits}
     assert [j.needs_you for j in jobs(a)] == [""]  # a row of another account is left as it is
+
+
+def test_text_for_a_waiting_session_starts_nothing(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    sid = "00000000-1111-2222-3333-444444444444"
+    a.m.waits = {sid: {"for": "permission prompt", "kind": "interactive", "cwd": str(tmp_path), "started": time.time() - 9}}
+    a._select(f"main:{sid}")
+    for _ in range(2):  # the second time it does not wait any more and its row is gone
+        assert a.header().startswith("nobody: ")
+        say(a, "yes")
+        assert not a.m.roots and a.v.buf == "yes" and "takes no input here" in a.v.msg
+        a.m.waits, a.v.buf, a.v.pos = {}, "", 0
+    a._select("a-helper-whose-row-is-gone")
+    say(a, "yes")
+    assert not a.m.roots and a.header().startswith("nobody: ")

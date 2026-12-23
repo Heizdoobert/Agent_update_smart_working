@@ -726,6 +726,11 @@ class App(top.App):
     def _target(self) -> chat.Conv | None:
         return next((c for c in self.m.convs if c.id == self.v.target), None)
 
+    def _elsewhere(self) -> bool:
+        """The target is no conversation of this window and no platform, so nothing may start for it; its row may be gone."""
+        t = self.v.target
+        return self._target() is None and (t in self.m.rows or (t not in self.m.backends and t != "claude"))
+
     def _conv(self) -> Live | None:
         job = self.selected()
         c = job.conv if job else None
@@ -1082,7 +1087,7 @@ class App(top.App):
         """What "/" offers for the target: what its CLI reported, and what only the CLI's own window has."""
         c = self._target()
         root = c.root if isinstance(c, Kid) else cast("Live | None", c)
-        name = root.backend.name if root else "claude" if self.v.target in self.m.rows else self.v.target
+        name = root.backend.name if root else "claude" if self._elsewhere() else self.v.target
         known = (root.commands if root and root.commands else None) or self.known.get(name, {})
         be = self.m.backends.get(name) or next(iter(self.m.backends.values()), None)
         where = "takes this terminal" if sys.platform == "win32" else "opens here"  # no pty in the stdlib of Windows
@@ -1212,7 +1217,7 @@ class App(top.App):
     def _open_conversation(self) -> Live | None:
         """A new conversation of the target backend, or one that resumes the selected session; None = not possible."""
         v = self.v
-        if v.target in self.m.rows:
+        if self._elsewhere():
             why, sid, cwd = self._check(v.target)  # not the cached answer: a second process must never start
             if why:
                 v.msg = why
@@ -1525,7 +1530,7 @@ class App(top.App):
             text = f"{role} {'via' if relay else 'of'} {root.backend.name} #{root.n}{' (relay)' if relay else ''} · {c.title}"
         elif c:
             text = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", str(getattr(c, "model", "")), top._tilde(c.cwd))))
-        elif v.target in self.m.rows:
+        elif self._elsewhere():
             why, sid, cwd = self.resumable(v.target)
             text = f"nobody: {why}" if why else f"resume claude session {sid[:8]} · {top._tilde(cwd)}"
         else:
