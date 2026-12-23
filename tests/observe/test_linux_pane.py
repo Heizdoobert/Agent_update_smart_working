@@ -544,3 +544,12 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
     assert b"?1000" in out or b";1000" in out
     assert not on & {b"9", b"1000", b"1002", b"1003", b"1005", b"1006", b"1015", b"1049", b"2004"}
     assert os.waitstatus_to_exitcode(status[0]) == (1 if end == "error" else 0)
+
+
+def test_no_key_suspends_the_cli(tmp_path: Path) -> None:
+    p = pane(tmp_path, "print('ready', flush=True); print(repr(input()), flush=True); input()")
+    wait(lambda: "ready" in text(p))
+    p.keys("a\x19b\x1ac\r")  # ^Y suspends on macOS, ^Z everywhere, while the CLI has its terminal in line mode
+    wait(lambda: r"'a\x19b\x1ac'" in text(p))
+    p.stop(0)
+    wait(p.ended)

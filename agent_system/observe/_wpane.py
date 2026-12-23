@@ -492,6 +492,7 @@ class Pane:
         self.fd, slave = pty.openpty()
         try:
             self._winsize()
+            self._no_suspend(slave)
             os.set_blocking(self.fd, False)
             # a controlling terminal without preexec_fn, which is unsafe here: this process has threads
             helper = [sys.executable, "-I", "-S", "-c", _CTTY, *argv]
@@ -511,6 +512,18 @@ class Pane:
         import termios
 
         termios.tcsetwinsize(self.fd, (self.screen.rows, self.screen.cols))
+
+    @staticmethod
+    def _no_suspend(slave: int) -> None:
+        """No key suspends the CLI: there is no shell here that could wake it. macOS has a second such key, ^Y."""
+        import termios
+
+        off = os.fpathconf(slave, "PC_VDISABLE")
+        mode = termios.tcgetattr(slave)
+        mode[6][termios.VSUSP] = bytes([off & 255])
+        if sys.platform == "darwin":
+            mode[6][getattr(termios, "VDSUSP", 11)] = bytes([off & 255])
+        termios.tcsetattr(slave, termios.TCSANOW, mode)
 
     def resize(self, rows: int, cols: int) -> None:
         if (max(2, rows), max(2, cols)) != (self.screen.rows, self.screen.cols) and self.fd >= 0:
