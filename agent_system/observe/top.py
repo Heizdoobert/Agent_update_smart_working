@@ -16,12 +16,13 @@ import datetime as dt
 import importlib
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import time
 from collections import defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from agent_system.observe import _wintui, chat, forwarder, roster
@@ -295,6 +296,8 @@ class View:
     fresh: int = 0  # lines that arrived below while scrolled up
     total: tuple[Any, int] = (None, 0)
     tick: int = 0  # 10 per second
+    caret: bool = True  # the cursor is shown
+    moving: bool = False  # something on the board of the one-window app is animated
     hide: int = 0  # characters at the end of the stream not typed yet
     buf: str = ""
     pos: int = 0
@@ -637,6 +640,8 @@ class App:
         self.quit = self.redraw = False
         self.page = 10
         self.why = ""  # said before it opens
+        self.pane: Any = None  # a CLI inside this window (`_wpane.Pane`), and whether it gets the keys
+        self.focus = False
         self.open: tuple[list[str], str, dict[str, str]] | None = None  # argv, cwd, env of the real CLI to run now
 
     def feed(self, keys: list[str]) -> None:
@@ -819,6 +824,8 @@ def run_tui(app: App) -> None:
     forwarder.log = lambda msg: None  # its warnings must not hit stderr under curses
 
     def hang_up(*_: Any) -> None:
+        for sig in {signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)}:  # a second one must not cut the clean-up short
+            signal.signal(sig, signal.SIG_IGN)
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, hang_up)
@@ -885,6 +892,9 @@ def run_tui(app: App) -> None:
 
     def keys(scr: Any, wait: int) -> list[str]:
         out: list[str] = []
+        if app.pane and app.pane.fd >= 0 and not app.pane.closed:  # what it draws is shown at once
+            select.select([sys.stdin, app.pane.fd], [], [], wait / 1000)
+            wait = 0
         scr.timeout(wait)
         while len(out) < 20_000:
             try:
@@ -939,9 +949,12 @@ def run_tui(app: App) -> None:
         if hasattr(curses, "set_escdelay"):  # windows-curses has none
             curses.set_escdelay(25)
         st = palette()
+        other: Callable[[str], int] = lambda _: st[""]  # noqa: E731
         draw = getattr(app, "draw", None)  # the all-in-one-window app
         if draw:
             st = _wintui.theme(curses)  # Dracula
+            other = _wintui.child_colours(curses)
+        raw = False
         scr.bkgd(" ", st[""])
         setup()
         start, polled, dirty = time.monotonic(), 0.0, True
@@ -957,28 +970,39 @@ def run_tui(app: App) -> None:
             if sys.platform == "win32" and _wintui.resized(curses, scr):  # KEY_RESIZE can be missed
                 scr.clear()
                 dirty = True
-            moving = v.hide > 0 or not m.loaded or any(j.state == "RUN" for j in m.jobs(True))
-            if dirty or (moving and v.tick != old) or v.tick // 5 != old // 5:
+            if draw:  # four frames a second while an agent is at work, else one for the clocks
+                due = not m.loaded or v.tick // 10 != old // 10 or (v.moving and v.tick * 2 // 5 != old * 2 // 5)
+            else:
+                due = v.hide > 0 or not m.loaded or any(j.state == "RUN" for j in m.jobs(True))
+                due = (due and v.tick != old) or v.tick // 5 != old // 5
+            if dirty or due:
                 h, w = scr.getmaxyx()
                 app.page = max(3, h // 3)
                 scr.erase()
                 for y, x, text, s in draw(h, w) if draw else frame(m, h, w, v):
                     try:
-                        scr.addstr(y, x, text, st.get(s, st[""]))
+                        scr.addstr(y, x, text, st[s] if s in st else other(s))
                     except curses.error:
                         pass  # bottom-right cell
                 if h > 2:
                     scr.move(*v.cursor)
                 cursor(0)  # else it is seen jumping over the screen while the frame is written
                 scr.refresh()
-                cursor(1)
+                if v.caret:
+                    cursor(1)
+            if raw != app.focus:  # the CLI in the pane gets the keys as they come, not curses' names for them
+                raw = app.focus
+                scr.keypad(not raw)
             got = keys(scr, max(1, 100 - int((time.monotonic() - now) * 1000)))
             dirty = bool(got)
             app.feed(got)
             if app.redraw:
                 scr.clear()
                 app.redraw = False
-            if app.open:
+            if app.open and draw and sys.platform != "win32":
+                getattr(app, "start_pane")(*scr.getmaxyx())  # noqa: B009
+                dirty = True
+            elif app.open:
                 real_cli(scr)
 
     try:

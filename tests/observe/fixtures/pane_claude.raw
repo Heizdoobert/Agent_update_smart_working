@@ -1,0 +1,40 @@
+7[r8[?25h[?25l[?2004h[?2031h[?1004h[38;5;174mWelcome[9Gto[12GClaude[19GCode[24G[38;5;248mv2.1.357[39m
+
+]11;?[c[>0q[?u]7501;?[c[2GLet's[8Gget[12Gstarted.
+
+[2G[1mChoose[9Gthe[13Gtext[18Gstyle[24Gthat[29Glooks[35Gbest[40Gwith[45Gyour[50Gterminal[22m
+[2G[38;5;248mTo[5Gchange[12Gthis[17Glater,[24Grun[28G/theme[39m
+
+[2G[38;5;153m❯[4G[38;5;114m✔[6G[38;5;153mAuto[11G(match[18Gterminal)[39m
+[6GDark[11Gmode
+[6GLight[12Gmode
+[6GDark[11Gmode[16G(colorblind-friendly)
+[6GLight[12Gmode[17G(colorblind-friendly)
+[6GDark[11Gmode[16G(ANSI[22Gcolors[29Gonly)
+[6GLight[12Gmode[17G(ANSI[23Gcolors[30Gonly)
+
+[2G[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[39m
+[2G[2m 1[6G[22m[38;5;81mfunction[15G[38;5;148mgreet[39m()[23G{
+[2G[38;5;174m[48;5;52m 2 -[38;5;231m  console.log("Hello, World!");                                         [39m[49m
+[2G[38;5;114m[48;5;22m 2 +[38;5;231m  console.[38;5;148mlog[38;5;231m([38;5;186m"Hello, [38;5;231m[48;5;28mClaude[38;5;186m[48;5;22m!"[38;5;231m);                                        [39m[49m
+[2G[2m 3[6G[22m}
+[2G[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[39m
+
+[2G[38;5;248m↑/↓[6Gto[9Gnavigate[18G·[20Genter[26Gto[29Gcontinue[38G·[40Gctrl+t[47Gto[50Gdisable[58Ghighlighting[39m
+[1C[16A(B[?2004h[1D[16B[1C[16A [6GAuto (match terminal)[1C[1B[38;5;153m❯[6GDark mode[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[1C[15A[1D[15B[23A[38;5;131mWelcome to Claude Code [38;5;240mv2.1.357[1C[5BTo change this later, run /theme[3C[2B[38;5;29m✔[1C[1B[39m [6GDark mode[1C[1B[38;5;63m❯[6GLight mode[1C[6B[38;5;248m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[5C[1B[38;5;125mfunction[15G[38;5;61mgreet[1C[1B[38;5;124m[48;5;224m 2 -[38;5;236m  console.log("Hello, World!");                                         [1C[1B[38;5;22m[48;5;194m 2 +[38;5;236m  [38;5;25mconsole[38;5;236m.[38;5;61mlog[38;5;236m([38;5;18m"Hello, [48;5;157mClaude[48;5;194m!"[38;5;236m);                                        [1C[2B[49m[38;5;248m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[1C[2B[38;5;240m↑/↓ to navigate · enter to continue · ctrl+t to disable highlighting[39m
+[1C[14A

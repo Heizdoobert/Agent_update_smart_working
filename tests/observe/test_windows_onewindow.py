@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -476,7 +477,8 @@ def test_a_command_of_the_real_cli_opens_it(tmp_path: Path, monkeypatch: pytest.
     a = app(tmp_path)
     a.v.target = "claude"
     a.feed([*"/ho"])
-    assert ("hooks", "opens claude: configured hooks") in a.completion()
+    where = "takes this terminal" if sys.platform == "win32" else "opens here"  # no pty in the stdlib of Windows
+    assert ("hooks", f"claude {where}: configured hooks") in a.completion()
     a.feed(["\x15", *"/hooks", "\r"])  # nothing was said yet: a fresh one in the chosen folder
     conv = a.m.roots[0]
     assert a.open and a.open[1] == str(tmp_path) and "type /hooks there" in a.why and "/exit" in a.why
@@ -560,7 +562,7 @@ def test_progress_parts_of_a_playbook_and_of_helpers(tmp_path: Path) -> None:
         return next(j for j in jobs(a) if j.conv is conv)
 
     name, parts = a.progress(job())
-    assert name == "sub-agents" and [p.state for p in parts] == ["running", "done"]
+    assert name == "this request" and [p.state for p in parts] == ["running", "done"]
     conv.playbook = "bug-fix"
     name, parts = a.progress(job())
     assert name == "bug-fix" and [p.state for p in parts[:3]] == ["done", "running", "todo"] and parts[1].role == "debugger"

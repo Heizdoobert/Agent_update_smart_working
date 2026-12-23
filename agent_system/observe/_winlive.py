@@ -25,6 +25,7 @@ if sys.platform == "win32":
 
 INTERRUPT_SECS = 6  # the CLI gets this long to end a turn before its job is ended
 EXIT_SECS = 15  # and this long to exit: claude needs 6 to 13 s with its session-end hooks
+WHERE = "in this terminal" if sys.platform == "win32" else "in the right pane"  # no pty in the stdlib of Windows
 Emit = Callable[[chat.Conv, str, str], None]
 
 
@@ -290,6 +291,7 @@ class Live(chat.Conv):
         shown, prompt = self.waiting.pop(0)
         self.add(chat.Item("user", shown))
         self.state, self.error, self.started, self.stop_at, self.kills = "running", "", time.monotonic(), 0.0, 0
+        self.asked = self.started
         self.emit(self, "Start", "")
         if self.proc or self._start():
             self.backend.prompt(self, prompt)

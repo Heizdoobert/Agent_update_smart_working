@@ -62,7 +62,7 @@ _OPENS = {  # only claude's own window has these
     "upgrade": "change the plan",
 }
 _HELP = "Type /name to run a command or skill. Also: " + ", ".join(f"/{n} {h}" for n, h in _MAPPED.items() if n != "help") + "."
-_HELP += " These open claude itself, in this terminal: " + ", ".join(f"/{n}" for n in _OPENS) + "."
+_HELP += " These open claude itself, " + _winlive.WHERE + ": " + ", ".join(f"/{n}" for n in _OPENS) + "."
 
 
 class Claude(_winlive.Driver):
@@ -75,6 +75,10 @@ class Claude(_winlive.Driver):
         argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
         argv += ["--include-partial-messages", "--forward-subagent-text", "--replay-user-messages", "--permission-prompt-tool", "stdio"]
         return [*argv, *(["--resume", sid] if sid else [])]
+
+    def env(self, conv: _winlive.Live) -> dict[str, str]:
+        """Newer models get no task list tools without this, and then nothing tells how far they are."""
+        return {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", **super().env(conv)}
 
     def interactive(self, sid: str) -> list[str]:
         return ["claude", "--resume", sid]
