@@ -230,6 +230,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _wintop.App:
     a = _wintop.App(m, str(tmp_path))
     a.v.target = "claude"
     a.feed([*"fix it", "\r"])
+    a.feed(["LEFT"])  # the gate is in Flow
     return a
 
 
@@ -356,6 +357,7 @@ def test_a_changed_selection_cancels(app: _wintop.App, gate: list[_whub.Pull]) -
     app.v.target = "claude"
     app.hub.area = "input"
     app.feed([*"another", "\r"])  # in the same folder, so with the same pull request
+    app.feed(["LEFT"])
     second = app.selected()
     assert second and second.id != first
     app.hub.area = "centre"
@@ -408,8 +410,10 @@ def ask(a: _wintop.App, body: str, tool: str = "Bash") -> list[bool]:
 
 @pytest.mark.parametrize(("h", "w"), [(45, 160), (24, 80), (30, 100)])
 def test_a_request_goes_first_and_is_allowed_only_when_all_was_shown(app: _wintop.App, gate: list[_whub.Pull], h: int, w: int) -> None:
-    app.hub.area = "input"
     got = ask(app, "\n".join(f"line {i} of it" for i in range(70)))
+    text = screen(app, h, w)
+    assert "needs you: allow Bash?" in text and not app._ask_visible  # the list says who asks, Enter goes there
+    app.enter(app.m.roots[0].id)
     text = screen(app, h, w)
     assert "asks: Bash" in text and "of 72" in text and "QA GATE" not in text and app.hub.gate is None
     assert app._ask_at
@@ -428,6 +432,7 @@ def test_a_request_goes_first_and_is_allowed_only_when_all_was_shown(app: _winto
 def test_deny_and_a_long_tool_name(app: _wintop.App) -> None:
     name = "mcp__" + "x" * 90 + "_end"
     got = ask(app, "{}", name)
+    app.enter(app.m.roots[0].id)
     assert "_end" in screen(app, 24, 80)
     app.feed(["\x04"])
     assert got == [False]

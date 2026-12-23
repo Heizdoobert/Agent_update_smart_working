@@ -162,7 +162,10 @@ def test_flow_task_rows() -> None:
     tid = "flow:flow_skill:task:111"
     assert ch == {tid} and rows[tid]["status"] == "queued" and rows[tid]["role"] == "Fix the thing"
     assert rows[tid]["parent_id"] is None and rows[tid]["pool"] == "flow_skill"
-    roster.apply(rows, flow_ev("exec", model="haiku", agent_type="claude:haiku", meta={"task_id": "111", "status": "done", "backend": "claude:haiku"}))
+    roster.apply(
+        rows,
+        flow_ev("exec", model="haiku", agent_type="claude:haiku", meta={"task_id": "111", "status": "done", "backend": "claude:haiku"}),
+    )
     r = rows[tid]
     assert r["status"] == "done" and r["model_tier"] == "haiku" and r["agent_type"] == "claude:haiku" and r["ended_at"]
     roster.apply(rows, flow_ev("exec", model="haiku", meta={"task_id": "222", "status": "failed"}))

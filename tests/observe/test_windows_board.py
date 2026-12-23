@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _whub, chat, top
+from agent_system.observe import _wbar, _whub, chat, top
 from agent_system.observe import _winboard as wb
 
 SIZES = [(14, 60), (24, 80), (30, 100), (50, 160), (90, 300)]
@@ -61,7 +61,7 @@ class App:
     pane: Any = None
     pane_job = pane_hint = ""
     team: Any = None
-    focus = ascii = narrow = False
+    focus = ascii = False
 
     def __init__(self, jobs: list[Job], items: list[chat.Item] | None = None) -> None:
         self.v = top.View(cwd="D:\\work\\chat")
@@ -78,14 +78,21 @@ class App:
         self.ask: wb.Panel | None = None
         self.waiting = ""
         self.parts: list[wb.Part] = []
-        self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)})
+        self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)}, transcript=lambda job: None)
         self.hub = _whub.Hub(self)
+        self.bar = _wbar.Bar(self)
 
     def jobs(self) -> list[Job]:
         return self._jobs
 
     def everyone(self) -> list[Job]:
         return self._jobs
+
+    def selected(self) -> Job | None:
+        return cast("Job | None", wb.selected(self._jobs, self.v))
+
+    def refusal(self, job_id: str) -> str:
+        return ""
 
     def aimed(self) -> str:
         return ""
@@ -159,8 +166,13 @@ def talk() -> list[chat.Item]:
     ]
 
 
+def session(jobs: list[Job], items: list[chat.Item]) -> App:
+    app = App(jobs, items)
+    app.v.chat = True
+    return app
+
+
 def draw(app: App, h: int, w: int) -> list[Any]:
-    app.narrow = _whub.low(h, w)
     return _whub.draw(app, h, w)
 
 
@@ -198,13 +210,20 @@ def test_every_size_is_filled_and_nothing_passes_the_edge(h: int, w: int) -> Non
     signs = [wb._sign(j)[0] for j in jobs()]  # a quiet agent is not counted as running too
     assert f" {signs.count('*')} running" in out or h < 24  # there is no row for the tabs then
     assert "Claude: Ready" in rows[-1] or ("Tab]" in rows[-1] and w < 80)  # the keys go before it
+    if h >= wb.BAR:
+        assert "ctx -" in rows[-2] and "5h -" in rows[-2] and "mode -" in rows[-2]
+        del rows[-2]
     assert rows[-2].startswith("╰─") and rows[-2].endswith("╯") and chat.wid(rows[-2]) == w and "^Q quit" in rows[-2]
     top_row = next(r for r in reversed(rows) if r.startswith("╭"))
     assert top_row.endswith("╮") and "claude #1 · opus" in top_row and chat.wid(top_row) == w and "^K" in rows[-2]
     assert "CoS: Fix" in out and ("needs" in middle(out, w) or "◈ QA Reviewer" in middle(out, w))
-    if not app.narrow:
-        assert "you > Make the chat" in out and "3 steps: 2 files" not in out and "[chat]" in out
-        assert "read 2 files, ran tests" in out
+    assert "you > Make" not in out and "[chat]" not in out  # no conversation beside the list
+    app.v.chat = True
+    out = render(app, h, w)
+    rows = out.split("\n")[:-1]
+    assert rows[0].startswith(" Fix ") and "CLAUDE · " in rows[0] and "1 other needs you" in rows[0] and "TEAM ROLES" not in out
+    assert "The input line was cut off" in out and "[chat]" in out and "[←] Back to Flow" in rows[-1]
+    assert (h < 24) or ("you > Make the chat" in out and "read 2 files, ran tests" in out)
 
 
 @pytest.mark.parametrize(("h", "w"), [(13, 60), (14, 59), (1, 1), (0, 0), (5, 200)])
@@ -233,13 +252,14 @@ def test_long_and_wide_text(h: int, w: int) -> None:
     render(app, h, w)
 
 
-def test_one_column_shows_board_or_conversation() -> None:
+@pytest.mark.parametrize(("h", "w"), [(24, 80), (45, 160)])
+def test_the_list_and_a_session_are_two_screens(h: int, w: int) -> None:
     app = App(jobs(), talk())
     app.v.sel = "a"
-    board = render(app, 24, 80)
-    assert "Find slow queries" in board and "you >" not in board and "^T chat/steps" in board
+    board = render(app, h, w)
+    assert "Find slow queries" in board and "you >" not in board and "^T chat/steps" not in board
     app.v.chat = True
-    conv = render(app, 24, 80)
+    conv = render(app, h, w)
     assert "you > Make the chat" in conv and "Find slow queries" not in conv and "[chat]" in conv and "(^T)" in conv
 
 
@@ -298,7 +318,7 @@ def test_no_character_of_a_conversation_is_lost(w: int, depth: int) -> None:
         app = App([Job("a", depth)], [item])
         app.v.sel, app.v.chat = "a", True
         out = render(app, 60, w)
-        got = "".join(middle(out, w).replace("│", "").split())  # a code block has a bar
+        got = "".join(out.replace("│", "").split())  # a code block has a bar
         assert "".join(words.split()) in got, out
 
 
@@ -326,7 +346,7 @@ def test_the_summary_says_ran_only_of_what_ended_well(status: str, want: str) ->
 
 
 def test_steps_folded_and_open() -> None:
-    app = App(jobs(), talk())
+    app = session(jobs(), talk())
     closed = render(app, 40, 120)
     assert "+ 3 steps: read 2 files, ran tests" in closed and "(^E open)" in closed and '"command"' not in closed
     app.v.expand = True
@@ -340,15 +360,15 @@ def test_steps_folded_and_open() -> None:
 
 def test_failed_step_shows_in_the_summary_and_cut_off_input_still_names_the_file() -> None:
     cut = chat.Item("tool", "", "1", "Write", '{\n "file_path": "D:\\\\a\\\\big.py",\n "content": "xxxx', "fail")
-    app = App(jobs(), [cut, tool("Bash", "command", "ls", "run")])
+    app = session(jobs(), [cut, tool("Bash", "command", "ls", "run")])
     out = render(app, 40, 160)
     assert "edited big.py" in out and "1 failed" in out and "1 running" in out
 
 
 def test_a_call_still_streaming_and_a_search_in_a_folder() -> None:
-    app = App(jobs(), [chat.Item("tool", id="1", name="Read", status="run")])
+    app = session(jobs(), [chat.Item("tool", id="1", name="Read", status="run")])
     assert "1 step: read a file" in render(app, 40, 120)
-    app = App(jobs(), [chat.Item("tool", id="2", name="Grep", inp='{"path": "src", "pattern": "JOIN"}', status="ok")])
+    app = session(jobs(), [chat.Item("tool", id="2", name="Grep", inp='{"path": "src", "pattern": "JOIN"}', status="ok")])
     app.steps_view = True
     assert "Search for JOIN" in render(app, 40, 120)
 
@@ -357,14 +377,14 @@ def test_plan_progress_and_a_helpers_prompt() -> None:
     plan = Job("p", description="Ship it")
     plan.progress = (2, 5)  # type: ignore[attr-defined]
     assert "40%" in render(App([plan]), 30, 100)
-    app = App([Job("r"), Job("k", 1)], [chat.Item("user", "look at this")])
+    app = session([Job("r"), Job("k", 1)], [chat.Item("user", "look at this")])
     app.v.sel = "k"
     assert "task > look at this" in render(app, 40, 120)
 
 
 def test_scrolling_and_new_lines_below() -> None:
     items = [chat.Item("text", f"line {i}") for i in range(100)]
-    app = App(jobs(), items)
+    app = session(jobs(), items)
     assert "line 99" in render(app, 40, 120)
     app.v.scroll = 1 << 30
     out = render(app, 40, 120)
@@ -446,10 +466,10 @@ def test_input_box_grows_and_places_the_cursor() -> None:
     app.v.pos = len(app.v.buf)
     rows = render(app, 30, 100).split("\n")
     assert len([r for r in rows if r[left:].startswith("word")]) >= 5
-    assert app.v.cursor[0] == 30 - 3
+    assert app.v.cursor[0] == 30 - 4
     app.v.pos = 0
     render(app, 30, 100)
-    assert app.v.cursor == (30 - 8, left) and WHO in render(app, 30, 100)
+    assert app.v.cursor == (30 - 9, left) and WHO in render(app, 30, 100)
     render(app, 14, 60)
 
 
@@ -564,7 +584,7 @@ def test_the_bars_stand_in_one_column(h: int, w: int) -> None:
 
 
 def test_progress_block() -> None:
-    a = App([Job("x", state="running", description="lead")], [chat.Item("text", "hello")])
+    a = session([Job("x", state="running", description="lead")], [chat.Item("text", "hello")])
     assert "PROGRESS" not in render(a, 50, 160)
     a.parts = [wb.Part("done", f"part {i}", "tester", "ok", 60.0) for i in range(5)]
     a.parts += [wb.Part("running", "part 5", "coder", "editing auth.py", 5.0), *(wb.Part("todo", f"part {i}") for i in range(6, 12))]
@@ -572,7 +592,6 @@ def test_progress_block() -> None:
     block = text[text.index("PROGRESS") :]
     assert "+ part 3" in block and "* part 5" in block and "editing auth.py" in block and ". part 8" in block
     assert "+ 6 more" in block and "part 9" not in block and "part 2" not in block and "hello" in text
-    a.v.chat = True
     small = render(a, 24, 80)
     assert "PROGRESS" in small and "part 5" in small and "part 6" not in small  # one line
 
@@ -593,7 +612,7 @@ def test_a_long_board_uses_one_line_per_job() -> None:
     out = render(a, 150, 160)
     assert not a.v.tight and "now: editing 7.py" in out and "├─ title 7" in out and "└─ + 5 old" in out
     out = middle(render(a, 33, 160), 160)
-    assert a.v.tight and all(f"job {i:02d} · title {i} " in out for i in range(10, 20)), out  # the conversation keeps 5 rows
+    assert a.v.tight and all(f"job {i:02d} · title {i} " in out for i in range(10, 20)), out
     assert "job 17 · title 17 · editing 17.py" in render(a, 33, 220)
     assert "needs you: allow Bash?" in out and "+ 5 old" in out.split("\n")[0] and "ENGINEER / BUILDER" in out.split("\n")[0]
     ids = [r.id for r in wb.rows(cast(Any, a), cast(Any, a.jobs()), None) if r.id]

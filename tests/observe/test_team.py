@@ -313,9 +313,9 @@ def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
     conv.todos["1"] = ("pending", "a task")
     jobs = {j.id: j for j in app.m.jobs()}
     assert [jobs[c.id].group for c in (conv, kid)] == ["Chief of Staff", "Engineering Lead"]  # type: ignore[attr-defined]
+    app.feed(["LEFT"])
     assert "0% 0/1" in screen(app) and "ENGINEERING LEAD" in screen(app)
-    app.feed(["\x15"])
-    app.v.target = "claude"
+    assert app.v.target == "claude"
     press(app, *"next", "\r")
     assert not app.m.roots[1].team and "--agents" not in app.m.roots[1].extra  # one conversation per start
 

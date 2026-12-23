@@ -117,6 +117,7 @@ class App(Protocol):
     @property
     def picker(self) -> Picker | None: ...
     def jobs(self) -> Sequence[Job]: ...
+    def everyone(self) -> Sequence[Job]: ...
     def items(self, job: Any) -> Sequence[chat.Item]: ...
     def note(self, job: Any) -> str: ...
     def meta(self, job: Any) -> Sequence[tuple[str, str]]: ...
@@ -174,6 +175,7 @@ class Row:
     title: str | None = None  # instead of the job's own
     where: str = ""  # its session, if that has no line of its own
     spare: bool = False  # left out when the board is full
+    opens: str = ""  # the job that a click on it opens, if it is not a job itself
 
 
 def team(j: Any, short: bool = False) -> str:
@@ -270,7 +272,8 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
                 row.title, row.where = (label, "") if row.title == MAIN else (row.title, label)
                 out.append(row)
                 continue
-            out.append(Row(text=[(label, "comment")], first="└─ " if last else "├─ "))
+            lead = next((j for j in own if j.id not in parent), own[0])
+            out.append(Row(text=[(label, "comment")], first="└─ " if last else "├─ ", opens=lead.id))
             _branch(out, own, parent, "   " if last else "│  ", title)
         if old and not tight:
             out.append(Row(OLD + role, text=[(fold, "comment")], first="└─ "))
@@ -547,7 +550,7 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
         y, height = y + 1, height - 1
     if not entries:
         c.put(y, x + 2, [("no agents yet", "comment")], x + width)
-        c.put(y + 1, x + 2, [("^K starts a conversation", "comment")], x + width)
+        c.put(y + 1, x + 2, [("type below to start a conversation", "comment")], x + width)
         return
     if sum(2 if r.job else 1 for r in entries) > height:
         entries = [r for r in entries if not r.spare]
@@ -581,6 +584,7 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
             c.put(stop - 1, x + 2, [(f"▼ {text}", style)], x + width)
             break
         me = bool(r.id) and r.id == sel
+        v.spots += [(yy + k, x, x + width, r.id or r.opens) for k in range(sizes[i]) if r.id or r.opens]
         if r.job:
             _job_lines(c, yy, x, width, sizes[i], r, me, v.tick)
         else:
@@ -799,23 +803,28 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     return min(len(parts), 7) + 2
 
 
-def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: int, height: int, tabs: bool) -> None:
+def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: int, height: int) -> None:
+    """The screen of one session: a line that names it, what was said, and at the end what is said now."""
     v = app.v
     end = x + width
     if not job:
-        text = "Enter shows or folds the old jobs." if is_fold(v.sel) else "Nothing selected. ^K starts a conversation."
-        c.put(y, x, [(text, "comment")], end)
+        c.put(y, x, [("This agent is no longer listed. ← goes back to Flow.", "comment")], end)
         return
     conv = job.conv
     platform = conv.backend.name if conv else str(getattr(job, "platform", "") or "agent")
     name = platform.upper() + (f" #{conv.n}" if conv and conv.id == f"conv:{conv.n}" else "")
     sign, colour, word = _sign(job)
     secs = _secs(job, dt.datetime.now(dt.UTC))
-    head: Line = [(name, "bold")]
+    head: Line = [(" · ", "comment"), (name, "bold")]
     for text, style in ((team(job), "purple"), (job.model, "cyan"), (f"{word} {_ago(secs) if secs is not None else ''}".rstrip(), colour)):
         if text:
             head += [(" · ", "comment"), (text, style)]
-    c.put(y, x, head, end)
+    others = sum(bool(j.needs_you) and j.id != job.id for j in app.everyone())
+    right: Line = [(f"  {others} other{'s need' if others > 1 else ' needs'} you", "orangeb")] if others else []
+    c.put(y, end - _width(right), right, end)
+    title = clean(job.description or team(job)).split("\n")[0]
+    room = width - _width(right)
+    c.put(y, x, [(_cut(title, max(12, room - _width(head))), "cyanb"), *head], x + room)
     y, height = y + 1, height - 1
     note = app.note(job)
     if note:
@@ -825,7 +834,7 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
     y, height = y + 1, height - 1
     used = _progress(c, app, job, y, x, width, height) if height >= 8 else 0
     y, height = y + used, height - used
-    body = height - 1 if tabs else height
+    body = height - 1
     items = app.items(job)
     blocks: list[list[Line]] = []
     tools: list[chat.Item] = []
@@ -863,20 +872,19 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
     shown += [_step(app, it, width) for it in tools[max(0, start - fixed) : max(0, stop - fixed)]]
     for i, ln in enumerate(shown):
         c.put(y + i, x, ln, end)
-    if tabs:
-        yy = y + body
-        chat_on = not app.steps_view
-        right: Line = [
-            ("[chat]" if chat_on else " chat ", "pinkb" if chat_on else "comment"),
-            (" ", ""),
-            (" steps " if chat_on else "[steps]", "comment" if chat_on else "pinkb"),
-            ("  (^T)", "dim"),
-        ]
-        rx = end - _width(right)
-        c.put(yy, rx, right, end)
-        if v.scroll:
-            status = f"▼ {v.fresh} new below · End" if v.fresh else f"scrolled {v.scroll} · End"
-            c.put(yy, x, [(status, "orange" if v.fresh else "comment")], rx - 1)
+    yy = y + body
+    chat_on = not app.steps_view
+    right = [
+        ("[chat]" if chat_on else " chat ", "pinkb" if chat_on else "comment"),
+        (" ", ""),
+        (" steps " if chat_on else "[steps]", "comment" if chat_on else "pinkb"),
+        ("  (^T)", "dim"),
+    ]
+    rx = end - _width(right)
+    c.put(yy, rx, right, end)
+    if v.scroll:
+        status = f"▼ {v.fresh} new below · End" if v.fresh else f"scrolled {v.scroll} · End"
+        c.put(yy, x, [(status, "orange" if v.fresh else "comment")], rx - 1)
 
 
 # ---- permission panel and picker --------------------------------------------
@@ -1029,22 +1037,22 @@ def _input_rows(buf: str, pos: int, width: int) -> tuple[list[str], int, int]:
     return out, row, col
 
 
-def columns(w: int, all_of_it: bool = False, low: bool = False) -> tuple[int, int, int]:
-    """(first column of the middle panel, its width, width of the right one) in the hub. A CLI that has the keys gets all
-    of a window below 120. BINDING does not fit beside the rest in a low window."""
-    if w < WIDE or (all_of_it and w < 120):
+def columns(w: int, low: bool = False) -> tuple[int, int, int]:
+    """(first column of the middle panel, its width, width of the right one) in the hub.
+    BINDING does not fit beside the rest in a low window."""
+    if w < WIDE:
         return 0, w, 0
     left, right = (36, 32) if w >= 150 else (31, 28 if w >= 120 else 0)
     right = 0 if low else right
     return left + 1, w - left - 1 - (right + 1 if right else 0), right
 
 
+BAR = 20  # rows of a window from which on the status bar has one
+
+
 def pane_box(h: int, w: int) -> tuple[int, int, int, int]:
-    """Where a CLI with the keys is drawn: row, column, rows, columns; in the middle panel, below its tabs, if they fit, and a line."""
-    x, width, _ = columns(w, True, h < 16)
-    air = int(h > 45)
-    tabs = 2 + air if h >= 16 else 0
-    return 4 + air + tabs, x + 2, max(2, h - 9 - 2 * air - tabs), max(2, width - 4)
+    """Where a CLI with the keys is drawn: row, column, rows, columns; all but the line that names it and the status bars."""
+    return 1, 0, max(2, h - 2 - int(h >= BAR)), max(2, w)
 
 
 def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> None:

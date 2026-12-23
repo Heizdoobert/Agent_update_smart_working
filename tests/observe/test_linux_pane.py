@@ -267,16 +267,20 @@ def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert a.pane and a.focus and a.pane_job == conv.id and not conv.proc
     wait(lambda: "OWN WINDOW" in screen())
     out = screen()
-    assert "AGENT HUB" in out and "TEAM ROLES" in out and "^] back to agent-top   the keys go to claude" in out and "it has the keys" in out
+    assert "TEAM ROLES" not in out and "^] back to agent-top   the keys go to claude" in out and "it has the keys" in out
     a.feed([*"\x19hey\x11", "\r"])  # every key is for it, ^Y and ^Q too
     wait(lambda: "hey" in screen() and "got" in screen())
     assert not a.quit
     a.feed(["\x1d"])
     out = screen()
-    assert not a.focus and "^] back" not in out and "type a message" in out and "OWN WINDOW" in out and "^O goes back" in out
+    assert not a.focus and "^] back" not in out and "new claude conversation" in out and "TEAM ROLES" in out and "OWN WINDOW" not in out
     a.feed(["\x0f"])
     assert a.focus
     a.feed(["\x1d"])
+    a.feed(["\r"])  # its row is still selected: this session is that CLI
+    assert a.focus
+    a.feed(["\x1d"])
+    a.v.chat, a.v.target = True, conv.id
     # a message never ends it, however long it has been silent: a tool of it may be at work
     time.sleep(0.1)
     a.pane.heard = time.monotonic() - 3600
@@ -567,12 +571,13 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
         return sum(map(int, Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[11:13]))
 
     try:
-        wait(lambda: b"type a message" in read(), 60)  # a busy disk makes the start slow
+        wait(lambda: b"type its first message" in read(), 60)  # a busy disk makes the start slow
         os.write(master, b"/hooks\r")  # the check of the CLI is not over yet
         wait(lambda: b"INSIDE" in read())
         if end == "^Q" or not focus:
+            before = len(out)
             os.write(master, b"\x1d")
-            wait(lambda: b"goes back to it" in read())
+            wait(lambda: b"PLATFORMS" in read()[before:])
         assert not termios.tcgetattr(slave)[3] & (termios.ISIG | termios.IEXTEN)  # ^Y, ^Z and ^C are keys, on macOS too
         time.sleep(0.8)
         before = cpu()
