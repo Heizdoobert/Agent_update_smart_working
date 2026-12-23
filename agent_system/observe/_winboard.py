@@ -469,6 +469,10 @@ def gauge(j: Job, frame: int, cells: int = 8) -> tuple[str, str, str]:
 _DEPTH = ("cyan", "purple", "pink")
 
 
+def _count(n: int) -> str:
+    return f"{n / 1e6:.3g}M" if n >= 999_500 else f"{n / 1000:.0f}k" if n >= 1000 else str(n)
+
+
 def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me: bool, tick: int) -> None:
     j = row.job
     assert j
@@ -489,9 +493,7 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     tools = getattr(j, "tools", None)
     count = f"{tools} tool{'s' if tools != 1 else ''}" if isinstance(tools, int) else ""
     used = getattr(j, "used", 0)  # tokens in its context at its last answer; 0 = not known
-    from agent_system.observe import _wbar  # it imports this module
-
-    ctx = f"{_wbar._count(used)} ctx" if used else ""
+    ctx = f"{_count(used)} ctx" if used else ""
     # every column has one width, so the bars of all rows stand under each other
     tint = ("purple" if sign != "!" and j.state == "running" and j.quiet is None else colour) + bg
     word = f" {clip(state, 7):<7}" if width >= 80 else ""  # the sign says it too
