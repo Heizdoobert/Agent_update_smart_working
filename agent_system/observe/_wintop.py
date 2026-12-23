@@ -1682,7 +1682,11 @@ class App(top.App):
             return []
         cmds = self._commands()
         typed = buf[1:].lower()
-        hits = sorted((n for n in cmds if typed in n.lower()), key=lambda n: (not n.lower().startswith(typed), n))
+        # without a letter those of the hub come first: nothing else on the screen names them
+        hits = sorted(
+            (n for n in cmds if typed in n.lower()),
+            key=lambda n: (not n.lower().startswith(typed), not typed and not cmds[n].startswith("hub: "), n),
+        )
         return [(chat.clean(n), chat.clean(cmds[n][:200])) for n in hits]
 
     def _complete_key(self, k: str) -> bool:

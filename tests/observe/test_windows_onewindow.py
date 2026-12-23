@@ -1465,6 +1465,13 @@ def test_a_name_that_the_cli_has_is_the_cli_s(tmp_path: Path) -> None:
     assert not a.v.chat and a.hub.tab == 2
 
 
+def test_the_commands_of_the_hub_stand_first_in_the_list(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.feed(["/"])
+    n = len(a._mine())
+    assert {name for name, _ in a.completion()[:n]} == set(a._mine())
+
+
 def test_enter_runs_the_marked_command_and_tab_only_completes(tmp_path: Path) -> None:
     a = app(tmp_path)
     a.feed([*"/kanb"])
