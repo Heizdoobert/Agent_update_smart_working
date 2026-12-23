@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     - Progress bars and a PROGRESS block from playbook steps and the agents' own task lists. Codex is started with its plan tool on, for that process only.
     - Slash commands that only claude's own window has open the real `claude` on that session and come back. `@` completes files and picks an agent.
     - Linux reads transcripts of the own account only, and refuses links, foreign owners and files with a second hard link.
+- `agent-top`: a status bar for the selected session with context, effort, 5h and 7d usage, permission mode and background tasks; Down and Enter open the list of tasks with their last output.
 - `agent-top`: a message typed while Claude works is sent at once. Claude reads it after the running tool or the text it is writing, not at the end of the whole turn; ^C takes back what it has not read. Slash commands, Codex and OpenCode still wait for the end of the turn.
 - **Live `agent-top` (#30):** a terminal dashboard of all agents on the host that follows new events, with a prompt line for claude and opencode.
 - **Memory screen gate and agent-writable inbox (F-7, GAP-10):** agents can now propose memory without writing to `agent_system.db`.

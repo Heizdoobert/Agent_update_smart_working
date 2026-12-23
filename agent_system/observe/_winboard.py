@@ -1038,12 +1038,15 @@ def columns(w: int, all_of_it: bool = False, low: bool = False) -> tuple[int, in
     return left + 1, w - left - 1 - (right + 1 if right else 0), right
 
 
+BAR = 20  # rows of a window from which on the status bar has one
+
+
 def pane_box(h: int, w: int) -> tuple[int, int, int, int]:
     """Where a CLI with the keys is drawn: row, column, rows, columns; in the middle panel, below its tabs, if they fit, and a line."""
     x, width, _ = columns(w, True, h < 16)
     air = int(h > 45)
     tabs = 2 + air if h >= 16 else 0
-    return 4 + air + tabs, x + 2, max(2, h - 9 - 2 * air - tabs), max(2, width - 4)
+    return 4 + air + tabs, x + 2, max(2, h - 9 - 2 * air - tabs - int(h >= BAR)), max(2, width - 4)
 
 
 def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> None:
