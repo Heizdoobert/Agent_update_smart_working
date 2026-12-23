@@ -1507,6 +1507,41 @@ def test_enter_runs_the_marked_command_and_tab_only_completes(tmp_path: Path) ->
     assert a.v.buf == "/cd "
 
 
+def test_enter_only_completes_a_command_that_starts_with_other_letters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    turns: list[str] = []
+    monkeypatch.setattr(Live, "stop", lambda self: turns.append(self.id))
+    a = app(tmp_path)
+    a._select(started(a).id)
+    a.enter("")
+    for typed, name in (("/top", "/stop "), ("/xit", "/exit ")):
+        say(a, typed)
+        assert a.v.buf == name and not turns and not a.quit
+        a.feed(["\x15"])
+    say(a, "/top")
+    a.feed(["\r"])  # seen as a whole now
+    assert len(turns) == 1
+
+
+def test_the_mark_in_the_list_stays_on_its_command(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.feed(["/"])
+    names = [n for n, _ in a.completion()]
+    for _ in range(names.index("kanban")):
+        a.feed(["DOWN"])
+    screen(a)
+    a.known["claude"] = {"cd": "its own", "changes": "its own"}  # the CLI has just said what it has
+    a.feed(["\r"])
+    assert a.hub.kanban and not a.v.buf
+    a.feed(["/"])
+    names = [n for n, _ in a.completion()]
+    for _ in range(names.index("hub-cd")):
+        a.feed(["DOWN"])
+    screen(a)
+    a.known["claude"] = {}  # and "hub-cd" is "cd" again
+    a.feed(["\r"])
+    assert a.v.buf == "/" and "choose again" in a.v.msg
+
+
 def test_nothing_the_user_reads_has_caret_notation() -> None:
     import ast
 

@@ -728,6 +728,7 @@ class App(top.App):
         self._ask_moved = self._ask_shown = False  # an arrow chose it after the request came; it was drawn like that
         self.panel_scroll = 0
         self.comp_row = 0
+        self._comp_name = ("", "")  # the text in the box, and the entry of its list that was marked in the last frame
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
         self.choice: dict[str, tuple[str, str]] = {}  # backend -> (model, playbook) picked for new conversations
         self.beep: Any = lambda: None
@@ -1044,7 +1045,7 @@ class App(top.App):
                 self.begun = job.id if job else ""
             self.hub.area = "input"  # typed text is text, whoever has the keys
             super()._insert(k)
-            self.comp_row = 0
+            self.comp_row, self._comp_name = 0, ("", "")
         elif p.tab == "new" and k.isprintable():
             if p.field == 1:
                 p.model = (p.model + k)[:100]
@@ -1701,10 +1702,23 @@ class App(top.App):
         )
         return [(chat.clean(n), chat.clean(cmds[n][:200])) for n in hits]
 
+    def mark_hit(self, hits: list[tuple[str, str]]) -> bool:
+        """Keep the mark on its entry when others come into the list; False if that entry is gone."""
+        names, (buf, name) = [n for n, _ in hits], self._comp_name
+        row = min(self.comp_row, len(names) - 1)
+        same = buf != self.v.buf or names[row] == name
+        self.comp_row = row if same or name not in names else names.index(name)
+        self._comp_name = self.v.buf, names[self.comp_row]
+        return same or name in names
+
     def _complete_key(self, k: str) -> bool:
         v, hits = self.v, self.completion()
+        if not self.mark_hit(hits) and k in ("ENTER", "TAB", "RIGHT"):
+            v.msg = "the list has just changed: choose again"
+            return True
         if k in ("UP", "DOWN"):
             self.comp_row = max(0, min(len(hits) - 1, self.comp_row + (1 if k == "DOWN" else -1)))
+            self._comp_name = v.buf, hits[self.comp_row][0]
         elif k == "TAB" or (k == "RIGHT" and v.pos == len(v.buf)):
             at = _wfiles.token(v.buf, v.pos)
             if at:
@@ -1718,8 +1732,9 @@ class App(top.App):
             name = hits[min(self.comp_row, len(hits) - 1)][0]
             if at:
                 self._complete_at(at)
-            else:  # the marked command is run, as claude does
-                v.buf = f"/{name}" + (" " if name.removeprefix("hub-") == "cd" and name not in self._theirs() else "")
+            else:  # the marked command is run, as claude does; one that only has the typed letters inside is just put in
+                runs = name.lower().startswith(v.buf[1:].lower()) and (name.removeprefix("hub-") != "cd" or name in self._theirs())
+                v.buf = f"/{name}" + ("" if runs else " ")
                 v.pos = len(v.buf)
                 if not v.buf.endswith(" "):
                     self.send()
@@ -2130,6 +2145,8 @@ class App(top.App):
         self.help = self.help and not self.current_ask()
         at = _wfiles.token(self.v.buf, self.v.pos)
         self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
+        if hits := self.completion():
+            self.mark_hit(hits)
         ops = _whub.draw(self, h, w)
         flow = self.v.chat and not (self.picker or self.team or self.focus or self.hub.small or self.bar.state == "list")
         self._seen = self.selected() if flow else None
