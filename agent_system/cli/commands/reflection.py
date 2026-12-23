@@ -105,7 +105,7 @@ def cmd_reflect(args: argparse.Namespace) -> int:
         custom_patcher=default_patcher(),
         max_iterations=args.max_iterations,
         semantic=SemanticMemory(store=store),
-        episodic=EpisodicMemory(store=store),
+        episodic=EpisodicMemory(store=store, checkout=checkout_of(Path.cwd())),
         task_id=args.task_id,
         issue_key=args.issue_key,
         checkout=checkout_of(Path.cwd()),

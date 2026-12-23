@@ -103,6 +103,8 @@ def run() -> DoctorReport:
                     db_detail = "DB integrity check failed (PRAGMA quick_check)"
                 else:
                     counts = {t: c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in _CORE_TABLES}
+                    scoped = c.execute("SELECT COUNT(*) FROM checkout_recipes").fetchone()[0]
+                    counts["recovery_recipes"] += scoped
                     cols = {r["name"] for r in c.execute("PRAGMA table_info(semantic_memories);").fetchall()}
                     db_ok = True
                     db_detail = f"{store.db_path} (semantic_memories={counts['semantic_memories']}, recovery_recipes={counts['recovery_recipes']}, sessions={counts['sessions']})"

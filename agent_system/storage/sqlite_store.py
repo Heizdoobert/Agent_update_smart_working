@@ -179,5 +179,18 @@ class SQLiteStore:
                     PRIMARY KEY (checkout, rel_doc)
                 )
             """)
+            # Per-checkout recipes live beside `recovery_recipes` (the untagged legacy rows), not
+            # inside it: an older install sharing this DB still upserts ON CONFLICT(issue_key).
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS checkout_recipes (
+                    checkout TEXT NOT NULL,
+                    issue_key TEXT NOT NULL,
+                    recipe TEXT NOT NULL,
+                    tags_json TEXT DEFAULT '[]',
+                    success_count INTEGER DEFAULT 1,
+                    last_used REAL NOT NULL,
+                    PRIMARY KEY (checkout, issue_key)
+                )
+            """)
 
         self.execute_with_retry(_init)

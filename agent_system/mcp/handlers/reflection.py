@@ -79,7 +79,7 @@ class ReflectionHandlers(HandlerBase):
             custom_patcher=default_patcher(),
             max_iterations=max_iter,
             semantic=SemanticMemory(store=self.store),
-            episodic=EpisodicMemory(store=self.store),
+            episodic=EpisodicMemory(store=self.store, checkout=checkout_of(self.root_path)),
             task_id=str(task_id) if task_id else None,
             issue_key=str(issue_key) if issue_key else None,
             checkout=checkout_of(self.root_path),

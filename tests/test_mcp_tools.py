@@ -13,7 +13,7 @@ from agent_system.mcp.server import MCPServer
 from agent_system.mcp.tools import CognitiveToolsDispatcher, clear_skill_cache
 from agent_system.memory import embedder
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_of
 from agent_system.storage.sqlite_store import SQLiteStore
 
 
@@ -689,7 +689,7 @@ def test_reflect_records_recipe_under_issue_key_when_repaired(env):
     rep = _reflect(env, code="import pdb\ndef f(): pass\n", issue_key="RX-1", task_id="T-9")
     assert rep["success"] is True
     assert rep["recipe_recorded"] is True
-    recipe = env["episodic"].lookup_recipe("RX-1")
+    recipe = EpisodicMemory(env["store"], checkout=checkout_of(env["tmp"])).lookup_recipe("RX-1")
     assert recipe is not None
     assert "FORBIDDEN_IMPORT" in recipe["recipe"]
 

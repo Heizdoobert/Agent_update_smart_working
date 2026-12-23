@@ -298,8 +298,8 @@ def test_row_to_item_hydrates_from_metadata_and_defaults_rc_one() -> None:
 def _bare_memory() -> SemanticMemory:
     """Build a SemanticMemory without touching a real store."""
     m = object.__new__(SemanticMemory)
-    m._lookup_recipe = lambda key: "RECIPE BODY" if key == "ISS" else None  # type: ignore[method-assign]
-    m._fetch_trace_text = lambda tid: "step 0: a -> b" if tid == "TSK" else None  # type: ignore[method-assign]
+    m._lookup_recipe = lambda key, checkout="": "RECIPE BODY" if key == "ISS" else None  # type: ignore[method-assign]
+    m._fetch_trace_text = lambda tid, checkout="": "step 0: a -> b" if tid == "TSK" else None  # type: ignore[method-assign]
     return m
 
 

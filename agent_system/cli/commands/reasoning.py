@@ -10,7 +10,7 @@ from typing import Any
 
 from agent_system.cli.commands.common import _read_input
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_of
 from agent_system.reasoning.astar import AStarPlanner
 from agent_system.reasoning.mcts import MCTSPlanner
 from agent_system.reasoning.transition import (
@@ -89,7 +89,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         try:
             estimator = MemoryPriorEstimator(
                 semantic_memory=SemanticMemory(store=None),
-                episodic_memory=EpisodicMemory(store=None),
+                episodic_memory=EpisodicMemory(store=None, checkout=checkout_of(Path.cwd())),
             )
             priors = estimator.estimate(action_defs, goal_context=goal_key)
         except Exception:
