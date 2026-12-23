@@ -76,10 +76,11 @@ def settled(con: Any, cols: int, rows: int, timeout: float = 90, check: Callable
 
 
 def board_fills(screen: dict[str, Any]) -> bool:
-    """The one-window board: its counts in the first row, the whole bottom border of the input box in the last one."""
+    """The hub: its name in the first row, the whole bottom border of the text box above the state line in the last one."""
     text, cols = screen["text"], screen["cols"]
-    last = text[-1].rstrip()
-    return text[0].lstrip().startswith("NEEDS YOU") and last.startswith("└") and last.endswith("┘") and len(last) == cols
+    box = text[-2].rstrip()
+    whole = box.startswith("╰") and box.endswith("╯") and len(box) == cols
+    return "AGENT HUB" in text[0] and whole and "Claude: " in text[-1]
 
 
 @pytest.mark.parametrize(("cols", "rows"), [(80, 24), (120, 30), (200, 60)])
@@ -193,13 +194,15 @@ def test_theme_has_every_style_in_256_and_8_colours() -> None:
         def color_pair(self, n: int) -> int:
             return n
 
-    names = ["", "dim", "dark", "bold", "pink", "pinkb", "yel", "hi", "fail", "code"]
-    names += [c + b for c in ("green", "orange", "purple", "cyan", "red", "comment") for b in ("", "b")]
+    names = ["", "dim", "dark", "border", "bold", "pink", "pinkb", "yel", "hi", "fail", "code"]
+    names += [c + b for c in ("green", "orange", "purple", "cyan", "red", "comment", "gold") for b in ("", "b")]
     for colors, change in ((768, True), (256, False), (8, False)):
         fake = Fake(colors, change)
         st = _wintui.theme(fake)
         assert {n + s for n in names for s in ("", "_row", "_bar")} | {"badge", "tab", "base_row", "base_bar"} <= set(st)
+        assert {f"{n}_sel" for n in ("", "bold", "comment", "green", "purple", "cyan", "gold", "orange", "red", "base")} <= set(st)
+        assert {f"{n}_gate" for n in ("", "bold", "comment", "gold", "goldb", "green", "red", "base")} <= set(st)
         assert all(0 <= c < colors for pair in fake.pairs.values() for c in pair)
         if colors >= 256:  # A_BOLD would turn colour n into n|8
             assert not any(v & fake.A_BOLD for v in st.values())
-        assert set(fake.defined) == (set(range(16, 27)) if change else set())
+        assert set(fake.defined) == (set(range(16, 32)) if change else set())

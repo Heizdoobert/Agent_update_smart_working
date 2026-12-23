@@ -10,15 +10,15 @@ import dataclasses
 import datetime as dt
 import json
 import re
-import sys
+import shlex
 import time
 import unicodedata
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
-from agent_system.observe import chat
-from agent_system.observe._wrole import GROUPS
+from agent_system.observe import _wrole, chat
+from agent_system.observe._wrole import GROUPS, TIERS
 from agent_system.observe.chat import Line, clean, clip, wid
 
 if TYPE_CHECKING:
@@ -172,6 +172,13 @@ class Row:
     second: str = ""
     title: str | None = None  # instead of the job's own
     where: str = ""  # its session, if that has no line of its own
+    spare: bool = False  # left out when the board is full
+
+
+def team(j: Any, short: bool = False) -> str:
+    """The role of the team that a job counts for, the only names that are shown; "other" if none fits."""
+    name = str(getattr(j, "group", "") or _wrole.group(j.role))
+    return _wrole.short(name) if short else name
 
 
 def rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
@@ -184,8 +191,8 @@ def _tree_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
     for j in jobs:
         if j.id not in hidden:
             pad = "  " * min(j.depth, 4)
-            title = clean(j.description or j.role)
-            title = f"{clean(j.role)}: {title}" if j.role and j.description else title
+            title = clean(j.description or team(j))
+            title = f"{team(j, True)}: {title}" if j.role and j.description else title
             out.append(Row(j.id, j, first=" " + pad, second="   " + pad, title=title))
     away = [j for j in jobs if (foldable(j) if app.show_done else j.id in hidden)]
     if away:
@@ -223,16 +230,21 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
         titles[s] = getattr(j, "session_title", ""), min(began, titles.get(s, ("", began))[1])
     same = [t for t, _ in titles.values()]
     out: list[Row] = []
+    tier = ""
     for role, mine in sorted(by_role.items(), key=lambda kv: (min(2, *map(_urgency, kv[1])), GROUPS.index(kv[0]))):
         counts: Line = []
         for n, word, style in (
             (sum(bool(j.needs_you) for j in mine), "needs you", "orangeb"),
             (sum(j.state == "running" and not j.needs_you for j in mine), "running", "green"),
             (sum(j.state in ("idle", "stale") and not j.needs_you for j in mine), "idle", "comment"),
-            (sum(j.state in FINISHED for j in mine), "done", "comment"),
+            (sum(j.state in FINISHED and not j.needs_you for j in mine), "done", "comment"),
         ):
             if n:
                 counts.append((f"  {n} {word}", style))
+        if TIERS.get(role, "") != tier:  # what is urgent goes first, so a tier can come twice
+            tier = TIERS.get(role, "")
+            if tier and not tight:
+                out.append(Row(text=[(f"── {tier}", "comment")], spare=True))
         old = [j for j in mine if foldable(j) and not _own(j)]
         shown = [j for j in mine if role in app.opened or j.id == sel or _own(j) or not foldable(j)]
         fold = f"+ {len(old)} old"
@@ -265,7 +277,7 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
 
 
 def _branch_row(j: Job, first: str, second: str, title: str) -> Row:
-    said = clean(j.description or j.role)
+    said = clean(j.description or team(j))
     if said and title.split(" · ")[0] == said:  # its session says it already
         said = MAIN
     return Row(j.id, j, first=first, second=second + "   ", title=said)
@@ -306,7 +318,14 @@ def selected(jobs: Sequence[Job], v: View) -> Job | None:
 # ---- small things -----------------------------------------------------------
 
 
+# the signs of the hub for those of `_sign`, and for the cells of a gauge
+_ROUND = {"!": "◈ ", "*": "◐ ", "+": "✔ ", "-": "✖ ", "·": "○ "}
+_CELLS = str.maketrans({"#": "▒", "=": "▒", "-": "░", "[": " ", "]": " "})
+
+
 class _Canvas:
+    round = False  # rounded corners and round signs
+
     def __init__(self, h: int, w: int) -> None:
         self.h, self.w = h, w
         self.ops: list[Op] = []
@@ -325,7 +344,8 @@ class _Canvas:
         return x
 
     def box(self, y: int, x: int, h: int, w: int, style: str, top: Line, bottom: Line, corner: Line | None = None) -> None:
-        for k, (yy, ends, title) in enumerate(((y, "┌┐", top), (y + h - 1, "└┘", bottom))):
+        corners = ("╭╮", "╰╯") if self.round else ("┌┐", "└┘")
+        for k, (yy, ends, title) in enumerate(((y, corners[0], top), (y + h - 1, corners[1], bottom))):
             self.raw(yy, x, ends[0] + "─" * (w - 2) + ends[1], style)
             end = x + w - 2
             if k == 0 and corner and _width(corner) + 12 < w:
@@ -338,12 +358,19 @@ class _Canvas:
             self.raw(yy, x + w - 1, "│", style)
 
 
+def _cut(text: str, width: int) -> str:
+    text = clean(text)
+    return text if wid(text) <= width else clip(text, width - 1) + "…"
+
+
 def _width(segs: Line) -> int:
     return sum(wid(clean(t)) for t, _ in segs)
 
 
 def _ago(sec: float) -> str:
     s = max(0, int(sec))
+    if s >= 360_000:  # six cells are enough for 99 days
+        return f"{s // 86400}d{s % 86400 // 3600:02d}h"
     return f"{s}s" if s < 60 else f"{s // 60}m" if s < 3600 else f"{s // 3600}h{s % 3600 // 60:02d}m"
 
 
@@ -375,32 +402,7 @@ def _sign(j: Job) -> tuple[str, str, str]:
     return "·", "comment", j.state
 
 
-# ---- header and board -------------------------------------------------------
-
-
-def _header(c: _Canvas, app: App, jobs: Sequence[Job]) -> None:
-    counts = (
-        (f"NEEDS YOU {(n := sum(bool(j.needs_you) for j in jobs))}", "orangeb" if n else "comment"),
-        # a session that ended its turn and that nobody opened since; the results of helpers are for their lead
-        (f"your turn {(n := sum(j.new and (_own(j) or bool(getattr(j, 'turn', ''))) for j in jobs))}", "purpleb" if n else "comment"),
-        (f"running {(n := sum(_sign(j)[0] == '*' for j in jobs))}", "greenb" if n else "comment"),
-        (f"quiet {(n := sum(_sign(j)[0] == '?' and not foldable(j) for j in jobs))}", "yel" if n else "comment"),
-    )
-    cost = app.cost()
-    end = c.w - 1
-    if cost is not None:
-        text = f"this window ${cost:.2f}"
-        end -= len(text)
-        c.raw(0, end, text, "cyan")
-        end -= 2
-    x = 1
-    for text, style in counts:
-        if text == "your turn 0":  # the room is for the others
-            continue
-        if x + len(text) > end:
-            break
-        c.raw(0, x, text, style)
-        x += len(text) + 3
+# ---- the board -------------------------------------------------------
 
 
 def _tier(model: str) -> str:
@@ -458,7 +460,7 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     assert j
     sign, colour, word = _sign(j)
     if sign == "*" and moves(j):
-        sign = "*/|\\"[frame_of(tick) % 4]  # it moves while the agent runs
+        sign = ("◐◓◑◒" if c.round else "*/|\\")[frame_of(tick) % 4]  # it moves while the agent runs
     bg = "_row" if me else ""
     if me:
         for k in range(lines):
@@ -468,26 +470,33 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     tail: Line = []
     wide = width >= 60
     bar, percent, state = gauge(j, frame_of(tick), 8 if wide else 4)
+    if c.round:
+        bar = (bar.replace(" ", "-") if moves(j) else bar).translate(_CELLS)
     tools = getattr(j, "tools", None)
     count = f"{tools} tool{'s' if tools != 1 else ''}" if isinstance(tools, int) else ""
     # every column has one width, so the bars of all rows stand under each other
     tint = ("purple" if sign != "!" and j.state == "running" and j.quiet is None else colour) + bg
-    tail.append((f" {bar:<10} {percent:>4} {clip(state, 7):<7}" if wide else f" {bar:<6} {percent:>4}", tint))
+    word = f" {clip(state, 7):<7}" if width >= 80 else ""  # the sign says it too
+    tail.append((f" {bar:<10} {percent:>4}{word}" if wide else f" {bar:<6} {percent:>4}", tint))
     if width >= 100:
         tail.append((f" {count:>10}", "comment" + bg))
-    if wide:
-        tail.append((f" {clip(_tier(clean(j.model or '')), 8):<8}", "cyan" + bg))
-        tail.append((f" {_ago(secs) if secs is not None else '':>5}", "comment" + bg))
-    else:  # the title needs the room: the time goes to the second line
-        count = " ".join(filter(None, (count, _ago(secs) if secs is not None else "")))
+    size = 8 if wide else 6
+    tail.append((f" {clip(_tier(clean(j.model or '')), size):<{size}}", "cyan" + bg))
+    tail.append((f" {_ago(secs) if secs is not None else '':>6}", "comment" + bg))
     tx = end - _width(tail)
     c.put(y, tx, tail, end)
-    mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (f"{sign} ", ("hi" if colour == "yel" else colour + "b") + bg)]
+    sign = _ROUND.get(sign, sign + " ") if c.round else sign + " "
+    mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (sign, ("hi" if colour == "yel" else colour + "b") + bg)]
     left = c.put(y, x, mark, tx)
-    title = clean(j.description or j.role) if row.title is None else row.title
+    title = clean(j.description or team(j)) if row.title is None else row.title
     turn = getattr(j, "turn", "")
     new = " NEW" if j.new and (j.state in FINISHED or turn) else ""
-    left = c.put(y, left, [(title, ("bold" if me or j.state not in FINISHED or j.new else "comment") + bg)], tx - len(new))
+    left = c.put(
+        y,
+        left,
+        [(_cut(title, tx - len(new) - left), ("bold" if me or j.state not in FINISHED or j.new else "comment") + bg)],
+        tx - len(new),
+    )
     left = c.put(y, left, [(new, "purpleb" + bg)], tx)
     if row.where and tx - left >= ROOM:
         left = c.put(y, left, [(f" · {row.where}", "comment" + bg)], tx)
@@ -532,12 +541,15 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
     sel = job.id if job else v.sel
     v.tight = False
     entries = rows(app, jobs, sel)
-    c.put(y, x + 1, [("AGENTS", "purpleb"), ("  by parent" if app.tree else "  by role", "comment")], x + width)
-    y, height = y + 1, height - 1
+    if not c.round:
+        c.put(y, x + 1, [("AGENTS", "purpleb"), ("  by parent" if app.tree else "  by role", "comment")], x + width)
+        y, height = y + 1, height - 1
     if not entries:
         c.put(y, x + 2, [("no agents yet", "comment")], x + width)
         c.put(y + 1, x + 2, [("^K starts a conversation", "comment")], x + width)
         return
+    if sum(2 if r.job else 1 for r in entries) > height:
+        entries = [r for r in entries if not r.spare]
     sizes = [2 if r.job else 1 for r in entries]
     if sum(sizes) > height:
         v.tight = True  # Up and Down go through the same list
@@ -548,7 +560,7 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
         for _, i in sorted(order)[: max(0, spare)]:
             sizes[i] = 2
     at = next((i for i, r in enumerate(entries) if r.id and r.id == sel), 0)
-    if height < 4:  # under a request panel: the selected job only
+    if height < 4 and sum(sizes) > height:  # under a request panel: the selected job only
         if entries[at].job and height > 0:
             _job_lines(c, y, x, width, height, entries[at], job is not None, v.tick)
         return
@@ -583,12 +595,19 @@ _KEYS = ("command", "file_path", "pattern", "query", "url", "path", "description
 _FIELD = re.compile(r'"(' + "|".join(_KEYS) + r')"\s*:\s*"((?:[^"\\]|\\.){0,300})')
 
 
+def plain(value: Any) -> str:
+    """A value of a tool's input as text; a command can also be a list of words."""
+    if isinstance(value, list) and value and all(isinstance(x, str) for x in value):
+        return str(value[2]) if len(value) == 3 and re.fullmatch("-l?c", value[1]) else shlex.join(value)  # bash -lc "…"
+    return value if isinstance(value, str) else ""
+
+
 @lru_cache(maxsize=8192)
 def _target(inp: str) -> str:
     """What a tool call acts on. The input may be cut off, so it is not always JSON."""
     try:
         d = json.loads(inp)
-        found = {k: d[k] for k in _KEYS if isinstance(d.get(k), str)}
+        found = {k: text for k in _KEYS if (text := plain(d.get(k)))}
     except (ValueError, AttributeError, TypeError, RecursionError):
         found = {}
         for k, raw in _FIELD.findall(inp[:2000]):
@@ -623,28 +642,42 @@ def _words(it: chat.Item) -> str:
     return sub + (f"{verb} {what}".rstrip() if verb else f"Use {it.name.removeprefix('↳ ')} {what}".rstrip())
 
 
+def _ran(inp: str, status: str) -> str:
+    """What a shell call did, in the words of the board: "ran tests". Only what ended well is known to have run."""
+    try:
+        command = plain(json.loads(inp)["command"])
+    except (ValueError, KeyError, TypeError, RecursionError):  # cut off, or still being written
+        command = _target(inp)
+    words = _wrole.now("bash", command[:200])
+    if status not in ("ok", "run"):
+        return words.removeprefix("running ")
+    return words if status == "run" else "waited" if words == "waiting" else re.sub("^running", "ran", words)
+
+
 @lru_cache(maxsize=8192)
 def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
     """One line for a run of tool calls, each given as (name, input, status)."""
-    groups: dict[str, list[tuple[str, str]]] = {}
-    for name, inp, _ in tools:
+    groups: dict[str, list[tuple[str, str, str]]] = {}
+    for name, inp, status in tools:
         kind = _kind(name)
-        if kind == "run" and re.search(r"\b(pytest|test|tests)\b", _target(inp)):
+        if kind == "run" and _ran(inp, "ok").startswith("ran tests"):
             kind = "test"
-        groups.setdefault(kind, []).append((name, inp))
+        groups.setdefault(kind, []).append((name, inp, status))
     parts = []
     for kind, got in groups.items():
         n = len(got)
         s = "s" if n > 1 else ""
         if kind in ("read", "edit"):
-            names = [_target(inp) for _, inp in got]  # "" while the input is still streaming
+            names = [_target(inp) for _, inp, _ in got]  # "" while the input is still streaming
             count = len(set(filter(None, names))) + names.count("")
             one = re.split(r"[\\/]", names[0])[-1] or "a file"
             parts.append(f"{'read' if kind == 'read' else 'edited'} {one if count == 1 else f'{count} files'}")
         elif kind == "test":
-            parts.append("ran tests")
+            parts.append(_ran(*got[0][1:]) if n == 1 else "ran tests")
+        elif kind == "run" and n == 1:
+            parts.append(_ran(*got[0][1:]))
         elif kind == "use":
-            parts.append("used " + ", ".join(dict.fromkeys(name.removeprefix("↳ ") for name, _ in got[:3])))
+            parts.append("used " + ", ".join(dict.fromkeys(name.removeprefix("↳ ") for name, *_ in got[:3])))
         else:
             one_of = {"run": "ran {n} command", "search": "searched {n} time", "agent": "started {n} helper", "web": "looked up {n} page"}
             parts.append(one_of[kind].format(n=n) + s)
@@ -746,7 +779,7 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     at = now if now is not None else sum(p.state == "done" for p in parts)
     first = max(0, min(at - 2, len(parts) - room))
     tw = min(max(wid(clean(p.title)) for p in parts), width // 2 if any(p.detail for p in parts) else width)
-    rw = min(max(wid(clean(p.role)) for p in parts), 10)
+    rw = min(max(wid(clean(p.role)) for p in parts), 11)
     for p in parts[first : first + room]:
         y += 1
         sign, style = _MARKS.get(p.state, (".", "comment"))
@@ -778,7 +811,7 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
     sign, colour, word = _sign(job)
     secs = _secs(job, dt.datetime.now(dt.UTC))
     head: Line = [(name, "bold")]
-    for text, style in ((job.role, "purple"), (job.model, "cyan"), (f"{word} {_ago(secs) if secs is not None else ''}".rstrip(), colour)):
+    for text, style in ((team(job), "purple"), (job.model, "cyan"), (f"{word} {_ago(secs) if secs is not None else ''}".rstrip(), colour)):
         if text:
             head += [(" · ", "comment"), (text, style)]
     c.put(y, x, head, end)
@@ -904,7 +937,7 @@ def _panel_rows(p: Panel, width: int) -> list[str]:
 def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     w = c.w
     keys = ["↑↓ field", "←→ change", "type to edit"] if p.tab == "new" else ["↑↓ select"]
-    entries = ["Esc close", "Enter choose", "Tab new/switch", *keys]
+    entries = ["Esc close", "Enter choose", "Tab new/switch", "^R team", *keys]
     while len("   ".join(entries)) > w - 8:
         entries.pop()
     hint = "   ".join(entries)
@@ -957,6 +990,7 @@ def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     yy += 1
     books: list[str] = getattr(p, "playbooks", [""])
     book = books[getattr(p, "playbook", 0) % len(books)] or "none"
+    book += "  (its models and roles: ^R)" if book == "team" else ""
     style = "comment" if len(books) < 2 else "cyanb"
     c.put(yy, 2, [(f"{'>' if p.field == 3 else ' '} {'playbook':<9}", "purple"), (book, style)], end)
 
@@ -976,7 +1010,7 @@ def _completion(c: _Canvas, app: App, hits: Sequence[tuple[str, str]], y: int, h
         c.put(y + i - first, 1, segs, c.w - 1, "_row" if me else "")
 
 
-# ---- input box and the whole window -----------------------------------------
+# ---- text and the CLI in the window -----------------------------------------
 
 
 def _input_rows(buf: str, pos: int, width: int) -> tuple[list[str], int, int]:
@@ -994,38 +1028,22 @@ def _input_rows(buf: str, pos: int, width: int) -> tuple[list[str], int, int]:
     return out, row, col
 
 
-def _input(c: _Canvas, app: App, y: int, height: int, rows: list[str], row: int, col: int, one: bool) -> None:
-    v, w = app.v, c.w
-    newline = "Ctrl-Enter new line" if sys.platform == "win32" else "^J new line"
-    group = "^G by role" if app.tree else "^G by parent"
-    entries = ["Enter send", newline, "Tab next target", "^N/^P select", group, "^C stop", "^Q quit"]
-    if one:
-        entries.insert(0, "^T conversation" if not v.chat else "^T board" if app.steps_view else "^T steps")
-    for drop in ("^N/^P select", "Tab next target", "^C stop", group, newline, "Enter send"):
-        if len("   ".join(entries)) <= w - 8:
-            break
-        entries.remove(drop)
-    corner: Line = [(" ^K change ", "pink")]
-    c.box(y, 0, height, w, "purple", [("To: ", "purpleb"), (app.header(), "bold")], [("   ".join(entries), "comment")], corner)
-    body = height - 2
-    first = max(0, min(row - body + 1, len(rows) - body))
-    for i, text in enumerate(rows[first : first + body]):
-        c.put(y + 1 + i, 2, [(text, "")], w - 1)
-    if not v.buf:
-        c.put(y + 1, 3, [("type a message", "dim")], w - 2)
-    v.cursor = (y + 1 + row - first, min(2 + col, w - 2))
-
-
-def _columns(w: int) -> tuple[int, int, int]:
-    """(width of the board or 0, first column and width of the right pane)."""
-    lw = 0 if w < WIDE else min(90, w * 45 // 100) if w >= 140 else max(36, w // 3)
-    return (lw, lw + 2, w - lw - 3) if lw else (0, 1, w - 2)
+def columns(w: int, all_of_it: bool = False, low: bool = False) -> tuple[int, int, int]:
+    """(first column of the middle panel, its width, width of the right one) in the hub. A CLI that has the keys gets all
+    of a window below 120. BINDING does not fit beside the rest in a low window."""
+    if w < WIDE or (all_of_it and w < 120):
+        return 0, w, 0
+    left, right = (36, 32) if w >= 150 else (31, 28 if w >= 120 else 0)
+    right = 0 if low else right
+    return left + 1, w - left - 1 - (right + 1 if right else 0), right
 
 
 def pane_box(h: int, w: int) -> tuple[int, int, int, int]:
-    """Where a CLI inside the window is drawn when it has the keys: row, column, rows, columns."""
-    lw, x, width = _columns(w)
-    return (2, x, max(2, h - 3), width) if lw else (2, 0, max(2, h - 3), max(2, w))
+    """Where a CLI with the keys is drawn: row, column, rows, columns; in the middle panel, below its tabs, if they fit, and a line."""
+    x, width, _ = columns(w, True, h < 16)
+    air = int(h > 45)
+    tabs = 2 + air if h >= 16 else 0
+    return 4 + air + tabs, x + 2, max(2, h - 9 - 2 * air - tabs), max(2, width - 4)
 
 
 def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> None:
@@ -1047,84 +1065,3 @@ def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> No
         row = y + screen.y - first
         app.v.caret = 25 in screen.modes and y <= row < y + height and screen.x < width
         app.v.cursor = (row, x + screen.x) if app.v.caret else (0, 0)
-
-
-def _focused(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None) -> None:
-    """The board and the CLI that has the keys, over the whole height; one line says how to get back."""
-    y, x, rows, width = pane_box(c.h, c.w)
-    lw = _columns(c.w)[0]
-    if lw:
-        _board(c, app, jobs, job, 1, 0, lw, c.h - 2)
-        for yy in range(1, c.h - 1):
-            c.raw(yy, lw, "│", "dark")
-    _window(c, app, y - 1, x, width, rows + 1)
-    line: Line = [("^] back to agent-top", "pinkb"), (f"   the keys go to {app.pane_hint}", "comment")]
-    c.put(c.h - 1, 1, line, c.w - 1)
-
-
-def draw(app: App, h: int, w: int) -> list[Op]:
-    v = app.v
-    v.cursor, v.caret = (0, 0), True
-    if h < 14 or w < 60:
-        text = clip(f"terminal too small ({w}x{h}), need 60x14", w)
-        return [(0, 0, text, "hi")] if h > 0 and text else []
-    c = _Canvas(h, w)
-    jobs = app.jobs()
-    job = selected(jobs, v)
-    v.moving = any(moves(j) for j in jobs)
-    _header(c, app, jobs)
-    if app.pane:
-        app.pane.resize(*pane_box(h, w)[2:])  # one size, with and without the keys: it does not draw all anew each time
-        app.pane.shown = app.focus or bool(job and job.id == app.pane_job)
-        if app.focus:
-            _focused(c, app, jobs, job)
-            return c.ops
-
-    # the input box and the notice line above it
-    rows, row, col = _input_rows(v.buf, v.pos, w - 4)
-    low, high = (1, 3) if h < 20 else (2, 3) if h < 24 else (2, 6)
-    bh = max(low, min(high, len(rows))) + 2
-    notice: Line = [(v.msg.replace("\n", " "), "yel")] if v.msg else []
-    queued = app.queued()
-    if queued:
-        notice += [("   " if notice else "", ""), (queued, "cyan")]
-    by = h - bh
-    mh = by - 1 - bool(notice)  # main rows are 1 .. mh
-    if notice:
-        c.put(by - 1, 1, notice, w - 1)
-    picker = app.picker
-    one = w < WIDE
-    _input(c, app, by, bh, rows, row, col, one)
-    hits = [] if picker else app.completion()
-    if hits:  # below the panel and the panes, which keep at least six rows
-        n = max(0, min(len(hits), 6, mh - 6))
-        mh -= n
-        if n:
-            _completion(c, app, hits, 1 + mh, n)
-
-    if picker:
-        _picker(c, app, picker, 1, mh)
-        return c.ops
-    lw, cx, cw = _columns(w)
-    p = app.panel()
-    ph, prows = 0, []
-    if p:
-        prows = _panel_rows(p, (w if one else w - lw - 1) - 4)
-        ph = min(mh, max(min(mh, 6), min(len(prows) + 2, mh * 2 // 3)))
-    conv_h = mh - ph
-    if not one:
-        _board(c, app, jobs, job, 1, 0, lw, mh)
-        for yy in range(1, mh + 1):
-            c.raw(yy, lw, "│", "dark")
-    elif not v.chat:
-        conv_h = 0
-        _board(c, app, jobs, job, 1, 0, w, mh - ph)
-    if conv_h >= 4 and app.pane and app.pane.shown:
-        _window(c, app, 1, cx, cw, conv_h)
-    elif conv_h >= 4:
-        _conversation(c, app, job, 1, cx, cw, conv_h, True)
-    elif conv_h:
-        c.put(1, cx, [("(conversation hidden behind the request)", "comment")], cx + cw)
-    if p:
-        _panel(c, app, p, 1 + mh - ph, 0 if one else lw + 1, w if one else w - lw - 1, ph, prows)
-    return c.ops

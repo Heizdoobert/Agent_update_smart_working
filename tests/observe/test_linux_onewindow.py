@@ -155,7 +155,11 @@ def test_the_real_app_draws_quits_and_restores_the_terminal(tmp_path: Path, end:
         try:
             os.login_tty(slave)
             os.chdir(tmp_path)
-            os.execve(sys.executable, [*argv, "--bridge", ""], {**os.environ, "TERM": "xterm-256color", "PYTHONPATH": str(REPO)})
+            os.execve(
+                sys.executable,
+                [*argv, "--bridge", ""],
+                {**os.environ, "TERM": "xterm-256color", "PYTHONPATH": str(REPO), "XDG_CONFIG_HOME": str(tmp_path)},
+            )
         finally:
             os._exit(99)
     out = b""
@@ -166,7 +170,7 @@ def test_the_real_app_draws_quits_and_restores_the_terminal(tmp_path: Path, end:
             out += os.read(master, 1 << 16)
 
     try:
-        until(lambda: b"NEEDS YOU" in out and b"To: " in out, read)
+        until(lambda: b"AGENT HUB" in out and b"@claude (new)" in out, read)
         if end == "^Q":
             os.write(master, b"\x11")
         else:

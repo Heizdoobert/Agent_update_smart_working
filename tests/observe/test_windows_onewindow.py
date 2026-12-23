@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _wintop, _wrole, _wtrans, chat, forwarder, top
+from agent_system.observe import _whub, _wintop, _wrole, _wteam, _wtrans, chat, forwarder, top
 from agent_system.observe._winlive import Ask, Driver, Kid, Live
 
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
@@ -51,7 +52,9 @@ class Proc:
 
 
 @pytest.fixture(autouse=True)
-def no_process(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))  # not the team of whoever runs the tests
+
     def start(self: Live) -> bool:
         self.proc = Proc()  # type: ignore[assignment]
         return True
@@ -189,7 +192,7 @@ def test_running_agents_come_before_old_ones(tmp_path: Path) -> None:
     assert "+ done 0, idle 1" in screen(a)
     a._select("done:fold")
     a.feed(["\r"])
-    assert "chat: chat" in screen(a)
+    assert "other: chat" in screen(a)
 
 
 def test_main_roles_plan_progress_and_stop_message(tmp_path: Path) -> None:
@@ -280,8 +283,12 @@ def test_default_is_deny_and_the_second_request_waits(tmp_path: Path) -> None:
     assert panel and "#1" in panel.title and panel.waiting == 2
     third = ask(one)
     assert a.current_ask() is shown
+    screen(a)
     a.feed(["\r"])
     assert first == [(False, "")] and not second and not third
+    a.feed(["\x04"])
+    assert not second  # it was not on the screen yet
+    screen(a)
     a.feed(["\x04"])
     assert second == [(False, "")]
     a._select(one.id)
@@ -315,7 +322,7 @@ def test_tab_relay_and_queue(tmp_path: Path) -> None:
         ring.append(a.v.target)
     assert ring == ["codex", conv.id, kid.id, "claude"]
     a._select(kid.id)
-    assert a.header().startswith("coder via claude #1 (relay)")
+    assert a.header().startswith("Engineer / Builder via claude #1 (relay)")
     say(a, "also this")
     assert a.queued() == "queued: 1 message" and "queued" in a.v.msg
     a.v.target = "codex"
@@ -472,6 +479,93 @@ def test_a_request_must_be_drawn_without_a_gap(tmp_path: Path) -> None:
     assert got == [(True, "")]
 
 
+def test_another_wrap_of_a_request_starts_again(tmp_path: Path) -> None:
+    """A low window draws the request in a wider frame: what counts as shown must have been on the screen."""
+    a = app(tmp_path)
+    got = ask(started(a), body=" ".join(f"w{i:03d}" for i in range(500)))
+    missing = {f"w{i:03d}" for i in range(500)}
+
+    def look(h: int) -> None:
+        nonlocal missing
+        out = screen(a, h, 80)
+        missing = {w for w in missing if w not in out}
+        assert not (a._ask_end and missing), missing
+
+    look(30)
+    a._ask_at = 0.0
+    a.feed(["PGDN"] * 60)  # to the first row that was not shown yet, which is another one once it is wrapped anew
+    look(17)
+    a.feed(["\x19"])
+    assert not got and missing
+    for _ in range(60):  # goes on where the rows were not shown in this width: at the start
+        a.feed(["PGDN"])
+        look(17)
+    a.feed(["\x19"])
+    assert got == [(True, "")]
+
+
+def test_a_request_out_of_sight_is_not_allowed(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    got = ask(started(a))
+    screen(a, 30, 80)
+    assert a._ask_end
+    a._ask_at = 0.0
+    a.hub.area = "roles"  # in a narrow window that panel takes the place of the request
+    assert "PERMISSION" not in screen(a, 30, 80)
+    a.feed(["\x19"])
+    assert not got and "only just appeared" in a.v.msg
+    a.feed(["\x04"])
+    assert not got and "not denied" in a.v.msg and a.hub.area == "input"
+    assert "PERMISSION" in screen(a, 30, 80)
+    a.feed(["\x19"])
+    assert got == [(True, "")]
+
+
+@pytest.mark.parametrize("area", _whub.AREAS)
+def test_typed_text_never_allows_anything(tmp_path: Path, area: str) -> None:
+    a = app(tmp_path)
+    got = ask(started(a))
+    screen(a)
+    a._ask_at = 0.0
+    for k in "yYaAmMvV1 ":
+        a.hub.area = area
+        a.feed([k])
+        screen(a)
+    a.hub.area = area
+    a.feed(["\x1b", *"[200~", *"y\x19Y", "\r", "\x1b", *"[201~"])
+    assert not got and len(a.m.roots) == 1 and a.current_ask()
+
+
+def test_only_ctrl_q_acts_while_the_window_is_too_small(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    got = ask(conv)
+    a.feed([*"draft"])
+    screen(a)
+    a._ask_at = 0.0
+    assert screen(a, 13, 80).startswith("terminal too small")
+    for keys in (["\x19"], ["\x04"], ["\r"], ["\x03"], ["\x12"], ["\x0b"], ["\x0f"], ["\x15"], ["\t"], ["UP"], [*"xy"], PASTE):
+        a.feed(keys)
+    assert not got and conv.asks and conv.proc and not conv.waiting and a.open is None
+    assert (a.v.buf, a.team, a.picker, a.hub.area, a.quit) == ("draft", None, None, "input", False)
+    a.feed(["\x11"])
+    assert a.quit
+
+
+def test_ctrl_q_warns_once_about_unsaved_edits(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.team = _wteam.Editor(a, a.hub.cfg, "builder", "prompt")
+    a.feed(["\x11"])
+    assert a.quit  # nothing was changed
+    a.quit = False
+    a.feed(["x", "\x11"])
+    assert not a.quit and a.team and "not saved" in a.v.msg
+    a.feed(["y", "\x11"])  # the warning is for the next key only
+    assert not a.quit
+    a.feed(["\x11"])
+    assert a.quit
+
+
 def test_deeply_nested_events_end_nothing(tmp_path: Path) -> None:
     a = app(tmp_path)
     for name in ("PreToolUse", "PostToolUse"):
@@ -574,7 +668,7 @@ def test_progress_parts_of_a_playbook_and_of_helpers(tmp_path: Path) -> None:
     assert name == "this request" and [p.state for p in parts] == ["running", "done"]
     conv.playbook = "bug-fix"
     name, parts = a.progress(job())
-    assert name == "bug-fix" and [p.state for p in parts[:3]] == ["done", "running", "todo"] and parts[1].role == "debugger"
+    assert name == "bug-fix" and [p.state for p in parts[:3]] == ["done", "running", "todo"] and parts[1].role == "Researcher"
     conv.playbook, conv.todos = "", {"1": ("completed", "alpha"), "2": ("inProgress", "beta"), "3": ("pending", "gamma")}
     assert job().progress == (1, 3) and [p.state for p in a.progress(job())[1]] == ["done", "running", "todo"]
 
@@ -714,9 +808,9 @@ def test_your_turn_is_told_apart_from_idle(tmp_path: Path) -> None:
     j = jobs(a)[0]
     assert (j.state, j.turn, j.new) == ("idle", "The report is ready", True)
     out = screen(a)
-    assert "your turn 1" in out and "your turn: The report is ready" in out
+    assert "1 your turn" in out and "your turn: The report is ready" in out
     a.feed(["x"])
-    assert not jobs(a)[0].new and "your turn 1" not in screen(a)
+    assert not jobs(a)[0].new and "1 your turn" not in screen(a)
     a.m.ingest(own_event("UserPromptSubmit", 10, input="again"))
     assert not jobs(a)[0].turn
     b = app(tmp_path)
@@ -737,7 +831,7 @@ def test_a_session_elsewhere_that_waits_needs_you(tmp_path: Path, monkeypatch: p
     assert a.pump()
     got = {j.id: j.needs_you for j in jobs(a)}
     assert got == {f"main:{SESSION}": "a permission prompt, in its own terminal", f"main:{silent}": "some new word"}
-    assert "NEEDS YOU 2" in screen(a)
+    assert re.search(r"\b2 needs? you", screen(a).split("\n")[0], re.I)
     a.feed(["\x19"])  # it is never answered from here
     monkeypatch.setattr(_wtrans, "waiting", dict)
     a._waited = 0.0
@@ -753,14 +847,15 @@ def test_text_for_a_waiting_session_starts_nothing(tmp_path: Path) -> None:
     sid = "00000000-1111-2222-3333-444444444444"
     a.m.waits = {sid: {"for": "permission prompt", "kind": "interactive", "cwd": str(tmp_path), "started": time.time() - 9}}
     a._select(f"main:{sid}")
-    for _ in range(2):  # the second time it does not wait any more and its row is gone
-        assert a.header().startswith("nobody: ")
+    for why in ("takes no input here", "no longer listed"):  # the second time it does not wait any more and its row is gone
+        assert a.header().startswith("nobody: ") and a.short_target() == "@nobody"
         say(a, "yes")
-        assert not a.m.roots and a.v.buf == "yes" and "takes no input here" in a.v.msg
+        assert not a.m.roots and a.v.buf == "yes" and why in a.v.msg
         a.m.waits, a.v.buf, a.v.pos = {}, "", 0
     a._select("a-helper-whose-row-is-gone")
+    assert "@nobody" in screen(a)
     say(a, "yes")
-    assert not a.m.roots and a.header().startswith("nobody: ")
+    assert not a.m.roots and a.header().startswith("nobody: ") and "no longer listed" in a.v.msg
 
 
 @pytest.mark.parametrize("state", ["stale", "idle"])
@@ -771,7 +866,8 @@ def test_running_only_keeps_who_needs_you(tmp_path: Path, state: str) -> None:
     assert not a.m.jobs(only_run=True)
     a.m.waits = {SESSION: {"for": "permission prompt", "kind": "interactive", "cwd": "", "started": 0.0}}
     a.v.only_run = True
-    assert [j.id for j in a.m.jobs(only_run=True)] == [f"main:{SESSION}"] and "NEEDS YOU 1" in screen(a)
+    assert [j.id for j in a.m.jobs(only_run=True)] == [f"main:{SESSION}"]
+    assert re.search(r"\b1 needs? you", screen(a).split("\n")[0], re.I)
 
 
 def test_a_call_without_an_end_does_not_come_back(tmp_path: Path) -> None:
@@ -788,3 +884,15 @@ def test_a_call_without_an_end_does_not_come_back(tmp_path: Path) -> None:
         a.m.ingest(own_event("PostToolUse", ago - 5, tool_name="Read", tool_use_id=key, input="{}"))
         assert "Delete" not in jobs(a)[0].now
     assert set(a.m.calls[f"main:{SESSION}"]) == {"0"}  # a helper may well work for longer
+
+
+@pytest.mark.parametrize("tab", ["new", "switch"])
+def test_text_after_the_picker_is_text(tmp_path: Path, tab: str) -> None:
+    a = app(tmp_path)
+    started(a)
+    a.hub.area = "roles"
+    a.feed(["\x0b"])
+    assert a.picker
+    a.picker.tab = tab
+    a.feed(["\r", *"spa1"])
+    assert a.picker is None and a.v.buf == "spa1" and a.hub.area == "input"

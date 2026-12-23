@@ -616,6 +616,7 @@ class Transcript(chat.Conv):
         model = m.get("model")
         if model != "<synthetic>":
             self.model = _short(model, 60) or self.model
+            self.used = chat.tokens(m.get("usage")) or self.used
         error = bool(d.get("isApiErrorMessage"))
         for b in m["content"]:
             kind = b.get("type")

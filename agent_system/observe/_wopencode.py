@@ -359,6 +359,7 @@ class OpenCode(Driver):
         elif kind == "plan":
             who.todos = {str(i): (str(e["status"]), str(e.get("content") or "")[:200]) for i, e in enumerate(u["entries"])}
         elif kind == "usage_update" and who is conv:
+            conv.used, conv.window = u.get("used") or 0, u.get("size") or 0
             amount = (u.get("cost") or {}).get("amount")
             conv.cost = amount if isinstance(amount, (int, float)) else conv.cost
         elif kind == "available_commands_update":

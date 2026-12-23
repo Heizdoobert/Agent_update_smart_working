@@ -243,7 +243,8 @@ class Fake(Driver):
         pass
 
 
-def test_in_the_window_and_back(tmp_path: Path) -> None:
+def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     be = Fake()
     m = _wintop.Model([], {}, "")
     m.backends = {"claude": be}
@@ -266,13 +267,13 @@ def test_in_the_window_and_back(tmp_path: Path) -> None:
     assert a.pane and a.focus and a.pane_job == conv.id and not conv.proc
     wait(lambda: "OWN WINDOW" in screen())
     out = screen()
-    assert "AGENTS" in out and "NEEDS YOU" in out and "^] back to agent-top" in out and "To:" not in out
+    assert "AGENT HUB" in out and "TEAM ROLES" in out and "^] back to agent-top   the keys go to claude" in out and "it has the keys" in out
     a.feed([*"\x19hey\x11", "\r"])  # every key is for it, ^Y and ^Q too
     wait(lambda: "hey" in screen() and "got" in screen())
     assert not a.quit
     a.feed(["\x1d"])
     out = screen()
-    assert not a.focus and "To:" in out and "OWN WINDOW" in out and "^O goes back" in out
+    assert not a.focus and "^] back" not in out and "type a message" in out and "OWN WINDOW" in out and "^O goes back" in out
     a.feed(["\x0f"])
     assert a.focus
     a.feed(["\x1d"])
@@ -503,6 +504,7 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
         run += "_wintop.App.redraw = property(lambda s: s.__dict__.get('r'), lambda s, x: 1 / 0 if x else None); "
     argv = [sys.executable, "-c", run + "sys.exit(top.main())", "--spool", str(tmp_path), "--flow-log", "x=/nonexistent", "--bridge", ""]
     env = {**os.environ, "TERM": "xterm-256color", "PATH": f"{tmp_path}:{os.environ['PATH']}", "PYTHONPATH": str(Path(__file__).parents[2])}
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "cfg")
     master, slave = os.openpty()
     termios.tcsetwinsize(slave, (30, 100))
     pid = os.fork()
@@ -535,7 +537,7 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
         return sum(map(int, Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[11:13]))
 
     try:
-        wait(lambda: b"To: " in read(), 60)  # a busy disk makes the start slow
+        wait(lambda: b"type a message" in read(), 60)  # a busy disk makes the start slow
         os.write(master, b"/hooks\r")  # the check of the CLI is not over yet
         wait(lambda: b"INSIDE" in read())
         if end == "^Q" or not focus:
