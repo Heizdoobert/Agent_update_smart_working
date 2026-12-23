@@ -758,7 +758,7 @@ def _tabs(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any]) -> None:
         at = c.put(y, at, [(f" [{i + 1}] {name} ", "bold_row" if me else "comment")], x + width)
     if hub.kanban:
         at = c.put(y, at, [(" Kanban ", "bold_row")], x + width)
-    running = sum(j.state == "running" and not j.needs_you for j in jobs)
+    running = sum(wb._sign(j)[0] == "*" for j in jobs)  # not one that is quiet
     right: Line = [(f"  {running} running", "green")] if running else []
     if hub.only:
         right = [(f"  only {SHORT[hub.kind]}, [0] shows all", "cyan")]
