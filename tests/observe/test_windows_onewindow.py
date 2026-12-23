@@ -1231,6 +1231,17 @@ def test_the_question_of_stop_fits_a_low_window(tmp_path: Path, alive: None, h: 
     assert "not stopped: the window is too low" in screen(a, h, w) and not a.confirm  # said in the same frame
 
 
+def test_a_question_ends_when_a_cli_gets_the_keys(tmp_path: Path, alive: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    say(a, "/stop")
+    assert "❯ No" in screen(a) and a.confirm
+    monkeypatch.setattr(_whub, "draw", lambda *_: [])
+    a.focus = True  # one that was still starting
+    a.draw(40, 140)
+    assert not a.confirm and a.v.msg == "not stopped"
+
+
 def test_stop_that_fails_says_so(tmp_path: Path, alive: None, monkeypatch: pytest.MonkeyPatch) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)

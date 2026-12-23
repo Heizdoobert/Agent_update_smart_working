@@ -2147,7 +2147,7 @@ class App(top.App):
             c, was = self.confirm, self.confirm.drawn
             c.drawn = False
             new = any(all(a is not b for b in c.asks) for a in self._asks())
-            if new or (was and c.since is not None and time.monotonic() - c.since > _whub.CONFIRM[1]):
+            if new or self.focus or (was and c.since is not None and time.monotonic() - c.since > _whub.CONFIRM[1]):
                 self._refuse()
         self.help = self.help and not self.current_ask()
         at = _wfiles.token(self.v.buf, self.v.pos)
