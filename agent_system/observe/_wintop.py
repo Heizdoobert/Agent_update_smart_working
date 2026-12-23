@@ -775,6 +775,7 @@ class App(top.App):
     # -- keys --
 
     def feed(self, keys: list[str]) -> None:
+        self.hub.hear(keys)
         if self.hub.small:  # nobody sees what a key would do
             self.redraw |= "REDRAW" in keys
             self.quit |= "\x11" in keys
@@ -785,7 +786,6 @@ class App(top.App):
             if self.pane.keys("".join(k for k in keys if len(k) == 1)) is not None:
                 self.focus = False
             return
-        self.hub.alone = len(keys) == 1
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
             self.m.looked[self._seen.id] = self._seen.token
         if keys == ["\x19"] and not self.paste:
