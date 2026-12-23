@@ -54,6 +54,8 @@ class Proc:
 @pytest.fixture(autouse=True)
 def no_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))  # not the team of whoever runs the tests
+    monkeypatch.setattr(_wtrans, "SESSIONS", str(tmp_path / "sessions"))  # nor the sessions: this path is fixed before HOME is
+    monkeypatch.setattr(_wtrans, "ROOT", str(tmp_path / "projects"))
 
     def start(self: Live) -> bool:
         self.proc = Proc()  # type: ignore[assignment]

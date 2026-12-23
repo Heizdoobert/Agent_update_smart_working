@@ -13,8 +13,8 @@ import pytest
 if sys.platform == "win32":
     pytest.skip("no pty on Windows", allow_module_level=True)
 
-from agent_system.observe import _wintop, _wpane, chat
-from agent_system.observe._winlive import Driver, Live
+from agent_system.observe import _whub, _wintop, _wpane, chat
+from agent_system.observe._winlive import Ask, Driver, Live
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -358,6 +358,57 @@ def row_opened(a: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         a.feed(["\x0f"])
 
 
+def test_enter_while_the_cli_is_still_checked_is_done_after_it(tmp_path: Path) -> None:
+    for why, typed, opened, msg in [
+        (None, "", True, ""),
+        (None, "x", False, "not sent: something changed"),
+        ("not on PATH", "", False, "claude is unavailable: not on PATH"),
+    ]:
+        a = window(tmp_path)
+        be = a.m.backends["claude"]
+        be.why = "checking"
+        a.feed([*"/hooks", "\r"])
+        a.pump()
+        assert not a.open and a.v.buf == "/hooks" and "checking claude" in a.v.msg
+        a.feed([*typed])
+        be.why = why
+        a.pump()
+        assert bool(a.open) == opened and msg in a.v.msg
+        assert a.v.buf == ("" if opened else "/hooks" + typed)
+        a.v.msg = ""
+        a.pump()
+        assert not a.v.msg and len(a.m.roots) == opened  # once only
+
+
+@pytest.mark.parametrize("what", ["request", "gate", "panel", "panel and back", "picker", "small"])
+def test_an_enter_that_waits_for_the_check_is_dropped_when_something_comes_up(tmp_path: Path, what: str) -> None:
+    a = window(tmp_path)
+    be, got = a.m.backends["claude"], []  # type: ignore[var-annotated]
+    be.why = "checking"
+    a.feed([*"/hooks", "\r"])
+    a.pump()
+    assert a._early
+    if what == "request":
+        conv = Live(1, a.m.backends["claude"], str(tmp_path), [], a.m.conv_event)  # type: ignore[arg-type]
+        a.m.roots.append(conv)
+        conv.ask(Ask("1", conv, "Bash", "make", lambda allow, _: got.append(allow)))
+    elif what == "gate":
+        a.hub.gate = _whub.Pull  # type: ignore[assignment]  # any: it is on the screen
+    elif what == "small":
+        a.hub.small = True
+    else:
+        a.feed(["\x0b"] if what == "picker" else [*"\x1b[Z"])
+        assert a.picker or a.hub.area != "input"
+    a.pump()
+    if what == "panel and back":
+        a.feed(["\x1b"])
+        assert a.hub.area == "input"
+    be.why = None
+    a.pump()
+    assert not a._early and not a.open and not got and a.v.buf == "/hooks"
+    assert what == "panel and back" or "Press Enter again" in a.v.msg
+
+
 def test_enter_before_the_pane_starts_does_not_start_a_second_process(tmp_path: Path) -> None:
     a = window(tmp_path)
     a.feed([*"/hooks", "\r", *"next", "\r"])  # all in one read: the loop had no chance to start the pane
@@ -474,9 +525,7 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
     import termios
 
     cli = tmp_path / "claude"
-    code = (
-        "import os,sys,time\nif '--version' in sys.argv: sys.exit()\nprint('\\x1b[?1000h\\x1b[?1003hINSIDE', flush=True); time.sleep(0.5)\n"
-    )
+    code = "import os,sys,time\nif '--version' in sys.argv: time.sleep(0.5); sys.exit()\nprint('\\x1b[?1000h\\x1b[?1003hINSIDE', flush=True); time.sleep(0.5)\n"
     cli.write_text(f"#!{sys.executable}\n{code}for n in (0, 1, 2): os.close(n)\ntime.sleep(60)\n")
     cli.chmod(0o755)
     run = "import sys; from agent_system.observe import _wintop, top; "
@@ -517,9 +566,8 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
         return sum(map(int, Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[11:13]))
 
     try:
-        wait(lambda: b"type a message" in read())
-        time.sleep(0.5)  # the probe of the CLI
-        os.write(master, b"/hooks\r")
+        wait(lambda: b"type a message" in read(), 60)  # a busy disk makes the start slow
+        os.write(master, b"/hooks\r")  # the check of the CLI is not over yet
         wait(lambda: b"INSIDE" in read())
         if end == "^Q" or not focus:
             os.write(master, b"\x1d")

@@ -706,6 +706,7 @@ class App(top.App):
         self._ask_end = self._ask_visible = False
         self._ask_seen = self._ask_width = 0  # rows drawn from the first one on without a gap, at that width
         self._pending: Live | None = None  # to be opened in its CLI once its process is gone
+        self._early: tuple[chat.Backend, str, str] | None = None  # (CLI, target, text) of an Enter while that CLI was still being checked
         self._command = ""  # on this command
         self._seen: Job | None = None  # whose conversation is on the screen
         self._files = _wfiles.Files()
@@ -1237,8 +1238,7 @@ class App(top.App):
         if root is self._pending:
             v.msg = "it is being opened in its own CLI"
             return
-        if root.backend.why:
-            v.msg = f"{root.backend.name} is unavailable: {root.backend.why}"
+        if self._unusable(root.backend):
             return
         m = _SLASH.match(text)
         if m and m[1] not in (root.commands or self.known.get(root.backend.name, {})) and m[1] in root.backend.opens:
@@ -1266,6 +1266,31 @@ class App(top.App):
         v.target = v.sel = conv.id
         v.chat, v.scroll, v.only_run = True, 0, False
 
+    def _unusable(self, be: chat.Backend) -> bool:
+        """Say why nothing can be sent. While the CLI is still being checked, right after the start, Enter is only put off."""
+        if be.why == "checking":
+            self._early = be, self.v.target, self.v.buf
+            self.v.msg = f"checking {be.name}: this is sent as soon as it answers"
+        elif be.why:
+            self.v.msg = f"{be.name} is unavailable: {be.why}"
+        return bool(be.why)
+
+    def _send_early(self) -> bool:
+        """Do an Enter that came before the check of the CLI was over. What comes up meanwhile ends the wait."""
+        if not self._early:
+            return False
+        be, *then = self._early
+        busy = self.picker or self.team or self.focus or self.hub.small or self.hub.area != "input" or self.hub.gate or self._asks()
+        if busy or then != [self.v.target, self.v.buf]:
+            self._early = None
+            self.v.msg = "not sent: something changed since. Press Enter again" if self.v.buf else ""
+        elif be.why == "checking":
+            return False
+        else:
+            self._early, self.v.msg = None, ""
+            self.send()
+        return True
+
     def _open_conversation(self) -> Live | None:
         """A new conversation of the target backend, or one that resumes the selected session; None = not possible."""
         v = self.v
@@ -1287,8 +1312,7 @@ class App(top.App):
             return conv
         name = v.target if v.target in self.m.backends else next(iter(self.m.backends))
         be = cast(Driver, self.m.backends[name])
-        if be.why:
-            v.msg = f"{be.name} is unavailable: {be.why}"
+        if self._unusable(be):
             return None
         model, playbook = self.choice.get(name, ("", ""))
         extra = ["--model", model] if model else list(self.extra.get(name, []))
@@ -1449,7 +1473,7 @@ class App(top.App):
             if self.pane.ended():
                 self._pane_gone()
                 changed = True
-        return self._open_pending() or changed
+        return self._send_early() or self._open_pending() or changed
 
     def _stamp(self) -> None:
         """When each conversation last changed, and when its items appeared and ended (the CLIs send no times)."""
