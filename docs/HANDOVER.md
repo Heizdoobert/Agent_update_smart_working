@@ -1,6 +1,6 @@
 # Handover
 
-State on 2026-12-23. For the person or agent who goes on with this repository.
+State on 2026-12-24. For the person or agent who goes on with this repository.
 The [README](../README.md) says how to use it, the [changelog](../CHANGELOG.md) lists every change.
 
 ## What is finished
@@ -23,6 +23,12 @@ Merged pull requests:
 | #54 | The hub uses the keys of Claude Code |
 | #56 | Current 5h and 7d account usage in the status bar |
 | #53 | Roles of the team on Codex and OpenCode; only live sessions at the start, the rest with `/history` (#55) |
+| #62 | The test suite passes on Windows CI; setup files are written with LF line endings |
+| #58 | Windows Terminal keeps the background after `/open` |
+| #59 | UTF-8 output to a pipe on Windows |
+| #60 | Team roles on Codex under Windows keep the user's sandbox setting |
+| #61 | Tokens per row and colours by depth in Flow (Windows) |
+| #63 | One pool of role results, Dr. Eggbot first, BINDING with Right |
 
 ## Architecture of the hub
 
@@ -69,7 +75,7 @@ CI runs on Linux, macOS and Windows. For a change of the screen, also open the h
 
 ## Known limits
 
-- **Windows CI:** about 76 old failures on `main` (66 failed tests and 10 errors in the last finished run). Compare with `main` before you blame a change. Linux and macOS pass.
+- **Windows CI:** passes. The 2000-item indexing limit is 300s there, 120s elsewhere. Console resize tests skip sizes larger than the runner's desktop.
 - **Codex Builder:** it can write some agent settings inside its work folder: `.claude`, `.mcp.json`, `.opencode` and `opencode.json`. Look at the diff before another agent starts there.
 - **OpenCode Builder:** there is no sandbox. It can write through an existing link that leads out of the work folder.
 - **OpenCode models:** no real model was tested, only the real CLI with a scripted local one.
@@ -82,7 +88,7 @@ CI runs on Linux, macOS and Windows. For a change of the screen, also open the h
 2. **PR #32** (softer wording of the instructions that the installer writes): a draft, to review.
 3. **B3 memory install:** the code is merged (#29), the install on the host is postponed. Pin the current commit first, then run `deploy/trust_boundary/b3/b3_setup.sh`, which is a dry run by default. `b3_undo.sh` takes it back.
 4. **Agents under their own account:** agents still run as the user. The accounts and rules are prepared in `deploy/trust_boundary/`; moving the daily work there is not done.
-5. **Windows CI:** repair the old failures, so that red means something again.
+5. **Not reproduced:** pink zones in `agent-top`. Ask for a screenshot and the terminal's name.
 
 ## What only a person can do
 
