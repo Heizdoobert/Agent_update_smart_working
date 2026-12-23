@@ -1231,7 +1231,11 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     else:
         can = not pull.why and not hub.repo.merging
         keys = [("[V] Preview   ", "gold_gate"), ("[Y] Merge   " if can else "", "gold_gate"), ("[N] Send back", "gold_gate")]
-        lines.append([("[⇧Tab], then  ", "bold_gate"), *((k, "comment_gate") for k, _ in keys)] if hub.area == "input" else keys)
+        lines.append(
+            [("[Shift-Tab], then  " if app.ascii else "[⇧Tab], then  ", "bold_gate"), *((k, "comment_gate") for k, _ in keys)]
+            if hub.area == "input"
+            else keys
+        )
     return _shade(c, r, lines)
 
 
@@ -1408,7 +1412,7 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
         if n:
             wb._completion(c, app, hits, stop, n)
     height = stop - y
-    x, width, rw = wb.columns(w, app.focus or height < 10)  # too low for BINDING beside the rest
+    x, width, rw = wb.columns(w, app.focus, height < 10)
     if hub.area == "binding" and height < 14 and not app.focus:  # too low for a narrow column
         x, rw = 0, 0
     lw = x - 1 if x else w

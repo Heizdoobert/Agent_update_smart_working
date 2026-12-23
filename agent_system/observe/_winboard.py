@@ -997,18 +997,19 @@ def _input_rows(buf: str, pos: int, width: int) -> tuple[list[str], int, int]:
     return out, row, col
 
 
-def columns(w: int, all_of_it: bool = False) -> tuple[int, int, int]:
+def columns(w: int, all_of_it: bool = False, low: bool = False) -> tuple[int, int, int]:
     """(first column of the middle panel, its width, width of the right one) in the hub. A CLI that has the keys gets all
-    of a window below 120."""
+    of a window below 120. BINDING does not fit beside the rest in a low window."""
     if w < WIDE or (all_of_it and w < 120):
         return 0, w, 0
     left, right = (36, 32) if w >= 150 else (31, 28 if w >= 120 else 0)
+    right = 0 if low else right
     return left + 1, w - left - 1 - (right + 1 if right else 0), right
 
 
 def pane_box(h: int, w: int) -> tuple[int, int, int, int]:
     """Where a CLI with the keys is drawn: row, column, rows, columns; in the middle panel, below its tabs, if they fit, and a line."""
-    x, width, _ = columns(w, True)
+    x, width, _ = columns(w, True, h < 16)
     air = int(h > 45)
     tabs = 2 + air if h >= 16 else 0
     return 4 + air + tabs, x + 2, max(2, h - 9 - 2 * air - tabs), max(2, width - 4)
