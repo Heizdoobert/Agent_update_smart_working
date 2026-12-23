@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- agent-top on Windows, Flow: each row shows the tokens in the context of its agent, where known, and the titles of sub-agents are coloured by depth.
+
 ### Docs
 - README: new layout with original pixel art, a short agent-top guide with one table of keys and one of commands, and folded reference parts. Links to files that do not exist are gone.
 - `docs/HANDOVER.md`: state of the work, how to install, update, go back and test, known limits and open work.
