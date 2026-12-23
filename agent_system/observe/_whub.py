@@ -1401,21 +1401,23 @@ def _confirm(c: wb._Canvas, app: Any, r: Rect) -> None:
 
 
 def _help(c: wb._Canvas, app: Any, r: Rect) -> None:
-    """What `?` shows, as Claude Code does."""
-    rows = ["/ for commands", "@ for files, or a platform in Flow", "? for shortcuts", "↑/↓ to choose, or what you sent before"]
+    """What `?` shows, as Claude Code does. A low window leaves out the last ones, and none is too long for two columns at 80."""
+    rows = ["/ for commands", "Ctrl+C twice to leave", "Esc twice to clear the text"]
     if app.v.chat:
         rows += ["Enter to send", "Esc to interrupt", "← on an empty line: back to Flow"]
     else:
         rows += [
             "Enter or → to open a row",
-            "↑ from the first row: the tabs, ←/→",
-            "← to the roles, ↑ there to platforms",
-            "Enter with text: a new conversation",
+            "← to the roles, ↑ to platforms",
+            "↑ above the first row: the tabs",
+            "Enter with text: new conversation",
         ]
-    rows += ["Esc twice to clear the text", "\\ + Enter or Ctrl+J for a new line", "Ctrl+C twice to leave", "Ctrl+O to show all detail"]
-    rows += ["Ctrl+T to toggle the tasks", "Ctrl+L to redraw", "Ctrl+A/E start, end of the line", "Ctrl+U/K/W to cut, Ctrl+Y to paste"]
+    rows += ["↑/↓ to choose, or earlier texts", "@ for files, in Flow a platform", "\\ + Enter or Ctrl+J: a new line"]
+    rows += ["Ctrl+O to show all detail", "Ctrl+T to toggle the tasks", "Ctrl+U/K/W cut, Ctrl+Y pastes"]
+    rows += ["Ctrl+A/E start, end of the line", "Ctrl+L to redraw", "? for shortcuts"]
     most = max(map(wid, rows)) + 3
     columns = max(1, (r[3] - 8) // most)
+    del rows[max(1, r[2] - 2) * columns :]
     high = -(-len(rows) // columns)
     _shade(c, r, [[(("".join(t + " " * (most - wid(t)) for t in rows[i::high])).rstrip(), "_gate")] for i in range(high)])
 

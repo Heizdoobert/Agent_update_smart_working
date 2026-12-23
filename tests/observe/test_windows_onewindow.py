@@ -1436,6 +1436,19 @@ def test_question_mark_shows_the_shortcuts_until_the_next_key(tmp_path: Path) ->
     assert a.v.buf == "why?" and not a.help
 
 
+@pytest.mark.parametrize("chat", [True, False])
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (14, 80), (15, 80), (16, 80), (24, 80), (45, 160)])
+def test_the_shortcuts_never_leave_a_low_window(tmp_path: Path, h: int, w: int, chat: bool) -> None:
+    a = app(tmp_path)
+    if chat:
+        started(a)
+    a.feed(["?"])
+    assert min(y for y, *_ in a.draw(h, w)) >= 0
+    out = screen(a, h, w)
+    assert "/ for commands" in out and "Ctrl+C twice to leave" in out and ("back to Flow" if chat else "to open a row") in out
+    assert h < 15 or "Ctrl+L to redraw" in out  # all of them
+
+
 def test_ctrl_o_and_ctrl_t(tmp_path: Path) -> None:
     a = app(tmp_path)
     conv = started(a)
