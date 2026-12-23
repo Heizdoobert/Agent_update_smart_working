@@ -539,7 +539,7 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
         for _, i in sorted(order)[: max(0, spare)]:
             sizes[i] = 2
     at = next((i for i, r in enumerate(entries) if r.id and r.id == sel), 0)
-    if height < 4:  # under a request panel: the selected job only
+    if height < 4 and sum(sizes) > height:  # under a request panel: the selected job only
         if entries[at].job and height > 0:
             _job_lines(c, y, x, width, height, entries[at], job is not None, v.tick)
         return
