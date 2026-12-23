@@ -459,6 +459,7 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> tuple[_w
     real = be.meter
     monkeypatch.setattr(be, "meter", lambda: (r := real()) and ([sys.executable, str(tmp_path / "fake.py"), mode], r[1]))
     monkeypatch.setattr(_wusage, "LOOK", 0.02)
+    monkeypatch.setattr(_wtrans, "SESSIONS", str(tmp_path / "sessions"))  # not the real ones
     settings(-3600)
     return a, be
 
