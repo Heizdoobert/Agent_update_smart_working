@@ -4,7 +4,6 @@ a fake CLI script is supplied through AGENT_SYSTEM_CLAUDE."""
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -20,7 +19,7 @@ ORIGINAL = "def f(x=[]):\n    return x\n"
 FIX = "def f(x=None):\n    return [] if x is None else x\n"
 DIAG = [DiagnosticItem(code="MUTABLE_DEFAULT_ARG", message="mutable default argument", line=1)]
 
-FAKE = """#!{python}
+FAKE = """\
 import json, os, sys
 d = {state!r}
 sys.stdin.read()
@@ -57,13 +56,11 @@ def ledger_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_script):
     """Install a fake claude CLI. Returns a setter for (mode, candidate) and the state dir."""
     state = tmp_path / "state"
     state.mkdir()
-    script = tmp_path / "fake-claude"
-    script.write_text(FAKE.format(python=sys.executable, state=str(state)), encoding="utf-8")
-    script.chmod(0o755)
+    script = make_script(tmp_path / "fake-claude", FAKE.format(state=str(state)))
     monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", str(script))
 
     def configure(candidate: str, mode: str = "ok") -> Path:

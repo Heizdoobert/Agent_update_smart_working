@@ -17,7 +17,9 @@ Subprocesses inherit the patched os.environ unless they pass an explicit env.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -36,6 +38,26 @@ def _isolate_agent_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: p
     home = tmp_path_factory.mktemp("isolated_home")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    if sys.platform == "win32":  # client configs and state live here, not under USERPROFILE
+        monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+        monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     if not os.environ.get("AGENT_SYSTEM_DB_DIR"):
         monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path_factory.mktemp("agent_db")))
     yield
+
+
+@pytest.fixture(scope="session")
+def make_script() -> Callable[[Path, str], Path]:
+    """Install Python source as a program the OS runs by path: a shebang file, or ``<path>.cmd`` on Windows."""
+
+    def make(path: Path, source: str) -> Path:
+        if sys.platform == "win32":
+            path.with_suffix(".py").write_text(source, encoding="utf-8")
+            path = path.with_suffix(".cmd")
+            path.write_text(f'@"{sys.executable}" "{path.with_suffix(".py")}" %*\n', encoding="utf-8")
+        else:
+            path.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+            path.chmod(0o755)
+        return path
+
+    return make

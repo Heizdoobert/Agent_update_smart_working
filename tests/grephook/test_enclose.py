@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -114,7 +115,7 @@ def test_ctypes_fallback_when_pack_refuses_cache(monkeypatch: pytest.MonkeyPatch
     pytest.importorskip("tree_sitter")
     pytest.importorskip("tree_sitter_language_pack")
     if enc._ctypes_language("typescript") is None:
-        pytest.skip("cached typescript grammar not present")
+        pytest.skip("not Linux (no user namespaces, no direct load), or cached typescript grammar not present")
 
     def refuse() -> object:
         raise RuntimeError("Refusing to use cache directory: owned by uid 65534")
@@ -123,6 +124,6 @@ def test_ctypes_fallback_when_pack_refuses_cache(monkeypatch: pytest.MonkeyPatch
     assert sig(enclose("sample.ts", [7], cwd=FX)) == [(7, 9, "Outer.method", (7,))]
 
 
-@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows only")
-def test_direct_grammar_load_fails_closed_on_windows() -> None:
+@pytest.mark.skipif(sys.platform == "linux", reason="the direct load exists on Linux only")
+def test_direct_grammar_load_fails_closed_off_linux() -> None:
     assert enc._ctypes_language("typescript") is None

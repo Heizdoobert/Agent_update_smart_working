@@ -27,7 +27,7 @@ class _Recorder:
 
     def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append({"argv": argv, **kwargs})
-        return subprocess.CompletedProcess(argv, self.returncode, stdout=self.stdout, stderr="")
+        return subprocess.CompletedProcess(argv, self.returncode, stdout=self.stdout.encode("utf-8"), stderr=b"")
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def test_rule_fixable_diagnostics_are_not_sent_to_llm(fake_run: _Recorder) -> No
     patch = lp.claude_patcher()
     out = patch("x = 1\n", [_d("BARE_EXCEPT"), _d("SOME_OTHER", line=7)])
     assert out == "fixed"
-    prompt = fake_run.calls[0]["input"]
+    prompt = fake_run.calls[0]["input"].decode("utf-8")
     assert "SOME_OTHER" in prompt and "- line 7: SOME_OTHER SOME_OTHER msg" in prompt
     assert "BARE_EXCEPT" not in prompt
 
@@ -70,7 +70,7 @@ def test_empty_diagnostics_returns_artifact_without_call(fake_run: _Recorder) ->
 def test_prompt_contains_instructions_and_full_artifact(fake_run: _Recorder) -> None:
     artifact = "def f():\n    return 1\n"
     lp.claude_patcher()(artifact, [_d("CUSTOM")])
-    prompt = fake_run.calls[0]["input"]
+    prompt = fake_run.calls[0]["input"].decode("utf-8")
     assert prompt.startswith("Fix the violations in this code. Reply with ONLY the complete corrected code,")
     assert "no explanation, no markdown fences." in prompt
     assert prompt.endswith("Code:\n" + artifact)
@@ -88,7 +88,8 @@ def test_cli_argv_pins_model_budget_timeout_and_isolation(fake_run: _Recorder) -
         "--disable-slash-commands", "--tools", "",
     ]
     assert call["timeout"] == 45
-    assert call["capture_output"] is True and call["text"] is True
+    assert call["capture_output"] is True and isinstance(call["input"], bytes)  # UTF-8 bytes: text mode is the ANSI code page on Windows
+    assert not call.keys() & {"text", "encoding", "universal_newlines"}
     # Line B hardening: the child env is an allow-list; NO_SANDBOX is no longer forwarded to the host binary.
     assert "NO_SANDBOX" not in call["env"]
 
@@ -177,5 +178,5 @@ def test_default_patcher_enabled_by_exact_one(monkeypatch: pytest.MonkeyPatch) -
 def test_multiple_diagnostics_are_listed_one_per_line(fake_run: _Recorder) -> None:
     """The violation list is newline-separated, one 'line N: CODE message' entry per diagnostic."""
     lp.claude_patcher()("a", [_d("ALPHA", line=1), _d("BETA", line=9)])
-    prompt = fake_run.calls[0]["input"]
+    prompt = fake_run.calls[0]["input"].decode("utf-8")
     assert "Violations:\n- line 1: ALPHA ALPHA msg\n- line 9: BETA BETA msg\n\nCode:\na" in prompt

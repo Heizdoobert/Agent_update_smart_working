@@ -50,7 +50,11 @@ INSTRUCTION_BYTES = 2292  # current behaviour: len((UNIVERSAL.strip() + "\n").en
 
 MCP_FILES = {
     "agy": ".gemini/config/mcp_config.json",
-    "claude": ".config/Claude/claude_desktop_config.json",
+    "claude": (
+        "Library/Application Support/Claude/claude_desktop_config.json" if sys.platform == "darwin"
+        else "AppData/Roaming/Claude/claude_desktop_config.json" if sys.platform == "win32"
+        else ".config/Claude/claude_desktop_config.json"
+    ),  # fmt: skip
     "cursor": ".cursor/mcp.json",
     "windsurf": ".codeium/windsurf/mcp_config.json",
     "hermes": ".hermes/config.yaml",
@@ -70,10 +74,11 @@ def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     fake = tmp_path / "home"
     fake.mkdir()
     monkeypatch.setenv("HOME", str(fake))
+    monkeypatch.setenv("USERPROFILE", str(fake))  # Windows Path.home() reads USERPROFILE
     monkeypatch.setenv("XDG_CONFIG_HOME", str(fake / ".config"))
     monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path / "db"))
     monkeypatch.delenv("HERMES_HOME", raising=False)
-    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.setenv("APPDATA", str(fake / "AppData" / "Roaming"))
     monkeypatch.delenv("AGENT_SYSTEM_NO_WIZARD", raising=False)
     return fake
 
@@ -106,7 +111,8 @@ def test_claude_desktop_path_per_platform(monkeypatch: pytest.MonkeyPatch, home:
     assert get_claude_desktop_config_path() == home / ".config" / "Claude" / "claude_desktop_config.json"
 
     monkeypatch.setattr(sys, "platform", "win32")
-    assert get_claude_desktop_config_path() is None  # APPDATA unset
+    monkeypatch.delenv("APPDATA")
+    assert get_claude_desktop_config_path() is None
 
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
@@ -552,7 +558,8 @@ def test_install_target_selection_writes_exact_file_set(
 def test_install_claude_desktop_skipped_when_no_platform_path(
     monkeypatch: pytest.MonkeyPatch, home: Path, fixed_cmd: str
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "win32")  # APPDATA is unset by the fixture
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("APPDATA")
     res = install_agent_environment(target="all", dry_run=False)
     clients = [e["client"] for e in res["mcp_installed"]]
     assert "Claude Desktop" not in clients
@@ -1183,7 +1190,7 @@ BROKEN_JSON = b'{"mcpServers": {},}'
     ("client", "rel"),
     [
         ("Antigravity (AGY CLI)", ".gemini/config/mcp_config.json"),
-        ("Claude Desktop", ".config/Claude/claude_desktop_config.json"),
+        ("Claude Desktop", MCP_FILES["claude"]),
         ("Cursor", ".cursor/mcp.json"),
         ("Windsurf", ".codeium/windsurf/mcp_config.json"),
         ("OpenCode", ".config/opencode/opencode.json"),
