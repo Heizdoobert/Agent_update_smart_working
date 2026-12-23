@@ -423,3 +423,11 @@ def test_answers_do_not_pile_up_for_a_process_that_never_reads(tmp_path: Path) -
     assert 0 < len(p._out) < 80_000 and not p.screen.reply
     p.stop(0)
     wait(p.ended)
+
+
+def test_a_process_that_closed_its_terminal_is_not_waited_for(tmp_path: Path) -> None:
+    p = pane(tmp_path, "import os, time\nfor n in (0, 1, 2): os.close(n)\ntime.sleep(60)")
+    wait(lambda: (p.pump(), p.closed)[1])
+    assert not p.ended()
+    p.stop(0)
+    wait(p.ended)

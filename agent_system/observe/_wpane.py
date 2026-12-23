@@ -502,6 +502,7 @@ class Pane:
             os.close(slave)
         self.stop_at = 0.0
         self.paste = False
+        self.closed = False  # it is always "readable" then: do not wait for it
         self._out = b""
 
     def _winsize(self) -> None:
@@ -553,8 +554,11 @@ class Pane:
         while self.fd >= 0 and time.monotonic() < end:  # the keys are not kept waiting by a flood
             try:
                 data = os.read(self.fd, 4096)
-            except OSError:  # nothing now, or the other side is closed
+            except BlockingIOError:
                 break
+            except OSError:
+                data = b""
+            self.closed = not data  # nobody has the terminal open; that may change
             if not data:
                 break
             got += len(data)

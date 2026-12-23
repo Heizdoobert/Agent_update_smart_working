@@ -890,7 +890,7 @@ def run_tui(app: App) -> None:
 
     def keys(scr: Any, wait: int) -> list[str]:
         out: list[str] = []
-        if app.pane and app.pane.fd >= 0:  # what it draws is shown at once
+        if app.pane and app.pane.fd >= 0 and not app.pane.closed:  # what it draws is shown at once
             select.select([sys.stdin, app.pane.fd], [], [], wait / 1000)
             wait = 0
         scr.timeout(wait)
