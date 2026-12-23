@@ -1145,6 +1145,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--model", action="append", default=[], metavar="CLI=MODEL", help="model for new conversations, e.g. claude=haiku (repeatable)"
     )
+    ap.add_argument("--no-bell", action="store_true", help="no terminal bell when an agent needs you, finishes or fails")
     args = ap.parse_args(argv)
     if not args.once:
         # everything in one window; imported by name: _wintop imports this module, and a plain import is a cycle

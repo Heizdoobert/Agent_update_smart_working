@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- `agent-top` rings the terminal bell and shows a short status line when an agent or session needs you, finishes or fails, once per event and not for what was there at the start. `--no-bell` turns the bell off.
 - agent-top on Windows, Flow: each row shows the tokens in the context of its agent, where known, and the titles of sub-agents are coloured by depth.
 ### Fixed
 - `agent-top` in Windows Terminal: after `/open` (or a CLI of PLATFORMS) gave the screen back, the top rows kept the terminal's own background until the window was resized.

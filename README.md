@@ -152,7 +152,7 @@ agent-top          # open the hub
 agent-top --once   # print what is live as plain text and exit
 ```
 
-Without the installed command: `python3.14 -m agent_system.observe.top` (Python 3.11 and later work on Linux). Options: `--cwd DIR` is the folder of new conversations, `--model claude=haiku` their model.
+Without the installed command: `python3.14 -m agent_system.observe.top` (Python 3.11 and later work on Linux). Options: `--cwd DIR` is the folder of new conversations, `--model claude=haiku` their model, `--no-bell` no [alert](#first-steps) sound.
 
 ### First steps
 
@@ -163,6 +163,8 @@ Without the installed command: `python3.14 -m agent_system.observe.top` (Python 
 5. **Leave.** Press Ctrl+C twice in the list. This ends the conversations started here; background sessions of claude keep running.
 
 The list shows only what is live. `/history` also lists what is over, and hides it again.
+
+**Alerts.** The terminal bell rings, and the status line says why, when an agent or session needs you, finishes (also: ends its turn) or fails. Once for each, sub-agents included, and not for what was there when agent-top started. Sessions of other accounts do not ring. `agent-top --no-bell` turns the bell off; the line stays.
 
 ### Keys
 

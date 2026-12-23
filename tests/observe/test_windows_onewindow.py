@@ -1721,3 +1721,43 @@ def test_what_opens_the_cli_from_a_sub_agent_names_the_main_conversation(tmp_pat
     a.enter(conv.id)
     say(a, f"/{command}")
     assert a.why and "main conversation" not in a.why  # there it is what is on the screen
+
+
+def test_bell_once_per_event_and_never_for_what_was_there_at_the_start(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    rang: list[str] = []
+    a.beep = lambda: rang.append(a.v.msg)
+
+    def event(sid: str, name: str, ts: dt.datetime | None = None) -> None:
+        at = (ts or dt.datetime.now(dt.UTC)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        a.m.ingest({"event": name, "session_id": sid, "uid": SID, "ts": at, "input": "go", "output": "ok", "source_tool": "claude-code"})
+
+    def look() -> int:
+        before, a._waited = len(rang), 0.0
+        a.pump()
+        a.pump()  # a redraw or the next tick must not repeat it
+        return len(rang) - before
+
+    long_ago = dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)
+    event(SESSION, "UserPromptSubmit", long_ago)
+    event(SESSION, "Stop", long_ago)
+    assert look() == 0
+    other = SESSION.replace("1", "2")
+    event(other, "UserPromptSubmit", long_ago)  # read late, as with /history
+    event(other, "Stop", long_ago)
+    assert look() == 0
+    event(SESSION, "UserPromptSubmit")
+    assert look() == 0
+    event(SESSION, "Stop")
+    assert look() == 1 and "finished" in a.v.msg
+    event(SESSION, "SessionEnd")  # closing it after its turn is not news
+    assert look() == 0
+
+    c = started(a)
+    assert look() == 0
+    c.state = "failed"
+    assert look() == 1
+    c.state = "running"
+    assert look() == 0
+    ask(c)
+    assert look() == 1 and "needs you" in a.v.msg
