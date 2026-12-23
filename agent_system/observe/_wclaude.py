@@ -6,6 +6,7 @@ Permission requests arrive on stdout as `control_request` and are answered on st
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import time
 import uuid
 from typing import Any
 
-from agent_system.observe import _winlive, chat
+from agent_system.observe import _winlive, _wusage, chat
 
 _ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}  # task status -> kid state
 _BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
@@ -23,6 +24,8 @@ _KEPT = 30  # finished background tasks
 _OUT = 1 << 16  # characters of the output of one
 _LOCAL = re.compile(r"\s*<local-command-(stdout|stderr)>(.*)</local-command-\1>", re.S)
 _SLASH = re.compile(r"/([\w:.-]+)(?:\s+(.*))?\Z", re.S)  # "/usr/bin is broken" is no command
+TOOL = "mcp__agent-top-team__"  # of `_wteamrun`, and then the role
+_USED = re.compile(r"\[[^\]\n·]+ · (\S+) · ")  # the first line of its answers
 _HIDDEN = ("workflow-launch-exec", "agents")  # and names that start with "__"
 _EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MAPPED = {  # the CLI refuses these as text ("isn't available in this environment"): each has a control request
@@ -75,6 +78,8 @@ class Claude(_winlive.Driver):
 
     def __init__(self) -> None:
         super().__init__("claude")
+        self._seen: tuple[int, int] | None = None  # its settings file, as last read
+        self._account: Any = ""  # who is logged in; None = nobody, "" = not looked yet
 
     def launch(self, sid: str) -> list[str]:
         argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
@@ -94,8 +99,9 @@ class Claude(_winlive.Driver):
         else:
             conv.sid = str(uuid.uuid4())
             argv = ["claude", "--session-id", conv.sid]
-            if "--model" in conv.extra:
+            if "--model" in conv.extra and not conv.duty:
                 argv += conv.extra[(at := conv.extra.index("--model")) : at + 2]
+        argv += conv.extra if conv.duty else []  # its role, and with it its tools
         return [*argv, *([f"/{command}"] if command in _OPENS else [])]
 
     def reread(self, conv: _winlive.Live) -> bool:
@@ -223,6 +229,8 @@ class Claude(_winlive.Driver):
             conv.turn_done()
 
     def stop_kid(self, conv: _winlive.Live, kid: _winlive.Kid) -> bool:
+        if kid.key in conv.mem.get("away", ()):
+            return False  # a tool call: it ends with the turn
         self._request(conv, {"subtype": "stop_task", "task_id": kid.key})
         return True
 
@@ -230,7 +238,9 @@ class Claude(_winlive.Driver):
         if task.kind != "agent":  # the CLI has no output of those; what they said is in the Kid
             conv.mem.setdefault("peeks", {})[self._request(conv, {"subtype": "get_task_output", "task_id": task.key})] = task
 
-    def tell(self, conv: _winlive.Live, kid: _winlive.Kid, text: str) -> str:
+    def tell(self, conv: _winlive.Live, kid: _winlive.Kid, text: str) -> str | None:
+        if kid.backend is not self:
+            return None  # another CLI does that job, and it takes one brief only
         parent = kid.parent
         whose = (
             f" It is a sub-agent of your sub-agent {parent.key} ({parent.role}: {parent.desc}), not one you started yourself;"
@@ -299,7 +309,46 @@ class Claude(_winlive.Driver):
         for name, key in _WINDOWS.items():
             w = (info.get("unifiedWindows") or {}).get(key) or {}
             if isinstance(w.get("utilization"), (int, float)) and isinstance(w.get("resetsAt"), (int, float)):
-                self.limits[name] = _winlive.Limit(100 * w["utilization"], w["resetsAt"])
+                self.report(name, _winlive.Limit(100 * w["utilization"], w["resetsAt"]))
+
+    def look(self) -> None:
+        """Any claude of this account writes there what it was last told. The file is private: only these fields are used."""
+        path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"), ".claude.json")
+        try:
+            st = os.stat(path)
+            if (st.st_mtime_ns, st.st_size) == self._seen:
+                return
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            account = (d.get("oauthAccount") or {}).get("accountUuid")
+            cache = d.get("cachedUsageUtilization") or {}
+            owner, at, windows = cache.get("accountUuid"), cache.get("fetchedAtMs"), cache.get("utilization") or {}
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return
+        self._seen = st.st_mtime_ns, st.st_size
+        if account != self._account:
+            if self._account != "":  # the numbers are those of somebody else
+                self.limits = {}
+            self._account = account
+            self.asked = min(self.asked, time.monotonic() - _wusage.EVERY + _wusage.SOON)
+        if not account or owner != account or not isinstance(at, (int, float)):
+            return
+        for name, key in _WINDOWS.items():
+            try:
+                used, resets = float(windows[key]["utilization"]), windows[key]["resets_at"]
+                resets = datetime.datetime.fromisoformat(resets).timestamp() if resets else 0.0
+            except _BAD:
+                continue
+            self.report(name, _winlive.Limit(used, resets, min(at / 1000, time.time())))
+
+    def meter(self) -> tuple[list[str], list[dict[str, Any]]] | None:
+        """What /usage shows, without its text. The answer is not used: claude also writes it to the file, with the account."""
+        argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        ask = {"type": "control_request", "request_id": "top-usage", "request": {"subtype": "get_usage", "skip_behaviors": True}}
+        return ([*argv, "--no-session-persistence", "--safe-mode"], [ask]) if self._account else None
+
+    def metered(self, d: dict[str, Any]) -> bool:
+        return d.get("type") == "control_response"
 
     def _effort(self, conv: _winlive.Live) -> None:
         """The stream does not say it, but the CLI writes it beside each answer in its transcript."""
@@ -395,9 +444,11 @@ class Claude(_winlive.Driver):
             if b["type"] == "tool_use":
                 conv.owner[b["id"]] = who
                 who.tool(b["id"], ("↳ " if sub and who is conv else "") + b["name"], inp=b["input"])
+                self._hand_out(conv, who, b)
             elif b["type"] == "tool_result":
                 owner = conv.owner.get(b["tool_use_id"], who)
                 owner.tool(b["tool_use_id"], out=b.get("content") or "", status="fail" if b.get("is_error") else "ok")
+                self._came_back(conv, b)
             elif b["type"] != "text":
                 continue
             elif d["type"] == "assistant":
@@ -405,6 +456,32 @@ class Claude(_winlive.Driver):
                     who.add(chat.Item("text", b["text"]))
             elif who is not conv and not any(i.kind == "user" for i in who.items):
                 who.add(chat.Item("user", b["text"]))
+
+    def _hand_out(self, conv: _winlive.Live, who: chat.Conv, b: dict[str, Any]) -> None:
+        """A tool of `_wteamrun` is a job of a role on another CLI: it gets a row of its own, with that platform and model."""
+        kind = str(b["name"]).removeprefix(TOOL)
+        if kind == b["name"] or kind not in conv.away or b["id"] in conv.kids:
+            return
+        inp, (platform, model) = b["input"], conv.away[kind]
+        kid = conv.kid(b["id"], who, kind, chat.clean(str(inp.get("title") or "")[:200]))
+        kid.backend, kid.model = _winlive.Driver(platform), model
+        kid.add(chat.Item("user", str(inp.get("brief") or "")))
+        conv.mem.setdefault("away", set()).add(b["id"])
+
+    def _came_back(self, conv: _winlive.Live, b: dict[str, Any]) -> None:
+        if b["tool_use_id"] not in conv.mem.get("away", ()):
+            return
+        kid, out = conv.kids[b["tool_use_id"]], chat._text(b.get("content") or "")
+        if used := _USED.match(out):  # what the CLI said it used goes before what it was asked for
+            kid.model = used[1]
+        ended = bool(conv.stop_at) or any(i.kind == "note" and i.text.startswith("denied by you") for i in kid.items)
+        bad = bool(b.get("is_error"))
+        head, _, said = out.partition("\n") if used else ("", "", out)
+        if head:  # not a part of the answer, whose first line is what the board shows as the result
+            kid.add(chat.Item("note", head))
+        kid.add(chat.Item("text", said.strip("\n")))
+        why = [ln for ln in said.split("\n") if ln.strip()]  # it is there as a whole; this is for the note
+        kid.end("stopped" if bad and ended else "failed" if bad else "done", why[0][:200] if bad and why and not ended else "")
 
     def _system(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
         sub = d.get("subtype")
@@ -477,6 +554,9 @@ class Claude(_winlive.Driver):
             conv.wake()
             conv.mem["between"] = True
             return
+        for key in conv.mem.get("away", ()):  # its answer would have come within the turn
+            if conv.kids[key].parent is conv:
+                conv.kids[key].end("stopped", "the turn ended without its answer")
         conv.turn_done(err)
 
     # -- requests of the CLI --
@@ -506,8 +586,14 @@ class Claude(_winlive.Driver):
         if not isinstance(inp, dict):
             raise TypeError("input")
         agent = r.get("agent_id")
-        who = conv.kid(agent) if agent else conv.owner.get(r.get("tool_use_id") or "", conv)
-        why = str(r.get("decision_reason") or r.get("description") or "")
+        call = str(r.get("tool_use_id") or "")
+        why, far = str(r.get("decision_reason") or r.get("description") or ""), call in conv.mem.get("away", ())
+        who = conv.kids[call] if far else conv.kid(agent) if agent else conv.owner.get(call, conv)
+        if far:
+            from agent_system.observe import _wteam
+
+            kid = conv.kids[call]
+            why = _wteam.handover(kid.role, kid.backend.name, kid.model)
         if tool == "AskUserQuestion" and inp.get("questions"):
             self._question(conv, rid, who, inp, why, {})
             return

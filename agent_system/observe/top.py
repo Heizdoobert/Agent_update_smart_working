@@ -14,6 +14,7 @@ import argparse
 import dataclasses
 import datetime as dt
 import importlib
+import json
 import os
 import re
 import select
@@ -32,6 +33,7 @@ ALT_EVENTS = "/var/lib/agent-events"  # per-uid spools as installed on this host
 STREAM_CAP = 3000  # shell lines kept, all agents together
 STATE = {"running": "RUN", "done": "DONE", "failed": "FAIL", "idle": "WAIT", "stale": "STALE"}
 CONV_STATE = {"running": "RUN", "done": "DONE", "failed": "FAIL", "permission": "PERM", "stopped": "STOP", "new": "WAIT"}
+STEP = 0.08  # seconds that reading older sessions may keep the keys waiting
 RANK = {"RUN": 0, "WAIT": 1, "STALE": 2}  # job list order; finished ones follow, newest first
 FLOW_KINDS = ("task", "plan", "plan_step")
 _BIG = {
@@ -49,7 +51,6 @@ _SMALL = {
     "A": ("▄▀█", "█▀█"), "G": ("█▀▀", "█▄█"), "E": ("█▀▀", "██▄"), "N": ("█▄ █", "█ ▀█"), "T": ("▀█▀", " █ "),
     "S": ("█▀", "▄█"), "Y": ("█▄█", " █ "), "M": ("█▀▄▀█", "█ ▀ █"), " ": (" ", " "),
 }  # fmt: skip
-KEYS = "Enter send  Tab target  ^T view  ^N/^P select  ^O open CLI  ^C stop  ^Q quit"
 Op = tuple[int, int, str, str]  # y, x, text, style
 
 
@@ -126,6 +127,13 @@ class Model:
         self.backends: dict[str, chat.Backend] = {}
         self.src: list[tuple[str, bool]] = []
         self.loaded = False
+        self.live_only = False  # sessions that are over are only counted, not read
+        self.alive: dict[str, dict[str, Any]] = {}  # session id -> what the registry of claude says of its running process
+        self.held: dict[str, list[tuple[str, int, int, int | None]]] = {}  # session id -> its unread lines: file, offset, length, owner
+        self.held_jobs: dict[str, set[str]] = {}  # session id -> the rows those lines would make
+        self._wanted: set[str] = set()  # held ones that turned out to be at work
+        self._direct: set[str] = set()  # sessions that are read as their lines come
+        self._recent = ""  # what sent an event since then is at work, or was a moment ago
         self.untyped = 0  # characters appended live; the TUI takes them over into its typing effect
 
     def sources(self) -> list[tuple[str, bool]]:
@@ -139,14 +147,23 @@ class Model:
 
     def poll(self, max_batches: int = 50) -> bool:
         """Read new events. False if the batch limit was hit: call again soon, there may be more."""
-        for _ in range(max_batches):
-            evs, new = forwarder.collect(self.args, self.state)
+        if self.live_only and not self.loaded and not self.state["files"]:
+            self.look_up_alive()
+        since = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=roster.STALE_MIN)
+        self._recent, batches = forwarder.iso(since.isoformat()), 0.0
+        while batches < max_batches:
+            evs, new = forwarder.collect(self.args, self.state, self._take)
+            moved = any(self.state["files"].get(p) != st for p, st in new.items())
             self.state["files"].update(new)
             for ev in evs:
                 self.ingest(ev)
-            if not evs:
+            if not evs and not moved:
                 break
+            batches += 1 if evs else 0.1  # lines that are only counted cost little
         else:
+            return False
+        read = self._read_held()
+        if not read and not self.loaded:
             return False
         self.stream.extend(sorted(self.new, key=lambda e: e.ts))
         self.untyped += sum(map(len, self.new)) if self.loaded else 0
@@ -163,7 +180,74 @@ class Model:
         if len(self.descs) > 5000:  # ponytail: crude cap; labels fall back to agent_type until re-seen
             self.descs.clear()
         self.src, self.loaded = self.sources(), True
+        return read
+
+    def look_up_alive(self) -> bool:
+        """Which claude sessions of this account have a process now. True if that changed."""
+        from agent_system.observe import _wtrans
+
+        old, self.alive = self.alive, _wtrans.alive()
+        return old != self.alive
+
+    def _take(self, line: bytes, uid: int, path: str, off: int, owner: int | None) -> dict[str, Any] | None:
+        """The event of a spool line, or None: redacting is what takes long, so the lines of sessions that are over wait for `/history`."""
+        if len(line) > forwarder.MAX_SPOOL_LINE:
+            return None
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(raw, dict):
+            return None
+        sid = str(raw.get("session_id") or "")
+        if sid not in self._direct:
+            if sid not in self.held and (not self.live_only or sid.lower() in self.alive):
+                self._direct.add(sid)
+            else:  # in the order they came, so nothing overtakes a line that is still held
+                self.held.setdefault(sid, []).append((path, off, len(line), owner))
+                name, agent = raw.get("event"), raw.get("agent_id")
+                if name == "PreToolUse" or name == ("SubagentStart" if agent else "UserPromptSubmit"):
+                    self.held_jobs.setdefault(sid, set()).add(str(agent or f"main:{sid}"))
+                if forwarder.iso(raw.get("ts")) >= self._recent:
+                    self._wanted.add(sid)
+                return None
+        return self._event(raw, uid)
+
+    @staticmethod
+    def _event(raw: Any, uid: int) -> dict[str, Any] | None:
+        if isinstance(raw, dict) and raw.get("event") in ("PostToolUse", "PostToolUseFailure"):
+            if str(raw.get("tool_name")).lower() not in chat.TODO_TOOLS:
+                raw["input"] = raw["output"] = None  # never shown, and most of all text there is to redact
+        return forwarder.rebuild(raw, uid)
+
+    def _read_held(self) -> bool:
+        """Read held lines of sessions that are to be shown, for a moment only. False if there are more."""
+        end = time.monotonic() + STEP
+        while sid := next((s for s in reversed(self.held) if not self.live_only or s in self._wanted or s.lower() in self.alive), None):
+            lines = self.held[sid]
+            while lines:
+                if time.monotonic() > end:
+                    return False
+                path, _, _, owner = lines[0]
+                n = next((i for i, x in enumerate(lines[:50]) if x[0] != path), len(lines[:50]))
+                uid, got = forwarder.read_at(path, owner, [(off, size) for _, off, size, _ in lines[:n]]) or (0, [])
+                del lines[:n]
+                for line in got:
+                    try:
+                        ev = self._event(json.loads(line), uid)
+                    except ValueError:  # that file is another one by now
+                        continue
+                    if ev:
+                        self.ingest(ev)
+            del self.held[sid]
+            self.held_jobs.pop(sid, None)
+            self._wanted.discard(sid)
+            self._direct.add(sid)
         return True
+
+    def older(self) -> int:
+        """How many rows the sessions have that were not read."""
+        return sum(map(len, self.held_jobs.values()))
 
     def ingest(self, ev: dict[str, Any]) -> None:
         try:
@@ -259,7 +343,13 @@ class Model:
         rows.sort(key=lambda r: r["started_at"] if r["status"] == "running" else r["updated_at"], reverse=True)
         jobs = [Job(r["agent_id"], STATE.get(r["status"], r["status"][:5].upper()), self._job_label(r), row=r) for r in rows]
         jobs.sort(key=lambda j: RANK.get(j.state, 3))
-        return [j for j in convs + jobs if j.state == "RUN" or not only_run]
+        return [j for j in convs + jobs if not only_run or j.state == "RUN" or self.background(j.row)]
+
+    def background(self, row: dict[str, Any] | None) -> bool:
+        """Is this the main row of a background session of ours whose process is alive?"""
+        if not row or not row["agent_id"].startswith("main:") or row.get("uid") != _uid():
+            return False
+        return bool(self.alive.get(str(row["session_id"]).lower(), {}).get("bg"))
 
     def _job_label(self, r: dict[str, Any]) -> str:
         if r["agent_id"].startswith("flow:"):
@@ -292,6 +382,7 @@ class View:
     chat: bool = False  # main area: conversation view instead of the shell stream; in the one-window app: inside the session `target`
     only_run: bool = False
     expand: bool = False
+    todos: bool = True  # the PROGRESS block is shown
     scroll: int = 0  # lines above the newest one
     fresh: int = 0  # lines that arrived below while scrolled up
     total: tuple[Any, int] = (None, 0)
@@ -345,7 +436,7 @@ def _agent_view(m: Model, job: Job | None) -> list[Line]:
     }  # fmt: skip
     out += [[(f"{k:<9}", "pink"), (clean(str(x)), "")] for k, x in pairs.items() if x]
     out += [[], [("This agent was not started here: only its metadata is shown, never its text.", "yel")]]
-    out += [[("Ctrl-O opens a finished Claude session in the real CLI.", "dim")], [], [("events", "hi")]]
+    out += [[], [("events", "hi")]]
     return out + [[(f"{_hhmm(e.ts, 8)}  ", "dim"), *e.segs] for e in m.stream if e.key == job.id]
 
 
@@ -402,7 +493,7 @@ def frame(m: Model, h: int, w: int, v: View | None = None, now: dt.datetime | No
         return x
 
     all_jobs = m.jobs()
-    jobs = [j for j in all_jobs if j.state == "RUN" or not v.only_run]
+    jobs = m.jobs(True) if v.only_run else all_jobs
     job = pick(jobs, v)
     conv = job.conv if job else None
     states = [j.state for j in all_jobs]
@@ -411,12 +502,11 @@ def frame(m: Model, h: int, w: int, v: View | None = None, now: dt.datetime | No
     agent_live = bool(job and job.state == "RUN")
 
     # 1. prompt line and banner
-    right(0, [(KEYS if w >= 116 else "^Q quit  Tab target  ^T view", "dim")])
     put(0, 1, [("agent@system", "pink"), (":~$ ", "yel"), ("agent-top", "bold")], w - 30)
     y = 1
     src = "  ".join(f"{n}:{'ok' if ok else 'unavailable'}" for n, ok in m.src)
     sub: list[Line] = [
-        [(f"@agent-top  /  {n_run} of {len(all_jobs)} running", "yel")],
+        [(f"@agent-top  /  {n_run} of {len(all_jobs) + m.older()} running", "yel")],
         [("prompt → tool → result → review", "")],
         [(f"src {src}" if m.loaded else "reading event history…", "dim")],
     ]
@@ -579,7 +669,7 @@ def frame(m: Model, h: int, w: int, v: View | None = None, now: dt.datetime | No
     put(h - 2, cx, [(v.buf[v.pos :].replace("\n", "⏎"), "bold")])
     if not v.buf:
         bad = be.why if be and be.why != "checking" else None
-        hint = f"message for {head} in {_tilde(tgt.cwd if tgt else v.cwd)}  (Tab: other target)"
+        hint = f"message for {head} in {_tilde(tgt.cwd if tgt else v.cwd)}"
         put(h - 2, x + 1, [(f"unavailable: {bad}", "fail") if bad else (hint, "dim")])
 
     # 7. status bar
@@ -732,7 +822,7 @@ class App:
                 conv.stop()
                 v.msg = f"stopping {conv.backend.name} #{conv.n}…"
             else:
-                v.msg = "nothing to stop: select a running conversation started here (^Q quits)"
+                v.msg = "nothing to stop: select a running conversation started here (Ctrl+Q quits)"
         elif k == "OPEN":
             self.open_cli()
 
@@ -757,7 +847,7 @@ class App:
                 v.msg = f"{be.name} is unavailable: {be.why}"
                 return
             if conv and (conv.state == "running" or conv.queued):
-                v.msg = "still running: wait for it, or stop it with ^C"
+                v.msg = "still running: wait for it, or stop it with Ctrl+C"
                 return
             if not conv:
                 conv = chat.Conv(len(self.m.convs) + 1, be, v.cwd, self.extra.get(be.name, []), self.m.conv_event)
@@ -774,7 +864,7 @@ class App:
         if job and job.conv:
             c = job.conv
             if c.state == "running":
-                v.msg = "still running: stop it with ^C before opening it in the real CLI"
+                v.msg = "still running: stop it with Ctrl+C before opening it in the real CLI"
             elif c.proc:  # never two processes on one session
                 v.msg = "its last run is still shutting down: try again in a moment"
             elif not c.sid:
@@ -888,11 +978,11 @@ def run_tui(app: App) -> None:
             pass  # e.g. vt100: always visible
 
     def setup() -> None:
-        curses.raw()  # ^C, ^Q, ^S, ^Z are keys
+        curses.raw()  # Ctrl+C, Ctrl+Q, Ctrl+S, Ctrl+Z are keys
         curses.mousemask(curses.BUTTON4_PRESSED | wheel_down | click)  # Shift-drag still selects text
         curses.mouseinterval(0)
         if sys.platform != "win32":  # PDCurses reads no escape sequences: see _wintui.mark_paste
-            curses.nonl()  # Enter is "\r", so that ^J ("\n") can be a new line
+            curses.nonl()  # Enter is "\r", so that Ctrl+J ("\n") can be a new line
             sys.stdout.write("\x1b[?2004h")
             sys.stdout.flush()
 
@@ -938,7 +1028,7 @@ def run_tui(app: App) -> None:
         if app.why:  # before the CLI takes the screen
             print(app.why, flush=True)
             time.sleep(1)
-        old = signal.signal(signal.SIGINT, lambda *_: None)  # ^C belongs to the CLI; a handler, unlike SIG_IGN, is not inherited
+        old = signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl+C belongs to the CLI; a handler, unlike SIG_IGN, is not inherited
         try:
             p = subprocess.Popen(chat.resolve(argv), cwd=cwd, env=env)
             while p.poll() is None:  # other conversations go on meanwhile
@@ -1000,7 +1090,7 @@ def run_tui(app: App) -> None:
             if raw != app.focus:  # the CLI in the pane gets the keys as they come, not curses' names for them
                 raw = app.focus
                 scr.keypad(not raw)
-            got = keys(scr, max(1, 100 - int((time.monotonic() - now) * 1000)))
+            got = keys(scr, max(1, 100 - int((time.monotonic() - now) * 1000)) if m.loaded else 1)
             dirty = bool(got)
             app.feed(got)
             if app.redraw:
@@ -1048,7 +1138,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--spool", action="append", help="spool dir (repeatable; replaces the defaults)")
     ap.add_argument("--flow-log", action="append", metavar="NAME=PATH", help="flow_engine.log (repeatable; replaces the defaults)")
     ap.add_argument("--bridge", default=os.environ.get("AGENT_BRIDGE_DIR", forwarder.VAR_BRIDGE), help="agent-bridge dir; '' disables")
-    ap.add_argument("--running", action="store_true", help="start with the running-only filter")
     ap.add_argument("--cwd", default=os.getcwd(), help="working directory of new conversations (default: here; change it live with /cd)")
     ap.add_argument(
         "--model", action="append", default=[], metavar="CLI=MODEL", help="model for new conversations, e.g. claude=haiku (repeatable)"
@@ -1058,11 +1147,13 @@ def main(argv: list[str] | None = None) -> int:
         # everything in one window; imported by name: _wintop imports this module, and a plain import is a cycle
         return int(importlib.import_module("agent_system.observe._wintop").run(args))
     m = build_model(args)
-    m.poll(max_batches=10**6)
+    m.live_only = True
+    while not m.poll(max_batches=10**6):
+        pass
     size = shutil.get_terminal_size((120, 40))
     if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):  # a pipe there is cp1252 with CRLF
         sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
-    sys.stdout.write(plain(frame(m, size.lines, size.columns, View(only_run=args.running, cwd=args.cwd)), size.lines, size.columns))
+    sys.stdout.write(plain(frame(m, size.lines, size.columns, View(only_run=True, cwd=args.cwd)), size.lines, size.columns))
     return 0
 
 

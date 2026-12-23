@@ -179,10 +179,13 @@ def _brief(inp: str) -> str:
 Todos = dict[str, tuple[str, str]]  # an agent's own task list: id -> (status, text)
 
 
+TODO_TOOLS = ("todowrite", "taskcreate", "taskupdate")
+
+
 def todo(state: Todos | None, name: str, inp: str, out: str) -> None:
     """Follow a task list from one finished tool call. Anything unclear changes nothing."""
     kind = name.removeprefix("↳ ").lower()
-    if state is None or kind not in ("todowrite", "taskcreate", "taskupdate"):
+    if state is None or kind not in TODO_TOOLS:
         return
     try:
         d = json.loads(inp)
@@ -407,7 +410,7 @@ class Conv:
             self.add(
                 Item(
                     "note",
-                    "A permission was denied: a headless run cannot ask. Press Ctrl-O to go on in the real CLI and answer there.",
+                    "A permission was denied: a headless run cannot ask. /open goes on in the real CLI: answer there.",
                     status="hint",
                 )
             )

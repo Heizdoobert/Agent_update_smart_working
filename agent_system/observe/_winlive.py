@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import queue
 import subprocess
@@ -16,7 +17,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from agent_system.observe import chat
 
@@ -29,12 +30,21 @@ WHERE = "in this terminal" if sys.platform == "win32" else "in the right pane"  
 Emit = Callable[[chat.Conv, str, str], None]
 
 
+class Duty(NamedTuple):
+    """The role of the team that a conversation or a job has, as far as a driver needs it."""
+
+    kind: str
+    text: str  # its instructions and hard constraints
+    writes: bool  # it may change files of the work folder
+    shell: bool  # it may run commands
+
+
 @dataclasses.dataclass
 class Limit:
     """How much of a usage window of the account is used, as the CLI reported it."""
 
     used: float  # percent
-    resets: float  # Unix time
+    resets: float  # Unix time; 0 = the window has not begun
     at: float = dataclasses.field(default_factory=time.time)  # when it was reported
 
 
@@ -61,18 +71,42 @@ class Driver(chat.Backend):
 
     def __init__(self, name: str) -> None:
         super().__init__(name, self.launch, self.read, self.interactive)
-        self.limits: dict[str, Limit] = {}  # "5h", "7d": of the account, whatever session reported them
+        self.limits: dict[str, Limit] = {}  # "5h", "7d", "24h": of the account, whatever session reported them
+        self._newest = threading.Lock()
+        self.asked = -math.inf  # when `meter` was last used (monotonic)
+
+    def report(self, name: str, limit: Limit) -> None:
+        """The newest report of a window wins, wherever it comes from."""
+        with self._newest:
+            if name not in self.limits or limit.at >= self.limits[name].at:
+                self.limits[name] = limit
+
+    # `_wusage` calls these three on its own thread
+    def look(self) -> None:
+        """Take over what the CLI keeps on disk about the usage of the account, if that changed."""
+
+    def meter(self) -> tuple[list[str], list[dict[str, Any]]] | None:
+        """(command, messages for it) that asks for the usage without a model call; None = not possible or not needed now."""
+        return None
+
+    def metered(self, d: dict[str, Any]) -> bool:
+        """One message of that command. True = it was the answer."""
+        return False
 
     def launch(self, sid: str) -> list[str]:
         raise NotImplementedError
 
     def interactive(self, sid: str) -> list[str]:
-        """The CLI's own window on that session (the old ^O)."""
+        """The CLI's own window on that session (the old Ctrl+O)."""
         raise NotImplementedError
 
     def own_window(self, conv: Live, command: str) -> list[str]:
         """Its own window for that conversation, on `command` if the CLI can start there. It may give a new one its session id."""
         return self.interactive(conv.sid)
+
+    def no_window(self, conv: Live) -> str:
+        """Why its own window must not be opened for that conversation, e.g. its role would lose its limits there. "" = it may."""
+        return ""
 
     def reread(self, conv: Live) -> bool:
         """Take over what was said in the CLI's own window. False = this CLI keeps nothing we may read."""
@@ -115,8 +149,9 @@ class Driver(chat.Backend):
     def peek(self, conv: Live, task: Task) -> None:
         """Ask for the output of a background task; it arrives in `task.out`."""
 
-    def tell(self, conv: Live, kid: Kid, text: str) -> str:
-        """A message for a sub-agent: "" if it was sent directly, else the prompt that asks the parent to relay it."""
+    def tell(self, conv: Live, kid: Kid, text: str) -> str | None:
+        """A message for a sub-agent: "" if it was sent directly, None if it takes none, else the prompt that asks the parent to
+        relay it."""
         return f"Relay this message from the user to your sub-agent {kid.key} ({kid.role}: {kid.desc}), word for word:\n\n{text}"
 
 
@@ -189,6 +224,8 @@ class Live(chat.Conv):
         self.sid = sid
         self.model = ""
         self.team = False  # its main agent is the Chief of Staff of _wteam
+        self.away: dict[str, tuple[str, str]] = {}  # roles of that team on another CLI -> (platform, model)
+        self.duty: Duty | None = None  # the conversation itself has a role of the team
         self.playbook = ""  # a name from _wplaybook; its arguments are part of `extra`
         self.commands: dict[str, str] = {}  # what may follow "/" (without it) -> one-line help, as the CLI reported it
         self.kids: dict[str, Kid] = {}  # in order of appearance
@@ -251,8 +288,11 @@ class Live(chat.Conv):
                 self.backend.stop_kid(self, kid)
 
     def stop_kid(self, kid: Kid) -> None:
-        for ask in [a for a in self.asks if a.who is kid]:
+        asks = [a for a in self.asks if a.who is kid]
+        for ask in asks:
             self.answer(ask, False)
+        if asks and kid.backend is not self.backend:
+            return  # that was the request to start it
         if not self.proc or not self.backend.stop_kid(self, kid):
             kid.add(chat.Item("note", f"{self.backend.name} cannot stop one sub-agent: stop #{self.n} instead", status="hint"))
 

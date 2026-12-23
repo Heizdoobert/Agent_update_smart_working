@@ -17,13 +17,13 @@ T0 = dt.datetime(2026, 12, 21, 10, 0, 0, tzinfo=dt.UTC)
 CANARY = "CANARYxSECRETx42"
 
 
-def spool(tmp_path: Path, mutate: Any = None) -> Path:
+def spool(tmp_path: Path, mutate: Any = None, start: dt.datetime = T0) -> Path:
     payloads = [json.loads(line) for line in FIXTURE.read_text(encoding="utf-8").splitlines()]
     if mutate:
         payloads = [mutate(copy.deepcopy(p)) for p in payloads]
     d = tmp_path / "spool"
     d.mkdir()
-    lines = [hook.encode(hook.build_event(p, T0 + dt.timedelta(seconds=i))) for i, p in enumerate(payloads)]
+    lines = [hook.encode(hook.build_event(p, start + dt.timedelta(seconds=i))) for i, p in enumerate(payloads)]
     (d / "events-20261221.jsonl").write_bytes(b"".join(lines))
     return d
 
@@ -143,8 +143,48 @@ def test_plan_progress_never_invents_a_total() -> None:
 def test_once_smoke(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COLUMNS", "120")
     monkeypatch.setenv("LINES", "30")
-    assert top.main(["--once", "--spool", str(spool(tmp_path, _plant)), "--flow-log", "x=/nonexistent", "--bridge", ""]) == 0
+    assert (
+        top.main(
+            ["--once", "--spool", str(spool(tmp_path, _plant, dt.datetime.now(dt.UTC))), "--flow-log", "x=/nonexistent", "--bridge", ""]
+        )
+        == 0
+    )
     out = capsys.readouterr().out
-    assert "/03" in out and "queue/inbox.log" in out and "x:unavailable" in out
+    assert "of 3 running" in out and "queue/inbox.log" in out and "x:unavailable" in out
     assert "\x1b" not in out and CANARY not in out
     assert len(out.splitlines()) <= 30
+
+
+def test_sessions_that_are_over_are_counted_and_read_when_asked_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    d = spool(tmp_path)
+    old = (d / "events-20261221.jsonl").read_bytes()
+    now = dt.datetime.now(dt.UTC)
+    text_ = {"input": "x", "output": "y" * 50}
+    lines = [
+        {"event": "PostToolUse", "tool_name": "Bash", "session_id": "later", "ts": T0, **text_},
+        {"event": "UserPromptSubmit", "session_id": "idle", "ts": T0, "input": "hi"},
+        {"event": "PreToolUse", "tool_name": "Bash", "session_id": "later", "ts": now, "input": "{}"},
+    ]
+    more = [json.dumps({**x, "event_id": str(i), "ts": x["ts"].isoformat()}).encode() + b"\n" for i, x in enumerate(lines)]
+    (d / "events-20261222.jsonl").write_bytes(b"".join(more))
+    monkeypatch.setattr("agent_system.observe._wtrans.alive", lambda: {"idle": {"bg": True}})
+    m = top.Model([str(d)], {}, "")
+    m.live_only = True
+    got: list[tuple[str, str, Any]] = []
+    ingest = m.ingest
+    monkeypatch.setattr(m, "ingest", lambda ev: (got.append((ev["session_id"], ev["event"], ev["output"])), ingest(ev)))
+    while not m.poll():
+        pass
+    # one by the registry, one by its newest event: that one from its first line on, without the text nobody is shown
+    assert sorted(got) == [("idle", "UserPromptSubmit", None), ("later", "PostToolUse", None), ("later", "PreToolUse", None)]
+    assert got.index(("later", "PostToolUse", None)) < got.index(("later", "PreToolUse", None))
+    assert set(m.rows) == {"main:idle", "main:later"} and m.older() == 3
+    with (d / "events-20261222.jsonl").open("ab") as f:
+        f.write(old)  # an old line of a session that is still held changes nothing
+    m.poll()
+    assert len(m.rows) == 2 and m.older() == 3
+    m.live_only = False
+    while not m.poll():
+        pass
+    assert len(m.rows) == 5 and not m.older() and not m.held
+    assert {i: r["status"] for i, r in m.rows.items()}.items() >= {i: r["status"] for i, r in model(d).rows.items()}.items()

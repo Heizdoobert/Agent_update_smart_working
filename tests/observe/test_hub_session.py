@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from agent_system.observe import _winboard, _wintop, _wtrans, top
+from agent_system.observe import _winboard, _wintop, _wteam, _wtrans, top
 from agent_system.observe._winlive import Ask, Driver, Live
 
 SIDS = [f"{n}2345678-1234-1234-1234-123456789abc" for n in range(1, 4)]
@@ -24,6 +25,9 @@ class Fake(Driver):
 
     def interrupt(self, conv: Live) -> None:
         conv.turn_done()
+
+    def interactive(self, sid: str) -> list[str]:
+        return ["claude", "--resume", sid]
 
 
 @pytest.fixture
@@ -101,7 +105,7 @@ def test_text_in_the_list_starts_a_new_one_and_never_goes_to_the_row(app: _winto
 def test_the_chosen_platform_stays_while_sessions_are_visited(app: _wintop.App) -> None:
     one = talk(app, "one")
     app.feed(["LEFT"])
-    app.feed(["\t"])
+    app.feed([*"@codex", "\r"])
     assert app.v.target == "codex" and "new codex conversation" in screen(app)
     app.enter(one.id)
     app.feed(["LEFT"])
@@ -244,11 +248,78 @@ def test_a_finished_session_goes_on_here(app: _wintop.App) -> None:
     assert app.v.sel == conv.id
 
 
+@pytest.mark.parametrize("team", ["limits", "elsewhere", "not valid"])
+@pytest.mark.parametrize("role", ["builder", "researcher", "chief-of-staff", "my-own", ""])
+@pytest.mark.parametrize("how", ["sends", "opens"])
+def test_a_role_goes_on_here_with_its_limits_or_says_that_they_are_gone(app: _wintop.App, role: str, team: str, how: str) -> None:
+    cfg = _wteam.defaults()
+    cfg["researcher"]["prompt"] = "Look twice."
+    if team == "elsewhere":
+        cfg.update({k: _wteam.bound(cfg[k], "codex", "gpt-x") for k in ("builder", "researcher")})
+    _wteam.save(cfg, None)
+    if team == "not valid":
+        Path(_wteam.path()).write_text("{")
+    elsewhere(app, SIDS[0])
+    t = _wtrans.Transcript(os.path.join(_wtrans.ROOT, "p", f"{SIDS[0]}.jsonl"))
+    if role:
+        t._record({"type": "agent-setting", "agentSetting": role, "sessionId": SIDS[0]})
+    app.m.transcript = lambda job: t  # type: ignore[method-assign]
+    app.feed(["\r"])
+    held = team == "limits" and role in ("builder", "researcher")
+    warned = role in _wteam.ROLES and not held
+    args = _wteam.solo_args(cfg, role) if held else []
+    assert (f"not the limits of a role from BINDING ({role})" in screen(app)) is warned and not app.m.roots
+    assert ("with the tools of its role from BINDING" in screen(app)) is held
+    if how == "opens":
+        app.open_cli()
+        assert app.open and app.open[0] == ["claude", "--resume", SIDS[0], *args]
+        assert ("without the limits" in app.why) is warned
+        return
+    app.feed([*"go on", "\r"])
+    (conv,) = app.m.roots
+    assert conv.extra == args and conv.duty == (_wteam.duty(cfg, role) if held else None)
+
+
 def test_a_sub_agent_says_that_its_parent_passes_it_on(app: _wintop.App) -> None:
     kid = talk(app, "one").kid("k1", role="coder", desc="cut the parser")
     app.enter(kid.id)
     head = screen(app).split("\n")[:2]
     assert head[0].startswith(" cut the parser · CLAUDE") and "through its parent, claude #1" in head[1]
+
+
+@pytest.mark.parametrize("state", ["running", "done"])
+def test_a_job_on_another_cli_is_only_read(app: _wintop.App, state: str) -> None:
+    lead = talk(app, "one")
+    lead.sid, lead.commands = SIDS[0], {"compact": ""}
+    kid = lead.kid("t1", lead, "builder", "fix add")
+    kid.backend = Driver("codex")
+    if state == "done":
+        kid.end()
+        lead.turn_done()
+    app.feed(["LEFT"])
+    app.feed(["DOWN"])
+    assert app.v.sel == kid.id
+    app.feed(["\r"])
+    out = screen(app)
+    assert app.v.chat and app.v.target == kid.id and "CODEX" in out.split("\n")[0] and "@" not in out.split("❯ ")[1].split("\n")[0]
+    assert out.count("codex does this job, and it takes one brief only") == 2 and "relay" not in out and "/open" not in out
+    for text in ("hello", "/model", "/compact", "/model opus"):  # a command would open the CLI of the lead, or go to it
+        app.feed(["\x15", *text, "\r"])
+        assert app.v.msg.startswith("not sent: codex does this job") and app.v.buf == text
+    app.feed(["\x15"])
+    for k in (*"/open", "\r"):
+        app.feed([k])
+    assert "one brief" in app.v.msg and not app.open and not app._pending
+    if state == "running":
+        app.feed(["\x1b"])
+        assert "only with the turn of its lead: /stop on the row of #1" in app.v.msg and lead.state == "running"
+        lead.asks.append(Ask("r", kid, "builder", "{}", lambda allow, text: None))
+        said = len(kid.items)
+        app.feed(["\x1b"])  # not started yet: the request is denied, and no more is said to its lead
+        assert not lead.asks and "denied by you" in kid.items[-1].text and len(kid.items) == said + 1 and "stopping" in app.v.msg
+    assert sent(app) == [(lead.id, "one")] and app.m.roots == [lead] and not lead.waiting and app.v.target == kid.id
+    app.feed(["LEFT"])
+    assert not app.v.chat and app.v.sel == kid.id
 
 
 def test_a_request_is_answered_only_in_its_session(app: _wintop.App) -> None:
@@ -259,17 +330,18 @@ def test_a_request_is_answered_only_in_its_session(app: _wintop.App) -> None:
     one.ask(Ask("1", one, "Bash", "make", lambda allow, _: got.append(allow)))
     out = screen(app)
     assert "PERMISSION" not in out and "1 other needs you" in out.split("\n")[0]
-    app.feed(["\r"])  # in another session this is no answer
-    app.feed(["\x04"])
-    app.feed(["\x19"])
+    for key in ("DOWN", "\r", "\x04", "\x19"):  # in another session this is no answer
+        app.feed([key])
     app.feed(["LEFT"])
     assert "needs you: allow Bash?" in screen(app)
     app.v.sel = two.id
     app.feed(["UP"])
-    app.feed(["\x04"])
     assert not got and app.v.sel == one.id
     app.feed(["\r"])
     assert not got and app.v.target == one.id and "PERMISSION" in screen(app)
+    app.feed(["\r"])
+    assert not got  # it has only just appeared
+    app._entered = app._ask_at = 0.0
     app.feed(["\r"])
     assert got == [False]
 

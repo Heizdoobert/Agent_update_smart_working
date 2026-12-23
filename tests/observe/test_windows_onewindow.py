@@ -1,4 +1,4 @@
-"""agent-top's one window: tree order, plain words, names instead of SIDs, permission rules, targets, resume, ^O, close."""
+"""agent-top's one window: tree order, plain words, names instead of SIDs, permission rules, targets, resume, /open, close."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _whub, _wintop, _wrole, _wteam, _wtrans, chat, forwarder, top
-from agent_system.observe._winlive import Ask, Driver, Kid, Live
+from agent_system.observe import _wbar, _whub, _wintop, _wrole, _wteam, _wtrans, chat, forwarder, top
+from agent_system.observe._winlive import Ask, Driver, Kid, Limit, Live
 
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 SESSION = "12345678-1234-1234-1234-123456789abc"
@@ -114,6 +114,20 @@ def seen(a: _wintop.App, at_end: bool = True, age: float = 1.0) -> None:
     a._ask_at -= age
 
 
+def allow(a: _wintop.App, h: int = 40, w: int = 140) -> None:
+    """The arrow to "Allow once", a frame, and Enter, as a person does it."""
+    a._entered = 0.0
+    a.feed(["DOWN"])
+    screen(a, h, w)
+    a.feed(["\r"])
+
+
+def deny(a: _wintop.App) -> None:
+    """Enter on what is chosen first, on a request that has been there for a moment."""
+    a._entered, a._ask_at = 0.0, 0.0
+    a.feed(["\r"])
+
+
 def event(name: str, sec: int, **more: Any) -> dict[str, Any]:
     at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=60 - sec)  # old rows would be swept as stale
     return {"ts": at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "event": name, "session_id": SESSION, "uid": SID, **more}
@@ -188,7 +202,7 @@ def test_tree_order(tmp_path: Path) -> None:
     assert not jobs(a)[4].new
     a.enter("")
     a._select(three.id)
-    a.feed(["\x0e"])
+    a.feed(["DOWN"])
     assert a.v.sel == two.id and a.v.target == "claude"
 
 
@@ -271,19 +285,32 @@ def test_allow_needs_the_end_seen_time_and_a_lone_key(tmp_path: Path) -> None:
     a = app(tmp_path)
     conv = started(a)
     got = ask(conv, body="\n".join(f"line {i}" for i in range(100)))
-    a.feed(["\x19"])  # never drawn
+    a.feed(["DOWN"])  # never drawn
+    a.feed(["\r"])
+    assert not got and a.ask_row == 0
+    screen(a)
     seen(a, at_end=False)
-    a.feed(["\x19"])
+    allow(a)
     assert "end of the request" in a.v.msg
-    a.panel_drawn(0, 9, 9, 80)
+    seen(a)
+    a.feed(["DOWN"])
+    screen(a)
     a._ask_at = time.monotonic()  # only just appeared
-    a.feed(["\x19"])
+    a._entered = 0.0
+    a.feed(["\r"])
+    assert not got and "only just appeared" in a.v.msg
     seen(a)
     a.feed(PASTE)
-    a.feed(["\x19", "x"])
-    a.feed(["y"])
-    assert not got and a.v.buf.endswith("y")
-    a.feed(["\x19"])
+    for keys in (["DOWN", "\r"], ["DOWN", "\r", "x"], ["y"]):
+        a._entered = 0.0
+        a.feed(keys)
+    assert not got and a.v.buf.endswith("y") and a.ask_row == 0  # who types takes the choice back
+    a.feed(["\x15"])  # and with a text in the box nothing is chosen
+    a.feed(["DOWN"])
+    screen(a)
+    seen(a)
+    a._entered = 0.0
+    a.feed(["\r"])
     assert got == [(True, "")] and not conv.asks
 
 
@@ -300,12 +327,16 @@ def test_default_is_deny_and_the_second_request_waits(tmp_path: Path) -> None:
     assert panel and "#1" in panel.title and panel.waiting == 2
     assert a.current_ask() is shown
     screen(a)
+    a._entered = 0.0
     a.feed(["\r"])
+    assert not first  # it has only just appeared
+    deny(a)
     assert first == [(False, "")] and not second and not third
-    a.feed(["\x04"])
+    a._entered = 0.0
+    a.feed(["\r"])
     assert not third  # it was not on the screen yet
     screen(a)
-    a.feed(["\x04"])
+    deny(a)
     assert third == [(False, "")] and not second  # that of the other session waits there
     a.enter(two.id)
     a.feed(["\x03"])
@@ -327,18 +358,15 @@ def test_question_takes_the_text_and_control_characters_are_shown_safely(tmp_pat
 # -- targets --
 
 
-def test_tab_relay_and_queue(tmp_path: Path) -> None:
+def test_the_platform_relay_and_queue(tmp_path: Path) -> None:
     a = app(tmp_path)
     conv = started(a)
     kid = conv.kid("k1", role="coder", desc="do it")
-    ring = []
     a.feed(["\t"])
-    assert a.v.target == conv.id  # inside a session nothing changes who gets the text
+    assert a.v.target == conv.id  # Tab only completes
     new(a)
-    for _ in range(2):
-        a.feed(["\t"])
-        ring.append(a.v.target)
-    assert ring == ["codex", "claude"]
+    a.feed(["\t"])
+    assert a.v.target == "claude"
     a.enter(kid.id)
     assert a.header().startswith("Engineer / Builder via claude #1 (relay)")
     say(a, "also this")
@@ -369,7 +397,7 @@ def test_a_message_sent_into_the_turn_is_shown_as_sent(tmp_path: Path, monkeypat
 
 def test_picker_model_and_folder(tmp_path: Path) -> None:
     a = app(tmp_path)
-    a.feed(["\x0b"])
+    a.feed([*"/start", "\r"])
     assert a.picker and a.picker.platforms[1] == ("codex", "not on PATH")
     a.feed(["RIGHT"])
     assert a.picker.platform == 0  # the unavailable one cannot be chosen
@@ -391,7 +419,7 @@ def test_newline_and_completion(tmp_path: Path) -> None:
     assert a.v.buf == "ax\nb\nc"
 
 
-# -- resume, ^O, close --
+# -- resume, /open, close --
 
 
 def elsewhere(a: _wintop.App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, live: str = "") -> str:
@@ -440,7 +468,7 @@ def test_open_releases_first_and_close_quits(tmp_path: Path, monkeypatch: pytest
     conv.sid = SESSION
     conv.turn_done()
     got = ask(conv)
-    a.feed(["\x0f"])
+    a.open_cli()
     assert got == [(False, "")] and conv.leaving and a.open is None and "exited" in a.v.msg
     say(a, "x")
     assert "opened in its own CLI" in a.v.msg
@@ -502,18 +530,18 @@ def test_a_request_must_be_drawn_without_a_gap(tmp_path: Path) -> None:
     a._ask_at = 0.0
     a.feed(["PGDN"] * 60)  # one slow frame, many keys
     screen(a)
-    a.feed(["\x19"])
+    allow(a)
     assert not got and "scroll to the end" in a.v.msg
     for _ in range(60):
         a.feed(["PGDN"])
         screen(a)
     screen(a, w=120)  # wrapped anew: what was seen no longer counts
-    a.feed(["\x19"])
+    allow(a, w=120)
     assert not got
     for k in ["PGUP"] * 60 + ["PGDN"] * 60:
         a.feed([k])
         screen(a, w=120)
-    a.feed(["\x19"])
+    allow(a, w=120)
     assert got == [(True, "")]
 
 
@@ -533,12 +561,12 @@ def test_another_wrap_of_a_request_starts_again(tmp_path: Path) -> None:
     a._ask_at = 0.0
     a.feed(["PGDN"] * 60)  # to the first row that was not shown yet, which is another one once it is wrapped anew
     look(17)
-    a.feed(["\x19"])
+    allow(a, 17, 80)
     assert not got and missing
     for _ in range(60):  # goes on where the rows were not shown in this width: at the start
         a.feed(["PGDN"])
         look(17)
-    a.feed(["\x19"])
+    allow(a, 17, 80)
     assert got == [(True, "")]
 
 
@@ -552,18 +580,23 @@ def test_a_request_out_of_sight_is_not_allowed(tmp_path: Path) -> None:
     a.feed(["LEFT"])  # in the list its row says so, and no key answers it there
     out = screen(a, 30, 80)
     assert "PERMISSION" not in out and "needs you: allow Bash?" in out
-    a.feed(["\x19"])
-    a.feed(["\x04"])
+    for key in ("DOWN", "UP", "\x19", "\x04"):
+        a.feed([key])
     assert not got and not a.v.chat
+    a._select(conv)
+    a.hub.area = "input"
     a.feed(["\r"])
     assert a.v.target == conv and a.current_ask()
-    a.feed(["\x19"])
+    a._entered = 0.0
+    a.feed(["DOWN"])
+    a.feed(["\r"])
     assert not got and "only just appeared" in a.v.msg  # seen before does not count
-    a.feed(["\x04"])
-    assert not got and "not denied" in a.v.msg
     assert "PERMISSION" in screen(a, 30, 80)
+    a._entered = 0.0
+    a.feed(["\r"])
+    assert not got and "only just appeared" in a.v.msg
     a._ask_at = 0.0
-    a.feed(["\x19"])
+    allow(a, 30, 80)
     assert got == [(True, "")]
 
 
@@ -582,7 +615,7 @@ def test_typed_text_never_allows_anything(tmp_path: Path, area: str) -> None:
     assert not got and len(a.m.roots) == 1 and a.current_ask()
 
 
-def test_only_ctrl_q_acts_while_the_window_is_too_small(tmp_path: Path) -> None:
+def test_only_ctrl_c_twice_acts_while_the_window_is_too_small(tmp_path: Path) -> None:
     a = app(tmp_path)
     conv = started(a)
     got = ask(conv)
@@ -590,26 +623,23 @@ def test_only_ctrl_q_acts_while_the_window_is_too_small(tmp_path: Path) -> None:
     screen(a)
     a._ask_at = 0.0
     assert screen(a, 13, 80).startswith("terminal too small")
-    for keys in (["\x19"], ["\x04"], ["\r"], ["\x03"], ["\x12"], ["\x0b"], ["\x0f"], ["\x15"], ["\t"], ["UP"], [*"xy"], PASTE):
+    for keys in (["\x19"], ["\x04"], ["DOWN"], ["\r"], ["\x12"], ["\x0b"], ["\x0f"], ["\x15"], ["\t"], ["UP"], [*"xy"], PASTE, ["\x03"]):
         a.feed(keys)
     assert not got and conv.asks and conv.proc and not conv.waiting and a.open is None
     assert (a.v.buf, a.team, a.picker, a.hub.area, a.quit) == ("draft", None, None, "input", False)
-    a.feed(["\x11"])
+    a.feed(["\x03"])
     assert a.quit
 
 
-def test_ctrl_q_warns_once_about_unsaved_edits(tmp_path: Path) -> None:
+def test_ctrl_c_warns_once_about_unsaved_edits(tmp_path: Path) -> None:
     a = app(tmp_path)
     a.team = _wteam.Editor(a, a.hub.cfg, "builder", "prompt")
-    a.feed(["\x11"])
-    assert a.quit  # nothing was changed
-    a.quit = False
-    a.feed(["x", "\x11"])
-    assert not a.quit and a.team and "not saved" in a.v.msg
-    a.feed(["y", "\x11"])  # the warning is for the next key only
-    assert not a.quit
-    a.feed(["\x11"])
-    assert a.quit
+    a.feed(["x", "\x03"])
+    assert a.team and "without saving" in a.v.msg
+    a.feed(["y", "\x03"])  # the warning is for the next key only
+    assert a.team
+    a.feed(["\x03"])
+    assert not a.team and not a.quit
 
 
 def test_deeply_nested_events_end_nothing(tmp_path: Path) -> None:
@@ -922,6 +952,72 @@ def test_running_only_keeps_who_needs_you(tmp_path: Path, state: str) -> None:
     assert re.search(r"\b1 needs? you", screen(a).split("\n")[0], re.I)
 
 
+def registered(sid: str, **more: Any) -> dict[str, dict[str, Any]]:
+    """What the registry says of a background session that is idle."""
+    return {sid: {"status": "idle", "bg": True, "for": "", "kind": "bg", "cwd": "", "started": time.time() - 9000, **more}}
+
+
+def ids(a: _wintop.App) -> list[str]:
+    return [j.id for j in a.jobs()]
+
+
+def test_flow_lists_what_is_live(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.v.only_run = True
+    main = f"main:{SESSION}"
+    a.m.ingest(event("UserPromptSubmit", 0, input="build it"))
+    a.m.ingest(event("SubagentStart", 1, agent_id="k1", agent_type="worker"))
+    a.m.ingest(event("SubagentStart", 1, agent_id="k2", agent_type="worker"))
+    a.m.ingest(event("SubagentStop", 2, agent_id="k2"))
+    a.m.ingest(event("SessionEnd", 3))
+    a.m.rows["k1"].update(status="running", ended_at=None)
+    assert ids(a) == [main, "k1"]  # with its lead, without the helper that is done
+    a.v.sel = "none"
+    a.m.rows["k1"]["status"] = "done"
+    assert ids(a) == []
+    conv = started(a)
+    conv.state = "done"
+    a.enter("")
+    assert ids(a) == [conv.id] and "3 older: /history" in screen(a)
+    say(a, "again")
+    assert len(ids(a)) == 2 and a.v.only_run  # a message does not bring the history back
+
+
+@pytest.mark.parametrize("heard", [True, False])
+def test_an_idle_background_session_is_live_while_its_process_is(tmp_path: Path, heard: bool) -> None:
+    a = app(tmp_path)
+    a.v.only_run = True
+    if heard:
+        a.m.ingest(own_event("UserPromptSubmit", 9000, input="go"))
+        a.m.rows[f"main:{SESSION}"]["status"] = "idle"
+    a.m.alive = registered(SESSION, bg=False, kind="interactive")
+    assert ids(a) == []
+    a.m.alive = registered(SESSION)
+    assert ids(a) == [f"main:{SESSION}"]
+    assert "1 idle" in screen(a) and " old" not in screen(a)  # nor is it folded
+
+
+def test_a_marked_row_does_not_turn_into_another_one(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    a.enter("")
+    a.v.only_run = True
+    for sid, chosen in ((SESSION, True), (SESSION.replace("9abc", "9abd"), False)):
+        a.v.sel, a.v.auto = (f"main:{sid}", None) if chosen else (None, f"main:{sid}")
+        a.m.ingest(event("UserPromptSubmit", 0, input="go", session_id=sid))
+        job = a.selected()
+        assert job and job.id == f"main:{sid}"
+        a.m.ingest(event("SessionEnd", 1, session_id=sid))
+        job = a.selected()
+        assert job and job.id == f"main:{sid}" and job.state == "done"  # it stays while it is marked
+        del a.m.rows[f"main:{sid}"]
+        assert a.selected() is None and conv.id in ids(a)
+        say(a, "/stop")
+        assert conv.state == "running" and "no row is marked" in a.v.msg
+    a.feed(["DOWN"])
+    assert a.selected() is not None
+
+
 def test_a_call_without_an_end_does_not_come_back(tmp_path: Path) -> None:
     a = app(tmp_path)
 
@@ -943,7 +1039,7 @@ def test_text_after_the_picker_is_text(tmp_path: Path, tab: str) -> None:
     a = app(tmp_path)
     started(a)
     a.hub.area = "roles"
-    a.feed(["\x0b"])
+    a.feed([*"/start", "\r"])
     assert a.picker
     a.picker.tab = tab
     a.feed(["\r", *"spa1"])
@@ -969,11 +1065,11 @@ def alive(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_wtrans, "_running", lambda pid, start, domain: 1.0 if pid == os.getpid() else None)
 
 
-@pytest.mark.parametrize("key", ["\r", "\x0f"])
-def test_enter_opens_a_running_background_session(tmp_path: Path, alive: None, key: str) -> None:
+@pytest.mark.parametrize("key", [["\r"], ["RIGHT"], [*"/open", "\r"]])
+def test_enter_opens_a_running_background_session(tmp_path: Path, alive: None, key: list[str]) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)
-    a.feed([key])
+    a.feed(key)
     assert a.open and a.open[:2] == (["claude", "attach", JOB], str(tmp_path)) and not a.m.roots
 
 
@@ -1064,6 +1160,8 @@ def test_a_stopped_background_session_is_attached(tmp_path: Path, monkeypatch: p
         assert "Enter opens the stopped session" in a.note(a.selected()) and "it is stopped" in a.refusal(a.v.sel)
         a.feed(["\r"])
         assert a.open and a.open[0] == ["claude", "attach", JOB] and a.pane_job == f"main:{SESSION}" and not a.m.roots
+        a.m.backends["claude"].limits = {"5h": Limit(40, time.time() + 60)}  # type: ignore[attr-defined]
+        assert "5h 40%" in "".join(s for s, _ in _wbar.line(a, a.selected(), 200))
 
 
 def test_text_for_a_session_that_was_stopped_since_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1075,7 +1173,9 @@ def test_text_for_a_session_that_was_stopped_since_is_kept(tmp_path: Path, monke
     assert a.open and a.open[0] == ["claude", "attach", JOB] and a.v.buf == "go on" and not a.m.roots
 
 
-@pytest.mark.parametrize(("job", "state"), [("--help", {}), ("0123abcd", {"resumeSessionId": "x"}), ("0123abcd", {"resumeSessionId": None})])
+@pytest.mark.parametrize(
+    ("job", "state"), [("--help", {}), ("0123abcd", {"resumeSessionId": "x"}), ("0123abcd", {"resumeSessionId": None})]
+)
 def test_a_job_record_that_does_not_fit_is_not_attached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str, state: dict[str, Any]
 ) -> None:
@@ -1126,3 +1226,460 @@ def test_a_session_whose_folder_is_gone_says_so(tmp_path: Path, monkeypatch: pyt
     assert a.v.chat and "its folder is gone" in screen(a)
     say(a, "go on")
     assert "its folder is gone" in a.v.msg and not a.m.roots
+
+
+# -- /stop --
+
+
+def pressed(a: _wintop.App, *keys: str) -> str:
+    """Each key by itself, a second after the one before it; the last frame."""
+    out = ""
+    for k in keys:
+        a._entered -= 1
+        if a.confirm and a.confirm.since is not None:
+            a.confirm.since -= 1
+        a.feed([k])
+        out = screen(a)
+    return out
+
+
+@pytest.fixture
+def stops(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The commands that were run to stop something."""
+    ran: list[list[str]] = []
+    monkeypatch.setattr(_whub, "_call", lambda argv, **_: (ran.append(argv), (0, ""))[1])
+    return ran
+
+
+def stop_done(a: _wintop.App) -> None:
+    end = time.monotonic() + 5
+    while a._stopping and a._stopping[4] is None:
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    a.pump()
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_stop_asks_and_then_ends_only_that_background_session(tmp_path: Path, alive: None, stops: list[list[str]], inside: bool) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    if inside:
+        a.v.chat, a.v.target = True, f"main:{SESSION}"
+    say(a, "/stop")
+    out = screen(a)
+    title = jobs(a)[0].description
+    assert (
+        title and f'Stop the background session "{title}"?' in out and JOB in out and "1 sub-agent at work in it" in out and "now: " in out
+    )
+    assert "❯ No" in out and "  Yes, stop it" in out and not stops
+    out = pressed(a, "DOWN")
+    assert "❯ Yes, stop it" in out and not stops
+    pressed(a, "\r")
+    assert a.v.msg.startswith("stopping ")
+    stop_done(a)
+    assert stops == [["claude", "stop", JOB]]
+    assert a._stopping and "stopped:" not in a.v.msg  # claude said yes, but the process is still there
+    (tmp_path / "sessions" / "1.json").unlink()
+    a.pump()
+    assert not a._stopping and a.v.msg == f"stopped: {title}"
+
+
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (15, 80), (24, 80), (45, 160)])
+def test_the_question_of_stop_fits_a_low_window(tmp_path: Path, alive: None, h: int, w: int) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    job = a.selected()
+    assert job
+    job.description, job.now = "a title of many words " * 9, "a command with many words " * 9
+    a._ask_stop(job, JOB, "/a/long/folder" * 20 + "/last")
+    out = screen(a, h, w)
+    assert "/last" in out
+    assert a.confirm and "Stop the background session" in out and JOB in out and "1 sub-agent at work in it" in out
+    assert "❯ No" in out and "  Yes, stop it" in out and (h < 24 or "now: " in out)
+    a.confirm.lines += ["one more line"] * 40
+    assert "not stopped: the window is too low" in screen(a, h, w) and not a.confirm  # said in the same frame
+
+
+def test_a_question_ends_when_a_cli_gets_the_keys(tmp_path: Path, alive: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    say(a, "/stop")
+    assert "❯ No" in screen(a) and a.confirm
+    monkeypatch.setattr(_whub, "draw", lambda *_: [])
+    a.focus = True  # one that was still starting
+    a.draw(40, 140)
+    assert not a.confirm and a.v.msg == "not stopped"
+
+
+def test_stop_that_fails_says_so(tmp_path: Path, alive: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    monkeypatch.setattr(_whub, "_call", lambda argv, **_: (1, "no such job"))
+    say(a, "/stop")
+    screen(a)
+    pressed(a, "DOWN", "\r")
+    stop_done(a)
+    assert "it still runs" in a.v.msg and "no such job" in a.v.msg and not a._stopping
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [["\r"], ["\x1b"], ["DOWN", "\x1b"], ["DOWN", "UP", "\r"], ["DOWN", "\x03"], ["y", "\r"], ["DOWN", "y"], ["DOWN", "LEFT"], ["\t"]],
+)
+def test_everything_but_the_chosen_yes_stops_nothing(tmp_path: Path, alive: None, stops: list[list[str]], keys: list[str]) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    say(a, "/stop")
+    screen(a)
+    pressed(a, *keys)
+    assert not a.confirm and not a._stopping and not stops and a.v.msg.startswith("not stopped") | ("y" == keys[0])
+
+
+def test_pasted_and_held_keys_stop_nothing(tmp_path: Path, alive: None, stops: list[list[str]]) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    for keys in (["DOWN", "\r"], ["\x1b", *"[200~", "DOWN", "\r", "\x1b", *"[201~"], ["DOWN", "\r", "\r"]):
+        say(a, "/stop")
+        screen(a)
+        a._entered -= 1
+        assert a.confirm and a.confirm.since
+        a.confirm.since -= 1
+        a.feed(keys)
+        screen(a)
+        assert not stops and not a._stopping
+        a.confirm = None
+    a.feed([*"/stop", "\r", "DOWN", "\r"])  # all in one read
+    assert not stops
+
+
+def test_another_process_than_the_one_named_is_not_stopped(tmp_path: Path, alive: None, stops: list[list[str]]) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    say(a, "/stop")
+    screen(a)
+    pressed(a, "DOWN")
+    in_background(a, tmp_path, jobId="89abcdef")
+    pressed(a, "\r")
+    assert not stops and not a._stopping and a.v.msg == "not stopped"
+
+
+@pytest.mark.parametrize(
+    ("what", "said"),
+    [
+        ("terminal", "stop it there"),
+        ("helper", "only be stopped in that session"),
+        ("other user", "no process runs"),
+        ("bad id", "no process"),
+    ],
+)
+def test_what_stop_cannot_stop_is_one_line(tmp_path: Path, alive: None, stops: list[list[str]], what: str, said: str) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path, **{"terminal": {"kind": "interactive"}, "bad id": {"jobId": "--all"}}.get(what, {}))
+    if what == "other user":
+        a.m.rows[f"main:{SESSION}"]["uid"] = OTHER
+    if what == "helper":
+        a._select(next(j.id for j in jobs(a) if not j.id.startswith("main:")))
+    say(a, "/stop")
+    assert said in a.v.msg and not a.confirm and not stops and not a._stopping
+
+
+def test_stop_leaves_a_stopped_background_session_alone(
+    tmp_path: Path, alive: None, stops: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Enter opens it again, but only an id of a process that runs may ever be stopped."""
+    a = app(tmp_path)
+    ended(a, tmp_path, monkeypatch, JOB)
+    row = f"main:{SESSION}"
+    a._select(row)
+    assert a.ended(row)[1] == JOB and not a._look_running(row)[1]
+    say(a, "/stop")
+    screen(a)
+    assert "no process runs this session" in a.v.msg and not a.confirm and not stops
+    a.feed(["RIGHT"])
+    assert a.open and a.open[0] == ["claude", "attach", JOB]
+
+
+def test_stop_on_a_conversation_from_here_ends_its_turn(tmp_path: Path, stops: list[list[str]], monkeypatch: pytest.MonkeyPatch) -> None:
+    turns: list[str] = []
+    monkeypatch.setattr(Live, "stop", lambda self: turns.append(self.id))
+    a = app(tmp_path)
+    conv = started(a)
+    kid = conv.kid("k1", role="coder", desc="do it")
+    a.enter(kid.id)
+    say(a, "/stop")
+    assert kid.state == "stopped" and not turns  # never its lead instead
+    a.enter("")
+    a._select(conv.id)
+    say(a, "/stop")
+    assert turns == [conv.id] and not a.confirm and not stops
+    a.v.sel = None
+    a.m.roots.clear()
+    say(a, "/stop")
+    assert "no row is marked" in a.v.msg
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_stop_never_takes_another_row_for_the_marked_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marked: bool) -> None:
+    turns: list[str] = []
+    monkeypatch.setattr(Live, "stop", lambda self: turns.append(self.id))
+    a = app(tmp_path)
+    one, two = started(a, "one"), started(a, "two")
+    a.enter("")
+    a.v.only_run = True
+    a.v.sel, a.v.auto = (one.id, None) if marked else (None, one.id)  # by the user, or by itself
+    screen(a)
+    a.feed([*"/stop"])
+    assert (job := a.selected()) and job.id == one.id
+    a.m.roots.remove(one)  # and is no longer listed
+    screen(a)
+    a.feed(["\r"])
+    assert not turns and "no row is marked" in a.v.msg and two.state == "running"
+    a._select(two.id)
+    say(a, "/stop")
+    assert turns == [two.id]
+
+
+# -- the keys of Claude Code and the commands of the hub --
+
+
+def test_ctrl_c_interrupts_or_clears_and_the_second_one_leaves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    turns: list[str] = []
+    monkeypatch.setattr(Live, "stop", lambda self: turns.append(self.id))
+    a = app(tmp_path)
+    conv = started(a)
+    a.feed([*"half"])
+    a.feed(["\x03"])
+    assert turns == [conv.id] and a.v.buf == "half" and a.v.msg.endswith("Press Ctrl+C again to go back to Flow")
+    a.feed(["\x03"])
+    assert not a.v.chat and not a.quit
+    a.feed([*"text"])
+    a.feed(["\x03"])
+    assert a.v.buf == "" and not a.quit and "Press Ctrl+C again to quit; this ends the 1 started here" in a.v.msg
+    a.feed(["UP"])
+    a.feed(["\x03"])
+    assert not a.quit  # another key came between
+    assert a.armed
+    a.armed = a.armed[0], a.armed[1] - 3
+    a.feed(["\x03"])
+    assert not a.quit  # too late: it only says it again
+    a.feed(["\x04"])
+    assert not a.quit and "Press Ctrl+D again" in a.v.msg  # two different keys
+    a.feed(["\x04"])
+    assert a.quit
+
+
+def test_ctrl_c_in_flow_never_stops_the_marked_row(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    a.feed(["LEFT"])
+    a.feed(["\x03"])
+    assert conv.state == "running" and "stopping" not in a.v.msg and not a.quit
+
+
+def test_esc_twice_clears_and_keeps_the_text_in_the_history(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.feed([*"some words"])
+    a.feed(["\x1b"])
+    assert a.v.buf == "some words" and "Esc again" in a.v.msg
+    a.feed(["\x1b"])
+    assert a.v.buf == ""
+    a.enter(started(a).id)
+    a.feed(["UP"])
+    a.feed(["UP"])
+    assert a.v.buf == "some words"
+
+
+@pytest.mark.parametrize("keys", [["\x1b", "\x1b"], ["\x03"]])
+def test_up_brings_a_cleared_text_back_in_flow(tmp_path: Path, keys: list[str]) -> None:
+    a = app(tmp_path)
+    a.feed([*"some words"])
+    for k in keys:
+        a.feed([k])
+    assert not a.v.buf
+    a.feed(["UP"])
+    assert a.v.buf == "some words" and a.hub.area == "input"
+    for k in (*keys, "DOWN", "UP"):  # only right after it: else the arrows are for the list
+        a.feed([k])
+    assert not a.v.buf
+
+
+def test_esc_with_nothing_to_close_keeps_the_place(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    first = started(a, "one")
+    started(a, "two")
+    first.state = "done"
+    a.enter(first.id)
+    for _ in range(3):
+        a.feed(["\x1b"])
+    a.feed(["LEFT"])
+    a.feed(["\x1b"])
+    assert a.v.sel == first.id
+
+
+def test_the_keys_that_edit_a_line(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    for keys, buf, pos in (
+        ([*"one two", "\x17"], "one ", 4),
+        (["\x19", "\x01"], "one two", 0),
+        (["\x0b"], "", 0),
+        (["\x19", "\n", *"three", "\x01"], "one two\nthree", 8),
+        (["\x04", "\x05"], "one two\nhree", 12),
+        (["\x15"], "one two\n", 8),
+        (["\x15"], "one two", 7),
+        (["\x07", "\x12", "\x18"], "one two", 7),  # not in the hub
+    ):
+        for k in keys:
+            a.feed([k])
+        assert (a.v.buf, a.v.pos) == (buf, pos), keys
+
+
+def test_question_mark_shows_the_shortcuts_until_the_next_key(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    for h, w in ((14, 60), (24, 80), (45, 160)):
+        a.feed(["?"])
+        out = screen(a, h, w)
+        assert "/ for commands" in out and "Ctrl+C twice to leave" in out and "Esc twice" in out and not a.v.buf, (h, w)
+        a.feed(["\x1b"])
+        assert "Ctrl+C twice to leave" not in screen(a, h, w)
+    a.feed([*"why?"])
+    assert a.v.buf == "why?" and not a.help
+
+
+@pytest.mark.parametrize("chat", [True, False])
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (14, 80), (15, 80), (16, 80), (24, 80), (45, 160)])
+def test_the_shortcuts_never_leave_a_low_window(tmp_path: Path, h: int, w: int, chat: bool) -> None:
+    a = app(tmp_path)
+    if chat:
+        started(a)
+    a.feed(["?"])
+    assert min(y for y, *_ in a.draw(h, w)) >= 0
+    out = screen(a, h, w)
+    assert "/ for commands" in out and "Ctrl+C twice to leave" in out and ("back to Flow" if chat else "to open a row") in out
+    assert h < 15 or "Ctrl+L to redraw" in out  # all of them
+
+
+def test_ctrl_o_and_ctrl_t(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    conv.todos["1"] = ("pending", "a task")
+    assert "a task" in screen(a)
+    a.feed(["\x14"])
+    assert "a task" not in screen(a)
+    a.feed(["\x0f"])
+    assert a.v.expand and not a.open
+
+
+def test_commands_of_the_hub(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    for name, there in (
+        ("steps", lambda: a.steps_view and a.v.chat),
+        ("changes", lambda: a.hub.tab == 1 and not a.v.chat),
+        ("trace", lambda: a.hub.tab == 2),
+        ("kanban", lambda: a.hub.kanban),
+        ("flow", lambda: not a.hub.kanban and not a.hub.tab),
+        ("parents", lambda: a.tree),
+        ("history", lambda: a.v.only_run),
+        ("team", lambda: a.hub.area == "binding"),
+        ("platforms", lambda: a.hub.area == "platforms"),
+        ("start", lambda: a.picker),
+    ):
+        say(a, f"/{name}")
+        assert there() and not a.v.buf and len(a.m.roots) == 1, name
+    a.picker = None
+    a.enter(conv.id)
+    say(a, "/exit")
+    assert not a.v.chat and not a.quit
+    say(a, "/stop now")
+    assert "takes nothing after its name" in a.v.msg and conv.state == "running"
+    a.feed(["\x15"])
+    say(a, "/quit")
+    assert a.quit
+
+
+def test_a_name_that_the_cli_has_is_the_cli_s(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    conv.commands = {"trace": "its own"}
+    offered = a._commands()
+    assert offered["trace"] == "its own" and offered["hub-trace"].startswith("hub: ")
+    say(a, "/trace")
+    assert a.v.chat and not a.hub.tab
+    say(a, "/hub-trace")
+    assert not a.v.chat and a.hub.tab == 2
+
+
+def test_the_commands_of_the_hub_stand_first_in_the_list(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.feed(["/"])
+    n = len(a._mine())
+    assert {name for name, _ in a.completion()[:n]} == set(a._mine())
+
+
+def test_enter_runs_the_marked_command_and_tab_only_completes(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.feed([*"/kanb"])
+    a.feed(["\t"])
+    assert a.v.buf == "/kanban " and not a.hub.kanban
+    a.feed(["\x15", *"/kanb"])
+    a.feed(["\r"])
+    assert a.hub.kanban and not a.v.buf
+    a.feed([*"/cd"])
+    a.feed(["\r"])
+    assert a.v.buf == "/cd "
+
+
+def test_enter_only_completes_a_command_that_starts_with_other_letters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    turns: list[str] = []
+    monkeypatch.setattr(Live, "stop", lambda self: turns.append(self.id))
+    a = app(tmp_path)
+    a._select(started(a).id)
+    a.enter("")
+    for typed, name in (("/top", "/stop "), ("/xit", "/exit ")):
+        say(a, typed)
+        assert a.v.buf == name and not turns and not a.quit
+        a.feed(["\x15"])
+    say(a, "/top")
+    a.feed(["\r"])  # seen as a whole now
+    assert len(turns) == 1
+
+
+def test_the_mark_in_the_list_stays_on_its_command(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.feed(["/"])
+    names = [n for n, _ in a.completion()]
+    for _ in range(names.index("kanban")):
+        a.feed(["DOWN"])
+    screen(a)
+    a.known["claude"] = {"cd": "its own", "changes": "its own"}  # the CLI has just said what it has
+    a.feed(["\r"])
+    assert a.hub.kanban and not a.v.buf
+    a.feed(["/"])
+    names = [n for n, _ in a.completion()]
+    for _ in range(names.index("hub-cd")):
+        a.feed(["DOWN"])
+    screen(a)
+    a.known["claude"] = {}  # and "hub-cd" is "cd" again
+    a.feed(["\r"])
+    assert a.v.buf == "/" and "choose again" in a.v.msg
+
+
+def test_the_plain_frame_names_no_key_that_is_gone(tmp_path: Path) -> None:
+    m = _wintop.Model([], {}, "")
+    m.poll()
+    for chat_on in (True, False):
+        out = top.plain(top.frame(m, 40, 140, top.View(cwd=str(tmp_path), chat=chat_on)), 40, 140)
+        assert "message for" in out and "Tab:" not in out and "Ctrl-O" not in out
+
+
+def test_nothing_the_user_reads_has_caret_notation() -> None:
+    import ast
+
+    caret = re.compile(r"\^[A-Z\]]")
+    folder = Path(_whub.__file__).parent
+    for file in folder.glob("*.py"):
+        for node in ast.walk(ast.parse(file.read_text("utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert not caret.search(node.value), (file.name, node.lineno, node.value)
+    text = (folder.parents[1] / "README.md").read_text("utf-8")
+    assert "agent-top" in text and not caret.search(text)

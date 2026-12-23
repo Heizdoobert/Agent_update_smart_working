@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
+import os
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -15,7 +18,7 @@ if sys.platform not in ("win32", "linux"):
     pytest.skip("Windows and Linux only", allow_module_level=True)
 
 from agent_system.observe import _wopencode as oc  # noqa: E402
-from agent_system.observe._winlive import Live  # noqa: E402
+from agent_system.observe._winlive import Duty, Live  # noqa: E402
 
 FAKE = r"""
 import base64, http.server, json, os, socketserver, sys
@@ -25,7 +28,7 @@ PLAN = [*RULES, {"action": "edit", "resource": "*", "effect": "deny"}]
 
 
 def serve():
-    cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+    cfg = {"agents": {}, **json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])}
     want = "Basic " + base64.b64encode(("opencode:" + os.environ["OPENCODE_PASSWORD"]).encode()).decode()
     seen = []
 
@@ -33,7 +36,7 @@ def serve():
         def do_GET(self):
             seen.append(1)
             extra = cfg["permissions"] if len(seen) > 1 else []  # the configuration is applied late
-            body = json.dumps({"data": [{"id": n, "permissions": [*r, *extra]} for n, r in (("build", RULES), ("plan", PLAN))]})
+            body = json.dumps({"data": [{"id": n, "permissions": [*r, *extra]} for n, r in (("build", RULES), ("plan", PLAN), *((n, RULES) for n in cfg["agents"] if n[:5] == "team-"))]})
             self.send_response(200 if self.headers["Authorization"] == want else 401)
             self.end_headers()
             self.wfile.write(body.encode())
@@ -93,7 +96,8 @@ def acp():
             say(p["sessionId"], "old", "REPLAYED")
             out(id=rid, result={})
         elif m == "session/set_config_option":
-            out(id=rid, result={"configOptions": [{"id": "model", "currentValue": p["value"]}]})
+            value = os.environ.get("FAKE_STAYS") if p["configId"] == "mode" else None
+            out(id=rid, result={"configOptions": [{"id": p["configId"], "currentValue": value or p["value"]}]})
         elif m == "session/prompt":
             prompt, text = rid, p["prompt"][0]["text"]
             if text == "edit":
@@ -132,7 +136,11 @@ def acp():
             out(id=rid, error={"code": -32601, "message": "Method not found"})
 
 
-serve() if sys.argv[1] == "serve" else acp()
+def run():
+    print(json.dumps([sys.argv[1:], sys.stdin.read(), os.environ["OPENCODE_CONFIG_CONTENT"], os.environ.get("AGENT_TOP_ROLE")]))
+
+
+{"serve": serve, "acp": acp, "run": run}[sys.argv[1]]()
 """
 
 
@@ -280,5 +288,78 @@ def test_a_refused_key_says_what_to_do() -> None:
     from agent_system.observe._wopencode import _refused
 
     said = _refused("Authentication required: provider authentication required\nstack")
-    assert said.startswith("401") and "^K" in said and "\n" not in said
+    assert said.startswith("401") and "/start" in said and "\n" not in said
     assert _refused("no such model") == "no such model"
+
+
+ALLOW, SOME = {"action": "*", "resource": "*", "effect": "allow"}, {"action": "shell", "resource": "rm *", "effect": "deny"}
+READER, BUILDER = Duty("reviewer", "Only look.", False, True), Duty("builder", "Build it.", True, True)
+
+
+def effect(rules: list[dict[str, str]], action: str, resource: str = "x") -> str:
+    """As OpenCode decides: the last rule that fits."""
+    fits = [r for r in rules if fnmatch.fnmatchcase(action, r["action"]) and fnmatch.fnmatchcase(resource, r["resource"])]
+    return fits[-1]["effect"]
+
+
+@pytest.mark.parametrize("alone", [True, False])
+@pytest.mark.parametrize("duty", [READER, BUILDER])
+def test_a_role_gets_what_it_needs_and_never_more_than_the_user_allows(duty: Duty, alone: bool) -> None:
+    def role(*own: dict[str, str]) -> list[dict[str, str]]:
+        have = [ALLOW, SOME, *own]
+        return [*have, *oc.role_rules(have, duty.writes, duty.shell, alone)]
+
+    got = role()
+    ok = "allow" if alone else "ask"
+    assert effect(got, "read") == effect(got, "grep") == "allow"
+    assert effect(got, "edit") == (ok if duty.writes else "deny")
+    assert effect(got, "shell") == ("deny" if alone else "ask") and effect(got, "shell", "rm a") == "deny"
+    assert {effect(got, a) for a in ("external_directory", "subagent", "webfetch", "some_mcp_tool")} == {"deny"}
+    assert {effect(got, a, r) for a in ("read", "edit") for r in ("../up.txt", "..\\up.txt", "/etc/x", "C:\\x")} == {"deny"}
+    for name in (".opencode/plugins/x.js", "opencode.json", "opencode.jsonc", ".git/hooks/x", ".git", ".mcp.json", ".claude/settings.json"):
+        assert effect(got, "edit", name) == effect(got, "edit", "sub/" + name) == "deny", name
+    assert {effect(got, "edit", r) for r in (".gitignore", ".github/w.yml", "a/x.opencode")} == {effect(got, "edit")}
+    order = ("deny", "ask", "allow")
+    for own in ("deny", "ask"):  # of the user, for everything or for one thing
+        for action in ("*", "edit", "shell", "read"):
+            have = [ALLOW, {"action": action, "resource": "secret*", "effect": own}]
+            now = [*have, *oc.role_rules(have, duty.writes, duty.shell, alone)]
+            for a in ("edit", "shell", "read"):
+                assert order.index(effect(now, a, "secret1")) <= order.index(effect(have, a, "secret1"))
+
+
+def test_a_job_runs_once_with_the_role_and_nothing_else(make: Make, tmp_path: Path) -> None:
+    argv, more = oc.work(READER, "p/m")
+    argv = [*argv[:-1], sys.executable, str(tmp_path / "fake.py")]
+    p = subprocess.run(argv, input=b"the brief", env={**os.environ, **more}, capture_output=True, timeout=60)
+    args, brief, raw, left = json.loads(p.stdout)
+    assert args == ["run", "--standalone", "--agent", "team-reviewer", "--model", "p/m"] and brief == "the brief" and left is None
+    agent = json.loads(raw)["agents"]["team-reviewer"]
+    assert agent["system"] == "Only look." and agent["mode"] == "primary"
+    assert effect(agent["permissions"], "edit") == effect(agent["permissions"], "shell") == "deny"
+    assert oc.worked(" ok ", "x\n> team-reviewer · p/m\n", False) == ("ok", "p/m", "no command and no edit tool")
+    assert "links lead outside" in oc.worked("ok", "> team-builder · p/m\n", True)[2]
+    assert oc.worked("ok", "> build · p/m\n", False)[1:] == ("", "limits not confirmed")
+
+
+def test_a_conversation_takes_the_role_before_anything_is_sent(make: Make, tmp_path: Path) -> None:
+    c = make("--model", "p/m")
+    c.duty = BUILDER
+    c.send("one")
+    pump(c, lambda: c.state == "done")
+    calls = [d for d in log(tmp_path)[1:] if d.get("method", "").startswith("session/")]
+    assert [d["params"].get("value") for d in calls[-3:]] == ["team-builder", "p/m", None] and calls[-1]["method"] == "session/prompt"
+    rules = log(tmp_path)[0]["agents"]["team-builder"]["permissions"]
+    assert effect(rules, "edit") == effect(rules, "shell") == "ask" and effect(rules, "subagent") == "deny"
+    assert "limits" in c.backend.no_window(c)
+
+
+@pytest.mark.parametrize("sid", ["", "ses_1"])
+def test_nothing_is_sent_to_another_agent(make: Make, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid: str) -> None:
+    monkeypatch.setenv("FAKE_STAYS", "build")
+    c = make(sid=sid)
+    c.duty = READER
+    c.send("one")
+    pump(c, lambda: c.state != "running")
+    assert c.state == "failed" and "did not take the role" in c.error
+    assert "session/prompt" not in [d.get("method") for d in log(tmp_path)]

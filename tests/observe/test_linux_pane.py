@@ -267,14 +267,14 @@ def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert a.pane and a.focus and a.pane_job == conv.id and not conv.proc
     wait(lambda: "OWN WINDOW" in screen())
     out = screen()
-    assert "TEAM ROLES" not in out and "^] back to agent-top   the keys go to claude" in out and "it has the keys" in out
-    a.feed([*"\x19hey\x11", "\r"])  # every key is for it, ^Y and ^Q too
+    assert "TEAM ROLES" not in out and "Ctrl+] back to agent-top   the keys go to claude" in out and "it has the keys" in out
+    a.feed([*"\x19hey\x11", "\r"])  # every key is for it, Ctrl+Y and Ctrl+Q too
     wait(lambda: "hey" in screen() and "got" in screen())
     assert not a.quit
     a.feed(["\x1d"])
     out = screen()
-    assert not a.focus and "^] back" not in out and "new claude conversation" in out and "TEAM ROLES" in out and "OWN WINDOW" not in out
-    a.feed(["\x0f"])
+    assert not a.focus and "Ctrl+] back" not in out and "new claude conversation" in out and "TEAM ROLES" in out and "OWN WINDOW" not in out
+    a.feed([*"/open", "\r"])
     assert a.focus
     a.feed(["\x1d"])
     a.feed(["\r"])  # its row is still selected: this session is that CLI
@@ -285,9 +285,10 @@ def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     time.sleep(0.1)
     a.pane.heard = time.monotonic() - 3600
     a.feed([*"next", "\r"])
-    assert not a.pane.stop_at and a.v.buf == "next" and "^C ends it" in a.v.msg and not be.sent
-    a.feed(["\x03"])
-    assert a.pane.stop_at and a.v.buf == "next"
+    assert not a.pane.stop_at and a.v.buf == "next" and "/stop ends it" in a.v.msg and not be.sent
+    a.feed(["\x15", *"/stop", "\r"])
+    assert a.pane.stop_at
+    a.feed([*"next"])
     a.feed(["\r"])
     assert not be.sent and not conv.proc
     wait(lambda: screen() and a.pane is None)
@@ -354,13 +355,13 @@ def window(tmp_path: Path) -> _wintop.App:
 
 
 def row_opened(a: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """^O on a finished session from elsewhere."""
+    """/open on a finished session from elsewhere."""
     job = _wintop.Job(f"main:{SID}", "done", "x", row={"uid": os.getuid(), "session_id": SID})
     with monkeypatch.context() as mp:
         mp.setattr(a, "selected", lambda: job)
         mp.setattr(a, "_check", lambda _: ("", SID, str(tmp_path)))
         mp.setattr(a, "_look_ended", lambda _: ("", "", ""))
-        a.feed(["\x0f"])
+        a.feed([*"/open", "\r"])
 
 
 def test_enter_while_the_cli_is_still_checked_is_done_after_it(tmp_path: Path) -> None:
@@ -401,9 +402,10 @@ def test_an_enter_that_waits_for_the_check_is_dropped_when_something_comes_up(tm
         a.hub.gate = _whub.Pull  # type: ignore[assignment]  # any: it is on the screen
     elif what == "small":
         a.hub.small = True
+    elif what == "picker":
+        a._pick_open()
     else:
-        a.feed(["\x0b"] if what == "picker" else [*"\x1b[Z"])
-        assert a.picker or a.hub.area != "input"
+        a.hub.area = "roles"
     a.pump()
     if what == "panel and back":
         a.feed(["\x1b"])
@@ -443,7 +445,7 @@ def test_a_second_cli_is_refused_while_one_waits_to_open(tmp_path: Path, monkeyp
     with monkeypatch.context() as mp:
         mp.setattr(conv, "release", lambda: None)
         mp.setattr(conv, "proc", object())  # it takes a while to exit
-        a.feed(["\x0f"])
+        a.feed([*"/open", "\r"])
         assert not a.open
         row_opened(a, tmp_path, monkeypatch)
         assert not a.open and "another CLI" in a.v.msg
@@ -515,12 +517,12 @@ def test_what_is_typed_after_the_way_back_is_kept(tmp_path: Path) -> None:
     a = window(tmp_path)
     a.feed([*"/hooks", "\r"])
     a.start_pane(30, 120)
-    a.feed([*"\x1b[200~a\x1db\x1b[201~\x1dhi\x19 there\x1b[D"])  # the first ^] is pasted text
+    a.feed([*"\x1b[200~a\x1db\x1b[201~\x1dhi\x19 there\x1b[D"])  # the first Ctrl+] is pasted text
     assert not a.focus and a.v.buf == "hi there"
     a.close()
 
 
-@pytest.mark.parametrize("end", ["^Q", "TERM", "HUP", "TERM and HUP", "error"])
+@pytest.mark.parametrize("end", ["Ctrl+C", "TERM", "HUP", "TERM and HUP", "error"])
 @pytest.mark.parametrize("focus", [True, False])
 def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus: bool) -> None:
     """The real app with a CLI in the pane that asked for the mouse, closed its terminal and goes on."""
@@ -534,7 +536,7 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
     cli.write_text(f"#!{sys.executable}\n{code}for n in (0, 1, 2): os.close(n)\ntime.sleep(60)\n")
     cli.chmod(0o755)
     run = "import sys; from agent_system.observe import _wintop, top; "
-    if end == "error":  # raised in the loop on ^L
+    if end == "error":  # raised in the loop on Ctrl+L
         run += "_wintop.App.redraw = property(lambda s: s.__dict__.get('r'), lambda s, x: 1 / 0 if x else None); "
     argv = [sys.executable, "-c", run + "sys.exit(top.main())", "--spool", str(tmp_path), "--flow-log", "x=/nonexistent", "--bridge", ""]
     env = {**os.environ, "TERM": "xterm-256color", "PATH": f"{tmp_path}:{os.environ['PATH']}", "PYTHONPATH": str(Path(__file__).parents[2])}
@@ -574,19 +576,21 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
         wait(lambda: b"type its first message" in read(), 60)  # a busy disk makes the start slow
         os.write(master, b"/hooks\r")  # the check of the CLI is not over yet
         wait(lambda: b"INSIDE" in read())
-        if end == "^Q" or not focus:
+        if end == "Ctrl+C" or not focus:
             before = len(out)
             os.write(master, b"\x1d")
             wait(lambda: b"PLATFORMS" in read()[before:])
-        assert not termios.tcgetattr(slave)[3] & (termios.ISIG | termios.IEXTEN)  # ^Y, ^Z and ^C are keys, on macOS too
+        assert not termios.tcgetattr(slave)[3] & (termios.ISIG | termios.IEXTEN)  # Ctrl+Y, Ctrl+Z and Ctrl+C are keys, on macOS too
         time.sleep(0.8)
         before = cpu()
         time.sleep(1)
         assert cpu() - before < 30, "it spins"
         if end == "error":
             os.write(master, b"\x0c" if not focus else b"\x1d\x0c")
-        elif end == "^Q":
-            os.write(master, b"\x11")
+        elif end == "Ctrl+C":
+            os.write(master, b"\x03")
+            time.sleep(0.3)
+            os.write(master, b"\x03")
         for name in re.findall("TERM|HUP", end):
             os.kill(pid, signal.Signals[f"SIG{name}"])
         wait(ended, 25)
@@ -608,7 +612,7 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
 def test_no_key_suspends_the_cli(tmp_path: Path) -> None:
     p = pane(tmp_path, "print('ready', flush=True); print(repr(input()), flush=True); input()")
     wait(lambda: "ready" in text(p))
-    p.keys("a\x19b\x1ac\x1b[200~\x1a\x1b[201~\r")  # ^Y suspends on macOS, ^Z everywhere, in line mode; claude acts on ^Z itself
+    p.keys("a\x19b\x1ac\x1b[200~\x1a\x1b[201~\r")  # Ctrl+Y suspends on macOS, Ctrl+Z everywhere, in line mode; claude acts on Ctrl+Z itself
     wait(lambda: r"'a\x19bc\x1a'" in text(p))
     end_now(p)
 

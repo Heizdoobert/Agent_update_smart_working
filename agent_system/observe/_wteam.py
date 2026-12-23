@@ -10,19 +10,32 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
 import tempfile
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
 from agent_system.observe import _winboard as wb
 from agent_system.observe import top
+from agent_system.observe._winlive import Duty
 from agent_system.observe._wplaybook import EDIT, READ, SHELL
 from agent_system.observe._wrole import TEAM
 from agent_system.observe.chat import Line, clean, clip
+
+SERVER = "agent-top-team"  # the MCP server of `_wteamrun`
+PLATFORMS = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode"}  # that can run a role
+CANNOT = {
+    "ollama": "it only answers text and has no tools to read files or run commands",
+    "agy": "its print mode writes files without asking, and its plan mode stops for an approval",
+    "cursor-agent": "agent-top does not know how to run it",
+}
+BEYOND = {"codex": ". Your own Codex rules, MCP servers and connectors are not held by its sandbox"}  # in a conversation of its own
+BOOT = "import sys; sys.path.insert(0, sys.argv[1]); from agent_system.observe._wteamrun import main; sys.exit(main(sys.argv[2]))"
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,99}")  # it goes into a command: no option and nothing for a shell
 
 NAME = "team"  # in the playbook field of the picker
 CHIEF = "chief-of-staff"
@@ -116,22 +129,40 @@ def defaults() -> Config:
 
 
 def recommend(cfg: Config) -> None:
-    """Set the recommended model of every role, in place."""
+    """Set the recommended model of every role that runs on claude, in place."""
     for kind, r in ROLES.items():
-        cfg[kind]["model"] = r.model
+        if platform(cfg[kind]) == "claude":
+            cfg[kind]["model"] = r.model
 
 
-def models(backends: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """(model, why it cannot be used for a role now; "" = it can). Other CLIs that cannot run are left out."""
-    claude: str | None = getattr(backends.get("claude"), "why", "not installed")
-    why = f"claude is unavailable: {clean(claude)}" if claude and claude != "checking" else ""
-    out = [(m, why) for m in MODELS]
-    for name, be in backends.items():
-        if name != "claude" and not be.why:
-            fn = getattr(be, "models", None)
-            own = [clean(str(m)) for m in fn()] if fn else []
-            out += [(f"{name} {m}".rstrip(), "needs its own CLI, not wired yet") for m in own or [""]]
-    return out
+def platform(own: Mapping[str, Any]) -> str:
+    return str(own.get("platform", "claude"))
+
+
+def models(name: str, backends: Mapping[str, Any]) -> list[str]:
+    """What a role can choose from on that platform, by its own list."""
+    if name == "claude":
+        return list(MODELS)
+    fn = getattr(backends.get(name), "models", None)
+    return [str(m) for m in fn() if _MODEL.fullmatch(str(m))] if fn else []
+
+
+def refusal(kind: str, name: str, backends: Mapping[str, Any]) -> str:
+    """Why that role cannot run on that platform now, "" if it can."""
+    if name in CANNOT or name not in PLATFORMS:
+        return CANNOT.get(name, "it is no agent")
+    if kind == CHIEF and name != "claude":
+        return "the Chief of Staff leads the team from Claude"
+    why: str | None = getattr(backends.get(name), "why", "not installed")
+    if why:
+        return "it is still being checked: try again in a moment" if why == "checking" else clean(why)
+    return "" if models(name, backends) else "its list of models is not known: try again in a moment"
+
+
+def bound(own: Mapping[str, Any], name: str, model: str) -> dict[str, Any]:
+    """The role on that platform. Claude is not written down: a file without other platforms is as it always was."""
+    out = {**{k: v for k, v in own.items() if k != "platform"}, "model": model}
+    return out if name == "claude" else {**out, "platform": name}
 
 
 # ---- the file ---------------------------------------------------------------
@@ -163,9 +194,14 @@ def problem(d: Any) -> str:
             return f"unknown role {clip(clean(k), 30)}"
     for k in ROLES:
         own = d.get(k)
-        if not isinstance(own, dict) or own.keys() != {"model", "active", "prompt", "constraints"}:
+        if not isinstance(own, dict) or own.keys() - {"platform"} != {"model", "active", "prompt", "constraints"}:
             return f"{k} needs model, active, prompt and constraints"
-        if own["model"] not in MODELS:
+        where = own.get("platform", "claude")
+        if not isinstance(where, str) or where not in PLATFORMS:
+            return f"unknown platform for {k}"
+        if where != "claude" and k == CHIEF:
+            return f"{k} runs on claude only"
+        if own["model"] not in MODELS if where == "claude" else not (isinstance(own["model"], str) and _MODEL.fullmatch(own["model"])):
             return f"unknown model for {k}"
         if not isinstance(own["active"], bool):
             return f"active of {k} is not true or false"
@@ -265,18 +301,53 @@ def _members(cfg: Config) -> list[str]:
     return [k for k in ROLES if k != CHIEF and cfg[k]["active"]]
 
 
-def agents_json(cfg: Config) -> str:
-    """The active sub-agents, for `claude --agents`."""
+def away(cfg: Config) -> dict[str, tuple[str, str]]:
+    """The active roles that run on another CLI: role -> (platform, model)."""
+    return {k: (platform(cfg[k]), cfg[k]["model"]) for k in _members(cfg) if platform(cfg[k]) != "claude"}
+
+
+def duty(cfg: Config, kind: str) -> Duty:
+    tools = set(ROLES[kind].tools)
+    return Duty(kind, _text(cfg[kind]), bool(tools & set(EDIT)), bool(tools & set(SHELL)))
+
+
+def agents_json(cfg: Config, kinds: Iterable[str]) -> str:
+    """Definitions for `claude --agents`."""
     out = {}
-    for k in _members(cfg):
+    for k in kinds:
         r = ROLES[k]
         out[k] = {"description": f"{TEAM[k][0]}. {r.duty}", "prompt": _text(cfg[k]), "tools": r.tools, "model": cfg[k]["model"]}
     return json.dumps(out, ensure_ascii=False)
 
 
+def solo_args(cfg: Config, kind: str) -> list[str]:
+    """Extra arguments for a conversation that has one role itself, on the platform of that role."""
+    model = ["--model", cfg[kind]["model"]]
+    return model if platform(cfg[kind]) != "claude" else [*model, "--agents", agents_json(cfg, [kind]), "--agent", kind]
+
+
+def again(name: str) -> Config | None:
+    """The team, if it still has limits for a claude session that was started with that role; claude itself keeps only the name."""
+    if name not in ROLES or name == CHIEF:
+        return None
+    cfg, bad, _ = read()
+    return None if bad or platform(cfg[name]) != "claude" else cfg
+
+
+def _server(cfg: Config) -> str:
+    """`claude --mcp-config`: the roles on other CLIs as tools. What a role may do is fixed here, not by who calls it."""
+    jobs = {k: {"platform": p, "model": m, "about": ROLES[k].duty, **duty(cfg, k)._asdict()} for k, (p, m) in away(cfg).items()}
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    # claude puts its environment in for ${NAME} in here, and the texts are the user's: no "$" is left for it to see
+    args = ["-I", "-c", BOOT, root, json.dumps(jobs, ensure_ascii=False).replace("$", "\\u0024")]
+    entry = {"type": "stdio", "command": sys.executable, "args": args, "alwaysLoad": True}
+    return json.dumps({"mcpServers": {SERVER: entry}}, ensure_ascii=False)
+
+
 def brief(cfg: Config) -> str:
     """What the main session is told."""
-    on = _members(cfg)
+    on, far = _members(cfg), away(cfg)
+    near = [k for k in on if k not in far]
     out = ["# Team"]
     if cfg[CHIEF]["active"]:
         out += [f"You are the {TEAM[CHIEF][0]}.", _text(cfg[CHIEF])]
@@ -288,19 +359,29 @@ def brief(cfg: Config) -> str:
         "If it fails, hand the findings back and have the result checked again.",
     }
     flow = [f"{k} {text}" for k, text in steps.items() if k in on]
-    if on:
-        out += ["", "Your team, by subagent_type:", *(f"- {k}: {TEAM[k][0]}. {ROLES[k].duty}" for k in on)]
+    if near:
+        out += ["", "Your team, by subagent_type:", *(f"- {k}: {TEAM[k][0]}. {ROLES[k].duty}" for k in near)]
+    if far:
+        out += ["", "These run on another platform, each through a tool of its own:"]
+        out += [f"- {k}: {TEAM[k][0]}. {ROLES[k].duty} Tool mcp__{SERVER}__{k}, {PLATFORMS[p]} {m}." for k, (p, m) in far.items()]
     if flow:
         out += ["", "Order of work:", *(f"{i}. {x}" for i, x in enumerate(flow, 1))]
     out += ["", "Rules:"]
-    if on:
+    if far:
+        out += [
+            "- A role with a tool of its own is no subagent_type: call its tool, with the whole brief.",
+            "- The first line of its answer says which platform and model did the work: name them in your report.",
+            "- If it fails, tell the user why. Never do its work yourself or pass it to another role without asking.",
+        ]
+    if near:
         out += [
             "- Hand out work with the Agent tool. subagent_type is exactly one of the names above, never another one.",
             "- Never set model in an Agent call: each agent has its own.",
             "- Set run_in_background to false, and start a step only when the one before is done.",
-            "- An agent knows only its brief: give it the goal, the paths, the results so far and what counts as done.",
             "- Agents of your team cannot start agents. A greeting or a short question needs none of them.",
         ]
+    if on:
+        out.append("- An agent knows only its brief: give it the goal, the paths, the results so far and what counts as done.")
     if "eggbot" in on:
         out.append("- eggbot is outside the order of work: call it only when the user asks for it.")
     if "reviewer" not in on:
@@ -311,18 +392,34 @@ def brief(cfg: Config) -> str:
 def launch_args(cfg: Config) -> list[str]:
     """Extra arguments for claude; none if every role is off."""
     on, chief = _members(cfg), cfg[CHIEF]
+    far = away(cfg)
+    near = [k for k in on if k not in far]
     if not on and not chief["active"]:
         return []
     args = ["--model", chief["model"]] if chief["active"] else []
-    return [*args, *(["--agents", agents_json(cfg)] if on else []), "--append-system-prompt", brief(cfg)]
+    args += ["--agents", agents_json(cfg, near)] if near else []
+    args += ["--mcp-config", _server(cfg)] if far else []
+    # mode "auto" judges a call by its title and brief, not by what the other CLI may do: for one that writes, the user is asked
+    ask = [f"mcp__{SERVER}__{k}" for k in far if duty(cfg, k).writes]
+    args += ["--settings", json.dumps({"permissions": {"ask": ask}})] if ask else []
+    return [*args, "--append-system-prompt", brief(cfg)]
 
 
 # ---- the editor -------------------------------------------------------------
 
 
-def limits(kind: str) -> str:
-    """What the tools of a role really allow, the caveat first: a narrow line cuts off the end."""
+def limits(kind: str, where: str = "claude") -> str:
+    """What a role really can do on that platform, the caveat first: a narrow line cuts off the end."""
     tools = ROLES[kind].tools
+    writes, shell = set(EDIT) & set(tools), set(SHELL) & set(tools)
+    if where == "codex":
+        say = "can write the folder, agent settings too, and /tmp" if writes else "cannot write files"
+        return f"{say} (sandbox). Commands unasked in a team; alone, your yes goes past it"
+    if where == "opencode":
+        if writes:  # that goes for a formatter, a plugin or a hook that the project has already
+            say = "can write the work folder and past links (rules). No commands in a team, but edited code may run"
+            return f"{say}; alone, each can do more"
+        return f"cannot edit files (rules). No commands{' in a team; alone, each asks and can do more' if shell else ''}"
     if not tools:
         return "can do all the session can, also edit files; only told not to"
     if set(EDIT) & set(tools):
@@ -330,6 +427,17 @@ def limits(kind: str) -> str:
     else:
         say = "can write files through the shell; no Edit/Write" if set(SHELL) & set(tools) else "cannot write files"
     return f"{say}. Tools: {', '.join(tools)}"
+
+
+def handover(kind: str, where: str, model: str) -> str:
+    """For the request of claude to give a job to that platform: who does it, and for one that writes what does not hold it."""
+    who = f"{PLATFORMS[where]} with {model} does it. "
+    if not set(EDIT) & set(ROLES[kind].tools):
+        return f"{who}It {limits(kind, where)}"
+    if where == "codex":
+        who += "It writes in this folder and /tmp and runs commands, unasked. Its sandbox does not protect"
+        return f"{who} .mcp.json, .claude, .opencode, opencode.json and nested .git; your Codex rules are ignored"
+    return f"{who}It edits files in this folder, unasked and without a sandbox, also through links that lead out of the folder"
 
 
 class Editor:
@@ -360,14 +468,15 @@ class Editor:
 
     def key(self, k: str) -> None:
         v = self.app.v
-        if k == "TEAM" and self.refused:  # the file as it is now, with the texts from here
+        if k == "ENTER" and self.refused:  # the file as it is now, with the texts from here
             self._store()
             mine, hub, self.refused = self.cfg[self.kind], self.app.hub, False
             hub.cfg, hub.bad, hub.seen = read()
             self.cfg = {n: dict(own) for n, own in hub.cfg.items()}
             self.cfg[self.kind].update(prompt=mine["prompt"], constraints=mine["constraints"])
             v.msg = "read again, these texts are kept: Esc saves them"
-        elif k in ("ESC", "TEAM"):
+            return
+        if k == "ESC":
             v.msg = ""
             self._store()
             said, again, self.refused = v.msg, self.refused, False
@@ -376,24 +485,21 @@ class Editor:
                 v.msg = "closed without saving" if again else said or v.msg
             else:
                 self.refused = True
-                v.msg += (" and keeps this text" if "^R" in v.msg else "") + "; Esc again drops it"
+                v.msg = v.msg.replace("/team reads it again", "Enter reads it again and keeps this text") + "; Esc again drops it"
             return
         self.refused = False
-        if k == "TAB":
-            self._store()
-            self._open("constraints" if self.field == "prompt" else "prompt")
-        elif k in ("ENTER", "NEWLINE"):
+        if k in ("ENTER", "NEWLINE"):
             self.insert("\n")
         elif k in ("UP", "DOWN"):
-            self.app._line_move(1 if k == "DOWN" else -1)
+            if not self.app._line_move(1 if k == "DOWN" else -1) and (k == "DOWN") == (self.field == "prompt"):
+                self._store()  # past the last or first line: the other text
+                self._open("constraints" if k == "DOWN" else "prompt")
         elif k == "HOME":
             v.pos = v.buf.rfind("\n", 0, v.pos) + 1
         elif k == "END":
             end = v.buf.find("\n", v.pos)
             v.pos = len(v.buf) if end < 0 else end
-        elif k == "CLEAR":
-            v.buf, v.pos = "", 0
-        elif k in ("BACKSPACE", "DELETE", "WORD", "LEFT", "RIGHT"):
+        elif not self.app._edit(k) and k in ("BACKSPACE", "DELETE", "LEFT", "RIGHT"):
             top.App._key(self.app, k)
 
     def insert(self, k: str) -> None:
@@ -405,7 +511,7 @@ class Editor:
 
     def draw(self, c: wb._Canvas) -> None:
         v = self.app.v
-        keys = "Tab other text  Enter new line  Esc save and close"
+        keys = "↑/↓ other text · Enter new line · Esc save and close"
         c.box(1, 0, c.h - 1, c.w, "cyan", [("EDIT  ", "purpleb"), (TEAM[self.kind][0], "bold")], [(keys, "comment")])
         inner = c.h - 5  # without the borders and two labels
         small = max(2, inner // 3)

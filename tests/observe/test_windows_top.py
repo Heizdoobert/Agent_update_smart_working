@@ -43,7 +43,7 @@ def test_once_is_utf8_lf_through_a_cp1252_pipe(tmp_path: Path) -> None:
     assert not p.stdout.decode("utf-8").isascii()
 
 
-def test_tui_draws_and_quits_on_ctrl_q(tmp_path: Path) -> None:
+def test_tui_draws_and_quits_on_ctrl_c_twice(tmp_path: Path) -> None:
     pytest.importorskip("curses")
     from wincon import Console
 
@@ -51,5 +51,5 @@ def test_tui_draws_and_quits_on_ctrl_q(tmp_path: Path) -> None:
     with Console(cmd, cols=100, rows=30, env=environ(), pythonpath=ROOT) as con:
         screen = con.wait_for("CHIEF OF STAFF ", 60)
         assert "AGENT HUB" in screen and "TEAM ROLES" in screen and "new claude conversation" in screen, screen
-        con.keys("^q")
+        con.keys("^c", "^c")
         assert con.wait(60) == 0

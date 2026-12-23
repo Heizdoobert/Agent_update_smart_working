@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _whub, _winboard, _wintop, _wteam, chat, top
+from agent_system.observe import _wclaude, _whub, _winboard, _wintop, _wteam, chat, top
 from agent_system.observe._whub import pull_of
 from agent_system.observe._winlive import Ask, Driver, Live
 from agent_system.observe._wrole import TEAM
@@ -165,12 +166,12 @@ def test_the_folder_says_which_repository_it_is(monkeypatch: pytest.MonkeyPatch,
 def test_the_gate_names_the_repository_as_a_whole(app: _wintop.App, gate: list[_whub.Pull], w: int) -> None:
     where = "some-organisation/a-repository-with-a-long-name"
     show(app, pull(url=f"https://github.com/{where}/pull/12"))
-    for key in ("", "Y"):
-        app.feed([key] if key else [])
-        rows = [ln for ln in screen(app, 30, w).split("\n") if ln.count("│") > (7 if w >= 120 else 3)]
-        text = "".join(ln.split("│")[-5 if w >= 120 else -3].strip() for ln in rows).replace(" ", "")
-        assert where in text, screen(app, 30, w)
-        assert not key or f"intomainof{where}?" in text
+    rows = [ln for ln in screen(app, 30, w).split("\n") if ln.count("│") > (7 if w >= 120 else 3)]
+    text = "".join(ln.split("│")[-5 if w >= 120 else -3].strip() for ln in rows).replace(" ", "")
+    assert where in text, screen(app, 30, w)
+    press(app, "\r")
+    text = "".join(ln.strip(" │") for ln in screen(app, 30, w).split("\n")).replace(" ", "")  # over the whole width
+    assert f"intomainof{where}?" in text
 
 
 def test_nothing_is_merged_in_another_repository(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,13 +241,21 @@ def screen(a: _wintop.App, h: int = 45, w: int = 160) -> str:
 
 @pytest.fixture
 def gate(app: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> list[_whub.Pull]:
-    """The app with a pull request that is ready and the keys in the middle; the merges that were asked for."""
+    """The app with a pull request that is ready and the keys on its row "Merge"; the merges that were asked for."""
     merged: list[_whub.Pull] = []
     monkeypatch.setattr(app.hub.repo, "merge", merged.append)
     show(app, pull())
-    app.hub.area = "centre"
     screen(app)
+    to_merge(app)
     return merged
+
+
+def to_merge(a: _wintop.App) -> None:
+    """With the arrows from the list to "Merge"."""
+    for _ in range(9):
+        a.feed(["DOWN"])
+        screen(a)
+    assert a.hub.area == "gate" and a.hub.choices()[a.hub.gate_row] == "Merge"
 
 
 def show(a: _wintop.App, p: _whub.Pull | None) -> None:
@@ -254,134 +263,187 @@ def show(a: _wintop.App, p: _whub.Pull | None) -> None:
 
 
 def wait(a: _wintop.App, secs: float) -> None:
-    assert a.hub.sure
-    a.hub.sure = (*a.hub.sure[:2], a.hub.sure[2] - secs)
+    a._entered -= secs
+    if a.confirm and a.confirm.since is not None:
+        a.confirm.since -= secs
 
 
-def test_y_then_a_lone_m_merges_once(app: _wintop.App, gate: list[_whub.Pull]) -> None:
-    assert "QA GATE · PR #12 READY" in screen(app) and "2/2 checks passed" in screen(app)
-    app.feed(["y"])
-    assert f"Merge PR #12 ({SHA[:7]}) into main of o/r?  [M] Merge now   any other key: no" in screen(app)
-    wait(app, 1)
+def press(a: _wintop.App, *keys: str, secs: float = 1) -> None:
+    """Each key by itself, on what the last frame showed, after so many seconds."""
+    for k in keys:
+        wait(a, secs)
+        a.feed([k])
+        screen(a)
+
+
+def test_merge_takes_two_answers_with_no_chosen_first(app: _wintop.App, gate: list[_whub.Pull]) -> None:
+    text = screen(app)
+    assert "QA GATE · PR #12 READY" in text and "2/2 checks passed" in text and "❯ Merge" in text
+    press(app, "\r")
+    text = screen(app)
+    assert f"Merge PR #12 ({SHA[:12]}) into main of o/r?" in text and "❯ No" in text and "  Yes, ask me once more" in text
+    press(app, "DOWN")
+    assert "❯ Yes, ask me once more" in screen(app)
+    press(app, "\r")
+    text = screen(app)
+    assert not gate and f"Merge PR #12 now, commit {SHA[:12]}?" in text and "❯ No" in text  # No again
+    press(app, "DOWN")
     app.feed([])  # no key at all is no answer
-    app.feed(["M"])
-    app.feed(["M"])
-    assert [p.number for p in gate] == [12]
+    press(app, "\r", "\r", "\r")
+    assert [(p.number, p.sha) for p in gate] == [(12, SHA)]
 
 
+def test_a_title_cannot_look_like_the_rows_of_the_question(app: _wintop.App, gate: list[_whub.Pull]) -> None:
+    show(app, pull(title="fine\n❯ No   Yes \x1b[31mred"))
+    screen(app)
+    press(app, "\r")
+    out = screen(app)
+    assert 'title: "fine  No   Yes red"' in out and [ln.count("❯ No") for ln in out.split("\n") if "❯ No" in ln] == [1]
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_enter_alone_is_no(app: _wintop.App, gate: list[_whub.Pull], first: bool) -> None:
+    press(app, "\r", *([] if first else ["DOWN", "\r"]))
+    assert app.confirm
+    press(app, "\r")
+    assert not gate and not app.confirm and app.v.msg == "not merged"
+
+
+@pytest.mark.parametrize("second", [True, False])
 @pytest.mark.parametrize(
     "keys",
     [
         [["m"]],
         [["y"]],
-        [["n"]],
         [["1"]],
         [[" "]],
-        [["\r"]],
         [["\x1b"]],
         [["UP"]],
-        [["WHEELUP"]],
-        [["REDRAW"]],
-        [["\x19"]],
+        [["\x03"]],
         [["\x04"]],
-        [["\x0b"], ["\x1b"]],  # the list of new conversations, and away
-        [["M", "M"]],
-        [["x", "M"]],
-        [[*PASTE[0], "M", *PASTE[1]]],
-        [[*PASTE[0]], ["M"], [*PASTE[1]]],
-        [[*PASTE[0], *PASTE[1]]],
+        [["\x19"]],
+        [["LEFT"]],
+        [["\t"]],
+        [["CLICK 3 3"]],
+        [["x", "\r"]],
+        [[*PASTE[0], "\r", *PASTE[1]]],
+        [[*PASTE[0]], ["\r"], [*PASTE[1]]],
     ],
 )
-def test_anything_else_cancels(app: _wintop.App, gate: list[_whub.Pull], keys: list[list[str]]) -> None:
-    app.feed(["Y"])
+def test_anything_else_cancels(app: _wintop.App, gate: list[_whub.Pull], keys: list[list[str]], second: bool) -> None:
+    press(app, "\r", "DOWN", *(["\r", "DOWN"] if second else []))
+    assert app.confirm and app.confirm.row
     wait(app, 1)
     for k in keys:
         app.feed(k)
         screen(app)
-    app.hub.area = "centre"
-    screen(app)
-    app.feed(["M"])
-    assert not gate and not app.hub.sure
+    assert not app.confirm or not app.confirm.row
+    press(app, "\r")
+    assert not gate
 
 
 @pytest.mark.parametrize(("secs", "ok"), [(0.0, False), (0.4, False), (0.6, True), (19.0, True), (20.5, False)])
-def test_m_has_its_time(app: _wintop.App, gate: list[_whub.Pull], secs: float, ok: bool) -> None:
-    app.feed(["Y"])
+def test_yes_has_its_time(app: _wintop.App, gate: list[_whub.Pull], secs: float, ok: bool) -> None:
+    press(app, "\r", "DOWN", "\r")
+    app.feed(["DOWN"])
+    screen(app)
     wait(app, secs)
-    app.feed(["M"])
+    app.feed(["\r"])
     assert bool(gate) is ok
 
 
 def test_held_and_pasted_keys_never_merge(app: _wintop.App, gate: list[_whub.Pull]) -> None:
-    for _ in range(9):
-        app.feed(["Y"])
-    app.feed([*"YM"])
-    app.feed([*"Y", "Y", "M"])
-    app.feed(["M"])
-    app.hub.area = "input"
-    app.v.buf, app.v.pos = "", 0
-    for k in "YM":
-        app.feed([k])
-    assert not gate and app.v.buf == "YM"
+    wait(app, 1)
+    for _ in range(99):  # Enter held down
+        app.feed(["\r"])
+        screen(app)
+        if app.confirm and app.confirm.since:
+            app.confirm.since -= 1
+    assert app.confirm and not app.confirm.row and not gate
+    for keys in (["DOWN", "\r"], ["DOWN", "\r", "DOWN", "\r"], ["\r", "\r"]):
+        wait(app, 1)
+        app.feed(keys)
+        screen(app)
+    assert not gate
 
 
-@pytest.mark.parametrize("area", ["platforms", "roles", "centre", "binding"])
+def test_a_choice_that_was_not_drawn_does_not_count(app: _wintop.App, gate: list[_whub.Pull]) -> None:
+    press(app, "\r", "DOWN", "\r")
+    app.feed(["DOWN"])
+    wait(app, 1)
+    app.feed(["\r"])
+    assert not gate and app.confirm
+
+
+@pytest.mark.parametrize("area", ["platforms", "roles", "tabs", "binding", "gate"])
 @pytest.mark.parametrize("text", [" fix it", "say no", "\rps 3", "2\r"])
 def test_text_pasted_without_marks_is_no_command(
     app: _wintop.App, gate: list[_whub.Pull], monkeypatch: pytest.MonkeyPatch, area: str, text: str
 ) -> None:
     saved: list[Any] = []
     monkeypatch.setattr(_wteam, "save", lambda *a: saved.append(a) or (None, ""))
-    app.hub.area, app.hub.bind = area, len(app.hub.entries()) - 3  # a model that Enter would choose
+    app.hub.area, app.hub.bind = area, len(app.hub.entries()) - 6  # a model that Enter would choose
     app.feed([*text])
-    assert not saved and app.hub.area == area and not app.hub.tab and not app.team and "come together" in app.v.msg
-    assert not app.hub.sure and not app.v.buf and app.hub.cfg == _wteam.defaults()
+    assert not saved and app.hub.area == "input" and not app.hub.tab and not app.team and not app.confirm and not app.open
+    assert app.v.buf == text.strip("\r") or text.endswith("\r") and app.v.chat  # text of the box, as it was typed
+    assert app.hub.cfg == _wteam.defaults()
 
 
+@pytest.mark.parametrize("second", [True, False])
 @pytest.mark.parametrize("own", [{"headRefOid": "b" * 40}, {"isDraft": True}, {"baseRefName": "release"}, None])
 @pytest.mark.parametrize("drawn", [True, False])
-def test_a_changed_pull_request_cancels(app: _wintop.App, gate: list[_whub.Pull], own: dict[str, Any] | None, drawn: bool) -> None:
-    app.feed(["Y"])
+def test_a_changed_pull_request_cancels(
+    app: _wintop.App, gate: list[_whub.Pull], own: dict[str, Any] | None, drawn: bool, second: bool
+) -> None:
+    press(app, "\r", "DOWN", *(["\r", "DOWN"] if second else []))
     wait(app, 1)
     show(app, None if own is None else pull(**own))
     if drawn:
         screen(app)
-        show(app, pull())  # back again is not what was asked about either
-        screen(app)
-    app.feed(["M"])
-    assert not gate
+    app.feed(["\r"])
+    assert not gate and not app.confirm
 
 
 def test_a_changed_selection_cancels(app: _wintop.App, gate: list[_whub.Pull]) -> None:
     first = app.v.sel
     app.v.target = "claude"
-    app.hub.area = "input"
     app.feed([*"another", "\r"])  # in the same folder, so with the same pull request
     app.feed(["LEFT"])
     second = app.selected()
     assert second and second.id != first
-    app.hub.area = "centre"
     screen(app)
-    app.feed(["Y"])
-    wait(app, 1)
+    to_merge(app)
+    press(app, "\r", "DOWN", "\r", "DOWN")
     app.v.sel = first
     screen(app)
-    app.feed(["M"])
+    press(app, "\r")
     assert not gate
 
 
 def test_not_ready_has_no_merge(app: _wintop.App, gate: list[_whub.Pull]) -> None:
     show(app, pull(check("a", "FAILURE"), isDraft=True))
     text = screen(app)
-    assert "NOT READY" in text and "it is a draft · checks: 1 failed" in text and "[Y]" not in text
-    app.feed(["Y"])
-    assert not app.hub.sure and "cannot be merged" in app.v.msg
+    assert "NOT READY" in text and "it is a draft · checks: 1 failed" in text and "Merge" not in text
+    assert app.hub.choices() == ["Preview the changes", "Send back"] and app.hub.gate_row == 1
+    app.hub.repo.merging = app.hub.gate
+    show(app, pull())
+    assert "Merge" not in screen(app)
 
 
-def test_n_writes_and_sends_nothing(app: _wintop.App, gate: list[_whub.Pull], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_send_back_writes_and_sends_nothing(app: _wintop.App, gate: list[_whub.Pull], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app, "send", lambda: pytest.fail("sent"))
-    app.feed(["n"])
-    assert app.v.buf.startswith("PR #12 goes back to you") and app.hub.area == "input" and app.v.target == app.hub.gate_job
+    press(app, "UP")
+    job = app.hub.gate_job
+    press(app, "\r")
+    assert app.v.buf.startswith("PR #12 goes back to you") and app.hub.area == "input" and app.v.target == job
+
+
+def test_the_gate_is_left_with_up_and_esc(app: _wintop.App, gate: list[_whub.Pull]) -> None:
+    press(app, "UP", "UP", "UP")
+    assert app.hub.area == "input"
+    to_merge(app)
+    press(app, "\x1b")
+    assert app.hub.area == "input" and not app.v.chat
 
 
 def test_a_closed_preview_stays_closed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -416,37 +478,205 @@ def test_a_request_goes_first_and_is_allowed_only_when_all_was_shown(app: _winto
     app.enter(app.m.roots[0].id)
     text = screen(app, h, w)
     assert "asks: Bash" in text and "of 72" in text and "QA GATE" not in text and app.hub.gate is None
+    assert "❯ Deny" in text and "  Allow once" in text
     assert app._ask_at
     app._ask_at -= 1
-    app.feed(["\x19"])
+    wait(app, 1)
+    app.feed(["DOWN"])
+    assert "❯ Allow once" in screen(app, h, w)
+    app.feed(["\r"])
     assert not got and "scroll to the end" in app.v.msg
     seen = text
     for _ in range(40):
         app.feed(["PGDN"])
         seen += screen(app, h, w)
     assert all(f"line {i} of it" in seen for i in range(70))
-    app.feed(["\x19"])
+    wait(app, 1)
+    app.feed(["\r"])
     assert got == [True]
 
 
-def test_deny_and_a_long_tool_name(app: _wintop.App) -> None:
+def asked(a: _wintop.App, body: str = "echo hi") -> list[bool]:
+    """In the session, one second after its request came up."""
+    a.enter(a.m.roots[0].id)
+    got = ask(a, body)
+    screen(a)
+    assert a._ask_at
+    a._ask_at -= 1
+    return got
+
+
+@pytest.mark.parametrize("allow", [True, False])
+@pytest.mark.parametrize("where", ["codex", "opencode"])
+@pytest.mark.parametrize(("h", "w"), [(45, 160), (24, 80), (14, 60)])
+def test_a_job_for_another_cli_is_read_whole_before_it_is_allowed(app: _wintop.App, where: str, h: int, w: int, allow: bool) -> None:
+    lead = app.m.roots[0]
+    lead.backend, lead.away, lead.state = _wclaude.Claude(), {"builder": (where, "m-1")}, "running"
+    said: list[dict[str, Any]] = []
+    lead.write = said.append  # type: ignore[method-assign]
+    name, given = _wclaude.TOOL + "builder", {"title": "fix it", "brief": "\n".join(f"step {i} of it" for i in range(200))}
+    lead.backend.read(lead, {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": name, "input": given}]}})
+    ask = {"subtype": "can_use_tool", "tool_name": name, "input": given, "tool_use_id": "t1"}
+    lead.backend.read(lead, {"type": "control_request", "request_id": "r", "request": ask})
+    app.enter(lead.kids["t1"].id)  # its own row; nothing can be written there, but this is answered there
+    seen = screen(app, h, w)
+    assert "❯ Deny" in seen and app._ask_at
+    app._ask_at -= 1
+    wait(app, 1)
+    app.feed(["DOWN"])
+    assert "❯ Allow once" in screen(app, h, w)
+    app.feed(["\r"])
+    assert not said and "scroll to the end" in app.v.msg
+    rows = dict.fromkeys(seen.split("\n"))  # each once, in their order
+    for _ in range(60):
+        app.feed(["PGDN"])
+        rows.update(dict.fromkeys(screen(app, h, w).split("\n")))
+    other = re.compile("PgUp/PgDn|Deny|Allow once|to choose|view only|●|ctx -")
+    flat = "".join("".join(x.replace("│", " ").split()) for x in rows if "│" in x and not other.search(x))
+    assert "".join(_wteam.handover("builder", where, "m-1").split()) in flat and "agent-top-team__builder" in flat
+    assert all(f"step{i}ofit" in flat for i in range(200))
+    if not allow:
+        app.feed(["UP"])
+        screen(app, h, w)
+    wait(app, 1)
+    app.feed(["\r"])
+    (got,) = [d["response"]["response"] for d in said]
+    assert got["behavior"] == ("allow" if allow else "deny") and got.get("updatedInput", given) == given and len(got) == 2
+
+
+def test_deny_is_chosen_and_a_long_tool_name(app: _wintop.App) -> None:
     name = "mcp__" + "x" * 90 + "_end"
     got = ask(app, "{}", name)
     app.enter(app.m.roots[0].id)
     assert "_end" in screen(app, 24, 80)
-    app.feed(["\x04"])
+    assert app._ask_at
+    app._ask_at -= 1
+    press(app, "\r")
     assert got == [False]
 
 
+@pytest.mark.parametrize("lines", [1, 30])
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (14, 80), (15, 80), (16, 80), (17, 80), (18, 80)])
+@pytest.mark.parametrize("tool", ["Bash", "mcp__claude_ai_Google_Drive__download_file_content", "mcp__" + "x" * 90 + "_end"])
+def test_the_tool_is_shown_before_a_request_counts_as_shown(app: _wintop.App, h: int, w: int, tool: str, lines: int) -> None:
+    ask(app, "\n".join(["{}"] * lines), tool)
+    app.enter(app.m.roots[0].id)
+    seen = screen(app, h, w)
+    for _ in range(40):
+        if app._ask_end:
+            break
+        app.feed(["PGDN"])
+        seen += screen(app, h, w)
+    assert app._ask_end and tool[-12:] in seen
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        [["DOWN", "\r"]],  # in one read
+        [["\r", "\r"]],
+        [["\x19"]],
+        [["y"], ["\x7f"]],
+        [["1"], ["\x7f"]],
+        [[*PASTE[0], *"DOWN", "\r", *PASTE[1]]],
+        [[*PASTE[0]], ["DOWN"], ["\r"], [*PASTE[1]]],
+        [["DOWN"], [*PASTE[0], "x", *PASTE[1]], ["\x7f"], ["\r"]],  # typing or pasting takes the choice back
+        [["DOWN"], ["\x15"], ["\r"]],
+        [["DOWN"], ["\t"]],
+        [["CLICK 9 9"]],
+    ],
+)
+def test_nothing_else_allows(app: _wintop.App, keys: list[list[str]]) -> None:
+    got = asked(app)
+    for k in keys:
+        wait(app, 1)
+        app.feed(k)
+        screen(app)
+    assert True not in got
+
+
+def test_an_arrow_and_an_enter_meant_for_the_text_do_not_answer(app: _wintop.App) -> None:
+    app.enter(app.m.roots[0].id)
+    app.feed([*"some text"])
+    got = ask(app, "echo hi")
+    screen(app)
+    app.feed(["DOWN"])  # the request came up just before
+    screen(app)
+    assert app.ask_row == 0 and app._ask_at
+    app._ask_at -= 1
+    press(app, "\r")
+    assert not got and app.v.buf == "some text" and "it is kept" in app.v.msg
+    press(app, "DOWN", "\r")  # still for the text, however long the request is there
+    assert not got and app.v.buf == "some text" and app.ask_row == 0
+    press(app, "\x15", "DOWN", "\r")  # now it is meant
+    assert got == [True] and not app.v.buf
+    press(app, "UP")
+    assert app.v.buf == "some text"
+
+
+def test_arrows_move_in_a_draft_while_a_request_waits(app: _wintop.App) -> None:
+    app.enter(app.m.roots[0].id)
+    app.feed(["o", "n", "e", "\n", "t", "w", "o"])
+    app.feed(["UP"])
+    got = ask(app, "echo hi")
+    screen(app)
+    assert app._ask_at
+    app._ask_at -= 1
+    at = app.v.pos
+    press(app, "DOWN")
+    assert app.v.pos > at and app.ask_row == 0
+    press(app, "\r")
+    assert not got and app.v.buf == "one\ntwo"
+
+
+def test_a_held_enter_never_answers(app: _wintop.App) -> None:
+    got = asked(app)
+    app.feed(["DOWN"])
+    screen(app)
+    app._entered = _wintop.time.monotonic()
+    for _ in range(50):
+        app.feed(["\r"])
+        screen(app)
+    assert not got
+
+
+def test_the_first_repeat_of_a_held_enter_does_not_answer_the_next_request(app: _wintop.App) -> None:
+    got = asked(app)
+    more = ask(app, "echo two")
+    press(app, "DOWN", "\r")
+    assert got == [True] and app._ask_at
+    app._ask_at -= 1
+    press(app, "\r", secs=0.7)
+    assert not more
+    press(app, "\r")
+    assert more == [False]
+
+
+def test_the_next_request_starts_with_deny(app: _wintop.App) -> None:
+    got = asked(app)
+    more = ask(app, "echo two")
+    press(app, "DOWN", "\r")
+    assert got == [True] and not more and app.ask_row == 0
+    assert app._ask_at
+    app._ask_at -= 1
+    press(app, "\r")
+    assert more == [False]
+
+
 def test_a_request_ends_the_question(app: _wintop.App, gate: list[_whub.Pull]) -> None:
-    app.feed(["Y"])
-    wait(app, 1)
+    press(app, "\r", "DOWN", "\r", "DOWN")
     ask(app, "echo hi")
     screen(app)
     app.m.roots[0].asks.clear()
     screen(app)
-    app.feed(["M"])
+    press(app, "\r")
     assert not gate
+
+
+def test_no_merge_question_while_a_request_waits(app: _wintop.App, gate: list[_whub.Pull]) -> None:
+    ask(app, "echo hi")
+    press(app, "\r")
+    assert not app.confirm and not gate
 
 
 # ---- QA Trace ----------------------------------------------------------------

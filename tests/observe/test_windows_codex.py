@@ -85,6 +85,11 @@ def run(text, turn):
                 requestedSchema=full)
 
         ask(0, "item/commandExecution/requestApproval", c, command="rm -rf " + "y" * 30000, cwd="w")
+    elif text == "wider":
+        def rights(a):
+            ask(2, "item/permissions/requestApproval", lambda a: done("T", turn), cwd="w", permissions={"network": {"enabled": True}})
+
+        ask(1, "item/fileChange/requestApproval", rights)
     elif text == "withdraw":
         send(id=9, method="item/commandExecution/requestApproval", params={"threadId": "T", "command": "ls"})
         note("serverRequest/resolved", threadId="T", requestId=9)
@@ -367,3 +372,43 @@ def test_exit_in_a_turn_fails_and_the_next_message_resumes(tmp_path: Path) -> No
     finally:
         close(conv)
     assert conv.proc is None and os.path.exists(log)
+
+
+READER, BUILDER = _winlive.Duty("reviewer", "Only look.", False, True), _winlive.Duty("builder", "Build it.", True, True)
+
+
+@pytest.mark.parametrize(("duty", "box"), [(READER, "read-only"), (BUILDER, "workspace-write")])
+@pytest.mark.parametrize("sid", ["", "T"])
+def test_a_role_has_its_sandbox_and_instructions_also_after_a_resume(tmp_path: Path, duty: _winlive.Duty, box: str, sid: str) -> None:
+    conv, log = make(tmp_path, extra=["--model", "big"], sid=sid)
+    conv.duty = duty
+    assert ("first message" in conv.backend.no_window(conv)) == (not sid)
+    try:
+        turn(conv, "hello")
+        (p,) = params(log, "thread/resume" if sid else "thread/start")
+        assert (p["sandbox"], p["developerInstructions"], p["model"]) == (box, duty.text, "big")
+        assert p["approvalPolicy"] == "untrusted" and p["approvalsReviewer"] == "user"
+        assert conv.backend.own_window(conv, "") == ["codex", "resume", "T", "-s", box] and not conv.backend.no_window(conv)
+        conv.send("wider")
+        pump_until(conv, lambda: conv.asks or conv.state != "running")
+        assert bool(conv.asks) == duty.writes  # a role that only reads cannot be given a file change
+        if conv.asks:
+            conv.answer(conv.asks[0], True)
+        pump_until(conv, lambda: conv.state != "running")
+        got = {d["id"]: d["result"] for d in sent(log) if "result" in d}
+        assert got == {1: {"decision": "accept" if duty.writes else "decline"}, 2: {"permissions": {}, "scope": "turn"}}
+    finally:
+        close(conv)
+
+
+def test_one_job_without_a_window(tmp_path: Path) -> None:
+    for duty, box in ((READER, "read-only"), (BUILDER, "workspace-write")):
+        argv, more = _wcodex.work(duty, "small")
+        assert argv[:4] == ["codex", "exec", "-m", "small"] and argv[argv.index("-s") + 1] == box and argv[-1] == "-" and not more
+        assert " --disable apps --disable plugins " in " ".join(argv)
+        assert {"--ignore-user-config", "--ignore-rules"} < set(argv) and not [
+            a for a in argv if "yolo" in a or "bypass" in a or "auto" in a
+        ]
+    err = "OpenAI Codex\n--------\nmodel: small-1\nsandbox: read-only\nsession id: s\n--------\nuser\nmodel: other\n"
+    assert _wcodex.worked(" ok\n", err, False) == ("ok", "small-1", "sandbox read-only · session id s")
+    assert _wcodex.worked("", "boom", False) == ("", "", "")
