@@ -915,7 +915,7 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
         keys = [(p.keys, "bold_gate"), (more, "gold_gate")]
         text: list[Line] = [[(t, "_gate")] for t in rows[first : first + body]]
         _shade(c, (y + height - body - 6, x, body + 6, width), width - 2, title, text, keys)
-        app.panel_drawn(first, min(len(rows), first + body), len(rows), width)
+        app.panel_drawn(first, min(len(rows), first + body), len(rows), width - 4)  # wrapped narrower than by `_panel`
         return body + 6
     pull = hub.repo.pull(app.folder(job)) if job else None
     if not pull or height < 12:
