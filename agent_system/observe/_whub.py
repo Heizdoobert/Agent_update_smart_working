@@ -910,12 +910,13 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
         body = max(2, min(len(rows), height * 2 // 3 - 7))
         app.panel_scroll = max(0, min(app.panel_scroll, len(rows) - body))
         first = app.panel_scroll
-        title: Line = [("◈ PERMISSION · " + p.title, "goldb_gate"), (f"  1 of {p.waiting}" if p.waiting > 1 else "", "gold_gate")]
+        count = f" 1 of {p.waiting}" if p.waiting > 1 else ""  # before the title, which may be cut
+        title: Line = [("◈ PERMISSION", "goldb_gate"), (count, "gold_gate"), (" · " + p.title, "goldb_gate")]
         more = f"   lines {first + 1}-{first + body} of {len(rows)} · PgUp/PgDn" if len(rows) > body else ""
         keys = [(p.keys, "bold_gate"), (more, "gold_gate")]
         text: list[Line] = [[(t, "_gate")] for t in rows[first : first + body]]
         _shade(c, (y + height - body - 6, x, body + 6, width), width - 2, title, text, keys)
-        app.panel_drawn(first, min(len(rows), first + body), len(rows), width)
+        app.panel_drawn(first, min(len(rows), first + body), len(rows), width - 4)  # wrapped narrower than by `_panel`
         return body + 6
     pull = hub.repo.pull(app.folder(job)) if job else None
     if not pull or height < 12:
@@ -1048,7 +1049,7 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
         return _finish(app, c)
     hits = [] if app.focus or hub.area != "input" else app.completion()
     if hits:  # nothing lies over a panel: what a request shows must be seen
-        n = max(0, min(len(hits), 6, stop - y - 8))
+        n = max(0, min(len(hits), 6, stop - y - 5))  # some rows at every size: the keys go through this list
         stop -= n
         if n:
             wb._completion(c, app, hits, stop, n)
