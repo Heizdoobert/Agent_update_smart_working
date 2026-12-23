@@ -469,6 +469,7 @@ _OUTER = (
 )
 _CTTY = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
 _MOUSE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b\[M(?s:...)")
+_CUT = re.compile(r"\x1b(?:\[(?:2(?:0[01]?)?)?)?\Z")
 BACK = "\x1d"  # ^]
 PUMP_SECS = 0.05
 MAX_REPLY = 65_536
@@ -502,6 +503,7 @@ class Pane:
             os.close(slave)
         self.stop_at = 0.0
         self.paste = False
+        self._held = ""
         self.closed = False  # it is always "readable" then: do not wait for it
         self._out = b""
 
@@ -519,12 +521,18 @@ class Pane:
         """Send what was typed, up to ^]. Returns what came after that key, None without it."""
         rest = None
         out = ""
-        for part in re.split(r"(\x1b\[20[01]~|\x1d)", text):
+        text, self._held = self._held + text, ""
+        if m := _CUT.search(text):  # a marker cut by the end of a read; a lone Esc is held only inside a paste
+            last = self.paste if (at := max(text.rfind("\x1b[200~"), text.rfind("\x1b[201~"))) < 0 else text[at + 4] == "0"
+            if last or len(m[0]) > 2:
+                text, self._held = text[: m.start()], m[0]
+        parts = re.split(r"(\x1b\[20[01]~|\x1d)", text)
+        for i, part in enumerate(parts):
             if part in ("\x1b[200~", "\x1b[201~"):
                 self.paste = part[4] == "0"
                 part = part if 2004 in self.screen.modes else ""
             elif part == BACK and not self.paste:
-                rest = text[text.index(BACK) + 1 :]
+                rest, self._held = "".join(parts[i + 1 :]) + self._held, ""
                 break
             elif not self.paste:
                 part = _MOUSE.sub(self._mouse, part)

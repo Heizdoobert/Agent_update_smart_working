@@ -431,3 +431,24 @@ def test_a_process_that_closed_its_terminal_is_not_waited_for(tmp_path: Path) ->
     assert not p.ended()
     p.stop(0)
     wait(p.ended)
+
+
+def test_a_paste_marker_cut_between_two_reads(tmp_path: Path) -> None:
+    p = pane(tmp_path, "import time; time.sleep(60)")
+    sent: list[bytes] = []
+    p._write = lambda: (sent.append(p._out), setattr(p, "_out", b""))  # type: ignore[method-assign, assignment, func-returns-value]
+    p.screen.feed(b"\x1b[?2004h")
+    for cut in range(1, 6):
+        sent.clear()
+        end = "\x1b[201~"
+        assert p.keys("\x1b[200~a\x1db" + end[:cut]) is None
+        assert p.keys(end[cut:]) is None and not p.paste
+        assert b"".join(sent) == b"\x1b[200~a\x1db\x1b[201~"
+        assert p.keys("\x1d") == ""  # the way back works
+    sent.clear()
+    assert p.keys("\x1b") is None and sent == [b"\x1b"]  # Esc itself is not held back
+    p.keys("\x1b[20")
+    p.keys("0~x")
+    assert p.paste
+    p.stop(0)
+    wait(p.ended)
