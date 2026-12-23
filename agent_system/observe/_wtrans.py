@@ -30,6 +30,7 @@ SMALL = 1 << 20  # largest .meta.json or registry file
 DEPTH = 4  # folders searched below subagents/
 LIVE_SECS = 2.0
 
+_JOB = re.compile(r"[0-9a-f]{8}")  # of a background session: goes into the arguments of `claude attach`
 _SID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -297,6 +298,27 @@ def title(path: str) -> str:
     return t.title.strip()
 
 
+def effort(path: str, answer: str) -> str:
+    """The reasoning effort that the CLI wrote beside the answer with this id, "" if it is not near the end."""
+    try:
+        fd, size, _, _ = _open(ROOT, path)
+        try:
+            tail = _pread(fd, 4 * PEEK, max(0, size - 4 * PEEK))
+        finally:
+            os.close(fd)
+    except (_No, OSError):
+        return ""
+    for ln in reversed(tail.split(b"\n")):
+        if answer.encode() in ln and b'"effort"' in ln:
+            try:
+                d = json.loads(ln)
+                if d["type"] == "assistant" and d["message"]["id"] == answer:
+                    return _short(d.get("effort"), 20)
+            except (ValueError, TypeError, KeyError, RecursionError):
+                pass  # cut off
+    return ""
+
+
 # ---- who runs a session -----------------------------------------------------
 
 
@@ -372,6 +394,33 @@ def waiting() -> dict[str, dict[str, Any]]:
                 "cwd": _short(d.get("cwd"), 300),
                 "started": began / 1000 if type(began) is int and 0 < began < 1 << 42 else 0.0,
             }
+    return out
+
+
+def running(sid: str) -> tuple[str, str] | None:
+    """(id for `claude attach`, folder) of the live process of ours that runs that session; the id is "" if it runs in a terminal."""
+    out = None
+    try:
+        _folder(SESSIONS)
+        names = os.listdir(SESSIONS)
+    except (_No, OSError):
+        return None
+    for name in names:
+        if not name.lower().endswith(".json"):  # never the *.key files
+            continue
+        try:
+            d = json.loads(_small(SESSIONS, os.path.join(SESSIONS, name)))
+        except (_No, OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(d, dict) or not isinstance(d.get("sessionId"), str) or d["sessionId"].lower() != sid.lower():
+            continue
+        pid, job, cwd = d.get("pid"), d.get("jobId"), d.get("cwd")
+        if type(pid) is not int or not 0 < pid < 1 << 32 or not _running(pid, d.get("procStart"), d.get("pidDomain")):
+            continue
+        if d.get("kind") == "bg" and isinstance(job, str) and _JOB.fullmatch(job):
+            return job, cwd if isinstance(cwd, str) else ""
+        if d.get("kind") == "interactive":
+            out = "", ""
     return out
 
 
@@ -461,7 +510,7 @@ class Transcript(chat.Conv):
 
     def poll(self) -> bool:
         """Read what is new. True if anything changed."""
-        before = (self.state, self.model, self.role, self.desc, self.cwd)
+        before = (self.state, self.model, self.role, self.desc, self.cwd, self.mode)
         self._changed, problem = False, ""
         stamp = self._look()
         if self.problem or stamp != self._stamp or self._more:  # else nothing to open: this runs on the screen's thread
@@ -488,7 +537,7 @@ class Transcript(chat.Conv):
             if self.agent and not problem:
                 self._meta()
         self._state()
-        return self._changed or before != (self.state, self.model, self.role, self.desc, self.cwd)
+        return self._changed or before != (self.state, self.model, self.role, self.desc, self.cwd, self.mode)
 
     def _look(self) -> tuple[tuple[int, int, int], ...]:
         """Size, time and id of the transcript and of its description: enough to see that nothing happened."""
@@ -557,6 +606,8 @@ class Transcript(chat.Conv):
 
     def _record(self, d: dict[str, Any]) -> None:
         typ = d.get("type")
+        if typ in ("user", "permission-mode"):
+            self.mode = _short(d.get("permissionMode"), 20) or self.mode
         if typ not in ("user", "assistant", "attachment") or (d.get("isSidechain") and not self.agent):
             return
         uid = d.get("uuid")
@@ -580,6 +631,7 @@ class Transcript(chat.Conv):
             self._assistant(d, at)
         elif d.get("isCompactSummary"):
             self._note("the conversation was compacted here")
+            self.used = 0  # not known until the next answer
         elif not d.get("isMeta") and not d.get("isVisibleInTranscriptOnly"):
             content = d["message"]["content"]
             for b in content if isinstance(content, list) else ():
@@ -617,6 +669,7 @@ class Transcript(chat.Conv):
         if model != "<synthetic>":
             self.model = _short(model, 60) or self.model
             self.used = chat.tokens(m.get("usage")) or self.used
+            self.effort = _short(d.get("effort"), 20)
         error = bool(d.get("isApiErrorMessage"))
         for b in m["content"]:
             kind = b.get("type")

@@ -257,3 +257,45 @@ def test_the_picker_takes_the_chosen_platform(app: _wintop.App, right: list[str]
     app.feed(right)
     app.feed(["\r"])
     assert app.short_target() == "new codex conversation"
+
+
+@linux
+@pytest.mark.parametrize("key", ["\r", "\x0f"])
+def test_a_platform_takes_the_place_of_an_attached_session(app: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    sid = "0f8b6c1e-1111-4222-8333-944455556666"
+    monkeypatch.setenv("AGENT_EVENTS_DIR", "unused")  # the CLI above prints it
+    monkeypatch.setattr(app, "_look_running", lambda job_id: ("", "0f8b6c1e", str(tmp_path)))
+    codex = Live(1, app.m.backends["codex"], str(tmp_path), [], app.m.conv_event)  # type: ignore[arg-type]
+    app.m.roots.append(codex)
+    assert app.attach(f"main:{sid}")
+    app.start_pane(45, 160)
+    until(lambda: "CLAUDE SCREEN attach 0f8b6c1e" in screen(app))
+    app.hub.tab = 1
+    app.feed(["\x1d"])
+    assert app.hub.tab == 0 and app.v.sel == f"main:{sid}" and "stays open" in app.v.msg
+    mark(app, "opencode")
+    app.feed([key])
+    assert "end it first" not in app.v.msg
+    until(lambda: app.pump() and bool(app.open))
+    assert app.open and app.open[0] == ["opencode"] and not app.attached
+    assert not codex.items and codex.state == "new"  # nothing of the attached one is put into another conversation
+    app.start_pane(45, 160)
+    until(lambda: "OPENCODE SCREEN" in screen(app))
+    app.close()
+
+
+@linux
+@pytest.mark.parametrize(("runs", "said"), [("0f8b6c1e", "keeps running"), ("", "has ended")])
+def test_an_attached_session_that_is_left_from_inside_goes_back_to_the_list(
+    app: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: str, said: str
+) -> None:
+    row = "main:0f8b6c1e-1111-4222-8333-944455556666"
+    monkeypatch.setenv("AGENT_EVENTS_DIR", "unused")  # the CLI above prints it
+    monkeypatch.setattr(app, "_look_running", lambda job_id: ("", "0f8b6c1e", str(tmp_path)))
+    assert app.attach(row)
+    app.start_pane(45, 160)
+    until(lambda: "CLAUDE SCREEN" in screen(app))
+    monkeypatch.setattr(app, "_look_running", lambda job_id: ("", runs, str(tmp_path)))
+    app.feed(["\r"])
+    until(lambda: app.pump() and app.pane is None)
+    assert said in app.v.msg and app.hub.tab == 0 and app.v.sel == row and not app.focus and not app.m.roots

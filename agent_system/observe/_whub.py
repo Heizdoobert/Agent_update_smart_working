@@ -1333,7 +1333,7 @@ def _shade(c: wb._Canvas, r: Rect, lines: Sequence[Line]) -> int:
 def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], int, int], who: str) -> None:
     hub, v, w = app.hub, app.v, c.w
     rows, row, col = text
-    mine = hub.area == "input" and not app.picker
+    mine = hub.area == "input" and not app.picker and not app.bar.state
     keys = _fit(_box_keys(app), w - 8)
     c.box(y, 0, height, w, "cyan" if mine else "border", [], [(keys, "dim")] if keys else [])
     info: Line = [(wb._cut(app.header(), w - 30), "dim")]
@@ -1376,7 +1376,7 @@ def _box_keys(app: Any) -> list[str]:
     elif root:
         cli = bool(getattr(root, "sid", "") or blank(root)) and root.state != "running"
     else:
-        cli = bool(job and getattr(job, "row", None) and not app.resumable(job.id)[0])
+        cli = bool(job and getattr(job, "row", None) and (app.running(job.id)[1] or not app.resumable(job.id)[0]))
     keys = (("^K new or change", True), ("^O real CLI", cli), ("^T chat/steps", app.v.chat), ("^R team", True), ("^C stop", here or runs))
     return [*(k for k, works in keys if works), "^Q quit"]
 
@@ -1413,7 +1413,7 @@ def _status(c: wb._Canvas, app: Any) -> None:
 def _hints(app: Any, w: int) -> Line:
     """The keys that do something now, and what."""
     hub, v = app.hub, app.v
-    if app.picker or hub.sure:  # they have keys of their own
+    if app.picker or hub.sure or app.bar.state:  # they have keys of their own
         return []
     if v.chat:
         view_only = bool(app.refusal(v.target))
@@ -1465,12 +1465,17 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     everyone = app.everyone()
     jobs = app.jobs()
     job = app.selected()
-    v.moving = any(wb.moves(j) for j in everyone)
+    app.bar.look(job)
+    v.moving = any(wb.moves(j) for j in everyone) or app.bar.state == "list"
     if app.pane:
         app.pane.resize(*wb.pane_box(h, w)[2:])  # one size, with and without the keys: it does not draw all anew each time
         app.pane.shown = app.focus or bool(job and job.id == app.pane_job)
+    app.bar.shown = h >= (34 if app.panel() and not app.focus else wb.BAR)  # in a low window a request needs the row
+    foot = 1 + int(app.bar.shown)
+    if app.bar.shown and not app.team:
+        c.put(h - 2, 1, app.bar.line(job, w - 2), w - 1)
     if app.focus:
-        wb._window(c, app, 0, 0, w, h - 1)
+        wb._window(c, app, 0, 0, w, h - foot)
         _status(c, app)
         return _finish(app, c)
     inside = v.chat and not app.team  # a session: nothing else has the keys
@@ -1486,8 +1491,8 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     text = wb._input_rows(v.buf, v.pos, w - 7 - wid(who))
     high = max(1, min(6 if h >= 24 else 3, len(text[0]))) + 2
     air = int(h > 45 and not inside)
-    y, stop = 2 + air, h - 1 - high - air  # the panels are between
-    _input(c, app, h - 1 - high, high, text, who)
+    y, stop = 2 + air, h - foot - high - air  # the panels are between
+    _input(c, app, h - foot - high, high, text, who)
     _status(c, app)
     if app.picker:
         wb._picker(c, app, app.picker, y, stop - y)
@@ -1501,7 +1506,9 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     if inside:
         hub.gate = None
         stop -= _gate(c, app, (0, 0, stop, w), None)
-        if stop >= 4:
+        if app.bar.state == "list":
+            app.bar.draw(c, (0, 1, stop, w - 2))
+        elif stop >= 4:
             wb._conversation(c, app, job, 0, 1, w - 2, stop)
         return _finish(app, c)
     height = stop - y
@@ -1526,6 +1533,8 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
         inner = (y, x, height, width)
         if height < 1:
             pass
+        elif app.bar.state == "list":
+            app.bar.draw(c, inner)
         elif hub.kanban:
             _kanban(c, jobs, job, inner)
         elif hub.tab == 1:

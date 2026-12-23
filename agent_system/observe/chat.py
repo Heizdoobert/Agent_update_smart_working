@@ -230,6 +230,7 @@ class Conv:
         self.error, self.secs = "", 0.0
         self.cost: float | None = None
         self.used = self.window = 0  # tokens in its context, and how many fit in; 0 = not known
+        self.effort = self.mode = ""  # reasoning effort and permission mode, as the CLI names them; "" = not known
         self.proc: subprocess.Popen[bytes] | None = None
         self.started, self.stop_at, self.kills = 0.0, 0.0, 0
         self.out, self.err, self.skip = b"", b"", False

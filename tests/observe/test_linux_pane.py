@@ -610,3 +610,23 @@ def test_no_key_suspends_the_cli(tmp_path: Path) -> None:
     p.keys("a\x19b\x1ac\x1b[200~\x1a\x1b[201~\r")  # ^Y suspends on macOS, ^Z everywhere, in line mode; claude acts on ^Z itself
     wait(lambda: r"'a\x19bc\x1a'" in text(p))
     end_now(p)
+
+
+def test_leaving_an_attached_session_says_so_and_goes_to_the_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = window(tmp_path)
+    monkeypatch.setattr(a, "_look_running", lambda job_id: ("", job_id[-8:], str(tmp_path)))
+    monkeypatch.setattr(chat, "resolve", lambda argv: [sys.executable, "-c", "import time; time.sleep(60)"])
+    first, second = f"main:{SID}", f"main:{SID[:-8]}11112222"
+    assert a.attach(first)
+    a.start_pane(30, 120)
+    assert a.focus and a.attached
+    a.feed(["\x1d"])
+    assert not a.focus and a.attach(first) and a.focus and not a.open  # back into the same one, no second client
+    a.feed(["\x1d"])
+    assert a.attach(second)
+    wait(lambda: a.pump() and bool(a.open))
+    assert a.open and a.open[0][2] == "11112222" and a.pane is None
+    a.start_pane(30, 120)
+    a._end_pane()
+    wait(lambda: a.pump() and a.pane is None)
+    assert "keeps running" in a.v.msg and not a.attached and not a.open

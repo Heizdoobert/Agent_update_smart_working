@@ -393,7 +393,7 @@ def test_the_pane_is_drawn_where_pane_box_says(tmp_path: Path, h: int, w: int) -
     a.pane, a.focus, a.pane_hint, a.pane_job = pane, True, "claude", ""
     everything = a.draw(h, w)
     ops = [op for op in everything if op[3].startswith("pty")]
-    assert ops[-1][0] == h - 2 and everything[-1][0] == h - 1  # and no row is left over
+    assert ops[-1][0] == h - 2 - (h >= _winboard.BAR) and everything[-1][0] == h - 1  # and no row is left over
     assert (ops[0][0], ops[0][1], len(ops), len(ops[0][2])) == _winboard.pane_box(h, w)
     assert ops[0][2][0] == "A" and all(op[2].endswith("$") for op in ops)  # from its first row on, to its last column
     assert pane.at == _winboard.pane_box(h, w)[:2] and a.v.cursor == (ops[0][0] + rows - 1, ops[0][1] + cols - 1)
