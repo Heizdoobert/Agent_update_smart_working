@@ -186,6 +186,7 @@ class Job(top.Job):
     result: str = ""
     new: bool = False  # finished and not looked at yet
     needs_you: str = ""
+    used: int = 0  # tokens in its context; 0 = not known
     turn: str = ""  # a session from elsewhere whose turn ended: what it said last
     old: bool = False  # idle or stale for long
     platform: str = ""
@@ -467,6 +468,7 @@ class Model(top.Model):
             state,
             chat.clean(f"{c.backend.name} #{c.n}: {desc}"),
             conv=c,
+            used=c.used,
             role=role,
             model=chat.clean(str(getattr(c, "model", "") or "")),
             description=chat.clean(desc),
@@ -586,6 +588,8 @@ class Model(top.Model):
         n.kids = []
         j = n.job
         j.state, j.now = n.said, self._doing(key, wall) if n.said == "running" and not flow else ""
+        t = self.transcripts.get(key)
+        j.used = t.used if t else 0
         j.needs_you, j.turn, j.token = "", "", r.get("ended_at") if n.said in _winboard.FINISHED else None
         if flow and r["agent_type"] == "plan":
             j.progress = self.progress(key)
@@ -2160,8 +2164,8 @@ class App(top.App):
         now = time.monotonic()
         if now - self._polled >= 0.5:
             self._polled = now
-            t = self.m.transcript(self.selected())
-            if t:
+            self.m.transcript(self.selected())  # loads it
+            for t in list(self.m.transcripts.values()):  # all that are loaded: their rows show tokens
                 changed |= bool(t.poll())
             changed |= self.m.look_up_titles()
             self.bar.poll()

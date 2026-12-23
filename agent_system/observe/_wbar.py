@@ -22,10 +22,6 @@ def _tint(percent: float) -> str:
     return "green" if percent < 70 else "gold" if percent < 90 else "red"
 
 
-def _count(n: int) -> str:
-    return f"{n / 1e6:.3g}M" if n >= 999_500 else f"{n / 1000:.0f}k" if n >= 1000 else str(n)
-
-
 def ours(job: Any) -> bool:
     """An agent from elsewhere that runs under our account."""
     return bool(job and job.row and not job.id.startswith("flow:") and job.row.get("uid") in (None, top._uid()))
@@ -69,9 +65,9 @@ def line(app: Any, job: Any, width: int, focused: bool = False) -> Line:
             percent = 100 * context[0] / context[1]
             ctx: Line = [("ctx ", "comment"), (f"{'' if conv.window else '~'}{percent:.0f}%", _tint(percent))]
             if "tokens" not in gone:
-                ctx.append((f" {_count(context[0])}/{_count(context[1])}", "comment"))
+                ctx.append((f" {_winboard._count(context[0])}/{_winboard._count(context[1])}", "comment"))
         else:
-            ctx = [("ctx ", "comment"), (f"{_count(used)} tokens" if used else "-", "" if used else "comment")]
+            ctx = [("ctx ", "comment"), (f"{_winboard._count(used)} tokens" if used else "-", "" if used else "comment")]
         parts: list[tuple[str, Line]] = [("ctx", ctx)]
         for label in ("effort", "mode"):
             value = clip(clean(getattr(conv, label, "")), 20)

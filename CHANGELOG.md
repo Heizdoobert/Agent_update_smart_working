@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- agent-top on Windows, Flow: each row shows the tokens in the context of its agent, where known, and the titles of sub-agents are coloured by depth.
 ### Fixed
 - `agent-top` in Windows Terminal: after `/open` (or a CLI of PLATFORMS) gave the screen back, the top rows kept the terminal's own background until the window was resized.
 - Windows: `agent-system`, `python -m agent_system.memory.approved` and the forwarder dry run write UTF-8 to a pipe. Before, Vietnamese text ended them with `UnicodeEncodeError`.
