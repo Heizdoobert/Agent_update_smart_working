@@ -18,10 +18,11 @@ import time
 import urllib.request
 from collections import Counter
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import Any
 
 from agent_system.observe import _winboard as wb
-from agent_system.observe import _wteam, chat
+from agent_system.observe import _wteam, chat, redact
 from agent_system.observe._wrole import TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -395,6 +396,7 @@ class Hub:
         self.gate_job = ""  # that was selected then
         self.sure: tuple[Pull, str, float] | None = None  # Y was pressed on it, with which job selected, and when
         self.asked: tuple[Pull, str, float] | None = None  # the same, for the one key after Y
+        self.mark = ("", "", 0)  # QA Trace: the job, the command at the top of what is shown, and its line then
 
     @property
     def kind(self) -> str:
@@ -882,14 +884,42 @@ def _changes(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
     _lines(c, app.hub, [_coloured(ln) for ln in lines], (y + 1, x, height - 1, width))
 
 
+@lru_cache(maxsize=512)
+def _masked(text: str) -> str:
+    """Text of a session as it may be shown: without secrets, which an escape sequence in the middle would hide."""
+    return redact.mask_text("\n".join(clean(ln) for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))
+
+
+@lru_cache(maxsize=512)
+def _evidence(name: str, inp: str, text: str) -> tuple[str, list[str]]:
+    """(a command, the last lines it printed). All of it is masked before anything is cut."""
+    try:
+        d = json.loads(inp)
+        if redact.sensitive_input(name, d):
+            return "it reads or writes a file with secrets: not shown", []
+        d = {k: _masked(v.strip()) for k, v in d.items() if isinstance(v, str)}
+        command = wb._target(json.dumps(d)) + (" …" if "\n" in d.get("command", "") else "")
+    except (ValueError, AttributeError, TypeError, RecursionError):  # it is still being written
+        command = wb._target(_masked(inp))
+    return command, [ln for ln in _masked(text).split("\n") if ln.strip()][-2:]
+
+
+@lru_cache(maxsize=16)
+def _result(text: str, width: int) -> list[Line]:
+    return chat.fmt(_masked(text).strip("\n"), width)
+
+
 def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) -> None:
     """The reviewers' jobs, and of one of them the result with every command it ran."""
     y, x, height, width = r
-    jobs = reviews(everyone)
+    hub, jobs = app.hub, reviews(everyone)
     if not jobs:
         c.put(y, x, [("No reviewer has worked yet.", "comment")], x + width)
         return
-    at = next((i for i, j in enumerate(jobs) if job and j.id == job.id), 0)
+    ids = [j.id for j in jobs]
+    at = ids.index(job.id) if job and job.id in ids else 0
+    if not (job and job.id in ids) and hub.scroll and hub.mark[0] in ids:  # a new job does not take away what is being read
+        at = ids.index(hub.mark[0])
     room = min(len(jobs), max(1, height // 3))
     first = max(0, min(at - room // 2, len(jobs) - room))
     for i, j in enumerate(jobs[first : first + room], first):
@@ -900,25 +930,38 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
         sign, style = SIGNS[kind]
         secs = wb._secs(j, dt.datetime.now(dt.UTC))
         tail = f" {wb._ago(secs) if secs is not None else '':>6}"
-        c.put(y, x, [(f"{sign} ", style + bg), (j.description, "bold" + bg), (f"  {j.result or j.now}", "comment" + bg)], x + width - 7)
+        said = [(_masked(j.description), "bold" + bg), (f"  {_masked(j.result or j.now)}", "comment" + bg)]
+        c.put(y, x, [(f"{sign} ", style + bg), *said], x + width - 7)
         c.put(y, x + width - 7, [(tail, "comment" + bg)], x + width)
         y += 1
     j, items = jobs[at], app.items(jobs[at])
     c.raw(y, x, "─" * width, "dark")
     lines: list[Line] = [[("RESULT", "purpleb"), (f"  {j.state}", "comment")]]
-    said = next((i for i in reversed(items) if i.kind == "text" and i.text.strip()), None)
-    if said:
-        lines += said.lines(width, False)
+    last = next((i.text for i in reversed(items) if i.kind == "text" and i.text.strip()), "")
+    if last:
+        lines += _result(last, width)
     else:
-        lines += [[(i.text, "comment")] for i in items if i.kind == "note"] or [[("none yet", "comment")]]
+        lines += [[(_masked(i.text), "comment")] for i in items if i.kind == "note"] or [[("none yet", "comment")]]
     runs = [i for i in items if i.kind == "tool" and wb._kind(i.name) == "run"]
-    lines += [[], [("EVIDENCE", "purpleb"), (f"  {len(runs)} command{'s' if len(runs) != 1 else ''} it ran, the newest first", "comment")]]
+    many = f"{len(runs)} command{'s' if len(runs) != 1 else ''} it ran, the newest first"
+    if items and all(i.kind == "note" for i in items):
+        many = "not known"
+    lines += [[], [("EVIDENCE", "purpleb"), (f"  {many}", "comment")]]
+    starts = {"": 0}
     for run in reversed(runs):
+        starts[run.id] = len(lines)
         sign, style = {"ok": ("✔", "green"), "run": ("◐", "")}.get(run.status, ("✖", "red"))
-        lines.append([(f"{sign} ", style), ("$ ", "comment"), (wb._target(run.inp), "")])
-        out = [ln for ln in run.text[-2000:].split("\n") if ln.strip()]
-        lines += [[("    " + ln, "comment")] for ln in out[-2:]]
-    _lines(c, app.hub, lines, (y + 1, x, height - (y + 1 - r[0]), width))
+        command, out = _evidence(run.name, run.inp, run.text)
+        lines.append([(f"{sign} ", style), ("$ ", "comment"), (command, "")])
+        lines += [[("    " + ln, "comment")] for ln in out]
+    shown, run_id, was = hub.mark
+    if shown != j.id:
+        hub.scroll = 0
+    elif hub.scroll:  # newer commands came above the one that is being read
+        hub.scroll += starts.get(run_id, was) - was
+    _lines(c, hub, lines, (y + 1, x, height - (y + 1 - r[0]), width))
+    top = max((n, i) for i, n in starts.items() if n <= hub.scroll)
+    hub.mark = j.id, top[1], top[0]
 
 
 def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:

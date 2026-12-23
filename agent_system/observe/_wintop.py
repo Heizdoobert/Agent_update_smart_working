@@ -21,7 +21,7 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, cast
 
-from agent_system.observe import _wfiles, _whub, _winboard, _wrole, _wteam, chat, roster, top
+from agent_system.observe import _wfiles, _whub, _winboard, _wrole, _wteam, chat, redact, roster, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -117,8 +117,9 @@ def _aged(text: str, secs: float) -> str:
     return f"{text} {_winboard._ago(secs)}" if secs > LONG else text
 
 
+@functools.lru_cache(maxsize=256)
 def _first_line(text: str) -> str:
-    return chat.clean(next((ln for ln in text[:2000].split("\n") if ln.strip()), "").strip())[:200]
+    return redact.mask_text(chat.clean(next((ln for ln in text[:2000].split("\n") if ln.strip()), "").strip()))[:200]
 
 
 def _tally(todos: chat.Todos | None) -> tuple[int, int] | None:

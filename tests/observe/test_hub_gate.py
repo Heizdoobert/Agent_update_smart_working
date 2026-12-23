@@ -1,4 +1,4 @@
-"""The gate of the hub: what may be merged, the two keys it takes, and a request for permission in it."""
+"""The gate of the hub: what may be merged, the two keys it takes, a request for permission in it, and the QA Trace."""
 
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _whub, _wintop, _wteam, top
+from agent_system.observe import _whub, _winboard, _wintop, _wteam, chat, top
 from agent_system.observe._whub import pull_of
 from agent_system.observe._winlive import Ask, Driver, Live
+from agent_system.observe._wrole import TEAM
 
 SHA = "a" * 40
 PASTE = "\x1b[200~", "\x1b[201~"
@@ -393,3 +394,72 @@ def test_a_request_ends_the_question(app: _wintop.App, gate: list[_whub.Pull]) -
     screen(app)
     app.feed(["M"])
     assert not gate
+
+
+# ---- QA Trace ----------------------------------------------------------------
+
+BEARER, PASSWORD = "Bearer abcdef0123456789xyz", 'PASSWORD="hunter two'
+
+
+def reviewer(n: int, **own: Any) -> _wintop.Job:
+    return _wintop.Job(f"r{n}", "done", "", group=TEAM["reviewer"][0], description=f"review {n}", began=float(n), **own)
+
+
+def ran(n: int, command: str, text: str, status: str = "ok") -> chat.Item:
+    return chat.Item("tool", text, f"t{n}", "Bash", json.dumps({"command": command}), status)
+
+
+def trace(a: _wintop.App, jobs: list[_wintop.Job], items: list[chat.Item], job: Any = None, height: int = 20) -> str:
+    a.items = lambda _: items  # type: ignore[method-assign, assignment]
+    c = _winboard._Canvas(height, 90)
+    _whub._trace(c, a, job, jobs, (0, 0, height, 90))
+    return top.plain(c.ops, height, 90)
+
+
+def test_newest_first_with_result_and_evidence(app: _wintop.App) -> None:
+    text = trace(
+        app, [reviewer(1), reviewer(2)], [ran(1, "pytest", "3 passed"), ran(2, "ruff", "bad", "fail"), chat.Item("text", "All good")]
+    )
+    at = [text.index(s) for s in ("review 2", "review 1", "RESULT", "All good", "2 commands", "✖ $ ruff", "✔ $ pytest", "3 passed")]
+    assert at == sorted(at)
+
+
+def test_unreadable_transcript_says_so(app: _wintop.App) -> None:
+    text = trace(app, [reviewer(1)], [_wintop._UNREAD])
+    assert "no transcript of this agent can be read" in text and "not known" in text and "0 commands" not in text
+
+
+def test_secrets_are_masked_before_anything_is_cut(app: _wintop.App) -> None:
+    long = "x" * 280
+    items = [
+        ran(1, f"curl -H 'Authorization: {BEARER}' {long}", f'> Authorization: {BEARER}\n{PASSWORD}"'),
+        ran(2, f'echo {long} {PASSWORD}{long}"', "a Bea\x1b[1mrer abcdef0123456789xyz"),
+        ran(3, "cat .env", "plain words of a secrets file"),
+        chat.Item("tool", "", "t4", "Bash", '{"command": "curl -H \'Authorization: ' + BEARER, "run"),
+        chat.Item("text", f'I used {BEARER} and {PASSWORD}"'),
+    ]
+    text = trace(app, [reviewer(1, result=f"I used {BEARER}")], items, height=40)
+    assert "REDACTED" in text
+    for secret in ("abcdef", "hunter", "secrets file: no", "plain words"):
+        assert secret not in text
+    assert "hunter" not in _wintop._first_line("x" * 180 + f' {PASSWORD}{long}"')
+
+
+def test_output_cannot_reach_the_terminal_raw(app: _wintop.App) -> None:
+    trace(app, [reviewer(1)], [ran(1, "echo \x1b]0;t\x07a\u202eb", "\x1b[2Jred\x9b1m\r50%\r100%\x00\x1b")])
+    c = _winboard._Canvas(20, 90)
+    _whub._trace(c, app, None, [reviewer(1)], (0, 0, 20, 90))
+    assert all(t.isprintable() for _, _, t, _ in c.ops)
+
+
+def test_the_place_is_kept_when_more_is_run(app: _wintop.App) -> None:
+    items = [ran(i, f"cmd-{i}.", "out") for i in range(40)]
+    jobs = [reviewer(1)]
+    trace(app, jobs, items)
+    app.hub.scroll = 21
+    before = trace(app, jobs, items).split("RESULT")[-1].split("\n")[3:]
+    items += [ran(i, f"cmd-{i}.", "out\nand more") for i in range(40, 45)]
+    after = trace(app, [*jobs, reviewer(2)], items)
+    assert "review 2" in after and [ln for ln in before if "cmd" in ln][1] in after
+    app.hub.scroll = 0
+    assert "cmd-44." in trace(app, jobs, items)
