@@ -327,7 +327,7 @@ class Hub:
         self.only = False  # the middle shows that role alone
         self.bind = 0
         self.scan, self.repo = Scan(app.v.cwd), Repo()
-        self.cfg, self.bad = _wteam.load()
+        self.cfg, self.bad, self.seen = _wteam.read()
         self.small = False  # the window is too small to show anything
         self.alone = False  # the key came by itself, not with other input
         self.gate: Pull | None = None  # as it was last drawn
@@ -354,34 +354,37 @@ class Hub:
         """Once: what `_wteam.save` refuses is said and not tried again."""
         v = self.app.v
         try:
-            _wteam.save(cfg)
+            self.seen, moved = _wteam.save(cfg, self.seen)
         except (OSError, ValueError) as e:
-            v.msg = f"not saved: {getattr(e, 'strerror', None) or e}"
+            v.msg = f"not saved: {getattr(e, 'strerror', None) or e}".replace("reopen it", "^R reads it again")
             return False
         self.cfg, self.bad = {k: dict(own) for k, own in cfg.items()}, ""
-        v.msg = "saved: the next session with the team gets it ([S] starts one)"
+        v.msg = f"saved; the old file is now {moved}" if moved else "saved: the next session with the team gets it ([S] starts one)"
         return True
 
     def change(self, **own: Any) -> None:
         self.save({k: {**old, **own} if k == self.kind else old for k, old in self.cfg.items()})
 
     def show_team(self) -> None:
-        self.cfg, self.bad = _wteam.load()
+        self.cfg, self.bad, self.seen = _wteam.read()
         self.area, self.app.v.msg = "binding", self.bad
 
     def recommend(self) -> None:
         cfg = {k: dict(own) for k, own in self.cfg.items()}
         _wteam.recommend(cfg)
         new = [f"{SHORT[k]} {own['model']}" for k, own in cfg.items() if own["model"] != self.cfg[k]["model"]]
-        if not new:
+        if not new and not self.bad:
             self.app.v.msg = "every role has its recommended model already"
         elif self.save(cfg):
-            self.app.v.msg = f"recommended models saved: {', '.join(new)}"
+            self.app.v.msg += f"; recommended models: {', '.join(new) or 'no change'}"
 
     def start_team(self) -> None:
         app, v = self.app, self.app.v
         if "claude" not in app.m.backends:
             v.msg = "claude is not available"
+            return
+        if self.bad or _wteam.read()[2] != self.seen:
+            v.msg = f"{self.bad}; [P] saves them" if self.bad else "team.json changed on disk: ^R reads it again, then [S]"
             return
         app.choice["claude"] = app.choice.get("claude", ("", ""))[0], _wteam.NAME
         v.target, v.sel, v.scroll, self.area = "claude", None, 0, "input"
@@ -693,7 +696,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     c.put(y + 1, x + 1, [(TEAM[hub.kind][0], "orange"), ("  on" if on else "  off", "green" if on else "comment")], end)
     # what the role can do is always there as a whole: one with a shell must not look as if it could only read
     tools = _wteam.limits(hub.kind)
-    foot: list[Line] = [[("TOOLS", "comment")], *([("  " + tools[a:b], "")] for a, b in wb._layout(tools, width - 4))]
+    foot: list[Line] = [[], [("TOOLS", "comment")], *([("  " + tools[a:b], "")] for a, b in wb._layout(tools, width - 4))]
     if mine:
         foot.append([("[Space] on/off  [S] Start", "cyan")])
     stop -= len(foot)
@@ -701,6 +704,9 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         c.put(stop + i, x + 1, ln, end)
     y += 2 + gap
 
+    for a, b in wb._layout(hub.bad, width - 2) if hub.bad else ():
+        c.put(y, x + 1, [(hub.bad[a:b], "gold")], end)
+        y += 1
     lines: list[tuple[Line, str]] = []  # and the background of its row
     at, before = 0, ""
     for i, (kind, text, chosen, why) in enumerate(hub.entries()):
@@ -727,6 +733,8 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     room = max(0, stop - y)
     first = max(0, min(at - room // 2, len(lines) - room)) if mine else 0
     for i, (line, bg) in enumerate(lines[first : first + room]):
+        if room > 1 and i == room - 1 and first + room < len(lines):
+            line, bg = [("  …", "comment")], ""
         if bg:
             c.raw(y + i, x, " " * width, "base" + bg)
         c.put(y + i, x + 1, line, end)
