@@ -106,7 +106,8 @@ def read(folder: str, but: str = "") -> list[Run]:
             if len(raw) > MAX_FILE:
                 continue
             for d in json.loads(raw)["runs"]:
-                run = Run(**{k: v for k, v in d.items() if k in names} | {"result": "\n".join(d["result"])})
+                own: dict[str, Any] = {k: v for k, v in d.items() if k in names}
+                run = Run(**{**own, "result": "\n".join(d["result"])})
                 if run.state in OVER and time.time() - float(run.ended) < FRESH:
                     out.append(run)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
