@@ -557,3 +557,14 @@ def test_sessions_keep_their_place_when_a_helper_starts() -> None:
     new.__dict__.update(group="coder", session="one", session_title="one", began=9.0)
     a.jobs().append(new)
     assert order() == ["two", "one", "three"]
+
+
+def test_a_heading_counts_each_job_once() -> None:
+    j = Job("n", description="asks", state="idle", needs_you="an open dialog")
+    j.__dict__.update(group="coder", session="s", session_title="t", began=1.0)
+    a = App([j])
+    a.tree = False
+    out = render(a, 30, 160)
+    assert "1 needs you" in out and "1 idle" not in out
+    j.state = "done"
+    assert "1 done" not in render(a, 30, 160)

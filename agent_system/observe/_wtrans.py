@@ -364,7 +364,8 @@ def waiting() -> dict[str, dict[str, Any]]:
         if not isinstance(sid, str) or not _SID.fullmatch(sid) or type(pid) is not int or not 0 < pid < 1 << 32:
             continue
         began = d.get("startedAt")
-        if _running(pid, d.get("procStart"), d.get("pidDomain")) is not None:  # a crashed one may have left the word behind
+        # A crashed one may have left the word behind; 0.0 ("cannot tell") is left out too, or it would stay for ever.
+        if _running(pid, d.get("procStart"), d.get("pidDomain")):
             out[sid.lower()] = {
                 "for": _short(d.get("waitingFor"), 60),
                 "kind": _short(d.get("kind"), 20),
