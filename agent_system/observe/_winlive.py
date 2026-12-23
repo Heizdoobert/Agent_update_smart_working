@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from agent_system.observe import chat
 
@@ -27,6 +27,15 @@ INTERRUPT_SECS = 6  # the CLI gets this long to end a turn before its job is end
 EXIT_SECS = 15  # and this long to exit: claude needs 6 to 13 s with its session-end hooks
 WHERE = "in this terminal" if sys.platform == "win32" else "in the right pane"  # no pty in the stdlib of Windows
 Emit = Callable[[chat.Conv, str, str], None]
+
+
+class Duty(NamedTuple):
+    """The role of the team that a conversation or a job has, as far as a driver needs it."""
+
+    kind: str
+    text: str  # its instructions and hard constraints
+    writes: bool  # it may change files of the work folder
+    shell: bool  # it may run commands
 
 
 class Driver(chat.Backend):
@@ -50,6 +59,10 @@ class Driver(chat.Backend):
     def own_window(self, conv: Live, command: str) -> list[str]:
         """Its own window for that conversation, on `command` if the CLI can start there. It may give a new one its session id."""
         return self.interactive(conv.sid)
+
+    def no_window(self, conv: Live) -> str:
+        """Why its own window must not be opened for that conversation, e.g. its role would lose its limits there. "" = it may."""
+        return ""
 
     def reread(self, conv: Live) -> bool:
         """Take over what was said in the CLI's own window. False = this CLI keeps nothing we may read."""
@@ -89,8 +102,9 @@ class Driver(chat.Backend):
         """End one sub-agent. False = this CLI cannot."""
         return False
 
-    def tell(self, conv: Live, kid: Kid, text: str) -> str:
-        """A message for a sub-agent: "" if it was sent directly, else the prompt that asks the parent to relay it."""
+    def tell(self, conv: Live, kid: Kid, text: str) -> str | None:
+        """A message for a sub-agent: "" if it was sent directly, None if it takes none, else the prompt that asks the parent to
+        relay it."""
         return f"Relay this message from the user to your sub-agent {kid.key} ({kid.role}: {kid.desc}), word for word:\n\n{text}"
 
 
@@ -163,6 +177,8 @@ class Live(chat.Conv):
         self.sid = sid
         self.model = ""
         self.team = False  # its main agent is the Chief of Staff of _wteam
+        self.away: dict[str, tuple[str, str]] = {}  # roles of that team on another CLI -> (platform, model)
+        self.duty: Duty | None = None  # the conversation itself has a role of the team
         self.playbook = ""  # a name from _wplaybook; its arguments are part of `extra`
         self.commands: dict[str, str] = {}  # what may follow "/" (without it) -> one-line help, as the CLI reported it
         self.kids: dict[str, Kid] = {}  # in order of appearance
