@@ -93,7 +93,7 @@ Options: `--cwd DIR` (where new conversations run, default: here), `--model clau
 
 On Linux and on Windows it opens one window with the agent board, the conversation and the input line. The window needs at least 60x14 characters; it fills the terminal and redraws on resize.
 
-- **Left, the agent board**, by role: lead, planner, searcher, coder, tester, debugger, reviewer, docs, other. Under each role stand the sessions by title, then their agents with model, progress and age; a second line says what the agent does now, its result, or `needs you`. What needs you comes first, then roles with running agents. Old agents fold into `+ N old` (Enter shows them). `^G` shows the same agents nested under their parent instead.
+- **Left, the agent board**, by role: Dr. Eggbot, Chief of Staff (leads), Engineering Lead (planners), Researcher (searchers, debuggers), Engineer / Builder (coders, docs), Independent Reviewer (testers, reviewers), other. With room to spare a line names the tier. Under each role stand the sessions by title, then their agents with model, progress and age; a second line says what the agent does now, its result, or `needs you`. What needs you comes first, then roles with running agents. Old agents fold into `+ N old` (Enter shows them). `^G` shows the same agents nested under their parent instead.
 - **Progress** is never estimated: `[##>--] 3/5 fix` counts the steps of a playbook, or the agent's own task list (Claude tasks, Codex plan). Any other agent shows a moving sign, its tool count and what it does. With such an agent or a lead selected, a PROGRESS block above the conversation lists the steps, tasks or direct sub-agents; in a low window it is one line.
 - **Right, the conversation** with the selected agent. `^T` switches to the steps view (tool calls as steps).
 - **Bottom, the input box.** Its `To:` header names the target.
@@ -106,6 +106,7 @@ On Linux and on Windows it opens one window with the agent board, the conversati
 | ^K | picker (below) |
 | ^N / ^P | select the next / previous agent; Esc on an empty prompt returns to the automatic choice |
 | ^G | board by role, or by parent |
+| ^R | team screen (below) |
 | ^T | steps view (wide); board, chat, steps in turn (narrow) |
 | PgUp, PgDn, Home, End, wheel | scroll; End follows the newest text |
 | ^E | expand or fold tool input and output |
@@ -123,6 +124,10 @@ On Linux and on Windows it opens one window with the agent board, the conversati
 - **`@` completion.** `@` at the start of a word lists the open agents (choosing one makes it the target) and the files and folders below the conversation's folder, without those git ignores. Claude puts the content of `@path` into the message; Codex and OpenCode do not, so there the plain path is inserted and the agent opens the file itself.
 - **Known limits.** codex: after one of its sub-agents is stopped, the parent keeps running until it is stopped too (^C on the parent). opencode: one sub-agent cannot be stopped; select the parent and press ^C. opencode: denying a permission ends the turn.
 - **Playbooks** (claude only). A playbook makes the conversation a lead that briefs sub-agents by role and runs the steps in order; the lead does not edit files itself. Playbooks: `investigation`, `bug-fix`, `feature`, `refactoring`, `perf-issue`, `hillclimb`, `forensics`, `prototype`, `plan`. Roles and models: searcher (haiku), planner (opus), debugger (opus), coder (sonnet), tester (sonnet), reviewer (opus), docs (haiku). A playbook grants no permission.
+- **Team** (claude only). ^R opens six roles in three tiers: Dr. Eggbot, Chief of Staff, Engineering Lead; Researcher, Engineer / Builder; Independent Reviewer. Up/Down selects, Left/Right changes the model, Space switches a role on or off, Enter edits its system prompt and hard constraints (Tab changes between them, an empty prompt goes back to the built-in one), `r` sets the recommended models, `s` saves, `n` starts a conversation with the team, Esc goes back. Playbook `team` in the ^K picker starts one too.
+  - It applies to the next conversation started. The Chief of Staff is that conversation and its model is the session's; the other active roles are its sub-agents. It hands out the Engineering Lead's tasks itself, because a sub-agent that may start agents could start one that edits files. Dr. Eggbot runs only when you ask for it.
+  - Only the Builder has Edit and Write. The Researcher and the Reviewer have a shell, and a shell can write files too: there only the prompt forbids it, and the normal permission requests stay. The Chief of Staff has all tools of the session.
+  - Saved in `$XDG_CONFIG_HOME/agent-top/team.json` (`~/.config`, on Windows `%APPDATA%`), mode 600: one object, role -> `{"model", "active", "prompt", "constraints"}`. A file that is not valid is left as it is and the defaults are used, with a line that says why.
 
 ### Install the event hook
 
