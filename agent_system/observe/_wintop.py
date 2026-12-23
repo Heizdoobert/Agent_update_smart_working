@@ -162,6 +162,7 @@ class _Node:
     job: Job
     started: float
     active: float
+    said: tuple[str, str] = ("", "")  # state and `now` of its own events, before its sub-agents count
     kids: list[_Node] = dataclasses.field(default_factory=list)
 
 
@@ -411,6 +412,9 @@ class Model(top.Model):
             listed = r["agent_type"] in ("plan", "plan_step") and r["status"] == "running"
             if (flow and not listed) or (not flow and r.get("session_id") in own):
                 continue
+            if not flow and not r["tool_calls"] and r["status"] != "running":
+                if r["started_at"] == r["ended_at"] or (key.startswith("main:") and not r["role"]):
+                    continue  # one stray end event, or a session without a prompt: no job
             nodes[key] = self._row_node(key, r, flow, wall)
         trees: list[_Node] = []
         for key, n in sorted(nodes.items(), key=lambda kv: kv[1].started):
@@ -422,12 +426,19 @@ class Model(top.Model):
                 said = n.job.description
                 n.job.role = chat.clean(_lead("" if said in (self._folder(key), "chat") else said, bool(n.kids)))
                 n.job.group = _wrole.group(n.job.role)
-        reach: set[str] = set()
+        reach: dict[str, _Node] = {}  # parents first
         todo = list(trees)
         while todo:
             x = todo.pop()
-            reach.add(x.job.id)
+            reach[x.job.id] = x
             todo += x.kids
+        for n in reversed(reach.values()):  # its turn may have ended: it goes on when its sub-agents are done
+            active = [k for k in n.kids if k.job.state == "running"]
+            if active and n.job.state in ("idle", "stale"):
+                n.job.state, n.job.old = "running", False
+                n.job.now = f"waiting for {len(active)} helper{'s' if len(active) > 1 else ''}"
+            if any(k.job.quiet is None for k in active):
+                n.job.quiet = None
         trees += [dataclasses.replace(n, kids=[]) for k, n in nodes.items() if k not in reach]  # a cycle of parents
         for k in [k for k in self._nodes if k not in self.rows]:
             del self._nodes[k]
@@ -449,6 +460,7 @@ class Model(top.Model):
         n = got[1]
         n.kids = []
         j = n.job
+        j.state, j.now = n.said
         if flow and r["agent_type"] == "plan":
             j.progress = self.progress(key)
         elif not flow:
@@ -498,7 +510,7 @@ class Model(top.Model):
             session="flow" if flow else str(r.get("session_id") or key),
             session_title="task engine" if flow else self._session(r),
         )
-        return _Node(job, _epoch(r["started_at"]), updated)
+        return _Node(job, _epoch(r["started_at"]), updated, (job.state, job.now))
 
     def tasks_of(self, key: str) -> chat.Todos | None:
         """The task list of one of our own agents from elsewhere."""
@@ -583,6 +595,7 @@ class App(top.App):
         self._ask_seen = self._ask_width = 0  # rows drawn from the first one on without a gap, at that width
         self._pending: Live | None = None  # to be opened in its CLI once its process is gone
         self._command = ""  # on this command
+        self._seen: Job | None = None  # whose conversation is on the screen
         self._files = _wfiles.Files()
         self._found: tuple[Any, str, list[str]] = (None, "", [])  # names, typed, the best of them
         # typed, agents, files on the screen: a key means these, whatever came since
@@ -652,6 +665,8 @@ class App(top.App):
     # -- keys --
 
     def feed(self, keys: list[str]) -> None:
+        if keys and self._seen and self._seen.new:  # somebody is there and saw the result
+            self.m.looked[self._seen.id] = self._seen.token
         if keys == ["\x19"] and not self.paste:
             self.v.msg = ""
             self._allow()
@@ -1232,9 +1247,7 @@ class App(top.App):
         at = _wfiles.token(self.v.buf, self.v.pos)
         self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
         ops = _winboard.draw(cast(Any, self), h, w)
-        job = self.selected() if not self.picker and (self.v.chat or not self.narrow) else None
-        if job and job.new:
-            self.m.looked[job.id] = job.token
+        self._seen = self.selected() if not self.picker and (self.v.chat or not self.narrow) else None
         return ops
 
     def items(self, job: top.Job) -> list[chat.Item]:
@@ -1268,8 +1281,8 @@ class App(top.App):
     @staticmethod
     def _part(j: Job, title: str, now: dt.datetime) -> _winboard.Part:
         ended = j.state in _winboard.FINISHED
-        state = "needs" if j.needs_you else j.state if ended or j.state == "running" else "todo"
-        return _winboard.Part(state, title, j.role, j.result if ended else j.now, _winboard._secs(cast(Any, j), now))
+        state = "needs" if j.needs_you else j.state if ended else "running" if j.state == "running" and j.quiet is None else "quiet"
+        return _winboard.Part(state, title, j.role, j.result if ended else j.now or j.state, _winboard._secs(cast(Any, j), now))
 
     def _steps(self, root: Live, now: dt.datetime) -> list[_winboard.Part]:
         """Each step with its newest sub-agent. After a failed check the later steps are open again."""

@@ -160,6 +160,7 @@ def test_tree_order(tmp_path: Path) -> None:
     assert got[2].role == "searcher" and got[4].new and got[4].state == "done"
     a._select(one.id)
     screen(a)
+    a.feed(["NONE"])
     assert not jobs(a)[4].new
     a._select(three.id)
     a.feed(["\x0e"])
@@ -171,6 +172,7 @@ def test_running_agents_come_before_old_ones(tmp_path: Path) -> None:
     a.tree = True
     one = started(a, "mine")
     a.m.ingest(event("SessionStart", -4000, meta={"source": "startup"}))
+    a.m.ingest(event("UserPromptSubmit", -3995, input="chat"))
     a.m.ingest(event("Stop", -3990))
     got = jobs(a)
     assert [(j.state, j.old) for j in got] == [("running", False), ("idle", True)] and got[0].id == one.id
@@ -351,6 +353,7 @@ def elsewhere(a: _wintop.App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, l
     monkeypatch.setattr(_wtrans, "Transcript", Seen)
     monkeypatch.setattr(_wtrans, "live_elsewhere", lambda sid, own=(): live)
     a.m.ingest(event("SessionStart", 0, cwd=str(tmp_path), meta={"source": "startup"}))
+    a.m.ingest(event("UserPromptSubmit", 0, cwd=str(tmp_path), input="old words"))
     a.m.ingest(event("SessionEnd", 1, cwd=str(tmp_path)))
     a._select(f"main:{SESSION}")
     return f"main:{SESSION}"
@@ -602,3 +605,44 @@ def test_odd_events_of_others_end_nothing(tmp_path: Path) -> None:
     assert "conv:1" not in a.m.rows and len(jobs(a)) > 1000
     for a.tree in (True, False):
         screen(a)
+
+
+def test_a_lead_runs_while_its_sub_agents_do(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.m.ingest(event("UserPromptSubmit", 0, input="build it"))
+    a.m.ingest(event("PreToolUse", 1, tool_name="Agent", tool_use_id="t", meta={"description": "write it"}))
+    a.m.ingest(event("SubagentStart", 2, agent_id="k1", agent_type="worker"))
+    a.m.ingest(event("Stop", 3))
+    lead = next(j for j in jobs(a) if j.id == f"main:{SESSION}")
+    assert lead.state == "running" and lead.now == "waiting for 1 helper"
+    assert lead.id in [j.id for j in a.m.jobs(only_run=True)]
+    a.m.ingest(event("SubagentStop", 4, agent_id="k1"))
+    assert next(j for j in jobs(a) if j.id == lead.id).state == "idle"
+
+
+def test_stray_end_events_and_sessions_without_a_prompt_are_no_jobs(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.m.ingest(event("SessionStart", 0, meta={"source": "startup"}))
+    a.m.ingest(event("SubagentStop", 1, agent_id="k9", agent_type="claude"))
+    assert not jobs(a)
+
+
+def test_a_silent_helper_is_not_one_that_waits_to_start(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    j = _wintop.Job("x", "stale", "x")
+    now = dt.datetime.now(dt.UTC)
+    assert a._part(j, "x", now).state == "quiet"
+    j.state, j.quiet = "running", 900.0
+    assert a._part(j, "x", now).state == "quiet"
+
+
+def test_a_result_stays_new_until_somebody_is_there(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    conv.add(chat.Item("text", "all good"))
+    conv.turn_done()
+    for _ in range(3):
+        screen(a)
+    assert jobs(a)[0].new
+    a.feed(["x"])
+    assert not jobs(a)[0].new

@@ -43,7 +43,7 @@ class Panel:
 
 @dataclasses.dataclass
 class Part:
-    """One line of the PROGRESS block. `state`: done | running | failed | stopped | needs | todo."""
+    """One line of the PROGRESS block. `state`: done | running | quiet | failed | stopped | needs | todo."""
 
     state: str
     title: str
@@ -190,8 +190,8 @@ def _urgency(j: Job) -> int:
 def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
     """Role, then session, then its jobs; a sub-agent stands below its parent if that is in the same place."""
 
-    def key(j: Job) -> tuple[int, float, float]:  # by the minute: a list that moves all the time cannot be read
-        return _urgency(j), -(getattr(j, "active", 0.0) // 60), -getattr(j, "began", 0.0)
+    def key(j: Job) -> tuple[int, float]:  # by start, not by activity: a list that moves all the time cannot be read
+        return _urgency(j), -getattr(j, "began", 0.0)
 
     parent: dict[str, Job] = {}
     path: list[Job] = []
@@ -622,6 +622,7 @@ def _step(app: App, it: chat.Item, width: int) -> Line:
 
 _MARKS = {
     "done": ("+", "comment"),
+    "quiet": ("?", "yel"),
     "running": ("*", "greenb"),
     "failed": ("-", "redb"),
     "needs": ("!", "orangeb"),
@@ -635,7 +636,7 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     if not parts:
         return 0
     end = x + width
-    now = next((i for i, p in enumerate(parts) if p.state in ("needs", "running", "failed")), None)
+    now = next((i for i, p in enumerate(parts) if p.state in ("needs", "quiet", "running", "failed")), None)
     head: Line = [("PROGRESS", "purpleb"), (f"  {clean(name)}", "bold")]
     bar = _bar(job)
     if bar:
