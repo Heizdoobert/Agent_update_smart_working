@@ -137,6 +137,7 @@ def test_role(kind: str, desc: str, tools: list[tuple[str, str]], want: str) -> 
         ("Bash", "# set up\nD='/tmp/a b'; . $D/env && timeout -k 5 100 ./bin/build.sh -v all", "running build.sh all"),
         ("Bash", "sleep 90; tail -5 log", "running tail log"),
         ("Bash", "sleep 90", "waiting"),
+        ("Bash", "for i in 1 2; do x; done", "running a script"),
         ("Bash", "a=" * 100, "running a command"),
         ("SubagentHandback", "x", "reporting back"),
         ("SendMessage", "x", "writing to another agent"),
