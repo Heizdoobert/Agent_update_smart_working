@@ -821,7 +821,8 @@ class App(top.App):
             if seq:
                 i += seq.end()
                 self.paste = {"[200~": True, "[201~": False}.get(seq.group()[1:], self.paste)
-                self._key({"H": "HOME", "F": "END", "Z": "BACKTAB"}.get(seq.group()[-1], "NONE"))
+                name = {"[A": "UP", "[B": "DOWN", "[C": "RIGHT", "[D": "LEFT"}.get(seq.group()[1:])  # as typed while a CLI had the keys
+                self._key(name or {"H": "HOME", "F": "END", "Z": "BACKTAB"}.get(seq.group()[-1], "NONE"))
                 continue
             i += 1
             if k == "\x19":
