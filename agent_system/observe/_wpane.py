@@ -340,7 +340,7 @@ class Screen:
         elif c == "b":
             x = self.x if self.wrap else self.x - 1
             if x >= 0 and row[x][0]:
-                self._print(row[x][0][0] * min(n, self.cols * self.rows))
+                self._print(row[x][0][0] * min(n, self.cols))
         elif c == "s":
             self._save()
         elif c == "u":
@@ -470,6 +470,7 @@ _OUTER = (
 _CTTY = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
 _MOUSE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b\[M(?s:...)")
 BACK = "\x1d"  # ^]
+PUMP_SECS = 0.05
 
 
 class Pane:
@@ -547,9 +548,10 @@ class Pane:
     def pump(self) -> bool:
         """Read what it drew. True if there was something."""
         got = 0
-        while self.fd >= 0 and got < 262_144:  # the keys are not kept waiting by a flood
+        end = time.monotonic() + PUMP_SECS
+        while self.fd >= 0 and time.monotonic() < end:  # the keys are not kept waiting by a flood
             try:
-                data = os.read(self.fd, 65536)
+                data = os.read(self.fd, 4096)
             except OSError:  # nothing now, or the other side is closed
                 break
             if not data:

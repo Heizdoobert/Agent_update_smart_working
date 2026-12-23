@@ -395,3 +395,19 @@ def test_a_second_cli_is_refused_while_one_waits_to_open(tmp_path: Path, monkeyp
     assert not a.open
     a._pending = None
     a.close()
+
+
+def test_a_flood_does_not_hold_up_the_keys(tmp_path: Path) -> None:
+    s = _wpane.Screen(45, 85)
+    start = time.monotonic()
+    s.feed(b"a" + b"\x1b[9999b" * 1000)
+    assert time.monotonic() - start < 1
+    assert show("a\x1b[9999b", s=_wpane.Screen(5, 10)) == ["a" * 10, "a", "", "", ""]  # no more than a line
+    p = pane(tmp_path, "import sys\nwhile True: sys.stdout.write('a' + '\\x1b[9999b' * 500)")
+    wait(lambda: "aaa" in text(p))
+    for _ in range(5):
+        start = time.monotonic()
+        p.pump()
+        assert time.monotonic() - start < 0.5
+    p.stop(0)
+    wait(lambda: (p.pump(), p.ended())[1])
