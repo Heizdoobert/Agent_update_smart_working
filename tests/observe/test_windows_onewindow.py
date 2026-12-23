@@ -675,6 +675,7 @@ def test_what_an_agent_does_in_its_own_words(tmp_path: Path) -> None:
 
     call = json.dumps({"command": "D=/tmp/x; . $D/env", "description": "Run the installer"})
     a.m.ingest(own_event("UserPromptSubmit", 200, input="go"))
+    assert now() == "thinking 3m"
     a.m.ingest(own_event("PreToolUse", 130, tool_name="Bash", tool_use_id="1", input=call))
     assert now() == "Run the installer 2m"
     a.m.ingest(own_event("PreToolUse", 30, tool_name="Read", tool_use_id="2", input='{"file_path": "/a/b.py"}'))

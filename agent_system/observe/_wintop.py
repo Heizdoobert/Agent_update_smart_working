@@ -294,7 +294,10 @@ class Model(top.Model):
                 self.recent.setdefault(key, deque(maxlen=20)).append((tool, head))
                 said = _own_words(tool, ev["input"]) if uid == top._uid() and isinstance(ev.get("input"), str) else ""
                 words = chat.clean(_wrole.now(tool, head, said))
-                self.calls.setdefault(key, {})[str(ev.get("tool_use_id"))] = (tool, words, _epoch(ev.get("ts")))
+                calls = self.calls.setdefault(key, {})
+                calls[str(ev.get("tool_use_id"))] = (tool, words, _epoch(ev.get("ts")))
+                if len(calls) > 50:
+                    del calls[next(iter(calls))]
                 if tool.lower() in _SHELL:
                     self.busy.add(key)
             else:
@@ -305,6 +308,8 @@ class Model(top.Model):
                 if name in ("UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd"):  # a refused call has no end of its own
                     self.calls.pop(key, None)
                     self.ended.pop(key, None)
+                if name in ("UserPromptSubmit", "SubagentStart"):
+                    self.ended[key] = ("thinking", _epoch(ev.get("ts")))
                 if name == "PostToolUse" and uid == top._uid() and isinstance(ev.get("input"), str):
                     chat.todo(self.todos.setdefault(key, {}), tool, ev["input"], str(ev.get("output") or ""))
 
@@ -527,7 +532,7 @@ class Model(top.Model):
         n = got[1]
         n.kids = []
         j = n.job
-        j.state, j.now = n.said, self._doing(key, wall) if n.said == "running" else ""
+        j.state, j.now = n.said, self._doing(key, wall) if n.said == "running" and not flow else ""
         j.needs_you, j.turn, j.token = "", "", r.get("ended_at") if n.said in _winboard.FINISHED else None
         if flow and r["agent_type"] == "plan":
             j.progress = self.progress(key)
@@ -547,7 +552,7 @@ class Model(top.Model):
         if calls:
             _, words, at = list(calls.values())[-1]
             return _aged(words, wall - at)
-        words, at = self.ended.get(key, ("", 0.0))
+        words, at = self.ended.get(key, ("thinking", 0.0))
         return f"thinking {_winboard._ago(wall - at)}" if at and wall - at > THINKING else words
 
     def look_up_waits(self) -> bool:
