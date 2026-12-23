@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import unicodedata
 from collections.abc import Mapping
 
@@ -72,6 +73,8 @@ def human_tty(env: Mapping[str, str] | None = None) -> bool:
     ``env -u CLAUDECODE`` passes (R-B2W, closed by H-17).
     """
     if "CLAUDECODE" in (os.environ if env is None else env):
+        return False
+    if sys.platform == "win32":  # no ttyname or foreground group to check there: never a human terminal
         return False
     try:
         return (

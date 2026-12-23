@@ -36,7 +36,7 @@ def test_ingestion_creates_tier1_rules_under_3kb_and_symlink():
         assert result.rules_path.is_file()
 
         # Check rules content
-        rules_text = result.rules_path.read_text()
+        rules_text = result.rules_path.read_text(encoding="utf-8")
         assert "# Project Rules" in rules_text or "# " in rules_text
         assert "FastAPI" in rules_text
         assert "pytest tests/ -v" in rules_text
@@ -72,7 +72,7 @@ def test_ingestion_bold_rule_markdown_preserved():
         )
         ingester = KnowledgeIngester(root_path=tmppath)
         result = ingester.ingest(manifest)
-        rules_text = result.rules_path.read_text()
+        rules_text = result.rules_path.read_text(encoding="utf-8")
         # Bold markers must be preserved (no lone * left)
         assert "**Single Durable Object Class**:" in rules_text
         assert "**Batching & Flushing**:" in rules_text

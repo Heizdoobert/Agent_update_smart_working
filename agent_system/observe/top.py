@@ -825,6 +825,8 @@ def run_tui(app: App) -> None:
     forwarder.log = lambda msg: None  # its warnings must not hit stderr under curses
 
     def hang_up(*_: Any) -> None:
+        for sig in {signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)}:  # a second one must not cut the clean-up short
+            signal.signal(sig, signal.SIG_IGN)
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, hang_up)
@@ -891,7 +893,7 @@ def run_tui(app: App) -> None:
 
     def keys(scr: Any, wait: int) -> list[str]:
         out: list[str] = []
-        if app.pane and app.pane.fd >= 0:  # what it draws is shown at once
+        if app.pane and app.pane.fd >= 0 and not app.pane.closed:  # what it draws is shown at once
             select.select([sys.stdin, app.pane.fd], [], [], wait / 1000)
             wait = 0
         scr.timeout(wait)

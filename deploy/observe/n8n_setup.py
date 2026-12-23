@@ -2,8 +2,8 @@
 """Idempotent n8n bring-up for agent observability (stdlib only, py3.11+).
 
 Creates data tables agent_events / agent_roster, the httpHeaderAuth credential and three workflows
-(placeholders substituted): "Agent ledger pipeline" (sub-workflow, never published), "Agent roster page"
-(GET /webhook/agents) and "Agent events ingest". The last two are published.
+(placeholders substituted): "Agent ledger pipeline" (sub-workflow), "Agent roster page"
+(GET /webhook/agents) and "Agent events ingest". All are published: n8n refuses a caller whose sub-workflow is not.
 Prints only ids, names and status; never the API key or the webhook secret.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ import re
 import secrets
 import stat
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,6 +32,11 @@ WORKFLOW_FILE = WF_DIR / "agent_events.workflow.json"
 PIPELINE_FILE = WF_DIR / "agent_ledger_pipeline.workflow.json"
 ROSTER_PAGE_FILE = WF_DIR / "agent_roster_page.workflow.json"
 CFG_DIR = Path.home() / ".config" / "agent-events"
+OWNER_EMAIL = "owner@agent-system.local"
+KEY_SCOPES = [
+    "credential:create", "credential:update", "workflow:create", "workflow:read", "workflow:update", "workflow:list", "workflow:activate",
+    "dataTable:create", "dataTable:read", "dataTable:list", "dataTableColumn:create", "dataTableColumn:read", "dataTableRow:read",
+]
 
 TABLES: dict[str, list[tuple[str, str]]] = {
     "agent_events": [
@@ -176,14 +182,14 @@ def ensure_credential(api: Api, secret: str, ids: dict[str, Any]) -> str:
     return str(created["id"])
 
 
-def ensure_page_password(path: Path) -> bool:
-    """Create the roster page password file (0600, O_EXCL, random) if absent. True when newly created. Never prints the value."""
+def ensure_page_password(path: Path, suffix: str = "") -> bool:
+    """Create a password file (0600, O_EXCL, random) if absent. True when newly created. Never prints the value."""
     if os.path.lexists(path):
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(secrets.token_urlsafe(24) + "\n")
+        fh.write(secrets.token_urlsafe(24) + suffix + "\n")
     return True
 
 
@@ -201,6 +207,56 @@ def ensure_page_credential(api: Api, password: str, ids: dict[str, Any], fresh: 
     created = api.ok("POST", "/api/v1/credentials", {"name": PAGE_CRED_NAME, "type": "httpBasicAuth", "data": data})
     print(f"credential {PAGE_CRED_NAME} id={created['id']} created")
     return str(created["id"])
+
+
+def wait_ready(base_url: str, timeout: float = 180) -> None:
+    """Wait until a just started n8n has finished its database migrations."""
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            with _OPENER.open(base_url.rstrip("/") + "/healthz/readiness", timeout=5):
+                return
+        except OSError as exc:
+            if time.monotonic() > end:
+                raise SetupError(f"n8n is not ready after {timeout:.0f} s: {exc}") from exc
+            time.sleep(2)
+
+
+def bootstrap_api_key(base_url: str, key_file: Path, owner_file: Path) -> None:
+    """First run only: create the n8n owner with a random password (owner_file) and an API key (key_file). Prints no secret.
+
+    An instance whose owner was made by hand is refused: its API key has to come from that owner.
+    Uses n8n's internal /rest API, because the public API needs the key that is created here.
+    """
+    if os.path.lexists(key_file):
+        return
+
+    def rest(method: str, path: str, body: Any = None, cookie: str = "") -> tuple[Any, str]:
+        req = urllib.request.Request(base_url.rstrip("/") + path, None if body is None else json.dumps(body).encode(), method=method)
+        req.add_header("Content-Type", "application/json")
+        if cookie:
+            req.add_header("Cookie", cookie)
+        try:
+            with _OPENER.open(req, timeout=30) as resp:
+                cookies = resp.headers.get_all("Set-Cookie") or []
+                return json.loads(resp.read())["data"], "; ".join(c.split(";")[0] for c in cookies)
+        except (OSError, ValueError, KeyError, TypeError) as exc:  # HTTPError and URLError are OSError; bodies are not echoed
+            raise SetupError(f"{method} {path}: {exc}") from exc
+
+    new = rest("GET", "/rest/settings")[0]["userManagement"]["showSetupOnFirstLoad"]
+    if not new and not os.path.lexists(owner_file):
+        raise ConfigError(f"n8n already has an owner: create an API key in n8n (Settings > n8n API) and save it to {key_file}, mode 0600")
+    ensure_page_password(owner_file, "A1")  # n8n wants an upper case letter and a digit
+    password = read_secret_file(owner_file)
+    if new:
+        rest("POST", "/rest/owner/setup", {"email": OWNER_EMAIL, "firstName": "Agent", "lastName": "System", "password": password})
+    _, cookie = rest("POST", "/rest/login", {"emailOrLdapLoginId": OWNER_EMAIL, "password": password})
+    body = {"label": f"agent-system {secrets.token_hex(3)}", "scopes": KEY_SCOPES, "expiresAt": None}
+    created, _ = rest("POST", "/rest/api-keys", body, cookie)
+    fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(created["rawApiKey"] + "\n")
+    print(f"n8n owner {OWNER_EMAIL} ready (password in {owner_file}); API key saved in {key_file}")
 
 
 def rotate_secret(api: Api, secret: str, ids: dict[str, Any]) -> None:
@@ -228,7 +284,7 @@ def render_workflow(
     return {k: wf[k] for k in ("name", "nodes", "connections", "settings")}
 
 
-def ensure_workflow(api: Api, wf: dict[str, Any], publish: bool = True) -> str:
+def ensure_workflow(api: Api, wf: dict[str, Any]) -> str:
     name = str(wf["name"])
     found = next((w for w in api.list_all("/api/v1/workflows") if w.get("name") == name), None)
     if found is None:
@@ -238,8 +294,6 @@ def ensure_workflow(api: Api, wf: dict[str, Any], publish: bool = True) -> str:
         wid = str(found["id"])
         api.ok("PUT", f"/api/v1/workflows/{wid}", wf)
         print(f"workflow {name} id={wid} updated")
-    if not publish:  # a sub-workflow (Execute Workflow Trigger only) has nothing to activate; callers run it by id
-        return wid
     status, _ = api.call("POST", f"/api/v1/workflows/{wid}/publish", {})
     if status in (404, 405):
         status, _ = api.call("POST", f"/api/v1/workflows/{wid}/activate", {})
@@ -265,10 +319,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--secret-file", type=Path, default=CFG_DIR / "webhook_secret")
     ap.add_argument("--page-password-file", type=Path, default=CFG_DIR / "roster_page_password")
     ap.add_argument("--ids-file", type=Path, default=CFG_DIR / "n8n_ids.json")
+    ap.add_argument("--bootstrap", action="store_true", help="wait for n8n and, when it is new, create the owner account and the API key")
     ap.add_argument("--rotate-secret", action="store_true", help="push the current secret file into the existing credential and exit")
     ap.add_argument("--query-roster", type=int, metavar="N", help="print latest N roster rows as JSON and exit")
     args = ap.parse_args(argv)
     try:
+        if args.bootstrap:
+            wait_ready(args.base_url)
+            bootstrap_api_key(args.base_url, args.api_key_file, args.api_key_file.with_name("n8n_owner_password"))
         key = read_secret_file(args.api_key_file)
         secret = read_secret_file(args.secret_file)
         api = Api(args.base_url, key, (key, secret))
@@ -294,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         # Order matters: ingest calls the pipeline by id, so the pipeline workflow must exist first.
         ev, ro = tids["agent_events"], tids["agent_roster"]
         pipe = render_workflow(PIPELINE_FILE.read_text(encoding="utf-8"), ids["credential_id"], ev, ro)
-        ids["pipeline_workflow_id"] = ensure_workflow(api, pipe, publish=False)
+        ids["pipeline_workflow_id"] = ensure_workflow(api, pipe)
         page_tpl = ROSTER_PAGE_FILE.read_text(encoding="utf-8")
         page = render_workflow(page_tpl, ids["credential_id"], ev, ro, page_cred_id=ids["page_credential_id"])
         ids["roster_page_workflow_id"] = ensure_workflow(api, page)

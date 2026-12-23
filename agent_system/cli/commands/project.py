@@ -101,11 +101,25 @@ def cmd_install(args: argparse.Namespace) -> int:
     """Install Universal System Instructions and MCP configurations into AI clients."""
     from agent_system.sdk.installer import (
         UNIVERSAL_SYSTEM_INSTRUCTION,
+        ConfigParseError,
         install_agent_environment,
+        install_claude_hooks,
     )
 
     if args.print_instruction:
         sys.stdout.write(UNIVERSAL_SYSTEM_INSTRUCTION)
+        return 0
+
+    if args.target == "hooks":
+        if args.dry_run or args.json:
+            sys.stderr.write("--target hooks takes neither --dry-run nor --json\n")
+            return 2
+        try:
+            changed = install_claude_hooks()
+        except (ConfigParseError, OSError) as exc:
+            sys.stderr.write(f"FAILED: {exc}\n")
+            return 1
+        sys.stdout.write("Claude Code hooks " + ("added\n" if changed else "already present\n"))
         return 0
 
     results = install_agent_environment(target=args.target, dry_run=args.dry_run)
