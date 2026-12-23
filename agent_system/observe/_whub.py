@@ -26,7 +26,7 @@ from typing import Any
 
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wteam, chat, redact
-from agent_system.observe._winlive import Driver
+from agent_system.observe._winlive import Driver, Live
 from agent_system.observe._wrole import SHORT, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -555,7 +555,7 @@ class Hub:
         self.platform = 0
         self.role = KINDS.index("builder")  # whose binding is shown
         self.only = False  # the middle shows that role alone
-        self.bind = 0
+        self._mark = ("start", "")  # the marked entry of BINDING
         self.scan, self.repo = Scan(app.v.cwd), Repo()
         self.cfg, self.bad, self.seen = _wteam.read()
         self.small = False  # the window is too small to show anything
@@ -616,17 +616,43 @@ class Hub:
         elif self.save(cfg):
             self.app.v.msg += f"; recommended models: {', '.join(new) or 'no change'}"
 
+    def _stale(self) -> bool:
+        if self.bad or _wteam.read()[2] != self.seen:
+            self.app.v.msg = (
+                f"{self.bad}; the row for the recommended models saves them"
+                if self.bad
+                else "team.json changed on disk: /team reads it again"
+            )
+            return True
+        return False
+
+    def start_role(self) -> None:
+        """A conversation that has the role of BINDING itself, on its platform. The first message goes into the text box."""
+        app, v, own = self.app, self.app.v, self.cfg[self.kind]
+        name = _wteam.platform(own)
+        if self.kind == _wteam.CHIEF:  # it is the lead: with it the team starts
+            self.start_team()
+        elif why := _wteam.refusal(self.kind, name, app.m.backends):
+            v.msg = f"{_wteam.PLATFORMS[name]} cannot run this role: {why}"
+        elif not self._stale():
+            be, extra, roots = app.m.backends[name], _wteam.solo_args(self.cfg, self.kind), app.m.roots
+            root = next((r for r in roots if r.duty and r.duty.kind == self.kind and blank(r) and not (r.sid or r.proc)), None)
+            if not root:
+                root = Live(len(roots) + 1, be, v.cwd, extra, app.m.conv_event)
+                roots.append(root)
+            root.backend, root.extra, root.cwd, root.duty = be, extra, v.cwd, _wteam.duty(self.cfg, self.kind)
+            root.model = own["model"]
+            v.only_run = self.only = False  # else its row may be hidden on the way back
+            app.enter(root.id)
+            v.msg = f"{TEAM[self.kind][0]} on {_wteam.PLATFORMS[name]} {own['model']}: type its task, Enter sends it"
+            v.msg += _wteam.BEYOND.get(name, "")
+
     def start_team(self) -> None:
         app, v = self.app, self.app.v
         if self.no_claude:
             v.msg = f"claude is not available: {self.no_claude}"
             return
-        if self.bad or _wteam.read()[2] != self.seen:
-            v.msg = (
-                f"{self.bad}; the row for the recommended models saves them"
-                if self.bad
-                else "team.json changed on disk: /team reads it again"
-            )
+        if self._stale():
             return
         if not _wteam.launch_args(self.cfg):
             v.msg = "every role of the team is off: switch one on first"
@@ -634,19 +660,45 @@ class Hub:
         app.choice["claude"] = app.choice.get("claude", ("", ""))[0], _wteam.NAME
         v.target, v.sel, v.scroll, self.area = "claude", None, 0, "input"
         v.msg = "type the goal: a new claude conversation starts with the team"
+        for kind, (name, _) in _wteam.away(self.cfg).items():
+            if why := _wteam.refusal(kind, name, app.m.backends):
+                v.msg = f"type the goal, but {SHORT[kind]} cannot work on {_wteam.PLATFORMS[name]} now: {why}"
 
     def entries(self) -> list[tuple[str, str, bool, str]]:
         """(kind, text, chosen, why it cannot be used) of what BINDING lets one choose."""
         own, scan = self.cfg[self.kind], self.scan
-        out = [("platform", f"{p.label} ({p.tag})", p is scan.claude, self._no_role(p)) for p in scan.rows if p is not scan.github]
-        out += [("model", m, m == own["model"], "") for m in _wteam.MODELS]
+        name = _wteam.platform(own)
+        out = [("start", "", False, "")]
+        out += [("platform", f"{p.label} ({p.tag})", p.name == name, self._no_role(p)) for p in scan.rows if p is not scan.github]
+        names = _wteam.models(name, self.app.m.backends)  # the chosen one is there also when the list is not
+        out += [("model", m, m == own["model"], "") for m in ([] if own["model"] in names else [own["model"]]) + names]
         out += [("constraints", "", False, ""), ("prompt", "", False, "")]
         return [*out, *(("team", text, False, self.no_claude if kind == "start" else "") for kind, text in ROWS.items())]
+
+    @property
+    def bind(self) -> int:
+        """Where the marked entry stands now: its list may have come late or be another one. Gone, it is the model in use."""
+        entries = self.entries()
+        at = [i for i, e in enumerate(entries) if e[:2] == self._mark]
+        return at[0] if at else next(i for i, e in enumerate(entries) if e[0] == "model" and e[2])
+
+    @bind.setter
+    def bind(self, at: int) -> None:
+        self._mark = self.entries()[at][:2]
 
     def _no_role(self, p: Platform) -> str:
         if p is self.scan.claude:
             return p.about if p.ok is False else ""
-        return f"{p.label} cannot run a role yet: roles start through claude --agents"
+        why = _wteam.refusal(self.kind, p.name, self.app.m.backends)
+        return f"{p.label} cannot run this role: {why}" if why else ""
+
+    def _platform(self, label: str) -> None:
+        """Bind the role to a platform, with its recommended model or the first one of that platform's list."""
+        name = next(p.name for p in self.scan.rows if f"{p.label} ({p.tag})" == label)
+        own = self.cfg[self.kind]
+        if name != _wteam.platform(own):
+            model = _wteam.ROLES[self.kind].model if name == "claude" else _wteam.models(name, self.app.m.backends)[0]
+            self.save({**self.cfg, self.kind: _wteam.bound(own, name, model)})
 
     # -- keys --
 
@@ -711,7 +763,7 @@ class Hub:
             elif self.role + step < len(KINDS):
                 self.role, self.only = self.role + step, True
         elif self.area == "binding":
-            self.bind = max(0, min(len(self.entries()) - 1, self.bind + step))
+            self.bind = (self.bind + step) % len(self.entries())  # a list of models can be long: up from the top is the end
         elif self.area == "tabs":
             self.area = "input" if step > 0 else "tabs"
         elif self.area == "gate":
@@ -778,8 +830,12 @@ class Hub:
             self._gate_enter()
         elif self.area == "binding":
             kind, text, _, why = self.entries()[self.bind]
-            if why or kind == "platform":
-                v.msg = why or "claude runs every role"
+            if why:
+                v.msg = why
+            elif kind == "start":
+                self.start_role()
+            elif kind == "platform":
+                self._platform(text)
             elif kind == "model":
                 self.change(model=text)
             elif text == ROWS["best"]:
@@ -1012,7 +1068,7 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
         state = state_of(kind, jobs)
         sign, style = SIGNS[state]
         text = "gold" if state == "needs" else "" if on else "comment"
-        tag = "[Claude]" if on else "[off]"
+        tag = f"[{_wteam.PLATFORMS[_wteam.platform(hub.cfg[kind])]}]" if on else "[off]"
         c.put(y, x + 1, [(sign + " ", (style if bg != "_sel" or style != "dim" else "comment") + bg), (SHORT[kind], text + bg)], end)
         c.put(y, end - len(tag) - 1, [(tag, ("gold" if state == "needs" else "comment") + bg)], end)
         y += 1
@@ -1048,7 +1104,8 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     if not tight:
         c.put(y + 1, x + 1, who, end)
     # what the role can do is always there as a whole: one with a shell must not look as if it could only read
-    tools = _wteam.limits(hub.kind)
+    where = _wteam.platform(own)
+    tools = _wteam.limits(hub.kind, where)
     foot: list[Line] = [
         *([] if tight else [[]]),
         [("TOOLS", "comment")],
@@ -1067,8 +1124,9 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         y += 1
     lines: list[tuple[Line, str]] = []  # and the background of its row
     at, before = 0, ""
+    marked = hub.bind if mine else -1
     for i, (kind, text, chosen, why) in enumerate(hub.entries()):
-        me = mine and i == hub.bind
+        me = i == marked
         bg = "_sel" if me else "_row" if chosen else ""
         if kind != before:
             lines += [([], "")] * (gap if before else 0)
@@ -1076,7 +1134,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
             if kind != before:
                 lines.append(([(kind.upper(), "comment")], ""))
             at = len(lines) if me else at
-            best = "  recommended" if text == _wteam.ROLES[hub.kind].model else ""
+            best = "  recommended" if where == "claude" and text == _wteam.ROLES[hub.kind].model else ""
             lines.append(([("▶ " if chosen else "  ", bg), (text, ("comment" if why else "") + bg), (best, "comment" + bg)], bg))
         elif kind == "team":
             at = len(lines) if me else at
@@ -1084,10 +1142,11 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
             lines.append(([("  " + text, ("comment" if why else "bold" if me else "") + bg)], bg))
         else:
             at = len(lines) if me else at
-            name = "RULES" if kind == "constraints" else "PROMPT"
-            lines.append(([(name, ("bold" if me else "comment") + bg), ("  Enter edits" if me else "", "cyan" + bg)], bg))
+            name = {"start": "START", "constraints": "RULES"}.get(kind, "PROMPT")
+            does = f"  Enter: on {_wteam.PLATFORMS[where]}" if kind == "start" else "  Enter edits" if me else ""
+            lines.append(([(name, ("bold" if me else "comment") + bg), (does, "cyan" + bg)], bg))
             mark = "• " if kind == "constraints" else "  "
-            for rule in own[kind].split("\n"):
+            for rule in own.get(kind, "").split("\n"):
                 text = clean(rule.strip().removeprefix("-").strip())
                 for k, (a, b) in enumerate(wb._layout(text, width - 4) if text else ()):
                     lines.append(([(mark if k == 0 else "  ", "comment"), (text[a:b], "")], ""))
@@ -1526,11 +1585,12 @@ def _hints(app: Any) -> Line:
         keys = ["[Enter] Start it", "[Esc Esc] Clear"]
     else:
         act = "" if hub.area == "platforms" and hub.closed(hub.scan.rows[hub.platform]) else "[Enter] Open"
+        starts = hub.area == "binding" and hub.entries()[hub.bind][:2] in (("start", ""), ("team", ROWS["start"]))
         keys = {
             "platforms": ["[↑↓] Choose", act, "[→] Back to the list"],
             "roles": ["[↑↓] Choose", "[Enter] Its model and prompt", "[→] Back to the list"],
             "tabs": ["[←→] View", "[↓] Into it"],
-            "binding": ["[↑↓] Choose", "[Enter] Change", "[Esc] Back"],
+            "binding": ["[↑↓] Choose", "[Enter] Start it" if starts else "[Enter] Change", "[Esc] Back"],
             "gate": ["[↑↓] Choose", "[Enter] Do it", "[Esc] Back"],
         }.get(hub.area) or [
             "[↑↓] Scroll" if hub.tab == 1 else "[↑↓] Choose",

@@ -12,6 +12,7 @@ import copy
 import dataclasses
 import datetime as dt
 import errno
+import functools
 import glob
 import hashlib
 import importlib
@@ -25,7 +26,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -230,6 +231,20 @@ def tail(path: str, fstate: dict[str, Any] | None, max_lines: int, max_bytes: in
     n = min(FP_LEN, off + pos)
     fstate_new = {"inode": st.st_ino, "offset": off + pos, "fp": _fp(head[:n]), "fpn": n}
     return Tail(lines, fstate_new, more, head, st.st_uid)
+
+
+def read_at(path: str, owner: int | None, spans: Sequence[tuple[int, int]]) -> tuple[int, list[bytes]] | None:
+    """(owner of the file, those (offset, length) of it), or None as for `tail`."""
+    opened = _open_regular(path, owner)
+    if opened is None:
+        return None
+    fd, st = opened
+    try:
+        return st.st_uid, [_pread(fd, n, off) for off, n in spans]
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def read_new(
@@ -479,6 +494,7 @@ def ledger_events(
 _SPOOL_STR = ("event_id", "session_id", "agent_id", "agent_type", "event", "tool_name", "tool_use_id", "prompt_id", "model")
 
 
+@functools.lru_cache(maxsize=64)
 def _user_of(uid: int) -> str:
     if sys.platform == "win32":
         return _win.name_of_sid(uid)  # type: ignore[arg-type]
@@ -503,6 +519,11 @@ def spool_event(line: bytes, uid: int | None = None) -> dict[str, Any] | None:
         raw = json.loads(line)
     except ValueError:
         return None
+    return rebuild(raw, uid)
+
+
+def rebuild(raw: Any, uid: int | None = None) -> dict[str, Any] | None:
+    """`spool_event` for a line that is parsed already."""
     if not isinstance(raw, dict) or not all(isinstance(raw.get(k), str) for k in ("event_id", "ts", "event")):
         return None
     if sys.platform == "win32" and uid is None:
@@ -541,10 +562,16 @@ def default_spools(home: str, var_events: str = VAR_EVENTS) -> list[str]:
     return dirs
 
 
-def collect(args: argparse.Namespace, state: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+Take = Callable[[bytes, int, str, int, int | None], dict[str, Any] | None]  # line, uid, path, offset, owner of the folder
+
+
+def collect(
+    args: argparse.Namespace, state: dict[str, Any], take: Take = lambda line, uid, *_: spool_event(line, uid)
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """New events (<= MAX_EVENTS, <= MAX_BYTES raw) and the file states they would advance to.
 
     Files are read in order and the cycle stops at the first one not fully read, so events keep their order.
+    `take` makes an event of a spool line; None leaves the line out.
     """
     who, cache = ident(), dict[str, dict[str, Any]]()
     sources: list[tuple[str, str | None, int | None]] = []
@@ -587,7 +614,7 @@ def collect(args: argparse.Namespace, state: dict[str, Any]) -> tuple[list[dict[
             fp = _fp(t.head[: min(FP_LEN, off + len(line) + 1)])[:16]
             evs: Sequence[dict[str, Any] | None]
             if pool is None:
-                evs = [spool_event(line, t.uid)]
+                evs = [take(line, t.uid, path, off, owner)]
             elif pool == LEDGER_POOL:
                 eid = hashlib.sha256(f"{path}:{t.st['inode']}:{fp}:{off}".encode()).hexdigest()[:32]
                 evs = ledger_events(args.bridge, path, eid, line, who, cache)

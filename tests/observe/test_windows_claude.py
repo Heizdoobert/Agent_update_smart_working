@@ -15,7 +15,7 @@ import pytest
 if sys.platform not in ("win32", "linux"):
     pytest.skip("Windows and Linux only", allow_module_level=True)
 
-from agent_system.observe import _wclaude, _winlive  # noqa: E402
+from agent_system.observe import _wclaude, _winlive, _wteam  # noqa: E402
 
 FAKE = r"""
 import json, os, subprocess, sys
@@ -599,3 +599,60 @@ def test_session_running_elsewhere_is_refused(conv: _winlive.Live, monkeypatch: 
     conv.sid = "abc"
     conv.send("stream")
     assert conv.proc is None and conv.state == "failed" and conv.error == "running elsewhere"
+
+
+def outside(conv: _winlive.Live) -> tuple[Callable[..., None], Callable[..., None]]:
+    """(the lead calls the tool of a role on Codex, its answer comes)."""
+    conv.away, conv.state = {"builder": ("codex", "gpt-x")}, "running"
+
+    def call(tid: str, kind: str = "builder") -> None:
+        use = {"type": "tool_use", "id": tid, "name": _wclaude.TOOL + kind, "input": {"title": "fix it", "brief": "the brief"}}
+        conv.backend.read(conv, {"type": "assistant", "message": {"content": [use]}})
+
+    def answer(tid: str, text: str, bad: bool = False) -> None:
+        got = {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": text}], "is_error": bad}
+        conv.backend.read(conv, {"type": "user", "message": {"content": [got]}})
+
+    return call, answer
+
+
+def test_a_job_on_another_platform_has_its_own_row(conv: _winlive.Live) -> None:
+    call, answer = outside(conv)
+    call("t1")
+    kid = conv.kids["t1"]
+    assert (kid.role, kid.desc, kid.state, kid.backend.name, kid.model) == ("builder", "fix it", "running", "codex", "gpt-x")
+    assert conv.tell(kid, "more") is False and texts(kid, "user") == ["the brief"]
+    answer("t1", "[Codex · gpt-real · sandbox workspace-write]\n\nall done")
+    assert (kid.state, kid.model, kid.error) == ("done", "gpt-real", "") and texts(kid) == ["all done"]
+    assert texts(kid, "note")[0] == "[Codex · gpt-real · sandbox workspace-write]"
+    call("t2")
+    answer("t2", "[Codex · gpt-x · model as asked for, not confirmed · ]\n\nCodex failed (exit code 1).\nno such model", bad=True)
+    assert (conv.kids["t2"].state, conv.kids["t2"].error) == ("failed", "Codex failed (exit code 1).")
+    call("t3", "reviewer")  # not one of this conversation's roles
+    assert "t3" not in conv.kids
+    call("t4")
+    conv.backend.read(conv, {"type": "result", "is_error": False})
+    assert (conv.kids["t4"].state, conv.state) == ("stopped", "done")
+
+
+def test_the_request_for_an_outside_job_is_on_its_row(conv: _winlive.Live) -> None:
+    call, answer = outside(conv)
+    call("t1")
+    ask = {"subtype": "can_use_tool", "tool_name": _wclaude.TOOL + "builder", "input": {"brief": "b"}, "tool_use_id": "t1"}
+    conv.backend.read(conv, {"type": "control_request", "request_id": "r", "request": ask})
+    kid = conv.kids["t1"]
+    assert conv.asks[0].who is kid and conv.asks[0].why == _wteam.handover("builder", "codex", "gpt-x")
+    conv.answer(conv.asks[0], False)
+    answer("t1", "The user denied this.", bad=True)
+    assert (kid.state, kid.error) == ("stopped", "")
+    call("t2")
+    conv.stop_at = 1.0  # the user stopped the turn
+    answer("t2", "The tool use was rejected", bad=True)
+    assert conv.kids["t2"].state == "stopped"
+
+
+def test_a_role_goes_along_into_a_resumed_session_and_its_own_window(conv: _winlive.Live) -> None:
+    be, role = conv.backend, ["--model", "haiku", "--agents", "{}", "--agent", "reviewer"]
+    conv.sid, conv.extra, conv.duty = "S1", role, _winlive.Duty("reviewer", "t", False, True)
+    assert _wclaude.Claude().launch("S1")[-2:] == ["--resume", "S1"] and be.extra(conv) == role
+    assert be.own_window(conv, "") == ["claude", "--resume", "S1", *role]

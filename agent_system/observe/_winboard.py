@@ -123,6 +123,7 @@ class App(Protocol):
     def picker(self) -> Picker | None: ...
     def jobs(self) -> Sequence[Job]: ...
     def everyone(self) -> Sequence[Job]: ...
+    def older(self) -> str: ...  # what is said below the list about jobs that are not in it
     def items(self, job: Any) -> Sequence[chat.Item]: ...
     def note(self, job: Any) -> str: ...
     def meta(self, job: Any) -> Sequence[tuple[str, str]]: ...
@@ -553,9 +554,14 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
     if not c.round:
         c.put(y, x + 1, [("AGENTS", "purpleb"), ("  by parent" if app.tree else "  by role", "comment")], x + width)
         y, height = y + 1, height - 1
+    if (older := app.older()) and height > 4:
+        height -= 1
+    else:
+        older = ""
     if not entries:
-        c.put(y, x + 2, [("no agents yet", "comment")], x + width)
+        c.put(y, x + 2, [("nothing runs now" if older else "no agents yet", "comment")], x + width)
         c.put(y + 1, x + 2, [("type below to start a conversation", "comment")], x + width)
+        c.put(y + 3, x + 2, [(older, "comment")], x + width)
         return
     if sum(2 if r.job else 1 for r in entries) > height:
         entries = [r for r in entries if not r.spare]
@@ -597,6 +603,9 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
                 c.raw(yy, x, " " * width, "base_row")
             c.put(yy, x, [(">" if me else " ", "pinkb"), (r.first, "dark"), *r.text], x + width, "_row" if me else "")
         yy += sizes[i]
+    else:
+        stop = yy
+    c.put(stop, x + 2, [(older, "comment")], x + width)
 
 
 # ---- conversation and steps -------------------------------------------------

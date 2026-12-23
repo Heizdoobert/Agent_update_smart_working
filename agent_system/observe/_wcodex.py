@@ -6,12 +6,13 @@ The user's hooks, plugins and MCP servers stay on. Every approval is answered on
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from typing import Any
 
 from agent_system.observe import chat
-from agent_system.observe._winlive import Ask, Driver, Kid, Limit, Live
+from agent_system.observe._winlive import Ask, Driver, Duty, Kid, Limit, Live
 
 # never wider than this: no full access, no session grants, no policy amendments
 RULES = {"approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "workspace-write"}
@@ -20,6 +21,8 @@ NO_LOGIN = -32600  # the error code when the usage is asked for without an accou
 PLAN = ["-c", "tools.update_plan={enabled=true}"]  # for this process only: the agent may keep a task list
 QUIET = {"userMessage", "agentMessage", "plan", "reasoning", "hookPrompt", "subAgentActivity", "contextCompaction"}
 STATUS = {"completed": "ok", "failed": "fail", "declined": "denied"}
+FILES = "item/fileChange/requestApproval"
+SANDBOX = {False: "read-only", True: "workspace-write"}  # of a role: may it write?
 BOOKKEEPING = {"type", "id", "status", "startedAtMs", "completedAtMs", "durationMs", "pluginId", "processId", "scriptPath"}
 
 
@@ -30,6 +33,11 @@ class Codex(Driver):
         super().__init__("codex")
         self.planning = False  # this codex takes PLAN
         self.shown = False  # the bar showed it since the usage was last asked for
+        self.names: list[str] = []
+
+    def models(self) -> list[str]:
+        """What this account may choose from; empty until `probe` has asked."""
+        return self.names
 
     def probe(self) -> None:
         super().probe()
@@ -40,12 +48,25 @@ class Codex(Driver):
                 self.planning = p.returncode == 0
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        if not self.why:
+            try:
+                ask, null = chat.resolve(["codex", "debug", "models"]), subprocess.DEVNULL
+                said = subprocess.run(ask, stdin=null, stdout=subprocess.PIPE, stderr=null, timeout=30).stdout
+                self.names = [str(m["slug"]) for m in json.loads(said)["models"] if m.get("visibility") == "list"]
+            except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError):
+                pass
 
     def launch(self, sid: str) -> list[str]:
         return ["codex", "app-server", *(PLAN if self.planning else [])]
 
     def interactive(self, sid: str) -> list[str]:
         return ["codex", "resume", sid] if sid else ["codex"]
+
+    def own_window(self, conv: Live, command: str) -> list[str]:
+        return [*self.interactive(conv.sid), *(["-s", SANDBOX[conv.duty.writes]] if conv.duty else [])]
+
+    def no_window(self, conv: Live) -> str:
+        return "" if conv.sid or not conv.duty else "send the first message here: codex gets its role with it"
 
     def extra(self, conv: Live) -> list[str]:
         return []  # the model goes into thread/start
@@ -86,7 +107,7 @@ class Codex(Driver):
             conv.mem["halt"].add(kid.key)  # its turn has not been announced yet
         return True
 
-    def tell(self, conv: Live, kid: Kid, text: str) -> str:
+    def tell(self, conv: Live, kid: Kid, text: str) -> str | None:
         if not conv.proc or not conv.mem["direct"].get(kid.key):
             return super().tell(conv, kid, text)
         params: dict[str, Any] = {"threadId": kid.key, "input": [{"type": "text", "text": text}]}
@@ -112,6 +133,8 @@ class Codex(Driver):
         params: dict[str, Any] = {"cwd": conv.cwd, **RULES}
         if "--model" in conv.extra[:-1]:
             params["model"] = conv.extra[conv.extra.index("--model") + 1]
+        if conv.duty:
+            params.update(sandbox=SANDBOX[conv.duty.writes], developerInstructions=conv.duty.text)
         if conv.sid:
             conv.mem["tid"] = conv.sid
             self._call(conv, "thread/resume", {"threadId": conv.sid, "excludeTurns": True, **params}, ("thread",))
@@ -390,7 +413,11 @@ class Codex(Driver):
             shown |= {"availableDecisions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments", "approvalId"}
             more = [f"{k}: {_json(v)}" for k, v in p.items() if k not in shown and v is not None]
             ask("command", "\n".join([p.get("command") or "(no command given)", *more]), decide, why)
-        elif method == "item/fileChange/requestApproval":
+        elif conv.duty and (method == "item/permissions/requestApproval" or method == FILES and not conv.duty.writes):
+            result({"permissions": {}, "scope": "turn"} if method != FILES else {"decision": "decline"})
+            what = "to change files" if method == FILES else "for more rights"
+            who.add(chat.Item("note", f"declined: codex asked {what}, which its role may not", status="hint"))
+        elif method == FILES:
             body = _diff(conv.mem["changes"].get(p["itemId"]) or []) or "(the change itself was not received)"
             if p.get("grantRoot"):
                 why = f"{why} (asks for writes under {p['grantRoot']})".strip()
@@ -446,6 +473,26 @@ class Codex(Driver):
             reply(False, "")
         else:
             ask(tool, body, reply)
+
+
+# ---- one job of a role, without a window -----------------------------------------
+
+
+def work(duty: Duty, model: str) -> tuple[list[str], dict[str, str]]:
+    """(command, more environment) of one run that takes its prompt from stdin.
+
+    `codex exec` rejects whatever its sandbox does not allow. The user's configuration and rules stay out: an MCP server
+    or a rule with "allow" would work outside of the sandbox, and so would the connectors of the ChatGPT account.
+    """
+    limits = ["-s", SANDBOX[duty.writes], "--ignore-user-config", "--ignore-rules", "--disable", "apps", "--disable", "plugins"]
+    return ["codex", "exec", "-m", model, *limits, "--skip-git-repo-check", "--color", "never", "-"], {}
+
+
+def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
+    """(answer, the model that codex says it used, its sandbox and session)."""
+    head = {k: v.strip() for k, v in re.findall(r"^(model|sandbox|session id): (.+)$", err.partition("\nuser\n")[0], re.M)}
+    note = " · ".join(f"{k} {head[k]}" for k in ("sandbox", "session id") if k in head)
+    return out.strip(), head.get("model", ""), note
 
 
 def _find(c: chat.Conv, kind: str, iid: str) -> chat.Item | None:
