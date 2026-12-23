@@ -764,6 +764,8 @@ class Hub:
         else:  # in a low window the conversation takes the place of the list
             self.tab = 0 if self.kanban else self.tab
             self.area, self.kanban, v.chat = "input", False, True
+            if not self.tab and (job := app.selected()):
+                app.attach(job.id)
 
     def closed(self, p: Platform) -> str:
         """Why the screen of a platform cannot be opened, "" if it can."""
@@ -1441,7 +1443,7 @@ def _box_keys(app: Any) -> list[str]:
     elif root:
         cli = bool(getattr(root, "sid", "") or blank(root)) and root.state != "running"
     else:
-        cli = bool(job and getattr(job, "row", None) and not app.resumable(job.id)[0])
+        cli = bool(job and getattr(job, "row", None) and (app.running(job.id)[1] or not app.resumable(job.id)[0]))
     keys = (("^K new or change", True), ("^O real CLI", cli), ("^T chat/steps", bool(job)), ("^R team", True), ("^C stop", here or runs))
     return [*(k for k, works in keys if works), "^Q quit"]
 
