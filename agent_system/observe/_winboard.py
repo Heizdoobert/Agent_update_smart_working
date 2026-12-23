@@ -639,40 +639,42 @@ def _words(it: chat.Item) -> str:
     return sub + (f"{verb} {what}".rstrip() if verb else f"Use {it.name.removeprefix('↳ ')} {what}".rstrip())
 
 
-def _ran(inp: str) -> str:
-    """What a shell call did, in the words of the board: "ran tests", "ran touch a.txt"."""
+def _ran(inp: str, status: str) -> str:
+    """What a shell call did, in the words of the board: "ran tests". Only what ended well is known to have run."""
     try:
         command = plain(json.loads(inp)["command"])
     except (ValueError, KeyError, TypeError, RecursionError):  # cut off, or still being written
         command = _target(inp)
     words = _wrole.now("bash", command[:200])
-    return "waited" if words == "waiting" else re.sub("^running", "ran", words)
+    if status not in ("ok", "run"):
+        return words.removeprefix("running ")
+    return words if status == "run" else "waited" if words == "waiting" else re.sub("^running", "ran", words)
 
 
 @lru_cache(maxsize=8192)
 def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
     """One line for a run of tool calls, each given as (name, input, status)."""
-    groups: dict[str, list[tuple[str, str]]] = {}
-    for name, inp, _ in tools:
+    groups: dict[str, list[tuple[str, str, str]]] = {}
+    for name, inp, status in tools:
         kind = _kind(name)
-        if kind == "run" and _ran(inp).startswith("ran tests"):
+        if kind == "run" and _ran(inp, "ok").startswith("ran tests"):
             kind = "test"
-        groups.setdefault(kind, []).append((name, inp))
+        groups.setdefault(kind, []).append((name, inp, status))
     parts = []
     for kind, got in groups.items():
         n = len(got)
         s = "s" if n > 1 else ""
         if kind in ("read", "edit"):
-            names = [_target(inp) for _, inp in got]  # "" while the input is still streaming
+            names = [_target(inp) for _, inp, _ in got]  # "" while the input is still streaming
             count = len(set(filter(None, names))) + names.count("")
             one = re.split(r"[\\/]", names[0])[-1] or "a file"
             parts.append(f"{'read' if kind == 'read' else 'edited'} {one if count == 1 else f'{count} files'}")
         elif kind == "test":
-            parts.append(_ran(got[0][1]) if n == 1 else "ran tests")
+            parts.append(_ran(*got[0][1:]) if n == 1 else "ran tests")
         elif kind == "run" and n == 1:
-            parts.append(_ran(got[0][1]))
+            parts.append(_ran(*got[0][1:]))
         elif kind == "use":
-            parts.append("used " + ", ".join(dict.fromkeys(name.removeprefix("↳ ") for name, _ in got[:3])))
+            parts.append("used " + ", ".join(dict.fromkeys(name.removeprefix("↳ ") for name, *_ in got[:3])))
         else:
             one_of = {"run": "ran {n} command", "search": "searched {n} time", "agent": "started {n} helper", "web": "looked up {n} page"}
             parts.append(one_of[kind].format(n=n) + s)

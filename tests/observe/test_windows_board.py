@@ -317,6 +317,11 @@ def test_the_summary_says_what_a_command_was(commands: list[str], want: str) -> 
     assert line[2][0] == want
 
 
+@pytest.mark.parametrize(("status", "want"), [("run", "running touch a"), ("denied", "touch a"), ("fail", "touch a")])
+def test_the_summary_says_ran_only_of_what_ended_well(status: str, want: str) -> None:
+    assert wb._summary((("Bash", '{"command": "touch a"}', status),), 100)[2][0] == want
+
+
 def test_steps_folded_and_open() -> None:
     app = App(jobs(), talk())
     closed = render(app, 40, 120)
