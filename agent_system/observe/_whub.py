@@ -83,7 +83,9 @@ def _call(argv: list[str], cwd: str | None = None, secs: float = 20) -> tuple[in
     path = shutil.which(argv[0])
     if not path:
         return -1, "not installed"
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0", "NO_COLOR": "1"}
+    # the folder says which repository it is, not a variable of the shell that agent-top was started from
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GIT_DIR", "GIT_WORK_TREE")}
+    env |= {"GIT_OPTIONAL_LOCKS": "0", "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0", "NO_COLOR": "1"}
     try:
         p = subprocess.run([path, *argv[1:]], stdin=subprocess.DEVNULL, capture_output=True, timeout=secs, cwd=cwd, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -186,6 +188,7 @@ class Pull:
     """An open pull request whose checks have all finished."""
 
     folder: str
+    repo: str  # [host/]owner/name
     number: int
     title: str
     sha: str
@@ -231,6 +234,10 @@ def pull_of(d: dict[str, Any], folder: str) -> Pull | None:
     """What `gh pr view --json` says, None unless it is open and its checks have finished."""
     ends = [_verdict(c) for c in _latest(d.get("statusCheckRollup") or [])]
     sha = str(d["headRefOid"])
+    where = re.fullmatch(r"https://([\w.:-]+)/([\w.-]+/[\w.-]+)/pull/\d+", str(d.get("url")))
+    if not where:  # nobody could be told where it would be merged
+        return None
+    repo = where[2] if where[1] == "github.com" else f"{where[1]}/{where[2]}"
     if d.get("state") != "OPEN" or not ends or "" in ends or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
         return None  # without a commit id `gh pr merge` would take any head
     passed, skipped = ends.count("SUCCESS"), ends.count("SKIPPED") + ends.count("NEUTRAL")
@@ -252,14 +259,14 @@ def pull_of(d: dict[str, Any], folder: str) -> Pull | None:
     if block and not (review and block == BLOCKS["BLOCKED"]):  # the review is that rule
         why.append(block)
     base = clean(str(d["baseRefName"]))
-    return Pull(folder, int(d["number"]), clean(str(d.get("title"))), sha, base, passed, len(ends), skipped, " · ".join(why))
+    return Pull(folder, repo, int(d["number"]), clean(str(d.get("title"))), sha, base, passed, len(ends), skipped, " · ".join(why))
 
 
 # no program that the folder's own settings could name is started for it: fsmonitor and hooks here, the others in `_git`
 GIT = ("git", "--no-pager", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "core.quotePath=false")
 STATUS = ("status", "--porcelain", "--branch", "--untracked-files=normal", "--ignore-submodules=dirty")
 DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=dirty")
-FIELDS = "number,title,state,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup"
+FIELDS = "number,url,title,state,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup"
 MOST = 5000  # lines of a diff
 BYTES = 1 << 20  # of the output of one git command
 LONG = 2000  # characters of one line
@@ -432,7 +439,7 @@ class Repo:
         mine = self.preview = p.number, ["loading…"]
 
         def work() -> None:
-            code, said = _call(["gh", "pr", "diff", str(p.number)], p.folder, 60)
+            code, said = _call(["gh", "pr", "diff", str(p.number), "--repo", p.repo], p.folder, 60)
             if self.preview is mine:  # else it was closed, or another one was asked for
                 self.preview = p.number, redact.mask_text(said).split("\n")[:MOST] if code == 0 else [f"cannot be shown: {_line(said)}"]
                 self.dirty = True
@@ -449,10 +456,10 @@ class Repo:
                 self.pulls[p.folder] = time.monotonic(), now
                 self.said = f"PR #{p.number} is not merged: it changed since it was shown, look at it again"
             else:
-                number = str(p.number)
-                code, said = _call(["gh", "pr", "merge", number, "--merge", "--match-head-commit", p.sha], p.folder, 120)
+                which = str(p.number), "--repo", p.repo
+                code, said = _call(["gh", "pr", "merge", *which, "--merge", "--match-head-commit", p.sha], p.folder, 120)
                 # it can also have gone to a merge queue, or be done although no answer came in time
-                state = _call(["gh", "pr", "view", number, "--json", "state", "--jq", ".state"], p.folder)[1].strip()
+                state = _call(["gh", "pr", "view", *which, "--json", "state", "--jq", ".state"], p.folder)[1].strip()
                 if state == "MERGED":
                     self.said = f"PR #{p.number} is merged"
                 elif code == 0:
@@ -1238,14 +1245,18 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     hub.gate, hub.gate_job = pull, job.id
     word = "MERGING" if hub.repo.merging == pull else "NOT READY" if pull.why else "READY"
     skipped = f", {pull.skipped} skipped" if pull.skipped else ""
-    lines: list[Line] = [[(f"◈ QA GATE · PR #{pull.number} {word}", "goldb_gate")]]
+    name = f"◈ QA GATE · PR #{pull.number} {word} · {pull.repo}"
+    lines: list[Line] = [[(name[a:b], "goldb_gate")] for a, b in wb._layout(name, width - 8)]
     lines.append([(f"{pull.passed}/{pull.total} checks passed{skipped} · {pull.title}", "gold_gate")])
     bad = " · ".join(filter(None, (pull.why, pull.note)))
     lines += [[(bad[a:b], "red_gate")] for a, b in (wb._layout(bad, width - 8)[:3] if bad else ())]
     if hub.sure:
-        ask: Line = [(f"Merge PR #{pull.number} ({pull.sha[:7]}) into {pull.base}?  ", "goldb_gate")]
+        ask = f"Merge PR #{pull.number} ({pull.sha[:7]}) into {pull.base} of {pull.repo}?"
         keys: Line = [("[M] Merge now   any other key: no", "goldb_gate")]
-        lines += [[*ask, *keys]] if wb._width([*ask, *keys]) <= width - 6 else [ask, keys]
+        if wid(ask) + 2 + wb._width(keys) <= width - 6:
+            lines.append([(ask + "  ", "goldb_gate"), *keys])
+        else:  # what is asked is always there as a whole
+            lines += [*([(ask[a:b], "goldb_gate")] for a, b in wb._layout(ask, width - 8)), keys]
     else:
         can = not pull.why and not hub.repo.merging
         keys = [("[V] Preview   ", "gold_gate"), ("[Y] Merge   " if can else "", "gold_gate"), ("[N] Send back", "gold_gate")]

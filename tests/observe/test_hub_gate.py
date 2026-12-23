@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,7 @@ def check(name: str, end: str = "SUCCESS", at: str = "2026-01-01T00:00:00Z", run
 def view(*checks: dict[str, Any], **own: Any) -> dict[str, Any]:
     return {
         "number": 12,
+        "url": "https://github.com/o/r/pull/12",
         "title": "fix the login",
         "state": "OPEN",
         "isDraft": False,
@@ -140,8 +143,40 @@ def repo(monkeypatch: pytest.MonkeyPatch, d: dict[str, Any], merge: tuple[int, s
 def test_merge_names_the_commit_that_was_shown(monkeypatch: pytest.MonkeyPatch) -> None:
     calls, r = repo(monkeypatch, view()), _whub.Repo()
     r.merge(pull())
-    assert [c for c in calls if c[2] == "merge"] == [["gh", "pr", "merge", "12", "--merge", "--match-head-commit", SHA]]
+    assert [c for c in calls if c[2] == "merge"] == [["gh", "pr", "merge", "12", "--repo", "o/r", "--merge", "--match-head-commit", SHA]]
+    assert [c[:6] for c in calls if c[-1] == ".state"] == [["gh", "pr", "view", "12", "--repo", "o/r"]]
     assert r.said == "PR #12 is merged" and not r.merging
+
+
+def test_the_folder_says_which_repository_it_is(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for name in ("GH_REPO", "GIT_DIR", "GIT_WORK_TREE"):
+        monkeypatch.setenv(name, "other/place")
+    said = _whub._call([sys.executable, "-c", "import os; print(sorted({'GH_REPO', 'GIT_DIR', 'GIT_WORK_TREE'} & {*os.environ}))"])
+    assert said == (0, f"[]{os.linesep}")
+    assert pull(url="https://git.example.com/a/b/pull/12").repo == "git.example.com/a/b"
+    for url in ("", None, "https://github.com/o/r/issues/1", "https://github.com/o/r --admin/pull/1"):
+        assert pull_of(view(url=url), "/w") is None
+    calls, r = repo(monkeypatch, view()), _whub.Repo()
+    r.show(pull())
+    assert calls == [["gh", "pr", "diff", "12", "--repo", "o/r"]]
+
+
+@pytest.mark.parametrize("w", [60, 80, 160])
+def test_the_gate_names_the_repository_as_a_whole(app: _wintop.App, gate: list[_whub.Pull], w: int) -> None:
+    where = "some-organisation/a-repository-with-a-long-name"
+    show(app, pull(url=f"https://github.com/{where}/pull/12"))
+    for key in ("", "Y"):
+        app.feed([key] if key else [])
+        rows = [ln for ln in screen(app, 30, w).split("\n") if ln.count("│") > (7 if w >= 120 else 3)]
+        text = "".join(ln.split("│")[-5 if w >= 120 else -3].strip() for ln in rows).replace(" ", "")
+        assert where in text, screen(app, 30, w)
+        assert not key or f"intomainof{where}?" in text
+
+
+def test_nothing_is_merged_in_another_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, r = repo(monkeypatch, view(url="https://github.com/else/where/pull/12")), _whub.Repo()
+    r.merge(pull())
+    assert not [c for c in calls if c[2] == "merge"] and "it changed" in r.said
 
 
 @pytest.mark.parametrize(
@@ -225,7 +260,7 @@ def wait(a: _wintop.App, secs: float) -> None:
 def test_y_then_a_lone_m_merges_once(app: _wintop.App, gate: list[_whub.Pull]) -> None:
     assert "QA GATE · PR #12 READY" in screen(app) and "2/2 checks passed" in screen(app)
     app.feed(["y"])
-    assert f"Merge PR #12 ({SHA[:7]}) into main?  [M] Merge now   any other key: no" in screen(app)
+    assert f"Merge PR #12 ({SHA[:7]}) into main of o/r?  [M] Merge now   any other key: no" in screen(app)
     wait(app, 1)
     app.feed([])  # no key at all is no answer
     app.feed(["M"])

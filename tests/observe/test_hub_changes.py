@@ -145,7 +145,7 @@ def test_secrets_are_masked_before_the_diff_is_cut(folder: Path, monkeypatch: py
     monkeypatch.setattr(_whub, "MOST", 10)  # the key would lose its end, by which it is known
     cut = read(folder, repo)[1]
     monkeypatch.setattr(_whub, "_call", lambda *_: (0, f"+api_key = {token}\n+{key}"))
-    repo.show(_whub.Pull(str(folder), 1, "", "a" * 40, "main", 1, 1, 0, ""))
+    repo.show(_whub.Pull(str(folder), "o/r", 1, "", "a" * 40, "main", 1, 1, 0, ""))
     wait_until(lambda: repo.preview != (1, ["loading…"]))
     for shown in (head, *lines, *(cut or ()), text, *(repo.preview or (0, []))[1]):
         assert token not in shown and "hunter" not in shown
