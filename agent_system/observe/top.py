@@ -1013,7 +1013,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
     if not args.once:
-        # everything in one window; it builds on this module, so it is only looked up when it is needed
+        # everything in one window; imported by name: _wintop imports this module, and a plain import is a cycle
         return int(importlib.import_module("agent_system.observe._wintop").run(args))
     m = build_model(args)
     m.poll(max_batches=10**6)

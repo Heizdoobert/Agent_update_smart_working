@@ -37,7 +37,7 @@ from agent_system.mcp.server import MCPServer
 from agent_system.memory import embedder
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.scratchpad import WorkingScratchpad
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_of
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.storage.sqlite_store import SQLiteStore
 
@@ -775,7 +775,7 @@ def test_recipe_record_overwrites_latest_body(server: MCPServer) -> None:
 
 def test_recipe_get_reads_the_same_store_the_episodic_layer_writes(server: MCPServer, isolated_env: Path) -> None:
     _text(server, "agent_memory_recipe_record", {"key": "ERR-3", "recipe": "via-mcp"})
-    found = EpisodicMemory(SQLiteStore()).lookup_recipe("ERR-3")
+    found = EpisodicMemory(SQLiteStore(), checkout=checkout_of(server.root_path)).lookup_recipe("ERR-3")
     assert found is not None and found["recipe"] == "via-mcp"
 
 
