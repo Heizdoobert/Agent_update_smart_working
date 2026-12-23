@@ -1595,6 +1595,14 @@ def test_the_mark_in_the_list_stays_on_its_command(tmp_path: Path) -> None:
     assert a.v.buf == "/" and "choose again" in a.v.msg
 
 
+def test_the_plain_frame_names_no_key_that_is_gone(tmp_path: Path) -> None:
+    m = _wintop.Model([], {}, "")
+    m.poll()
+    for chat_on in (True, False):
+        out = top.plain(top.frame(m, 40, 140, top.View(cwd=str(tmp_path), chat=chat_on)), 40, 140)
+        assert "message for" in out and "Tab:" not in out and "Ctrl-O" not in out
+
+
 def test_nothing_the_user_reads_has_caret_notation() -> None:
     import ast
 

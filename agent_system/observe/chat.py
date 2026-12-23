@@ -407,7 +407,7 @@ class Conv:
             self.add(
                 Item(
                     "note",
-                    "A permission was denied: a headless run cannot ask. Press Ctrl-O to go on in the real CLI and answer there.",
+                    "A permission was denied: a headless run cannot ask. /open goes on in the real CLI: answer there.",
                     status="hint",
                 )
             )
