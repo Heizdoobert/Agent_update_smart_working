@@ -817,7 +817,7 @@ class App(top.App):
                 self._insert(k)
 
     def _insert(self, k: str) -> None:
-        p = self.picker
+        p, self.warned = self.picker, False
         if self.team:
             self.team.insert(k)
         elif not p:
