@@ -245,13 +245,13 @@ def test_agents_md_is_relative_symlink_to_rules(tmp_path: Path) -> None:
     result = KnowledgeIngester(root_path=root).ingest(_manifest(root))
     agents = root / "AGENTS.md"
     assert agents.is_symlink()
-    assert os.readlink(agents) == ".agent/rules.md"
+    assert Path(os.readlink(agents)) == Path(".agent/rules.md")
     assert agents.read_text(encoding="utf-8") == result.rules_path.read_text(encoding="utf-8")
 
 
 def test_existing_agents_md_is_never_overwritten(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    (root / "AGENTS.md").write_text("hand written\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("hand written\n", encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root))
     assert not (root / "AGENTS.md").is_symlink()
     assert (root / "AGENTS.md").read_text(encoding="utf-8") == "hand written\n"
@@ -328,7 +328,7 @@ def test_plugin_dotted_name_becomes_project_plugin(tmp_path: Path) -> None:
 
 def test_existing_plugin_json_is_never_overwritten(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    (root / "agent_plugin.json").write_text('{"name": "keep"}', encoding="utf-8")
+    (root / "agent_plugin.json").write_text('{"name": "keep"}', encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root))
     assert (root / "agent_plugin.json").read_text(encoding="utf-8") == '{"name": "keep"}'
 
@@ -345,7 +345,7 @@ def test_missing_root_directories_are_created_on_tier1_path_current_behaviour(tm
 def test_existing_agent_directory_is_reused_and_user_files_kept(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     (root / ".agent").mkdir()
-    (root / ".agent" / "notes.txt").write_text("kept", encoding="utf-8")
+    (root / ".agent" / "notes.txt").write_text("kept", encoding="utf-8", newline="\n")
     result = KnowledgeIngester(root_path=root).ingest(_manifest(root))
     assert result.rules_path == root / ".agent" / "rules.md"
     assert (root / ".agent" / "notes.txt").read_text(encoding="utf-8") == "kept"
@@ -369,7 +369,7 @@ def test_memory_only_writes_no_tier1_artifacts_and_uses_store_default_db(
     db_dir = tmp_path / "dbdir"
     monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(db_dir))
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["README.md"])
     result = KnowledgeIngester(root_path=root, memory_only=True).ingest(manifest)
 
@@ -380,14 +380,14 @@ def test_memory_only_writes_no_tier1_artifacts_and_uses_store_default_db(
     assert result.chunks_indexed == 3
     assert sorted(p.name for p in root.iterdir()) == ["README.md"]
     assert (db_dir / "agent_system.db").is_file()
-    prefix = _sha(os.fsencode(str(root))) + ":"
+    prefix = _sha(os.fsencode(os.path.normcase(str(root)))) + ":"
     parents = _query(db_dir / "agent_system.db", "SELECT task_id FROM traces")
     assert parents == [(f"doc_parent:{prefix}README.md",)]
 
 
 def test_memory_only_with_explicit_db_writes_only_that_db(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     db = tmp_path / "side" / "memory.db"
     KnowledgeIngester(root_path=root, db_path=db, memory_only=True).ingest(
         _manifest(root, documentation_files=["README.md"])
@@ -473,7 +473,7 @@ def test_chunk_sections_do_not_leak_lines_into_each_other() -> None:
 
 def test_fresh_ingest_writes_exact_parent_chunk_and_fingerprint_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["README.md"])
     calls = _guard_embed(monkeypatch, max_calls=1)
     result = KnowledgeIngester(root_path=root, memory_only=False).ingest(manifest)
@@ -512,7 +512,7 @@ def test_fresh_ingest_writes_exact_parent_chunk_and_fingerprint_rows(tmp_path: P
         "source": "README.md",
         "heading": "Deploy",
         "source_task_id": "doc_parent:README.md",
-        "checkout": str(root),
+        "checkout": os.path.normcase(str(root)),
     }
 
     traces = _query(
@@ -524,14 +524,14 @@ def test_fresh_ingest_writes_exact_parent_chunk_and_fingerprint_rows(tmp_path: P
     ]
 
     assert _query(db, "SELECT checkout, rel_doc, fingerprint FROM checkout_documents") == [
-        (str(root), "README.md", f"{_sha(README_TEXT.encode('utf-8'))}:{len(README_TEXT.encode('utf-8'))}"),
+        (os.path.normcase(str(root)), "README.md", f"{_sha(README_TEXT.encode('utf-8'))}:{len(README_TEXT.encode('utf-8'))}"),
     ]
 
 
 def test_index_rows_have_no_vectors_when_embeddings_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENT_SYSTEM_NO_EMBED", "1")
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["README.md"]))
     db = root / ".agent" / "memory.db"
     assert _query(db, "SELECT COUNT(*) FROM memory_vectors") == [(0,)]
@@ -544,7 +544,7 @@ def test_index_stores_packed_vectors_when_embedder_available(tmp_path: Path) -> 
     if vectors is None:
         pytest.skip("fastembed model unavailable in this environment")
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["README.md"]))
     db = root / ".agent" / "memory.db"
     rows = _query(db, "SELECT item_id, vec FROM memory_vectors ORDER BY item_id")
@@ -558,7 +558,7 @@ def test_index_stores_packed_vectors_when_embedder_available(tmp_path: Path) -> 
 def test_parent_observation_is_truncated_to_episodic_parent_budget(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     big = "# Big\n" + "x" * 40_000
-    (root / "big.md").write_text(big, encoding="utf-8")
+    (root / "big.md").write_text(big, encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["big.md"]))
     (observation,) = _query(root / ".agent" / "memory.db", "SELECT observation FROM traces")[0]
     encoded = observation.encode("utf-8")
@@ -618,10 +618,10 @@ def test_non_private_db_namespaces_parent_and_chunk_ids_by_checkout(tmp_path: Pa
     # Current behaviour: a DB that is not root/.agent/memory.db prefixes ids with
     # sha256(checkout path) + ":" so two checkouts sharing one DB cannot collide.
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     db = tmp_path / "shared.db"
     KnowledgeIngester(root_path=root, db_path=db).ingest(_manifest(root, documentation_files=["README.md"]))
-    prefix = _sha(os.fsencode(str(root))) + ":"
+    prefix = _sha(os.fsencode(os.path.normcase(str(root)))) + ":"
     assert _query(db, "SELECT task_id FROM traces") == [(f"doc_parent:{prefix}README.md",)]
     assert [r[0] for r in _query(db, "SELECT item_id FROM semantic_memories ORDER BY item_id")] == [
         f"doc:{prefix}README.md:0",
@@ -636,7 +636,7 @@ def test_non_private_db_namespaces_parent_and_chunk_ids_by_checkout(tmp_path: Pa
 
 def test_unchanged_document_is_skipped_on_second_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["README.md"])
     KnowledgeIngester(root_path=root).ingest(manifest)
     db = root / ".agent" / "memory.db"
@@ -651,7 +651,7 @@ def test_unchanged_document_is_skipped_on_second_run(tmp_path: Path, monkeypatch
 
 def test_force_reindexes_unchanged_document_without_duplicates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["README.md"])
     KnowledgeIngester(root_path=root).ingest(manifest)
     calls = _guard_embed(monkeypatch, max_calls=1)
@@ -669,12 +669,12 @@ def test_force_reindexes_unchanged_document_without_duplicates(tmp_path: Path, m
 def test_changed_document_replaces_old_rows_without_orphans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     doc = root / "README.md"
-    doc.write_text(README_TEXT, encoding="utf-8")
+    doc.write_text(README_TEXT, encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["README.md"])
     KnowledgeIngester(root_path=root).ingest(manifest)
 
     updated = "# Gateway\n\nNew intro.\n\n## Retired\nOld body.\n"
-    doc.write_text(updated, encoding="utf-8")
+    doc.write_text(updated, encoding="utf-8", newline="\n")
     calls = _guard_embed(monkeypatch, max_calls=1)
     again = KnowledgeIngester(root_path=root).ingest(manifest)
     assert len(calls) == 1
@@ -727,8 +727,8 @@ def test_change_past_hash_window_with_same_size_is_skipped_by_design(tmp_path: P
 
 def test_deleted_document_is_removed_from_every_table(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
-    (root / "GUIDE.md").write_text("## Guide\nDo the steps.\n", encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
+    (root / "GUIDE.md").write_text("## Guide\nDo the steps.\n", encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["README.md", "GUIDE.md"]))
     db = root / ".agent" / "memory.db"
     assert _query(db, "SELECT COUNT(*) FROM semantic_memories WHERE source_task_id='doc_parent:GUIDE.md'") == [(1,)]
@@ -746,8 +746,8 @@ def test_deleted_document_is_removed_from_every_table(tmp_path: Path) -> None:
 
 def test_known_document_outside_selection_is_kept_when_file_still_exists(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
-    (root / "GUIDE.md").write_text("## Guide\nDo the steps.\n", encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
+    (root / "GUIDE.md").write_text("## Guide\nDo the steps.\n", encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["README.md", "GUIDE.md"]))
     db = root / ".agent" / "memory.db"
 
@@ -759,8 +759,8 @@ def test_known_document_outside_selection_is_kept_when_file_still_exists(tmp_pat
 
 def test_max_doc_files_caps_indexed_documents_in_manifest_order(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    (root / "a.md").write_text("## A\nalpha\n", encoding="utf-8")
-    (root / "b.md").write_text("## B\nbeta\n", encoding="utf-8")
+    (root / "a.md").write_text("## A\nalpha\n", encoding="utf-8", newline="\n")
+    (root / "b.md").write_text("## B\nbeta\n", encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["a.md", "b.md"])
     result = KnowledgeIngester(root_path=root, max_doc_files=1).ingest(manifest)
     db = root / ".agent" / "memory.db"
@@ -770,7 +770,7 @@ def test_max_doc_files_caps_indexed_documents_in_manifest_order(tmp_path: Path) 
 
 def test_max_doc_files_zero_indexes_no_documents(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    (root / "a.md").write_text("## A\nalpha\n", encoding="utf-8")
+    (root / "a.md").write_text("## A\nalpha\n", encoding="utf-8", newline="\n")
     result = KnowledgeIngester(root_path=root, max_doc_files=0).ingest(
         _manifest(root, documentation_files=["a.md"])
     )
@@ -784,7 +784,7 @@ def test_max_doc_files_zero_indexes_no_documents(tmp_path: Path) -> None:
 def test_stored_timestamps_come_from_one_clock_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(time, "time", lambda: 1700000000.5)
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["README.md"]))
     db = root / ".agent" / "memory.db"
     assert _query(db, "SELECT timestamp FROM traces") == [(1700000000.5,)]
@@ -798,7 +798,7 @@ def test_stored_timestamps_come_from_one_clock_read(tmp_path: Path, monkeypatch:
 def test_stale_entry_after_existing_unselected_doc_is_still_pruned(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     for name in ("README.md", "GUIDE.md", "OLD.md"):
-        (root / name).write_text(f"## {name}\nbody of {name}\n", encoding="utf-8")
+        (root / name).write_text(f"## {name}\nbody of {name}\n", encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["README.md", "GUIDE.md", "OLD.md"]))
     db = root / ".agent" / "memory.db"
     (root / "OLD.md").unlink()
@@ -808,17 +808,18 @@ def test_stale_entry_after_existing_unselected_doc_is_still_pruned(tmp_path: Pat
     assert _query(db, "SELECT COUNT(*) FROM traces WHERE task_id='doc_parent:OLD.md'") == [(0,)]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows reports FileNotFoundError, not NotADirectoryError, below a regular file")
 def test_stale_entry_with_non_directory_parent_is_kept_and_later_entries_still_pruned(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     (root / "dir").mkdir()
-    (root / "dir" / "inner.md").write_text("## Inner\nkept body\n", encoding="utf-8")
-    (root / "zz.md").write_text("## Zed\ngone body\n", encoding="utf-8")
+    (root / "dir" / "inner.md").write_text("## Inner\nkept body\n", encoding="utf-8", newline="\n")
+    (root / "zz.md").write_text("## Zed\ngone body\n", encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["dir/inner.md", "zz.md"]))
     db = root / ".agent" / "memory.db"
 
     (root / "dir" / "inner.md").unlink()
     (root / "dir").rmdir()
-    (root / "dir").write_text("a regular file now\n", encoding="utf-8")
+    (root / "dir").write_text("a regular file now\n", encoding="utf-8", newline="\n")
     (root / "zz.md").unlink()
 
     # path.stat() on "dir/inner.md" raises NotADirectoryError (not FileNotFoundError):
@@ -837,7 +838,7 @@ def test_case_folding_platform_reuses_stored_spelling_for_known_document(
     # spelling "readme.md" must map back to the stored "README.md" row and skip it.
     monkeypatch.setattr(os.path, "normcase", lambda p: p.lower())
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     KnowledgeIngester(root_path=root).ingest(_manifest(root, documentation_files=["README.md"]))
     db = root / ".agent" / "memory.db"
 
@@ -858,11 +859,11 @@ def test_document_edited_during_embedding_is_reread_before_publish(
     # Editing the file there must make the publish loop re-read and index the newest bytes.
     root = _repo(tmp_path)
     doc = root / "README.md"
-    doc.write_text(README_TEXT, encoding="utf-8")
+    doc.write_text(README_TEXT, encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["README.md"])
     KnowledgeIngester(root_path=root).ingest(manifest)
 
-    doc.write_text("# Gateway\n\nEdited once.\n", encoding="utf-8")
+    doc.write_text("# Gateway\n\nEdited once.\n", encoding="utf-8", newline="\n")
     newest = "# Gateway\n\nEdited twice.\n"
     real_embed = embedder.embed
     calls: list[list[str]] = []
@@ -870,7 +871,7 @@ def test_document_edited_during_embedding_is_reread_before_publish(
     def embed_with_edit(texts: list[str], query: bool = False) -> list[list[float]] | None:
         calls.append(texts)
         if len(calls) == 1:
-            doc.write_text(newest, encoding="utf-8")
+            doc.write_text(newest, encoding="utf-8", newline="\n")
         return real_embed(texts, query)
 
     monkeypatch.setattr(embedder, "embed", embed_with_edit)
@@ -895,12 +896,12 @@ def test_stored_fingerprint_changed_during_embedding_is_adopted_and_retried(
     # loop must adopt the stored value, retry once, and then publish the current bytes.
     root = _repo(tmp_path)
     doc = root / "README.md"
-    doc.write_text(README_TEXT, encoding="utf-8")
+    doc.write_text(README_TEXT, encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["README.md"])
     KnowledgeIngester(root_path=root).ingest(manifest)
 
     edited = "# Gateway\n\nFresh body.\n"
-    doc.write_text(edited, encoding="utf-8")
+    doc.write_text(edited, encoding="utf-8", newline="\n")
     db = root / ".agent" / "memory.db"
     real_embed = embedder.embed
     calls: list[list[str]] = []
@@ -936,7 +937,7 @@ def test_publish_transaction_takes_write_lock_before_reading_checkout_state(
     # Spy on the publish step (already inside the write transaction). A second connection
     # must be refused a write lock at that point; a deferred transaction would still allow it.
     root = _repo(tmp_path)
-    (root / "README.md").write_text(README_TEXT, encoding="utf-8")
+    (root / "README.md").write_text(README_TEXT, encoding="utf-8", newline="\n")
     db = root / ".agent" / "memory.db"
     outcomes: list[str] = []
     original_clear = KnowledgeIngester._clear_document
@@ -965,13 +966,13 @@ def test_document_unreadable_at_publish_time_is_counted_as_failed(
     # The previous index and checkout row stay, so the next run retries the document.
     root = _repo(tmp_path)
     doc = root / "README.md"
-    doc.write_text(README_TEXT, encoding="utf-8")
+    doc.write_text(README_TEXT, encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["README.md"])
     KnowledgeIngester(root_path=root).ingest(manifest)
     db = root / ".agent" / "memory.db"
     stored_before = _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id")
 
-    doc.write_text("# Gateway\n\nReplacement.\n", encoding="utf-8")
+    doc.write_text("# Gateway\n\nReplacement.\n", encoding="utf-8", newline="\n")
     real_embed = embedder.embed
 
     def embed_then_replace_with_directory(texts: list[str], query: bool = False) -> list[list[float]] | None:
@@ -998,14 +999,14 @@ def test_document_changing_on_every_embed_is_bounded_and_counted_failed(
     # Three attempts (embed calls), then the document is counted failed and its row is left alone.
     root = _repo(tmp_path)
     doc = root / "README.md"
-    doc.write_text(README_TEXT, encoding="utf-8")
+    doc.write_text(README_TEXT, encoding="utf-8", newline="\n")
     manifest = _manifest(root, documentation_files=["README.md"])
     KnowledgeIngester(root_path=root).ingest(manifest)
     db = root / ".agent" / "memory.db"
     stored_before = _query(db, "SELECT item_id, content FROM semantic_memories ORDER BY item_id")
     fingerprint_before = _query(db, "SELECT fingerprint FROM checkout_documents")
 
-    doc.write_text("# Gateway\n\nRevision 0.\n", encoding="utf-8")
+    doc.write_text("# Gateway\n\nRevision 0.\n", encoding="utf-8", newline="\n")
     real_embed = embedder.embed
     calls: list[list[str]] = []
 
@@ -1013,7 +1014,7 @@ def test_document_changing_on_every_embed_is_bounded_and_counted_failed(
         calls.append(texts)
         if len(calls) > 3:
             raise AssertionError(f"embed called {len(calls)} times, at most 3 expected")
-        doc.write_text(f"# Gateway\n\nRevision {len(calls)}.\n", encoding="utf-8")
+        doc.write_text(f"# Gateway\n\nRevision {len(calls)}.\n", encoding="utf-8", newline="\n")
         return real_embed(texts, query)
 
     monkeypatch.setattr(embedder, "embed", embed_then_mutate)
@@ -1054,7 +1055,11 @@ def c_ctype_locale() -> Iterator[None]:
     saved = locale.setlocale(locale.LC_CTYPE)
     locale.setlocale(locale.LC_CTYPE, "C")
     try:
-        assert codecs.lookup(locale.getencoding()).name == "ascii", "setlocale C did not make the default ASCII"
+        name = codecs.lookup(locale.getencoding()).name
+        if sys.platform == "win32" and name == "utf-8":
+            pytest.skip("the ANSI code page is UTF-8, and setlocale cannot change it on Windows")
+        # Windows keeps the ANSI code page (cp1252 on CI) whatever LC_CTYPE says: still a non-UTF-8 default
+        assert name == "ascii" or sys.platform == "win32", "setlocale C did not make the default ASCII"
         yield
     finally:
         locale.setlocale(locale.LC_CTYPE, saved)

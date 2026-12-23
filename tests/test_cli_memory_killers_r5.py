@@ -58,7 +58,7 @@ def make_skill(root: Path, dirname: str, text: str) -> Path:
     skill_dir = root / dirname
     skill_dir.mkdir(parents=True, exist_ok=True)
     path = skill_dir / "SKILL.md"
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
     return path
 
 
@@ -320,7 +320,7 @@ def test_skill_get_prints_metadata_path_and_sha256(capsys: pytest.CaptureFixture
         '  "name": "alpha",\n'
         '  "description": "Alpha skill",\n'
         '  "instructions": "# Alpha\\nDo alpha things.",\n'
-        f'  "path": "{path.resolve()}",\n'
+        f'  "path": {json.dumps(str(path.resolve()), ensure_ascii=False)},\n'
         f'  "sha256": "{digest}"\n'
         "}\n"
     )
@@ -424,7 +424,7 @@ def test_skill_get_emits_non_ascii_unescaped(capsys: pytest.CaptureFixture[str],
         '  "name": "viet",\n'
         '  "description": "Tiếng Việt",\n'
         '  "instructions": "Nội dung",\n'
-        f'  "path": "{path.resolve()}",\n'
+        f'  "path": {json.dumps(str(path.resolve()), ensure_ascii=False)},\n'
         f'  "sha256": "{digest}"\n'
         "}\n"
     )

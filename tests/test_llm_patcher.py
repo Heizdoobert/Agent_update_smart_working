@@ -4,6 +4,7 @@ a fake CLI script is supplied through AGENT_SYSTEM_CLAUDE."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -210,7 +211,7 @@ def test_proxy_variables_reach_child(fake, monkeypatch: pytest.MonkeyPatch) -> N
     claude_patcher()(ORIGINAL, DIAG)
     env = json.loads((state / "env.json").read_text())
     assert env.get("HTTPS_PROXY") == "http://proxy.invalid:3128"
-    assert env.get("no_proxy") == "localhost"
+    assert env.get("NO_PROXY" if sys.platform == "win32" else "no_proxy") == "localhost"  # Windows upper-cases names
 
 
 def test_nonzero_exit_is_logged_by_code_only(fake, capsys: pytest.CaptureFixture[str]) -> None:

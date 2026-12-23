@@ -43,6 +43,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path / "db"))
     monkeypatch.setenv("AGENT_SYSTEM_NO_EMBED", "1")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # Path.home() on Windows
     monkeypatch.delenv("AGENT_SYSTEM_LLM_PATCH", raising=False)
     monkeypatch.delenv("AGENT_SYSTEM_CLAUDE", raising=False)
     monkeypatch.chdir(tmp_path)
@@ -770,6 +771,7 @@ def test_mcp_parsed_args_without_root_uses_dot(monkeypatch: pytest.MonkeyPatch, 
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can read chmod-000 files")
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod(0) cannot make a file unreadable on Windows")
 def test_init_reports_unreadable_document_warning(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _make_project(tmp_path)
     locked = tmp_path / "docs" / "guide.md"
