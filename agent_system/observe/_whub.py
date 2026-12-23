@@ -6,16 +6,19 @@ the background threads found on this PC. No curses here, and nothing is run on t
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import json
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import Any
 
 from agent_system.observe import _winboard as wb
@@ -210,11 +213,15 @@ def pull_of(d: dict[str, Any], folder: str) -> Pull | None:
     return Pull(folder, int(d["number"]), clean(str(d.get("title"))), str(d["headRefOid"]), base, passed, len(checks), why)
 
 
-# no program that the folder's own settings could name is started for it
-GIT = ("git", "-c", "core.fsmonitor=false")
-DIFF = (*GIT, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD")
+# no program that the folder's own settings could name is started for it: fsmonitor and hooks here, the others in `_git`
+GIT = ("git", "--no-pager", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "core.quotePath=false")
+STATUS = ("status", "--porcelain", "--branch", "--untracked-files=normal", "--ignore-submodules=dirty")
+DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=dirty")
 FIELDS = "number,title,state,isDraft,headRefOid,baseRefName,mergeable,statusCheckRollup"
 MOST = 5000  # lines of a diff
+BYTES = 1 << 20  # of the output of one git command
+LONG = 2000  # characters of one line
+PATIENCE = 120.0  # seconds for one git command: a disk can be slow
 
 
 class Repo:
@@ -223,20 +230,25 @@ class Repo:
     def __init__(self) -> None:
         self.want, self.changes_too = "", False
         self.head: dict[str, str] = {}  # folder -> its branch and what is not in git yet, or why there is nothing
-        self.changes: dict[str, list[str]] = {}
+        self.changes: dict[str, tuple[str, ...]] = {}  # only of a folder that could be read
+        self.reading = ("", 0.0)  # the folder that git works on, and since when
+        self.shown = ""  # the folder on the screen
         self.pulls: dict[str, tuple[float, Pull | None]] = {}
         self.preview: tuple[int, list[str]] | None = None  # number, lines
         self.said = ""  # the end of a merge, for the person
         self.merging = self.dirty = False
         self._wake = threading.Event()
+        self._turn = threading.Event()  # the same for the changes: GitHub does not keep them waiting
 
     def start(self) -> None:
         threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._read_loop, daemon=True).start()
 
     def look(self, folder: str, changes: bool) -> None:
         if (folder, changes) != (self.want, self.changes_too):
             self.want, self.changes_too = folder, changes
             self._wake.set()
+            self._turn.set()
 
     def pull(self, folder: str) -> Pull | None:
         return self.pulls.get(folder, (0.0, None))[1]
@@ -244,27 +256,116 @@ class Repo:
     def _loop(self) -> None:
         while True:
             folder = self.want
-            if folder:
-                if self.changes_too:
-                    self.read_changes(folder)
-                if time.monotonic() - self.pulls.get(folder, (-1e9, None))[0] > 60:
-                    self.read_pull(folder)
+            if folder and time.monotonic() - self.pulls.get(folder, (-1e9, None))[0] > 60:
+                self.read_pull(folder)
             self._wake.wait(3)
             self._wake.clear()
 
+    def _read_loop(self) -> None:
+        while True:
+            self._turn.clear()
+            folder, began = self.want, time.monotonic()
+            if folder and self.changes_too:
+                self.reading = folder, began
+                try:
+                    self.read_changes(folder)
+                except (OSError, ValueError) as e:  # no room for a file in /tmp, or a folder name that cannot be one
+                    self.head[folder], self.dirty = f"cannot be read: {_line(str(e))}", True
+                self.reading = "", 0.0
+            self._turn.wait(max(3, time.monotonic() - began))  # a slow disk gets a rest as long as the work was
+
+    def _git(self, folder: str, *args: str) -> tuple[int, str]:
+        """(exit code, output) of git in a folder; -1 if it did not run or not to its end, then the output says why.
+
+        Given up when another folder is wanted. Enough output ends it too, with code 0."""
+        path = shutil.which("git")
+        if not path:
+            return -1, "git is not installed"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith(("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"))}
+        # nothing is written, and nothing fetched: a remote can name programs as well
+        env |= {
+            "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "none",
+            "GIT_TERMINAL_PROMPT": "0",
+            "LC_ALL": "C.UTF-8",
+        }
+        off: list[str] = []
+        if args[0] in ("status", "diff"):  # they run the filters of changed files, and only by name can those be turned off
+            code, said = self._git(folder, "config", "-z", "--name-only", "--get-regexp", r"^filter\.")
+            if code not in (0, 1) or len(said) >= BYTES // 4:
+                return code or -1, said if code else "its git settings are too long"
+            names = {k[7 : k.rindex(".")] for k in said.split("\0") if k.count(".") > 1}
+            if any("=" in n for n in names):  # -c would take it for another name; the variables that can say it need git 2.31
+                return -1, "not read: its git settings name a filter that cannot be turned off"
+            for n in names:
+                off += ["-c", f"filter.{n}.clean=", "-c", f"filter.{n}.process=", "-c", f"filter.{n}.required=false"]
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:  # not pipes: a git that hangs holds nobody here
+            try:
+                p = subprocess.Popen([path, *GIT[1:], *off, *args], stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=folder, env=env)
+            except OSError as e:
+                return -1, "this folder is gone" if not os.path.isdir(folder) else f"git does not start here: {e.strerror}"
+            end, why = time.monotonic() + PATIENCE, ""
+            while p.poll() is None and not why:
+                if self.want != folder:
+                    why = "another folder is wanted"
+                elif time.monotonic() > end:
+                    why = f"git did not answer in {PATIENCE:.0f} s"
+                elif os.fstat(out.fileno()).st_size > BYTES:
+                    break
+                else:
+                    time.sleep(0.02)
+            code = p.returncode
+            if p.returncode is None:
+                p.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    p.wait(1)
+                code = -1 if why else 0
+            for f in (out, err):
+                f.seek(0)
+            said = os.fsdecode(out.read(BYTES)) if args[0] == "config" else out.read(BYTES).decode("utf-8", "replace")
+            return code, why or said or ("" if code == 0 else err.read(4096).decode("utf-8", "replace"))
+
     def read_changes(self, folder: str) -> None:
-        code, status = _call([*GIT, "status", "--porcelain", "--branch"], folder)
-        lines: list[str] = []
+        code, status = self._git(folder, *STATUS)
+        lines: list[str] | None = None
         if code:
-            head = "not a git folder" if code > 0 else status
+            head = "not a git folder" if "not a git repository" in status else _line(status).removeprefix("fatal: ")
         else:
             first, *rest = status.rstrip("\n").split("\n")
             new = [ln[3:] for ln in rest if ln.startswith("??")]
-            head = first.removeprefix("## ") + f" · {len(rest) - len(new)} changed, {len(new)} new"
-            lines = [f"new file  {n}" for n in new[:20]]
-            lines += _call(list(DIFF), folder)[1].split("\n")[:MOST] if len(rest) > len(new) else []
-        if (head, lines) != (self.head.get(folder), self.changes.get(folder)):
-            self.head[folder], self.changes[folder], self.dirty = head, lines, True
+            branch, base = first.removeprefix("## "), "HEAD"
+            if branch == "HEAD (no branch)":
+                branch = f"detached at {self._git(folder, 'rev-parse', '--short', 'HEAD')[1].strip()}"
+            elif branch.startswith("No commits yet on "):  # compared with the empty tree, which each hash function names differently
+                base = self._git(folder, "hash-object", "-t", "tree", "--stdin")[1].strip()
+            head = f"{branch} · {len(rest) - len(new)} changed, {len(new)} new"
+            lines = [f"new file  {n}" for n in new[:20]] + ([f"new file  … and {len(new) - 20} more"] if len(new) > 20 else [])
+            if len(rest) > len(new):
+                if folder not in self.changes:
+                    self.head[folder], self.dirty = head, True
+                code, diff = self._git(folder, *DIFF, base, "--")
+                if code:
+                    head += f" · no diff: {_line(diff).removeprefix('fatal: ')}"
+                    lines = None
+                else:
+                    text = diff.rstrip("\n").split("\n")
+                    lines += text[:MOST]
+                    if len(text) > MOST or len(diff.encode()) >= BYTES:
+                        lines.append("… the diff is longer: the rest is not shown")
+        if self.want != folder:
+            return
+        got = None if lines is None else tuple(lines)
+        if got is None and code == -1:  # a slow moment: what was read before stays
+            got = self.changes.get(folder)
+        if (head, got) != (self.head.get(folder), self.changes.get(folder)):
+            self.changes.pop(folder, None)
+            self.head[folder], self.dirty = head, True
+            if got is not None:
+                self.changes[folder] = got
+                for old in list(self.changes)[:-8]:
+                    self.changes.pop(old, None)
+                    self.head.pop(old, None)
 
     def read_pull(self, folder: str) -> None:
         got = None
@@ -787,30 +888,52 @@ def _lines(c: wb._Canvas, hub: Hub, lines: Sequence[Line], r: Rect) -> None:
 
 def _coloured(ln: str) -> Line:
     style = {"+": "green", "-": "red", "@": "cyan"}.get(ln[:1], "bold" if ln.startswith(("diff ", "new file")) else "")
-    return [(ln.replace("\t", "    "), style)]
+    return [(ln, style)]
+
+
+@lru_cache(maxsize=4)
+def _diff_rows(lines: tuple[str, ...], width: int) -> list[Line]:
+    """The rows of a diff. A long line goes on in the next row; what cannot be seen in a file is named."""
+    out: list[Line] = []
+    for ln in lines:
+        ln = ln[:LONG] + " …" if len(ln) > LONG else ln.removesuffix("\r")
+        ln = clean(ln if ln.isprintable() else wb._reveal(ln))
+        out += [_coloured(ln)] if wid(ln) <= width else chat.wrap(_coloured(ln), width, " ")
+    return out
 
 
 def _changes(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
     """The CLI that is open for this job, else the changes in its folder, or those of the pull request."""
     y, x, height, width = r
-    if app.pane and app.pane.shown and height >= 3:
+    repo, folder = app.hub.repo, app.folder(job) if job else ""
+    if app.pane and app.pane.shown and height >= 3 and (app.focus or not repo.preview):
         wb._window(c, app, y, x, width, height)
         return
-    repo, folder = app.hub.repo, app.folder(job) if job else ""
+    if repo.shown != folder:
+        repo.shown, app.hub.scroll = folder, 0
     if repo.preview:
         head: Line = [(f"PR #{repo.preview[0]}", "goldb"), ("  all its changes", "comment")]
-        lines = repo.preview[1]
+        lines = tuple(repo.preview[1])
     elif not folder:
         c.put(y, x, [("The folder of this agent is not known, or it belongs to another user.", "comment")], x + width)
         return
     else:
-        short = folder if wid(folder) <= width // 2 else "…" + folder[-(width // 2) :]
-        head = [(short, "bold"), (f"  {repo.head.get(folder, 'reading…')}", "comment")]
-        lines = repo.changes.get(folder, [])
-    c.put(y, x, head, x + width - (30 if len(lines) > height - 1 else 0))
-    if not lines and not repo.preview and folder in repo.head:
+        busy, since = repo.reading
+        secs = time.monotonic() - since if busy == folder else 0
+        wait = f"reading… {secs:.0f} s" if secs > 1.5 else "" if folder in repo.head else "reading…"
+        head = [(f"  {repo.head.get(folder, '')}", "comment"), (f"  {wait}" if wait else "", "yel")]
+        lines = repo.changes.get(folder, ())
+    rows = _diff_rows(lines, width)
+    room = width - (32 if len(rows) > height - 1 else 0)  # where in the text one is stands on the right
+    if not repo.preview:
+        short = clean(folder)
+        while wid(short) > max(6, room - wb._width(head)):  # the end of its name says most
+            short = "…" + short[2:]
+        head.insert(0, (short, "bold"))
+    c.put(y, x, head, x + room)
+    if not rows and not repo.preview and folder in repo.changes:
         c.put(y + 2, x, [("Nothing here that is not committed. ^O opens the real CLI of a finished session.", "comment")], x + width)
-    _lines(c, app.hub, [_coloured(ln) for ln in lines], (y + 1, x, height - 1, width))
+    _lines(c, app.hub, rows, (y + 1, x, height - 1, width))
 
 
 def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) -> None:
