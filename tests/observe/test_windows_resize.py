@@ -6,8 +6,11 @@ the reason is not known), so one repaint of a large window could take 20 s: the 
 
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 import time
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -206,3 +209,61 @@ def test_theme_has_every_style_in_256_and_8_colours() -> None:
         if colors >= 256:  # A_BOLD would turn colour n into n|8
             assert not any(v & fake.A_BOLD for v in st.values())
         assert set(fake.defined) == (set(range(16, 32)) if change else set())
+
+
+# The one-window app, where Ctrl+O gives the screen to another program, as /open does, and leaves a file behind.
+OPENS = """
+import os, sys
+from pathlib import Path
+sys.stderr = open(sys.argv[1], "w")
+from agent_system.observe import _wintop, top
+
+feed = _wintop.App.feed
+
+
+def press(self, keys):
+    if "\\x0f" in keys:
+        self.open = ([sys.executable, "-c", "open('ran', 'w')"], os.getcwd(), dict(os.environ))
+    else:
+        feed(self, keys)
+
+
+_wintop.App.feed = press
+sys.exit(top.main(["--spool", sys.argv[2], "--flow-log", "x=none", "--bridge", ""]))
+"""
+
+
+def painted(con: Any, path: Path) -> int:
+    """How many pixels of the window have the theme's background, in a picture as wincon writes it."""
+    con.screenshot(path)
+    png = path.read_bytes()
+    width = int.from_bytes(png[16:20], "big")
+    raw = zlib.decompress(png[41 : 41 + int.from_bytes(png[33:37], "big")])
+    line, bg = width * 3 + 1, bytes.fromhex("1e1e2e")
+    return sum(raw[y + x : y + x + 3] == bg for y in range(0, len(raw), line) for x in range(1, line, 3))
+
+
+def test_background_is_painted_again_after_another_program_had_the_screen(tmp_path: Path) -> None:
+    """Only Windows Terminal showed it, so this one opens a real, visible window there."""
+    pytest.importorskip("curses")
+    if not shutil.which("wt.exe"):
+        pytest.skip("Windows Terminal is not installed")
+    (tmp_path / "spool").mkdir()
+    argv = [sys.executable, "-c", OPENS, str(tmp_path / "stderr.txt"), str(tmp_path / "spool")]
+    import _curses
+
+    # conftest moves APPDATA, and with it a user's site-packages: the child is told where curses is
+    path = os.pathsep.join([str(ROOT), str(Path(_curses.__file__).parent)])
+    with Console(argv, host="wt", pythonpath=path, cwd=tmp_path) as con:
+        con.wait_for("AGENT HUB", 60)
+        time.sleep(4)
+        before = painted(con, tmp_path / "before.png")
+        con.keys("^o")
+        end = time.monotonic() + 60
+        while not (tmp_path / "ran").exists():
+            assert time.monotonic() < end
+            time.sleep(0.1)
+        time.sleep(5)
+        after = painted(con, tmp_path / "after.png")
+        assert after > before * 0.95, f"{before} pixels of background before, {after} after"
+        quit_(con, tmp_path)
