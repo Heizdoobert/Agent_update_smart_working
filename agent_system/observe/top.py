@@ -49,7 +49,6 @@ _SMALL = {
     "A": ("▄▀█", "█▀█"), "G": ("█▀▀", "█▄█"), "E": ("█▀▀", "██▄"), "N": ("█▄ █", "█ ▀█"), "T": ("▀█▀", " █ "),
     "S": ("█▀", "▄█"), "Y": ("█▄█", " █ "), "M": ("█▀▄▀█", "█ ▀ █"), " ": (" ", " "),
 }  # fmt: skip
-KEYS = "Enter send  Tab target  ^T view  ^N/^P select  ^O open CLI  ^C stop  ^Q quit"
 Op = tuple[int, int, str, str]  # y, x, text, style
 
 
@@ -292,6 +291,7 @@ class View:
     chat: bool = False  # main area: conversation view instead of the shell stream; in the one-window app: inside the session `target`
     only_run: bool = False
     expand: bool = False
+    todos: bool = True  # the PROGRESS block is shown
     scroll: int = 0  # lines above the newest one
     fresh: int = 0  # lines that arrived below while scrolled up
     total: tuple[Any, int] = (None, 0)
@@ -345,7 +345,7 @@ def _agent_view(m: Model, job: Job | None) -> list[Line]:
     }  # fmt: skip
     out += [[(f"{k:<9}", "pink"), (clean(str(x)), "")] for k, x in pairs.items() if x]
     out += [[], [("This agent was not started here: only its metadata is shown, never its text.", "yel")]]
-    out += [[("Ctrl-O opens a finished Claude session in the real CLI.", "dim")], [], [("events", "hi")]]
+    out += [[], [("events", "hi")]]
     return out + [[(f"{_hhmm(e.ts, 8)}  ", "dim"), *e.segs] for e in m.stream if e.key == job.id]
 
 
@@ -411,7 +411,6 @@ def frame(m: Model, h: int, w: int, v: View | None = None, now: dt.datetime | No
     agent_live = bool(job and job.state == "RUN")
 
     # 1. prompt line and banner
-    right(0, [(KEYS if w >= 116 else "^Q quit  Tab target  ^T view", "dim")])
     put(0, 1, [("agent@system", "pink"), (":~$ ", "yel"), ("agent-top", "bold")], w - 30)
     y = 1
     src = "  ".join(f"{n}:{'ok' if ok else 'unavailable'}" for n, ok in m.src)
@@ -579,7 +578,7 @@ def frame(m: Model, h: int, w: int, v: View | None = None, now: dt.datetime | No
     put(h - 2, cx, [(v.buf[v.pos :].replace("\n", "⏎"), "bold")])
     if not v.buf:
         bad = be.why if be and be.why != "checking" else None
-        hint = f"message for {head} in {_tilde(tgt.cwd if tgt else v.cwd)}  (Tab: other target)"
+        hint = f"message for {head} in {_tilde(tgt.cwd if tgt else v.cwd)}"
         put(h - 2, x + 1, [(f"unavailable: {bad}", "fail") if bad else (hint, "dim")])
 
     # 7. status bar
@@ -732,7 +731,7 @@ class App:
                 conv.stop()
                 v.msg = f"stopping {conv.backend.name} #{conv.n}…"
             else:
-                v.msg = "nothing to stop: select a running conversation started here (^Q quits)"
+                v.msg = "nothing to stop: select a running conversation started here (Ctrl+Q quits)"
         elif k == "OPEN":
             self.open_cli()
 
@@ -757,7 +756,7 @@ class App:
                 v.msg = f"{be.name} is unavailable: {be.why}"
                 return
             if conv and (conv.state == "running" or conv.queued):
-                v.msg = "still running: wait for it, or stop it with ^C"
+                v.msg = "still running: wait for it, or stop it with Ctrl+C"
                 return
             if not conv:
                 conv = chat.Conv(len(self.m.convs) + 1, be, v.cwd, self.extra.get(be.name, []), self.m.conv_event)
@@ -774,7 +773,7 @@ class App:
         if job and job.conv:
             c = job.conv
             if c.state == "running":
-                v.msg = "still running: stop it with ^C before opening it in the real CLI"
+                v.msg = "still running: stop it with Ctrl+C before opening it in the real CLI"
             elif c.proc:  # never two processes on one session
                 v.msg = "its last run is still shutting down: try again in a moment"
             elif not c.sid:
@@ -888,11 +887,11 @@ def run_tui(app: App) -> None:
             pass  # e.g. vt100: always visible
 
     def setup() -> None:
-        curses.raw()  # ^C, ^Q, ^S, ^Z are keys
+        curses.raw()  # Ctrl+C, Ctrl+Q, Ctrl+S, Ctrl+Z are keys
         curses.mousemask(curses.BUTTON4_PRESSED | wheel_down | click)  # Shift-drag still selects text
         curses.mouseinterval(0)
         if sys.platform != "win32":  # PDCurses reads no escape sequences: see _wintui.mark_paste
-            curses.nonl()  # Enter is "\r", so that ^J ("\n") can be a new line
+            curses.nonl()  # Enter is "\r", so that Ctrl+J ("\n") can be a new line
             sys.stdout.write("\x1b[?2004h")
             sys.stdout.flush()
 
@@ -938,7 +937,7 @@ def run_tui(app: App) -> None:
         if app.why:  # before the CLI takes the screen
             print(app.why, flush=True)
             time.sleep(1)
-        old = signal.signal(signal.SIGINT, lambda *_: None)  # ^C belongs to the CLI; a handler, unlike SIG_IGN, is not inherited
+        old = signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl+C belongs to the CLI; a handler, unlike SIG_IGN, is not inherited
         try:
             p = subprocess.Popen(chat.resolve(argv), cwd=cwd, env=env)
             while p.poll() is None:  # other conversations go on meanwhile

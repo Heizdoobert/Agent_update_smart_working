@@ -104,7 +104,7 @@ def test_claude_stream() -> None:
 
 def test_claude_denied_permission_hints_at_the_real_cli() -> None:
     c = replay("claude_denied.jsonl", "claude")
-    assert c.state == "permission" and "permission needed" in shown(c) and "Ctrl-O" in shown(c)
+    assert c.state == "permission" and "permission needed" in shown(c) and "/open" in shown(c)
 
 
 def test_opencode_run_and_denied() -> None:

@@ -21,8 +21,8 @@ if sys.platform == "win32":
     from wincon import Console
 
 ROOT = Path(__file__).parents[2]
-# The base App, without the Windows one-window app. "lose" makes it lose resize events: while the file "hold" exists it
-# reads no input, and then throws away what queued up, as after another program (the CLI of ^O) has read the console.
+# The base App, without the Windows one-window app: there Ctrl+Q quits. "lose" makes it lose resize events: while the file "hold" exists it
+# reads no input, and then throws away what queued up, as after another program (the CLI of /open) has read the console.
 STARTER = """
 import curses, os, sys, time
 sys.stderr = open(sys.argv[1], "w")
@@ -120,8 +120,8 @@ def test_driver_reads_wide_characters_and_sends_a_paste_and_page_keys(tmp_path: 
         assert con.wait(30) == 0
 
 
-def quit_(con: Any, tmp_path: Path) -> None:
-    con.keys("^q")
+def quit_(con: Any, tmp_path: Path, *keys: str) -> None:
+    con.keys(*(keys or ("^c", "^c")))
     assert con.wait(60) == 0, (tmp_path / "stderr.txt").read_text(errors="replace")
 
 
@@ -136,7 +136,7 @@ def test_fills_the_window_at_start_and_after_resizing(tmp_path: Path, cols: int,
         big = con.maximize()
         assert big["cols"] > cols - 10
         settled(con, big["cols"], big["rows"])
-        quit_(con, tmp_path)
+        quit_(con, tmp_path, "^q")
 
 
 def test_follows_the_window_when_the_resize_event_is_lost(tmp_path: Path) -> None:
@@ -152,7 +152,7 @@ def test_follows_the_window_when_the_resize_event_is_lost(tmp_path: Path) -> Non
             con.resize(w, h)
             (tmp_path / "hold").unlink()
             settled(con, w, h)
-        quit_(con, tmp_path)
+        quit_(con, tmp_path, "^q")
 
 
 def test_dracula_leaves_the_console_palette_alone(tmp_path: Path) -> None:
@@ -161,7 +161,7 @@ def test_dracula_leaves_the_console_palette_alone(tmp_path: Path) -> None:
     with start(tmp_path, 100, 30) as con:
         settled(con, 100, 30)
         assert con.info()["palette"] == before  # the theme defines colours 16 and up only
-        quit_(con, tmp_path)
+        quit_(con, tmp_path, "^q")
 
 
 def test_theme_has_every_style_in_256_and_8_colours() -> None:

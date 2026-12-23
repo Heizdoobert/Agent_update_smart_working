@@ -105,7 +105,7 @@ def test_text_in_the_list_starts_a_new_one_and_never_goes_to_the_row(app: _winto
 def test_the_chosen_platform_stays_while_sessions_are_visited(app: _wintop.App) -> None:
     one = talk(app, "one")
     app.feed(["LEFT"])
-    app.feed(["\t"])
+    app.feed([*"@codex", "\r"])
     assert app.v.target == "codex" and "new codex conversation" in screen(app)
     app.enter(one.id)
     app.feed(["LEFT"])
@@ -302,16 +302,17 @@ def test_a_job_on_another_cli_is_only_read(app: _wintop.App, state: str) -> None
     app.feed(["\r"])
     out = screen(app)
     assert app.v.chat and app.v.target == kid.id and "CODEX" in out.split("\n")[0] and "@" not in out.split("❯ ")[1].split("\n")[0]
-    assert out.count("codex does this job, and it takes one brief only") == 2 and "relay" not in out and "^O" not in out
+    assert out.count("codex does this job, and it takes one brief only") == 2 and "relay" not in out and "/open" not in out
     for text in ("hello", "/model", "/compact", "/model opus"):  # a command would open the CLI of the lead, or go to it
         app.feed(["\x15", *text, "\r"])
         assert app.v.msg.startswith("not sent: codex does this job") and app.v.buf == text
     app.feed(["\x15"])
-    app.feed(["\x0f"])
+    for k in (*"/open", "\r"):
+        app.feed([k])
     assert "one brief" in app.v.msg and not app.open and not app._pending
     if state == "running":
         app.feed(["\x1b"])
-        assert "only with the turn of its lead: Ctrl+C on #1" in app.v.msg and lead.state == "running"
+        assert "only with the turn of its lead: /stop on the row of #1" in app.v.msg and lead.state == "running"
         lead.asks.append(Ask("r", kid, "builder", "{}", lambda allow, text: None))
         said = len(kid.items)
         app.feed(["\x1b"])  # not started yet: the request is denied, and no more is said to its lead
@@ -329,17 +330,18 @@ def test_a_request_is_answered_only_in_its_session(app: _wintop.App) -> None:
     one.ask(Ask("1", one, "Bash", "make", lambda allow, _: got.append(allow)))
     out = screen(app)
     assert "PERMISSION" not in out and "1 other needs you" in out.split("\n")[0]
-    app.feed(["\r"])  # in another session this is no answer
-    app.feed(["\x04"])
-    app.feed(["\x19"])
+    for key in ("DOWN", "\r", "\x04", "\x19"):  # in another session this is no answer
+        app.feed([key])
     app.feed(["LEFT"])
     assert "needs you: allow Bash?" in screen(app)
     app.v.sel = two.id
     app.feed(["UP"])
-    app.feed(["\x04"])
     assert not got and app.v.sel == one.id
     app.feed(["\r"])
     assert not got and app.v.target == one.id and "PERMISSION" in screen(app)
+    app.feed(["\r"])
+    assert not got  # it has only just appeared
+    app._entered = app._ask_at = 0.0
     app.feed(["\r"])
     assert got == [False]
 

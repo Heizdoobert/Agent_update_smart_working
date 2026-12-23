@@ -510,7 +510,7 @@ def _refused(msg: str) -> str:
     if not re.search(r"\b401\b|authenticat|unauthorized", msg, re.I):
         return msg
     first = msg.strip().split("\n")[0][:120]
-    return f"401, the key of this model is refused ({first}): pick another model with ^K or renew the key"
+    return f"401, the key of this model is refused ({first}): pick another model with /start or renew the key"
 
 
 def _content(blocks: Sequence[dict[str, Any]]) -> str:

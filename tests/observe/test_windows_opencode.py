@@ -288,7 +288,7 @@ def test_a_refused_key_says_what_to_do() -> None:
     from agent_system.observe._wopencode import _refused
 
     said = _refused("Authentication required: provider authentication required\nstack")
-    assert said.startswith("401") and "^K" in said and "\n" not in said
+    assert said.startswith("401") and "/start" in said and "\n" not in said
     assert _refused("no such model") == "no such model"
 
 

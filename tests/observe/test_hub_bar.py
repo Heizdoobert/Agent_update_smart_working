@@ -213,13 +213,11 @@ def test_tasks_from_start_to_end(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("h", "w"), [(45, 160), (40, 120), (24, 80)])
-@pytest.mark.parametrize("area", ["input", "centre"])
-def test_down_enter_and_esc(tmp_path: Path, area: str, h: int, w: int) -> None:
+def test_down_enter_and_esc(tmp_path: Path, h: int, w: int) -> None:
     a, c = make(tmp_path)
     be = c.backend
     be.begin(c)
     be.read(c, running("a", "b"))
-    a.hub.area = area
     screen(a, h, w)
     a.feed(["NONE"])  # somebody is there: its result counts as seen
     before = screen(a, h, w)
@@ -291,6 +289,7 @@ def test_a_request_goes_first(tmp_path: Path) -> None:
     a.bar.state = "list"
     text = "\n".join(screen(a))
     assert "PERMISSION" in text and "rm it" in text and "Background tasks" not in text and a.bar.state == ""
+    a._entered = a._ask_at = 0.0
     a.feed(["\r"])
     assert got == [False]  # Enter on nothing denies, as ever
 

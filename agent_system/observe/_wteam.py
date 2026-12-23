@@ -468,14 +468,15 @@ class Editor:
 
     def key(self, k: str) -> None:
         v = self.app.v
-        if k == "TEAM" and self.refused:  # the file as it is now, with the texts from here
+        if k == "ENTER" and self.refused:  # the file as it is now, with the texts from here
             self._store()
             mine, hub, self.refused = self.cfg[self.kind], self.app.hub, False
             hub.cfg, hub.bad, hub.seen = read()
             self.cfg = {n: dict(own) for n, own in hub.cfg.items()}
             self.cfg[self.kind].update(prompt=mine["prompt"], constraints=mine["constraints"])
             v.msg = "read again, these texts are kept: Esc saves them"
-        elif k in ("ESC", "TEAM"):
+            return
+        if k == "ESC":
             v.msg = ""
             self._store()
             said, again, self.refused = v.msg, self.refused, False
@@ -484,24 +485,21 @@ class Editor:
                 v.msg = "closed without saving" if again else said or v.msg
             else:
                 self.refused = True
-                v.msg += (" and keeps this text" if "^R" in v.msg else "") + "; Esc again drops it"
+                v.msg = v.msg.replace("/team reads it again", "Enter reads it again and keeps this text") + "; Esc again drops it"
             return
         self.refused = False
-        if k == "TAB":
-            self._store()
-            self._open("constraints" if self.field == "prompt" else "prompt")
-        elif k in ("ENTER", "NEWLINE"):
+        if k in ("ENTER", "NEWLINE"):
             self.insert("\n")
         elif k in ("UP", "DOWN"):
-            self.app._line_move(1 if k == "DOWN" else -1)
+            if not self.app._line_move(1 if k == "DOWN" else -1) and (k == "DOWN") == (self.field == "prompt"):
+                self._store()  # past the last or first line: the other text
+                self._open("constraints" if k == "DOWN" else "prompt")
         elif k == "HOME":
             v.pos = v.buf.rfind("\n", 0, v.pos) + 1
         elif k == "END":
             end = v.buf.find("\n", v.pos)
             v.pos = len(v.buf) if end < 0 else end
-        elif k == "CLEAR":
-            v.buf, v.pos = "", 0
-        elif k in ("BACKSPACE", "DELETE", "WORD", "LEFT", "RIGHT"):
+        elif not self.app._edit(k) and k in ("BACKSPACE", "DELETE", "LEFT", "RIGHT"):
             top.App._key(self.app, k)
 
     def insert(self, k: str) -> None:
@@ -513,7 +511,7 @@ class Editor:
 
     def draw(self, c: wb._Canvas) -> None:
         v = self.app.v
-        keys = "Tab other text  Enter new line  Esc save and close"
+        keys = "↑/↓ other text · Enter new line · Esc save and close"
         c.box(1, 0, c.h - 1, c.w, "cyan", [("EDIT  ", "purpleb"), (TEAM[self.kind][0], "bold")], [(keys, "comment")])
         inner = c.h - 5  # without the borders and two labels
         small = max(2, inner // 3)

@@ -42,6 +42,11 @@ class Panel:
     lines: list[str]
     keys: str
     waiting: int = 1
+    choices: tuple[str, ...] = ()  # one of them is answered with Enter
+    row: int = 0
+
+    def options(self) -> list[str]:
+        return [f"{'❯' if i == self.row else ' '} {name}" for i, name in enumerate(self.choices)]
 
 
 @dataclasses.dataclass
@@ -690,7 +695,7 @@ def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
     mark, style = next(((_MARK[w], s) for n, w, s in bad if n), ("+", "comment"))
     flags: Line = [(f"  {n} {w}", s) for n, w, s in bad if n]
     head = f"{mark} {len(tools)} step{'s' if len(tools) > 1 else ''}: "
-    hint = "   (^E open)"
+    hint = "   (Ctrl+O opens)"
     room = width - 2 - len(head) - _width(flags) - len(hint)
     body = ", ".join(parts)
     if wid(clean(body)) > room:
@@ -832,7 +837,7 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
     else:
         c.raw(y, x, "─" * width, "dark")
     y, height = y + 1, height - 1
-    used = _progress(c, app, job, y, x, width, height) if height >= 8 else 0
+    used = _progress(c, app, job, y, x, width, height) if height >= 8 and app.v.todos else 0
     y, height = y + used, height - used
     body = height - 1
     items = app.items(job)
@@ -851,7 +856,7 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
             blocks.append([[("Nothing said yet. Type below and press Enter.", "comment")]])
         if conv and conv.state == "running" and conv.started:
             spin = "|/-\\"[frame_of(v.tick) % 4]  # the console fonts lack the round ones
-            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}  (^C stops)", "green")]])
+            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}  (Esc interrupts)", "green")]])
     fixed = sum(map(len, blocks))
     total = fixed + len(tools)
     key = (job.id, app.steps_view, width, v.expand)
@@ -878,7 +883,7 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
         ("[chat]" if chat_on else " chat ", "pinkb" if chat_on else "comment"),
         (" ", ""),
         (" steps " if chat_on else "[steps]", "comment" if chat_on else "pinkb"),
-        ("  (^T)", "dim"),
+        ("  (/steps)", "dim"),
     ]
     rx = end - _width(right)
     c.put(yy, rx, right, end)
@@ -932,7 +937,7 @@ def _panel(c: _Canvas, app: App, p: Panel, y: int, x: int, width: int, height: i
     more: Line = []
     if len(rows) > body:
         more = [(f"lines {top + 1}-{top + body} of {len(rows)} · PgUp/PgDn", "orangeb")]
-    c.box(y, x, height, width, "orange", title, [(p.keys, "bold")], more or None)
+    c.box(y, x, height, width, "orange", title, [("   ".join([*p.options(), p.keys]), "bold")], more or None)
     for i, text in enumerate(rows[top : top + body]):
         c.put(y + 1 + i, x + 2, [(text, "")], x + width - 2)
     app.panel_drawn(top, min(len(rows), top + body), len(rows), width)
@@ -945,12 +950,13 @@ def _panel_rows(p: Panel, width: int) -> list[str]:
 
 def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     w = c.w
-    keys = ["↑↓ field", "←→ change", "type to edit"] if p.tab == "new" else ["↑↓ select"]
-    entries = ["Esc close", "Enter choose", "Tab new/switch", "^R team", *keys]
+    keys = ["↑↓ field", "←→ change", "type to edit", "↑ to the tabs"] if p.tab == "new" else ["↑↓ select", "↑ to the tabs"]
+    entries = ["Esc close", "Enter choose", *keys, "/team: the roles"]
     while len("   ".join(entries)) > w - 8:
         entries.pop()
     hint = "   ".join(entries)
     tabs: Line = [
+        ("▶ " if p.field < 0 else "", "pinkb"),
         ("[new conversation]" if p.tab == "new" else " new conversation ", "pinkb" if p.tab == "new" else "comment"),
         ("  ", ""),
         ("[switch to]" if p.tab == "switch" else " switch to ", "pinkb" if p.tab == "switch" else "comment"),
@@ -963,7 +969,7 @@ def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
         body = stop - yy
         first = max(0, min(p.row - body // 2, len(p.open) - body))
         for i, label in enumerate(p.open[first : first + body], first):
-            me = i == p.row
+            me = i == p.row and p.field >= 0
             if me:
                 c.raw(yy, 1, " " * (w - 2), "base_row")
             c.put(yy, 2, [("> " if me else "  ", "pinkb"), (label, "bold" if me else "")], end, "_row" if me else "")
@@ -999,7 +1005,7 @@ def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     yy += 1
     books: list[str] = getattr(p, "playbooks", [""])
     book = books[getattr(p, "playbook", 0) % len(books)] or "none"
-    book += "  (its models and roles: ^R)" if book == "team" else ""
+    book += "  (its models and roles: /team)" if book == "team" else ""
     style = "comment" if len(books) < 2 else "cyanb"
     c.put(yy, 2, [(f"{'>' if p.field == 3 else ' '} {'playbook':<9}", "purple"), (book, style)], end)
 
@@ -1058,9 +1064,9 @@ def pane_box(h: int, w: int) -> tuple[int, int, int, int]:
 def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> None:
     """The screen of the CLI in the pane; the lower part of it if there is less room."""
     pane, screen = app.pane, app.pane.screen
-    keys = "it has the keys" if app.focus else "^O goes back to it, ^C ends it"
+    keys = "it has the keys" if app.focus else "/open goes back to it, /stop ends it"
     if app.attached and not app.focus:
-        keys = "Enter goes back to it, Ctrl+C leaves it running"
+        keys = "Enter goes back to it, /stop ends it"
     name = app.pane_hint.split(" ")[0]
     c.put(y, x, [(name.upper(), "bold"), (" · open here · ", "comment"), (keys, "greenb" if app.focus else "yel")], x + width)
     y, height = y + 1, height - 1

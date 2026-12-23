@@ -20,7 +20,7 @@ import threading
 import time
 import urllib.request
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import lru_cache
 from typing import Any
 
@@ -37,8 +37,10 @@ PIPELINE = (
     ("reviewer", "QA", "purple"),
 )
 KINDS = tuple(SHORT)
-AREAS = ("input", "platforms", "roles", "centre", "binding")
-TABS = ("Flow", "Diff/Term", "QA Trace")
+# who has the keys; "input" is the text box and, while it is empty, the list above it
+AREAS = ("input", "platforms", "roles", "tabs", "binding", "gate")
+TABS = ("Flow", "Diff/Term", "QA Trace", "Kanban")
+ROWS = {"switch": "on or off", "best": "recommended models for all", "start": "start a conversation with the team"}
 # (sign, style) of a role's state, the same on top and in the list
 SIGNS = {
     "idle": ("○", "dim"),
@@ -521,13 +523,28 @@ def _line(text: str) -> str:
 # ---- the state of the window -------------------------------------------------
 
 
-CONFIRM = (0.5, 20.0)  # seconds after Y in which M merges: not at once, and not when it is forgotten
-TOGETHER = "keys that come together do nothing in a panel: Esc goes back to the text"
-_EDITS = ("BACKSPACE", "DELETE", "WORD", "CLEAR", "NEWLINE")
+CONFIRM = (0.5, 20.0)  # seconds in which a question can be answered with yes: not at once, and not when it is forgotten
+TOGETHER = "Enter ignored: it came together with other input"
+
+
+@dataclasses.dataclass
+class Confirm:
+    """A question before something that cannot be taken back: No is chosen until an arrow moves to the other row."""
+
+    lines: list[str]
+    yes: str
+    no: str  # said when it is not done
+    holds: Callable[[], bool]  # still the same thing as the one on the screen
+    run: Callable[[], None]
+    asks: list[Any]  # requests for permission that were there before it: a new one ends it
+    spare: str = ""  # one of `lines` that a low window goes without
+    row: int = 0  # 0 = No
+    drawn: bool = False  # as a whole, with this row chosen
+    since: float | None = None  # when that was first so
 
 
 class Hub:
-    """Which panel has the keys, and what they do there. While the text box has them, letters and digits are text."""
+    """Which panel has the keys, and what they do there. Whoever has them, letters and digits are text for the text box."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -545,8 +562,8 @@ class Hub:
         self.alone = False  # the key came by itself, not with other input
         self.gate: Pull | None = None  # as it was last drawn
         self.gate_job = ""  # that was selected then
-        self.sure: tuple[Pull, str, float] | None = None  # Y was pressed on it, with which job selected, and when
-        self.asked: tuple[Pull, str, float] | None = None  # the same, for the one key after Y
+        self.gate_row = 0
+        self.most = 0  # `scroll` at the end of what tab 2 or 3 shows
         self.mark = ("", "", 0)  # QA Trace: the job, the command at the top of what is shown, and its line then
 
     @property
@@ -577,10 +594,10 @@ class Hub:
         try:
             self.seen, moved = _wteam.save(cfg, self.seen)
         except (OSError, ValueError) as e:
-            v.msg = f"not saved: {getattr(e, 'strerror', None) or e}".replace("reopen it", "^R reads it again")
+            v.msg = f"not saved: {getattr(e, 'strerror', None) or e}".replace("reopen it", "/team reads it again")
             return False
         self.cfg, self.bad = {k: dict(own) for k, own in cfg.items()}, ""
-        v.msg = f"saved; the old file is now {moved}" if moved else "saved: the next session with the team gets it ([S] starts one)"
+        v.msg = f"saved; the old file is now {moved}" if moved else "saved: the next session with the team gets it (/start, playbook team)"
         return True
 
     def change(self, **own: Any) -> None:
@@ -601,7 +618,11 @@ class Hub:
 
     def _stale(self) -> bool:
         if self.bad or _wteam.read()[2] != self.seen:
-            self.app.v.msg = f"{self.bad}; [P] saves them" if self.bad else "team.json changed on disk: Ctrl+R reads it again, then start"
+            self.app.v.msg = (
+                f"{self.bad}; the row for the recommended models saves them"
+                if self.bad
+                else "team.json changed on disk: /team reads it again"
+            )
             return True
         return False
 
@@ -634,7 +655,7 @@ class Hub:
         if self._stale():
             return
         if not _wteam.launch_args(self.cfg):
-            v.msg = "every role of the team is off: [Space] switches one on"
+            v.msg = "every role of the team is off: switch one on first"
             return
         app.choice["claude"] = app.choice.get("claude", ("", ""))[0], _wteam.NAME
         v.target, v.sel, v.scroll, self.area = "claude", None, 0, "input"
@@ -651,7 +672,8 @@ class Hub:
         out += [("platform", f"{p.label} ({p.tag})", p.name == name, self._no_role(p)) for p in scan.rows if p is not scan.github]
         names = _wteam.models(name, self.app.m.backends)  # the chosen one is there also when the list is not
         out += [("model", m, m == own["model"], "") for m in ([] if own["model"] in names else [own["model"]]) + names]
-        return [*out, ("constraints", "", False, ""), ("prompt", "", False, "")]
+        out += [("constraints", "", False, ""), ("prompt", "", False, "")]
+        return [*out, *(("team", text, False, self.no_claude if kind == "start" else "") for kind, text in ROWS.items())]
 
     @property
     def bind(self) -> int:
@@ -681,66 +703,110 @@ class Hub:
     # -- keys --
 
     def hear(self, keys: list[str]) -> None:
-        """Before anything is done with what came in: whatever it is, it uses up the question of Y."""
+        """Before anything is done with what came in."""
         if keys:
             self.alone = len(keys) == 1
-            self.asked, self.sure = self.sure, None
 
-    def next(self) -> None:
-        self.area = AREAS[(AREAS.index(self.area) + 1) % len(AREAS)]
+    def view(self, tab: int) -> None:
+        """One of `TABS`."""
+        self.tab, self.kanban, self.scroll, self.repo.preview = tab % 3, tab == 3, 0, None
+        self.area = "input"
+
+    def look_again(self) -> None:
+        self.scan.again()
+        self.area = "platforms"
+        self.app.v.msg = "looking for platforms again: one that was installed since appears here as usable"
 
     def key(self, k: str) -> bool:
-        """A named key; False if it means here what it always does."""
-        app, v = self.app, self.app.v
-        if k in ("PGUP", "PGDN", "WHEELUP", "WHEELDOWN", "HOME", "END") and self.tab and not self.kanban:
-            if self.area == "input" and v.buf and k in ("HOME", "END"):
-                return False
-            step = (app.page if k.startswith("PG") else 3) * (-1 if k.endswith("UP") else 1)
-            self.scroll = {"HOME": 0, "END": 1 << 30}.get(k, max(0, self.scroll + step))
-            return True
-        if k == "VIEW":
-            self.tab, self.kanban = 0, False
-        if self.area == "input" or k not in ("ESC", "TAB", "LEFT", "RIGHT", "UP", "DOWN", "ENTER", *_EDITS):
+        """A named key in Flow; False if it means here what it always does."""
+        app, v, reads = self.app, self.app.v, bool(self.tab) and not self.kanban
+        if v.chat or (v.buf and self.area == "input"):
             return False
-        if k == "ESC":
-            if self.kanban:
-                self.kanban = False
-            elif not self.asked:
-                self.area = "input"
-        elif k == "TAB":
-            self.kanban, self.area = not self.kanban, "centre"
-        elif k in ("LEFT", "RIGHT") and self.kanban and self.area == "centre":
-            self._across(1 if k == "RIGHT" else -1)
-        elif k in ("LEFT", "RIGHT"):
-            at = AREAS.index(self.area) + (1 if k == "RIGHT" else -1)
-            self.area = AREAS[max(1, min(len(AREAS) - 1, at))]
+        pages = {"PGUP": -app.page, "PGDN": app.page, "HOME": -(1 << 30), "END": 1 << 30}
+        if reads and k in (*pages, "WHEELUP", "WHEELDOWN"):
+            self.scroll = max(0, min(self.most, self.scroll + pages.get(k, -3 if k == "WHEELUP" else 3)))
+        elif k in pages:
+            app._move(pages[k])
+        elif k == "ESC" and self.area != "input":
+            self.area = "roles" if self.area == "binding" else "input"
+        elif k == "ESC" and (self.kanban or self.tab or self.only):
+            if self.kanban or self.tab:
+                self.view(0)
+            else:
+                self.only = False
         elif k in ("UP", "DOWN"):
             self._move(1 if k == "DOWN" else -1)
-        elif k == "ENTER" and self.alone:
-            self._enter()
-        elif k == "ENTER":
-            app.v.msg = TOGETHER
+        elif k in ("LEFT", "RIGHT"):
+            self._side(1 if k == "RIGHT" else -1)
+        elif k == "ENTER" and self.area != "input":
+            if self.alone:
+                self._enter()
+            else:
+                v.msg = TOGETHER
+        else:
+            return False
         return True
 
+    def _marked(self) -> Any:
+        job = self.app.selected()
+        return self.app.v.sel if wb.is_fold(self.app.v.sel) else job and job.id, self.scroll
+
     def _move(self, step: int) -> None:
-        app = self.app
+        """Up and Down: inside a panel, and from its first or last row to the next one."""
         if self.area == "platforms":
+            if self.platform + step >= len(self.scan.rows):
+                self.area = "roles"
             self.platform = max(0, min(len(self.scan.rows) - 1, self.platform + step))
         elif self.area == "roles":
-            self.role, self.only = max(0, min(len(KINDS) - 1, self.role + step)), True
+            if self.role + step < 0:
+                self.area = "platforms"
+            elif self.role + step < len(KINDS):
+                self.role, self.only = self.role + step, True
         elif self.area == "binding":
             self.bind = (self.bind + step) % len(self.entries())  # a list of models can be long: up from the top is the end
-        elif self.kanban or self.tab == 2:
+        elif self.area == "tabs":
+            self.area = "input" if step > 0 else "tabs"
+        elif self.area == "gate":
+            if self.gate_row + step < 0:
+                self.area = "input"
+            self.gate_row = max(0, min(len(self.choices()) - 1, self.gate_row + step))
+        else:
+            before = self._marked()
+            self._row(step)
+            if before == self._marked():
+                self.area = "tabs" if step < 0 else "gate" if self.gate else "input"
+                self.gate_row = 0
+
+    def _row(self, step: int) -> None:
+        app = self.app
+        if self.kanban or self.tab == 2:
             jobs = [j for column in lanes(app.jobs()) for j in column] if self.kanban else reviews(app.everyone())
             ids, job = [j.id for j in jobs], app.selected()
             if ids:
                 at = ids.index(job.id) + step if job and job.id in ids else 0
                 app._select(ids[max(0, min(len(ids) - 1, at))])
-                self.scroll = 0
         elif self.tab == 1:
-            self.scroll = max(0, self.scroll + step)
+            self.scroll = max(0, min(self.most, self.scroll + step))
         else:
             app._move(step)
+
+    def _side(self, step: int) -> None:
+        """Left and Right: the panel beside it, another tab or column; Right on a row of the list opens it."""
+        if self.area == "tabs":
+            self.view(max(0, min(3, (3 if self.kanban else self.tab) + step)))
+            self.area = "tabs"
+        elif self.area == "binding":
+            self.area = "roles" if step < 0 else "binding"
+        elif self.area in ("platforms", "roles"):
+            self.area = "input" if step > 0 else self.area
+        elif self.area == "input":
+            before = self._marked()
+            if self.kanban:
+                self._across(step)
+            if step < 0 and before == self._marked():
+                self.area = "roles"
+            elif step > 0 and not self.kanban:
+                self.open_row()
 
     def _across(self, step: int) -> None:
         """To the next column of the Kanban view that has a job, in the same place from the top."""
@@ -757,7 +823,11 @@ class Hub:
         if self.area == "platforms":
             self.open(self.scan.rows[self.platform].name)
         elif self.area == "roles":
-            self.only = not self.only
+            self.show_team()
+        elif self.area == "tabs":
+            self.area = "input"
+        elif self.area == "gate":
+            self._gate_enter()
         elif self.area == "binding":
             kind, text, _, why = self.entries()[self.bind]
             if why:
@@ -768,9 +838,20 @@ class Hub:
                 self._platform(text)
             elif kind == "model":
                 self.change(model=text)
+            elif text == ROWS["best"]:
+                self.recommend()
+            elif text == ROWS["start"]:
+                self.start_team()
+            elif kind == "team":
+                self.change(active=not self.cfg[self.kind]["active"])
+                if self.kind == "reviewer" and not self.cfg["reviewer"]["active"]:
+                    v.msg += ". Nobody checks the work now"
             else:
                 app.team = _wteam.Editor(app, self.cfg, self.kind, kind)
-        elif wb.is_fold(v.sel) and not self.tab and not self.kanban:
+
+    def open_row(self) -> None:
+        app = self.app
+        if wb.is_fold(app.v.sel) and not self.tab and not self.kanban:
             app.toggle_fold()
         elif job := app.selected():
             app.enter(job.id)
@@ -784,7 +865,7 @@ class Hub:
         if why == "checking":
             return "still being checked: try again in a moment"
         if why in ("not installed", "not on PATH"):
-            return f"{why}. Install its command `{p.name}`, then [A] looks again"
+            return f"{why}. Install its command `{p.name}`, then /platforms looks again"
         return why or (p.about if p is self.scan.ollama and not self.scan.models else "")
 
     def open(self, name: str) -> None:
@@ -798,55 +879,21 @@ class Hub:
         else:
             app.open_new(app.m.backends.get(name) or Window(name, [name], "/exit"))
 
-    def char(self, k: str) -> None:
-        """A letter or digit while a panel has the keys. Only alone: with others it is text that a terminal pasted unmarked."""
-        v, asked, self.asked = self.app.v, self.asked, None
-        if not self.alone:
-            v.msg = f"{'not merged: ' if asked else ''}{TOGETHER}"
-            return
-        if asked:
-            pull, _, since = asked
-            same = self.gate == pull == self.repo.pull(pull.folder) and not self.repo.merging
-            if k == "M" and same and CONFIRM[0] <= time.monotonic() - since <= CONFIRM[1]:
-                self.repo.merge(pull)
-                v.msg = f"merging PR #{pull.number}…"
-            else:
-                v.msg = "not merged"
-            return
-        if k in "123":
-            self.tab, self.kanban, self.scroll, self.repo.preview = int(k) - 1, False, 0, None
-            self.area = "centre"
-        elif k == "0":
-            self.only = False
-        elif k in "pP":
-            self.recommend()
-        elif k in "aA":
-            self.scan.again()
-            self.area = "platforms"
-            v.msg = "looking for platforms again: one that was installed since appears here as usable"
-        elif k in "sS":
-            self.start_team()
-        elif k == " " and self.area in ("roles", "binding"):
-            self.change(active=not self.cfg[self.kind]["active"])
-            if self.kind == "reviewer" and not self.cfg["reviewer"]["active"]:
-                v.msg += ". Nobody checks the work now"
-        elif k in "vVyYnN" and self.gate:
-            self._gate_key(k.upper(), self.gate)
-        else:
-            v.msg = "this panel has the keys: Esc goes back to the text"
+    def choices(self) -> list[str]:
+        """What can be done with the pull request on the screen."""
+        return ["Preview the changes", "Send back", *(["Merge"] if self.gate and not self.gate.why and not self.repo.merging else [])]
 
-    def _gate_key(self, k: str, pull: Pull) -> None:
-        app, v = self.app, self.app.v
-        if k == "V":
+    def _gate_enter(self) -> None:
+        app, v, pull, names = self.app, self.app.v, self.gate, self.choices()
+        if not pull:
+            self.area = "input"
+            return
+        name = names[min(self.gate_row, len(names) - 1)]
+        if name == "Merge":
+            self._merge(pull)
+        elif name != "Send back":
+            self.view(1)
             self.repo.show(pull)
-            self.tab, self.kanban, self.scroll, self.area = 1, False, 0, "centre"
-        elif k == "Y":
-            if pull.why:
-                v.msg = f"PR #{pull.number} cannot be merged: {pull.why}"
-            elif self.repo.merging:
-                v.msg = f"PR #{self.repo.merging.number} is being merged: wait for it"
-            else:
-                self.sure = pull, self.gate_job, time.monotonic()
         else:
             mine = (j for j in app.everyone() if j.conv and j.group == TEAM["builder"][0] and app.folder(j) == pull.folder)
             app.enter(next((j.id for j in mine), self.gate_job))  # without a builder: the session that the gate is for
@@ -855,6 +902,27 @@ class Hub:
                 return
             v.buf = f"PR #{pull.number} goes back to you{': ' + pull.why if pull.why else ''}. What to change: "
             v.pos = len(v.buf)
+
+    def _merge(self, pull: Pull) -> None:
+        """Two questions, both about this pull request as it is now, with this head commit."""
+        app, job = self.app, self.gate_job
+        if app._asks():
+            app.v.msg = "not merged: a session waits for your permission first"
+            return
+
+        def holds() -> bool:
+            return self.gate == pull == self.repo.pull(pull.folder) and self.gate_job == job and not self.repo.merging
+
+        def merge() -> None:
+            self.repo.merge(pull)
+            app.v.msg = f"merging PR #{pull.number}…"
+
+        def again() -> None:
+            sure = [f"Merge PR #{pull.number} now, commit {pull.sha[:12]}?", "It cannot be taken back from here."]
+            app.confirm = Confirm(sure, "Yes, merge it now", "not merged", holds, merge, app._asks())
+
+        ask = [f"Merge PR #{pull.number} ({pull.sha[:12]}) into {pull.base} of {pull.repo}?", f'title: "{pull.title}"']
+        app.confirm = Confirm(ask, "Yes, ask me once more", "not merged", holds, again, app._asks())
 
 
 def reviews(jobs: Sequence[Any]) -> list[Any]:
@@ -1043,8 +1111,6 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         [("TOOLS", "comment")],
         *([("  " + tools[a:b], "")] for a, b in wb._layout(tools, width - 4)),
     ]
-    if mine and not tight:
-        foot.append([("[Space] on/off" + ("" if hub.no_claude else "  [S] Start"), "cyan")])
     stop -= len(foot)
     if stop <= y:  # what it can do stays whole, without its heading
         del foot[0]
@@ -1070,6 +1136,10 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
             at = len(lines) if me else at
             best = "  recommended" if where == "claude" and text == _wteam.ROLES[hub.kind].model else ""
             lines.append(([("▶ " if chosen else "  ", bg), (text, ("comment" if why else "") + bg), (best, "comment" + bg)], bg))
+        elif kind == "team":
+            at = len(lines) if me else at
+            text = ("switch it off" if on else "switch it on") if text == ROWS["switch"] else text
+            lines.append(([("  " + text, ("comment" if why else "bold" if me else "") + bg)], bg))
         else:
             at = len(lines) if me else at
             name = {"start": "START", "constraints": "RULES"}.get(kind, "PROMPT")
@@ -1095,15 +1165,23 @@ def _tabs(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any]) -> None:
     y, x, _, width = r
     at = x
     for i, name in enumerate(TABS):
-        me = i == hub.tab and not hub.kanban
+        me = i == (3 if hub.kanban else hub.tab)
         name = name if width >= 60 or not (hub.kanban or hub.only) else name.split("/")[0].split(" ")[0]
-        at = c.put(y, at, [(f" [{i + 1}] {name} ", "bold_row" if me else "comment")], x + width)
-    if hub.kanban:
-        at = c.put(y, at, [(" Kanban ", "bold_row")], x + width)
+        at = c.put(
+            y,
+            at,
+            [
+                (
+                    f"{'▶' if me and hub.area == 'tabs' else ' '}{name} ",
+                    ("bold_sel" if hub.area == "tabs" else "bold_row") if me else "comment",
+                )
+            ],
+            x + width,
+        )
     running = sum(wb._sign(j)[0] == "*" for j in jobs)  # not one that is quiet
     notes = [(f"  {running} running", "green")] if running else []
     if hub.only and (hub.kanban or not hub.tab):
-        notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in (", [0] shows all", "") if not more or hub.area != "input"]
+        notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in ("" if hub.kanban else ", Esc shows all", "")]
     note: Line = next(([n] for n in notes if at + wid(n[0]) <= x + width), [])
     c.put(y, x + width - wb._width(note), note, x + width)
     c.raw(y + 1, x, "─" * width, "dark")
@@ -1115,7 +1193,8 @@ def _lines(c: wb._Canvas, hub: Hub, lines: Sequence[Line], r: Rect) -> None:
     if height < 1:
         return
     hub.app.page = max(1, height - 1)
-    hub.scroll = max(0, min(hub.scroll, len(lines) - height))
+    hub.most = max(0, len(lines) - height)
+    hub.scroll = max(0, min(hub.scroll, hub.most))
     for i, ln in enumerate(lines[hub.scroll : hub.scroll + height]):
         c.put(y + i, x, ln, x + width)
     if len(lines) > height:
@@ -1169,7 +1248,7 @@ def _changes(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
         head.insert(0, (short, "bold"))
     c.put(y, x, head, x + room)
     if not rows and not repo.preview and folder in repo.changes:
-        c.put(y + 2, x, [("Nothing here that is not committed. ^O opens the real CLI of a finished session.", "comment")], x + width)
+        c.put(y + 2, x, [("Nothing here that is not committed. /open shows the real CLI of a finished session.", "comment")], x + width)
     _lines(c, app.hub, rows, (y + 1, x, height - 1, width))
 
 
@@ -1316,35 +1395,39 @@ def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
         at += size
 
 
+def _panel_size(height: int, rows: int) -> int:
+    return min(height, max(min(height, 6), min(rows + 2, height * 2 // 3)))
+
+
 def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     """A request for permission, else a pull request with finished checks, at the bottom of the panel; the rows used."""
     y, x, height, width = r
     hub, p = app.hub, app.panel()
     if p:
-        hub.sure = None
         if height < 14:  # no room for its frame
             rows = wb._panel_rows(p, width - 4)
-            size = min(height, max(min(height, 6), min(len(rows) + 2, height * 2 // 3)))
+            size = _panel_size(height, len(rows))
+            place = len(f"lines {len(rows)}-{len(rows)} of {len(rows)} · PgUp/PgDn") + 1 if len(rows) > size - 2 else 0
+            count = len(f"(1 of {p.waiting}) ") if p.waiting > 1 else 0
+            if count + wid(clean(p.title)) + place > width - 6:  # its frame cuts it, and the tool is part of the request
+                rows = [p.title[a:b] for a, b in wb._layout(p.title, width - 4)] + rows
+                size = _panel_size(height, len(rows))
             wb._panel(c, app, p, y + height - size, x, width, size, rows)
             return size
         name = f"◈ PERMISSION · {p.title}" + (f"  1 of {p.waiting}" if p.waiting > 1 else "")
         names = [name[a:b] for a, b in wb._layout(name, width - 8)]  # the tool is part of the request
         text: list[Line] = [[(t, "goldb_gate")] for t in names[:3]]
         rows = [*names[3:], *wb._panel_rows(p, width - 8)]
-        body = max(2, min(len(rows), height * 2 // 3 - len(text) - 4))
+        body = max(2, min(len(rows), height * 2 // 3 - len(text) - 4 - len(p.choices)))
         app.panel_scroll = max(0, min(app.panel_scroll, len(rows) - body))
         first = app.panel_scroll
         text += [[(t, "_gate")] for t in rows[first : first + body]]
         if len(rows) > body:
             text.append([(f"lines {first + 1}-{first + body} of {len(rows)} · PgUp/PgDn", "gold_gate")])
-        size = _shade(c, r, [*text, [(p.keys, "bold_gate")]])
+        size = _shade(c, r, [*text, *([(t, "bold_gate")] for t in p.options()), [(p.keys, "comment_gate" if p.choices else "bold_gate")]])
         app.panel_drawn(first, min(len(rows), first + body), len(rows), width - 4)  # wrapped narrower than by `_panel`
         return size
     pull = hub.repo.pull(app.folder(job)) if job and height >= 12 else None
-    if hub.sure and (hub.sure[:2] != (pull, job.id if job else "") or time.monotonic() - hub.sure[2] > CONFIRM[1]):
-        hub.sure = None
-    if any(j.needs_you and getattr(j, "conv", None) for j in app.everyone()):  # a request goes before it
-        hub.sure = None
     if not pull:
         return 0
     hub.gate, hub.gate_job = pull, job.id
@@ -1355,22 +1438,56 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     lines.append([(f"{pull.passed}/{pull.total} checks passed{skipped} · {pull.title}", "gold_gate")])
     bad = " · ".join(filter(None, (pull.why, pull.note)))
     lines += [[(bad[a:b], "red_gate")] for a, b in (wb._layout(bad, width - 8)[:3] if bad else ())]
-    if hub.sure:
-        ask = f"Merge PR #{pull.number} ({pull.sha[:7]}) into {pull.base} of {pull.repo}?"
-        keys: Line = [("[M] Merge now   any other key: no", "goldb_gate")]
-        if wid(ask) + 2 + wb._width(keys) <= width - 6:
-            lines.append([(ask + "  ", "goldb_gate"), *keys])
-        else:  # what is asked is always there as a whole
-            lines += [*([(ask[a:b], "goldb_gate")] for a, b in wb._layout(ask, width - 8)), keys]
+    if hub.area == "gate":
+        rows = hub.choices()
+        hub.gate_row = min(hub.gate_row, len(rows) - 1)
+        lines += [[(f"{'❯' if i == hub.gate_row else ' '} {name}", "bold_gate")] for i, name in enumerate(rows)]
     else:
-        can = not pull.why and not hub.repo.merging
-        keys = [("[V] Preview   ", "gold_gate"), ("[Y] Merge   " if can else "", "gold_gate"), ("[N] Send back", "gold_gate")]
-        lines.append(
-            [("[Shift-Tab], then  " if app.ascii else "[⇧Tab], then  ", "bold_gate"), *((k, "comment_gate") for k, _ in keys)]
-            if hub.area == "input"
-            else keys
-        )
+        lines.append([(f"↓ below the last row: {', '.join(hub.choices())}", "comment_gate")])
     return _shade(c, r, lines)
+
+
+def _confirm(c: wb._Canvas, app: Any, r: Rect) -> None:
+    """The question of `app.confirm`, over the bottom of `r`. It counts as shown only as a whole.
+    The sign of the chosen row is left out of what it quotes."""
+    q, width = app.confirm, r[3]
+    lines: list[Line] = []
+    for left_out in ((), (q.spare,), (q.spare, "keys")):
+        asked = (clean(ln).replace("❯", "") for ln in q.lines if ln not in left_out)
+        lines = [[(ln[a:b], "goldb_gate")] for ln in asked for a, b in wb._layout(ln, width - 8)]
+        lines += [[(f"{'❯' if i == q.row else ' '} {name}", "bold_gate")] for i, name in enumerate(("No", q.yes))]
+        lines += [] if "keys" in left_out else [[("↑/↓ to choose · Enter to confirm · Esc: no", "comment_gate")]]
+        if len(lines) + 2 <= r[2]:
+            break
+    else:
+        app.confirm, app.v.msg = None, f"{q.no}: the window is too low for the question"
+        c.raw(c.h - 1, 0, " " * (c.w - 1), "")  # the status line was drawn before
+        _status(c, app)
+        return
+    _shade(c, r, lines)
+    q.drawn, q.since = True, q.since or time.monotonic()
+
+
+def _help(c: wb._Canvas, app: Any, r: Rect) -> None:
+    """What `?` shows, as Claude Code does. A low window leaves out the last ones, and none is too long for two columns at 80."""
+    rows = ["/ for commands", "Ctrl+C twice to leave", "Esc twice to clear the text"]
+    if app.v.chat:
+        rows += ["Enter to send", "Esc to interrupt", "← on an empty line: back to Flow"]
+    else:
+        rows += [
+            "Enter or → to open a row",
+            "← to the roles, ↑ to platforms",
+            "↑ above the first row: the tabs",
+            "Enter with text: new conversation",
+        ]
+    rows += ["↑/↓ to choose, or earlier texts", "@ for files, in Flow a platform", "\\ + Enter or Ctrl+J: a new line"]
+    rows += ["Ctrl+O to show all detail", "Ctrl+T to toggle the tasks", "Ctrl+U/K/W cut, Ctrl+Y pastes"]
+    rows += ["Ctrl+A/E start, end of the line", "Ctrl+L to redraw", "? for shortcuts"]
+    most = max(map(wid, rows)) + 3
+    columns = max(1, (r[3] - 8) // most)
+    del rows[max(1, r[2] - 2) * columns :]
+    high = -(-len(rows) // columns)
+    _shade(c, r, [[(("".join(t + " " * (most - wid(t)) for t in rows[i::high])).rstrip(), "_gate")] for i in range(high)])
 
 
 def _shade(c: wb._Canvas, r: Rect, lines: Sequence[Line]) -> int:
@@ -1392,7 +1509,7 @@ def _shade(c: wb._Canvas, r: Rect, lines: Sequence[Line]) -> int:
 def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], int, int], who: str) -> None:
     hub, v, w = app.hub, app.v, c.w
     rows, row, col = text
-    mine = hub.area == "input" and not app.picker and not app.bar.state
+    mine = hub.area == "input" and not app.picker and not app.bar.state and not app.confirm
     keys = _fit(_box_keys(app), w - 8)
     c.box(y, 0, height, w, "cyan" if mine else "border", [], [(keys, "dim")] if keys else [])
     info: Line = [(wb._cut(app.header(), w - 30), "dim")]
@@ -1404,10 +1521,10 @@ def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], 
         c.put(y + 1, 2, [("❯ ", "green"), (who, "cyan")], w - 2)
     for i, ln in enumerate(rows[first : first + body]):
         c.put(y + 1 + i, x, [(ln, "")], w - 1)
-    if not v.buf and not app.picker and not hub.sure:
+    if not v.buf and not app.picker and not app.confirm:
         why = app.refusal(v.target) if v.chat else ""
         say = why or ("type its first message" if not v.chat else "type a message" + ": it resumes this session" * ("(resume" in who))
-        c.put(y + 1, x + 1, [(say if mine else "" if hub.kanban else "Esc: type a message", "yel" if why else "dim")], w - 2)
+        c.put(y + 1, x + 1, [(say if mine else "" if hub.kanban else "type a message", "yel" if why else "dim")], w - 2)
     v.caret = mine or bool(app.picker and app.picker.tab == "new" and app.picker.field in (1, 2))
     if mine:
         v.cursor = (y + 1 + row - first, min(x + col, w - 2))
@@ -1420,31 +1537,13 @@ def _fit(keys: list[str], width: int) -> str:
 
 
 def _box_keys(app: Any) -> list[str]:
-    """The Ctrl keys that do something now."""
-    if app.picker:
-        return ["^Q quit"]
-    job = app.selected()
-    conv = job.conv if job else None
-    root = getattr(conv, "root", conv)
-    here = bool(app.pane and job and job.id == app.pane_job)
-    runs = bool(conv and (conv.state == "running" or getattr(conv, "proc", None) or getattr(conv, "asks", None)))
-    if app.pane:  # one at a time
-        cli = here
-    elif app.aimed():
-        cli = not app.hub.closed(next(p for p in app.hub.scan.rows if p.name == app.aimed()))
-    elif root:
-        cli = bool(getattr(root, "sid", "") or blank(root)) and root.state != "running"
-        cli = cli and not (app.one_brief(conv) or root.backend.no_window(root))
-    else:
-        cli = bool(job and getattr(job, "row", None) and (app.running(job.id)[1] or not app.resumable(job.id)[0]))
-    keys = (("^K new or change", True), ("^O real CLI", cli), ("^T chat/steps", app.v.chat), ("^R team", True), ("^C stop", here or runs))
-    return [*(k for k, works in keys if works), "^Q quit"]
+    return [] if app.picker or app.confirm else ["/ for commands", "@ for files", "? for shortcuts"]
 
 
 def _status(c: wb._Canvas, app: Any) -> None:
     scan, v, y = app.hub.scan, app.v, c.h - 1
     if app.focus:
-        c.put(y, 1, [("^] back to agent-top", "pinkb"), (f"   the keys go to {app.pane_hint}", "comment")], c.w - 1)
+        c.put(y, 1, [("Ctrl+] back to agent-top", "pinkb"), (f"   the keys go to {app.pane_hint}", "comment")], c.w - 1)
         return
     queued = app.queued()
     if v.msg or queued:
@@ -1459,9 +1558,9 @@ def _status(c: wb._Canvas, app: Any) -> None:
         left.append([(f"Ollama: {'Ready' if scan.ollama.ok else 'checking' if scan.ollama.ok is None else 'off'}", "")])
     if scan.gpu is not None:
         left.append([(f"GPU {scan.gpu}%", "")])
-    hints = _hints(app, c.w)
+    hints = _hints(app)
     # in a narrow window the keys stay, those that matter most the longest
-    for gone in ("[S]", "GPU", "Ollama", "[A]", "[P]", "[Space]", "Claude", "[Tab]", "[1-3]", "[Enter]"):
+    for gone in ("GPU", "Ollama", "[↑]", "Claude", "[←]", "[Enter]"):
         if sum(wb._width(ln) + 5 for ln in left) + wb._width(hints) <= c.w - 2:
             break
         left = [ln for ln in left if not ln[-1][0].startswith(gone)]
@@ -1470,45 +1569,38 @@ def _status(c: wb._Canvas, app: Any) -> None:
     c.put(y, 1, row if hints else row[:-1], c.w - 1)
 
 
-def _hints(app: Any, w: int) -> Line:
+def _hints(app: Any) -> Line:
     """The keys that do something now, and what."""
     hub, v = app.hub, app.v
-    if app.picker or hub.sure or app.bar.state:  # they have keys of their own
+    if app.picker or app.confirm or app.bar.state:  # they have keys of their own
         return []
+    if hub.area == "input" and v.buf and not app.panel() and app.completion():
+        return [(k + "  ", "") for k in ("[↑↓] Choose", "[Enter] Take it", "[Esc] Close the list")]
     if v.chat:
         view_only = bool(app.refusal(v.target))
         runs = getattr(getattr(app.selected(), "conv", None), "state", "") == "running"
         keys = [*([] if v.buf else ["[←] Back to Flow"]), *(["[Esc] Interrupt"] if runs else [])]
         keys += [] if app.panel() else ["[↑↓] Scroll" if view_only and not v.buf else "[↑↓] History"]
-        return [(k + "  ", "") for k in keys]
-    job, ready = app.selected(), not hub.no_claude
-    shift = "Shift-Tab" if app.ascii else "⇧Tab"
-    keys = ["[1-3] View", "[P] Auto-Bind", "[A] +Platform", "[Tab] Kanban", *(["[S] Start team"] if ready else [])]
-    if hub.kanban:  # there it goes back
-        keys = [k for k in keys if not k.startswith("[Tab]")]
-    if hub.area == "input":
-        read = []
-        if not (v.buf or hub.tab or hub.kanban) and (job or wb.is_fold(v.sel)):
-            read = ["[↑↓] Choose", "[Enter] Open"]
-        if w < wb.WIDE:
-            return [(k + "  ", "") for k in (*read, f"[{shift}] Panels")]
-        if w < 120:
-            return [(k + "  ", "") for k in (*read, f"[{shift}] Panels", "[^R] Binding")]
-        return [*((k + "  ", "") for k in read), (f"[{shift}] Panels, then  ", ""), *((k + "  ", "dim") for k in keys)]
-    after = AREAS[(AREAS.index(hub.area) + 1) % len(AREAS)]
-    own: list[str] = []
-    if hub.area == "platforms":
-        own = [] if hub.closed(hub.scan.rows[hub.platform]) else ["[Enter] Open it"]
-    elif hub.area == "roles":
-        own = ["[Enter] All jobs" if hub.only else "[Enter] Only its jobs", "[Space] On/off"]
-    elif hub.area == "centre" and job and (hub.kanban or not hub.tab):
-        own = ["[Enter] Open"]
-    esc = "[Esc] Close Kanban  " if hub.kanban else "[Esc] Type  "
-    return [
-        (esc, "cyan"),
-        (f"[{shift}] {'Text' if after == 'input' else after.capitalize()}  ", ""),
-        *((k + "  ", "") for k in (*own, *keys)),
-    ]
+    elif v.buf:
+        keys = ["[Enter] Start it", "[Esc Esc] Clear"]
+    else:
+        act = "" if hub.area == "platforms" and hub.closed(hub.scan.rows[hub.platform]) else "[Enter] Open"
+        starts = hub.area == "binding" and hub.entries()[hub.bind][:2] in (("start", ""), ("team", ROWS["start"]))
+        keys = {
+            "platforms": ["[↑↓] Choose", act, "[→] Back to the list"],
+            "roles": ["[↑↓] Choose", "[Enter] Its model and prompt", "[→] Back to the list"],
+            "tabs": ["[←→] View", "[↓] Into it"],
+            "binding": ["[↑↓] Choose", "[Enter] Start it" if starts else "[Enter] Change", "[Esc] Back"],
+            "gate": ["[↑↓] Choose", "[Enter] Do it", "[Esc] Back"],
+        }.get(hub.area) or [
+            "[↑↓] Scroll" if hub.tab == 1 else "[↑↓] Choose",
+            "[Enter] Open",
+            "[←→] Column" if hub.kanban else "[←] Roles",
+            "[↑] Tabs",
+        ]
+        if hub.area == "input" and (hub.kanban or hub.tab):
+            keys.append("[Esc] Close this view")
+    return [(k + "  ", "") for k in keys if k]
 
 
 def draw(app: Any, h: int, w: int) -> list[Any]:
@@ -1516,7 +1608,7 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     v.cursor, v.caret, v.spots = (0, 0), False, []
     hub.small = h < 14 or w < 60
     if hub.small:
-        small = clip(f"terminal too small ({w}x{h}), need 60x14", w)
+        small = clip(f"terminal too small ({w}x{h}), need 60x14. Ctrl+C twice quits", w)
         return [(0, 0, small, "hi")] if h > 0 and small else []
     c = wb._Canvas(h, w)
     c.round = True
@@ -1576,7 +1668,7 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     if hub.area == "binding" and height < 14:  # too low for a narrow column
         x, rw = 0, 0
     lw = x - 1 if x else w
-    middle = bool(x) or hub.area in ("input", "centre")
+    middle = bool(x) or hub.area in ("input", "tabs", "gate")
     if (x and (rw or hub.area != "binding")) or (not middle and hub.area != "binding"):
         _left(c, hub, (y, 0, height, lw), everyone, not x)
     if rw or hub.area == "binding":
@@ -1584,7 +1676,7 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     hub.gate = None
     hub.repo.look(app.folder(job) if job else "", hub.tab == 1)
     if middle:
-        c.box(y, x, height, width, "cyan" if hub.area == "centre" else "border", [], [])
+        c.box(y, x, height, width, "cyan" if hub.area in ("tabs", "gate") else "border", [], [])
         y, x, height, width = y + 1, x + 2, height - 2, width - 4
         if height >= 8:
             _tabs(c, hub, (y, x, height, width), everyone)
@@ -1607,6 +1699,13 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
 
 
 def _finish(app: Any, c: wb._Canvas) -> list[Any]:
+    if app.hub.area == "gate" and not app.hub.gate:
+        app.hub.area = "input"
+    free = max(1, c.h - 5 - int(app.bar.shown))
+    if app.confirm:
+        _confirm(c, app, (0, 0, free, c.w))
+    elif app.help:
+        _help(c, app, (0, 0, free, c.w))
     return [(y, x, text.translate(ASCII), style) for y, x, text, style in c.ops] if app.ascii else c.ops
 
 

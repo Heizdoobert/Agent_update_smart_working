@@ -61,7 +61,8 @@ class App:
     pane: Any = None
     pane_job = pane_hint = ""
     team: Any = None
-    focus = ascii = False
+    confirm: Any = None
+    focus = ascii = help = False
 
     def __init__(self, jobs: list[Job], items: list[chat.Item] | None = None) -> None:
         self.v = top.View(cwd="D:\\work\\chat")
@@ -213,9 +214,9 @@ def test_every_size_is_filled_and_nothing_passes_the_edge(h: int, w: int) -> Non
     if h >= wb.BAR:
         assert "ctx -" in rows[-2] and "5h -" in rows[-2] and "mode -" in rows[-2]
         del rows[-2]
-    assert rows[-2].startswith("╰─") and rows[-2].endswith("╯") and chat.wid(rows[-2]) == w and "^Q quit" in rows[-2]
+    assert rows[-2].startswith("╰─") and rows[-2].endswith("╯") and chat.wid(rows[-2]) == w and "/ for commands" in rows[-2]
     top_row = next(r for r in reversed(rows) if r.startswith("╭"))
-    assert top_row.endswith("╮") and "claude #1 · opus" in top_row and chat.wid(top_row) == w and "^K" in rows[-2]
+    assert top_row.endswith("╮") and "claude #1 · opus" in top_row and chat.wid(top_row) == w and "? for shortcuts" in rows[-2]
     assert "CoS: Fix" in out and ("needs" in middle(out, w) or "◈ QA Reviewer" in middle(out, w))
     assert "you > Make" not in out and "[chat]" not in out  # no conversation beside the list
     app.v.chat = True
@@ -257,10 +258,10 @@ def test_the_list_and_a_session_are_two_screens(h: int, w: int) -> None:
     app = App(jobs(), talk())
     app.v.sel = "a"
     board = render(app, h, w)
-    assert "Find slow queries" in board and "you >" not in board and "^T chat/steps" not in board
+    assert "Find slow queries" in board and "you >" not in board and "(/steps)" not in board
     app.v.chat = True
     conv = render(app, h, w)
-    assert "you > Make the chat" in conv and "Find slow queries" not in conv and "[chat]" in conv and "(^T)" in conv
+    assert "you > Make the chat" in conv and "Find slow queries" not in conv and "[chat]" in conv and "(/steps)" in conv
 
 
 def test_finished_jobs_fold_after_they_were_looked_at() -> None:
@@ -348,7 +349,7 @@ def test_the_summary_says_ran_only_of_what_ended_well(status: str, want: str) ->
 def test_steps_folded_and_open() -> None:
     app = session(jobs(), talk())
     closed = render(app, 40, 120)
-    assert "+ 3 steps: read 2 files, ran tests" in closed and "(^E open)" in closed and '"command"' not in closed
+    assert "+ 3 steps: read 2 files, ran tests" in closed and "(Ctrl+O opens)" in closed and '"command"' not in closed
     app.v.expand = True
     opened = render(app, 50, 160)
     assert '"command": "pytest -q tests/observe"' in opened and "output" in opened
@@ -406,7 +407,9 @@ def test_permission_panel_keeps_the_input_and_shows_the_whole_request(h: int, w:
         app.drawn.clear()
         out = render(app, h, w)
         ((first, stop, total),) = app.drawn  # what counts as shown is what is on the screen, no more and no less
-        assert total == 80 and [i for i in range(80) if f"line-{i:02d}" in out] == list(range(first, stop))
+        above = int((h, w) == (14, 60))  # there the frame cuts the title, so it is the first row as well
+        assert total == 80 + above
+        assert [i for i in range(80) if f"line-{i:02d}" in out] == list(range(max(0, first - above), stop - above))
         seen += out
         assert "keep me" in out and "y allow" in out and "1 of 2" in out
     assert all(f"line-{i:02d}" in seen for i in range(80))

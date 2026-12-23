@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _wcodex, _winlive, _wintop, _wopencode, _wrole, _wteam, chat, top
+from agent_system.observe import _wclaude, _wcodex, _whub, _winlive, _wintop, _wopencode, _wrole, _wteam, chat, top
 
 
 @pytest.fixture(autouse=True)
@@ -104,6 +104,16 @@ def test_save_refuses_what_load_would_not_take(config: Path) -> None:
     assert cfg == _wteam.defaults()
 
 
+TEAM = (*"/team", "\r")
+WIPE = ("\x15",) * 99  # line by line, as in Claude Code
+
+
+def row(app: _wintop.App, name: str) -> None:
+    """Enter on one of the last rows of BINDING."""
+    app.hub.bind = [e[1] for e in app.hub.entries()].index(_whub.ROWS[name])
+    app.feed(["\r"])
+
+
 def test_what_can_run_a_role_and_why_the_rest_cannot() -> None:
     claude, codex, gone, new = Fake("claude"), Fake("codex", ["one", "two", "--yolo", "a b"]), Fake("opencode"), Fake("codex")
     gone.why, new.why = "not on PATH", "checking"
@@ -160,11 +170,11 @@ def test_a_bad_file_gives_the_defaults_and_stays_as_it_is(config: Path, app: _wi
     config.write_bytes(raw := text.encode("latin-1"))
     cfg, why = _wteam.load()
     assert cfg == _wteam.defaults() and why.startswith("team.json not used") and "\n" not in why
-    app.feed(["\x12"])
+    press(app, *TEAM)
     assert "team.json not used" in screen(app, 14, 60)
-    app.feed(["s"])
+    row(app, "start")
     assert "team.json not used" in app.v.msg and "claude" not in app.choice
-    app.feed(["\x1b"])
+    press(app, "\x1b", "\x1b")
     assert app.hub.area == "input" and config.read_bytes() == raw
 
 
@@ -173,11 +183,12 @@ def test_saving_keeps_a_file_that_is_not_valid(config: Path, app: _wintop.App, t
     config.parent.mkdir(parents=True)
     config.write_text(text)
     (config.parent / "team.json.bad").write_text("older")
-    press(app, "\x12", "p")
+    press(app, *TEAM)
+    row(app, "best")
     assert "team.json.bad2" in app.v.msg and (config.parent / "team.json.bad2").read_text() == text
     assert (config.parent / "team.json.bad").read_text() == "older" and _wteam.load() == (_wteam.defaults(), "")
     bind(app, "eggbot")
-    app.feed([" "])
+    row(app, "switch")
     assert "saved" in app.v.msg and not _wteam.load()[0]["eggbot"]["active"]
 
 
@@ -186,7 +197,8 @@ def test_saving_keeps_a_file_that_cannot_be_read(config: Path, app: _wintop.App)
     config.parent.mkdir(parents=True)
     config.write_text("mine")
     config.chmod(0)
-    press(app, "\x12", "p")
+    press(app, *TEAM)
+    row(app, "best")
     bad = config.parent / "team.json.bad"
     bad.chmod(0o600)
     assert bad.read_text() == "mine" and _wteam.load() == (_wteam.defaults(), "")
@@ -210,7 +222,8 @@ def test_saving_refuses_a_file_that_changed(config: Path, app: _wintop.App, befo
     assert "Esc again drops it" in " ".join(screen(app, 14, 60).replace("│", " ").split())
     app.feed(["\x1b"])
     assert app.team is None and "without saving" in app.v.msg
-    press(app, "p", " ")  # nothing tries again with what was read before
+    row(app, "best")
+    row(app, "switch")  # nothing tries again with what was read before
     assert (config.read_text() if config.exists() else None) == after
     assert os.listdir(config.parent) == (["team.json"] if after is not None else [])
 
@@ -223,7 +236,8 @@ def test_saving_refuses_a_link(config: Path, tmp_path: Path, app: _wintop.App, t
     if text is not None:
         other.write_text(text)
     config.symlink_to(other)
-    press(app, "\x12", " ")
+    press(app, *TEAM)
+    row(app, "switch")
     assert "is a link" in app.v.msg and config.is_symlink()
     assert (other.read_text() if other.exists() else None) == text
 
@@ -292,10 +306,11 @@ def test_all_off_starts_nothing(app: _wintop.App) -> None:
         own["active"] = False
     assert _wteam.launch_args(cfg) == []
     _wteam.save(cfg, None)
-    press(app, "\x12", "s")
+    press(app, *TEAM)
+    row(app, "start")
     assert "every role of the team is off" in app.v.msg and "claude" not in app.choice
     app.choice["claude"] = "", _wteam.NAME
-    press(app, "\x1b", *"hi", "\r")
+    press(app, "\x1b", "\x1b", *"hi", "\r")
     assert not app.m.roots and "every role of the team is off" in app.v.msg
 
 
@@ -407,18 +422,20 @@ def test_headings_of_the_board() -> None:
 def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
     app.feed([*"draft"])
     bind(app, "builder", "haiku")
-    press(app, "\r", " ")
+    press(app, "\r")
+    row(app, "switch")
     bind(app, "builder", "prompt")
-    press(app, "\r", "\x15", *"Build ok.", "\r", *"Line 2", "\t", "\x15", *"- none")
+    press(app, "\r", *WIPE, *"Build ok.", "\r", *"Line 2", "DOWN", *["DOWN"] * 9, "\x05", *WIPE, *"- none")
     assert json.loads(config.read_text())["builder"]["prompt"] == _wteam.ROLES["builder"].prompt
     app.feed(["\x1b"])
     assert app.v.buf == "draft" and app.team is None and app.hub.area == "binding"
     got = json.loads(config.read_text())
     assert got["builder"] == {"model": "haiku", "active": False, "prompt": "Build ok.\nLine 2", "constraints": "- none"}
-    app.feed(["p"])
+    row(app, "best")
     assert json.loads(config.read_text())["builder"]["model"] == "sonnet" and "Builder sonnet" in app.v.msg
 
-    press(app, "s", "\x15", *"do it", "\r")
+    row(app, "start")
+    press(app, "\x15", *"do it", "\r")
     conv = app.m.roots[0]
     assert conv.extra == _wteam.launch_args(got | {"builder": {**got["builder"], "model": "sonnet"}})
     kid = conv.kid("k1", role="engineering-lead", desc="cut the work")
@@ -434,20 +451,21 @@ def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
 
 def test_no_start_with_another_team_than_shown(config: Path, app: _wintop.App) -> None:
     bind(app, "eggbot")
-    app.feed([" "])
+    row(app, "switch")
     config.write_text(_with("builder", active=False))
-    app.feed(["s"])
+    row(app, "start")
     assert "changed on disk" in app.v.msg and "claude" not in app.choice
-    press(app, "\x12", "s")
+    press(app, *TEAM)
+    row(app, "start")
     assert app.hub.area == "input" and app.choice["claude"][1] == "team"
 
 
 def test_a_draft_survives_a_file_that_changed(config: Path, app: _wintop.App) -> None:
     bind(app, "builder", "prompt")
-    press(app, "\r", "\x15", *"mine")
+    press(app, "\r", *WIPE, *"mine")
     config.parent.mkdir(parents=True)
     config.write_text(_with("reviewer", model="haiku"))
-    press(app, "\x1b", "\x12")
+    press(app, "\x1b", "\r")
     assert app.team and app.v.buf == "mine" and "kept" in app.v.msg
     app.feed(["\x1b"])
     got = _wteam.load()[0]
@@ -455,24 +473,38 @@ def test_a_draft_survives_a_file_that_changed(config: Path, app: _wintop.App) ->
 
 
 def test_nothing_is_sent_with_another_team_than_shown(config: Path, app: _wintop.App) -> None:
-    press(app, "\x12", "s", *"my goal")
+    press(app, *TEAM)
+    row(app, "start")
+    press(app, *"my goal")
     config.parent.mkdir(parents=True)
     config.write_text(_with("builder", active=False))
     app.feed(["\r"])
     assert not app.m.roots and app.v.buf == "my goal" and "changed on disk" in app.v.msg
-    press(app, "\x12", "\x1b", "\r")
+    app.feed(["\x15"])
+    press(app, *TEAM)
+    press(app, "\x1b", "\x1b", *"my goal", "\r")
     assert len(app.m.roots) == 1 and '"builder"' not in " ".join(app.m.roots[0].extra)
 
 
-def test_quit_warns_once_about_unsaved_texts_and_too_small_takes_only_quit(config: Path, app: _wintop.App) -> None:
+def test_ctrl_c_warns_once_about_unsaved_texts_and_too_small_takes_only_ctrl_c(config: Path, app: _wintop.App) -> None:
     bind(app, "builder", "prompt")
-    press(app, "\r", *"mine", "\x11")
-    assert not app.quit and "again quits" in app.v.msg
+    press(app, "\r", *"mine", "\x03")
+    assert not app.quit and "Press Ctrl+C again to close this without saving" in app.v.msg
     screen(app, 10, 40)
     press(app, "\x1b", "x", "\r")
     assert app.team and app.v.buf.endswith("mine") and not config.exists() and not app.quit
-    app.feed(["\x11"])
+    assert "Ctrl+C twice quits" in screen(app, 10, 60)
+    app.feed(["\x03"])
+    assert not app.quit
+    app.feed(["\x03"])
     assert app.quit
+
+
+def test_a_second_ctrl_c_drops_the_text_and_does_not_quit(config: Path, app: _wintop.App) -> None:
+    app.feed([*"draft"])
+    bind(app, "builder", "prompt")
+    press(app, "\r", *"mine", "\x03", "\x03")
+    assert app.team is None and not app.quit and app.v.buf == "draft" and not config.exists()
 
 
 def test_binding_a_role_to_a_platform_and_back(config: Path, app: _wintop.App) -> None:
@@ -525,6 +557,43 @@ def test_start_opens_a_conversation_with_the_role(app: _wintop.App, name: str, m
     assert app.v.buf == "for later" and app.v.sel == conv.id and app.v.target != conv.id
 
 
+def test_a_role_goes_to_codex_and_starts_with_arrows_and_enter_only(app: _wintop.App) -> None:
+    app.m.backends["codex"] = Fake("codex", [f"gpt-{n}" for n in range(40)])
+
+    def to(entry: tuple[str, str], step: str) -> None:
+        for _ in range(60):
+            if app.hub.entries()[app.hub.bind][:2] == entry:
+                return
+            press(app, step)
+            screen(app)
+        raise AssertionError(entry)
+
+    press(app, "LEFT")
+    order = list(_wteam.ROLES)
+    while app.hub.kind != "builder":
+        press(app, "DOWN" if app.hub.role < order.index("builder") else "UP")
+    press(app, "\r")
+    assert app.hub.area == "binding"
+    to(("start", ""), "UP")
+    press(app, "UP")  # from the top to the end, past a long list
+    assert app.hub.entries()[app.hub.bind][1] == _whub.ROWS["start"]
+    press(app, "DOWN")
+    assert app.hub.bind == 0
+    to(("platform", "Codex CLI (CLI)"), "DOWN")
+    press(app, "\r")
+    to(("model", "gpt-7"), "DOWN")
+    press(app, "\r")
+    to(("start", ""), "UP")
+    press(app, "\r")
+    (conv,) = app.m.roots
+    assert (conv.backend.name, conv.model) == ("codex", "gpt-7") and conv.duty and conv.duty.kind == "builder"
+    press(app, *"do it", "\r")
+    assert conv.state == "running"
+    conv.turn_done()
+    press(app, "LEFT")
+    assert not app.v.chat and app.v.sel == conv.id and app.hub.area == "input"
+
+
 def test_the_own_screen_of_a_cli_does_not_drop_a_role(app: _wintop.App) -> None:
     app.m.backends.update(codex=_wcodex.Codex(), opencode=_wopencode.OpenCode())
     for be in app.m.backends.values():
@@ -534,12 +603,15 @@ def test_the_own_screen_of_a_cli_does_not_drop_a_role(app: _wintop.App) -> None:
         conv.duty = _wteam.duty(_wteam.defaults(), "builder")
         app.m.roots.append(conv)
         app.enter(conv.id)
-        assert "^O real CLI" not in screen(app)
-        press(app, "\x0f")
+        press(app, *"/open", "\r")
         assert not app.open and not app._pending and why in app.v.msg, name
         conv.sid = "x"
-        app.v.msg = ""
-        assert ("^O real CLI" in screen(app)) == (name == "codex"), name
+        press(app, *"/open", "\r")
+        if name == "codex":  # with the sandbox of its role
+            assert app.open and app.open[0] == ["codex", "resume", "x", "-s", "workspace-write"]
+            app.open = None
+        else:
+            assert not app.open and not app._pending and why in app.v.msg
 
 
 def test_no_start_of_a_role_that_cannot_run(config: Path, app: _wintop.App) -> None:
@@ -548,13 +620,13 @@ def test_no_start_of_a_role_that_cannot_run(config: Path, app: _wintop.App) -> N
     app.m.backends["codex"].why = "not on PATH"
     press(app, "\r")
     assert app.v.msg == "Codex cannot run this role: not on PATH" and not app.m.roots
-    press(app, "s")
+    row(app, "start")
     assert "QA Reviewer cannot work on OpenCode now: not installed" in app.v.msg  # the team starts, but the user knows
     bind(app, "builder", "start")
     app.m.backends["codex"] = Fake("codex", ["gpt-x"])
     config.write_text(_with("builder", active=False))
     press(app, "\r")
-    assert "Ctrl+R reads it again" in app.v.msg and not app.m.roots
+    assert "/team reads it again" in app.v.msg and not app.m.roots
 
 
 def test_paste_is_no_command_and_an_empty_prompt_is_the_built_in_one(config: Path, app: _wintop.App) -> None:
@@ -562,7 +634,7 @@ def test_paste_is_no_command_and_an_empty_prompt_is_the_built_in_one(config: Pat
     app.feed(["\x1b", *"[200~", *" psY\r", "\x1b", *"[201~"])
     assert not config.exists() and "claude" not in app.choice and not app.m.roots
     bind(app, "builder", "prompt")
-    press(app, "\r", "\x15", "\x1b")
+    press(app, "\r", *WIPE, "\x1b")
     assert app.team is None and "built-in" in app.v.msg and _wteam.load() == (_wteam.defaults(), "")
     app.feed(["\r"])
     app.feed(["\x1b", *"[200~", *"x" * 5000, "\x1b", *"[201~"])
@@ -570,9 +642,9 @@ def test_paste_is_no_command_and_an_empty_prompt_is_the_built_in_one(config: Pat
 
 
 def test_the_picker_offers_the_team(app: _wintop.App) -> None:
-    press(app, "\x0b", "UP", "LEFT", "\r")
+    press(app, *"/start", "\r", "DOWN", "DOWN", "DOWN", "LEFT", "\r")
     assert app.choice["claude"][1] == "team" and "team" in app.header()
-    press(app, "\x0b", "\x12")
+    press(app, *TEAM)
     assert app.hub.area == "binding" and app.picker is None
 
 
@@ -626,9 +698,9 @@ def test_binding_is_whole_at_every_size(app: _wintop.App, name: str) -> None:
 def test_a_paste_that_ends_unseen_is_over(app: _wintop.App) -> None:
     app.feed(["\x1b", *"[200~", *"abc"])
     screen(app, 10, 40)
-    press(app, "\x11", *"def")
+    press(app, "\x03", "\x03", *"def")
     assert app.paste and not app.quit
     app.feed(["\x1b", *"[201~"])
     assert not app.paste
-    app.feed(["\x11"])
+    press(app, "\x03", "\x03")
     assert app.quit

@@ -76,7 +76,7 @@ class Driver(chat.Backend):
         raise NotImplementedError
 
     def interactive(self, sid: str) -> list[str]:
-        """The CLI's own window on that session (the old ^O)."""
+        """The CLI's own window on that session (the old Ctrl+O)."""
         raise NotImplementedError
 
     def own_window(self, conv: Live, command: str) -> list[str]:

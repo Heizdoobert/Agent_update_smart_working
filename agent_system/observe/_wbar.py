@@ -108,13 +108,13 @@ class Bar:
     def place(self, k: str) -> Any:
         """What Down could change; None if it cannot lead to the item."""
         app, hub = self.app, self.app.hub
-        flow = hub.area == "input" or (hub.area == "centre" and not hub.tab and not hub.kanban)
+        flow = hub.area in ("input", "gate")
         if k != "DOWN" or self.state or not flow or not self.shown or app.picker or app.team or app.current_ask():
             return None
         job, v = app.selected(), app.v
         if not getattr(_root(job), "tasks", None):
             return None
-        return job.id, v.sel, v.buf, v.pos, v.scroll, app.hidx, app.comp_row, hub.scroll
+        return job.id, v.sel, v.buf, v.pos, v.scroll, app.hidx, app.comp_row, hub.scroll, hub.area, hub.gate_row
 
     shown = False  # the bar had a row in the last frame
 
@@ -126,7 +126,7 @@ class Bar:
     def key(self, k: str) -> bool:
         """False if the key means what it always does; then it also takes the keys away from here."""
         app = self.app
-        if not self.state or app.picker or app.team or k in ("QUIT", "REDRAW", "NONE"):
+        if not self.state or app.picker or app.team or k in ("REDRAW", "NONE"):
             return False
         if app.current_ask():  # it came after the last frame: the key was not meant for it
             self.state, app.v.msg = "", "a request came up: look at it first"
