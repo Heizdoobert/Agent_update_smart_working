@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 - **Windows support:** the observe hook, forwarder (`--dry-run` only), chat, `agent-top` and the grephook run natively, and the spend ledger lock works there. `windows-curses>=2.4.2` is a new dependency on Windows only.
-- **One-window `agent-top` on Linux and Windows:** agent board, conversation pane, input box, a picker for Claude, Codex or OpenCode, playbooks (Claude only) and inline permission prompts. No bypass flags are passed to the agents. On Linux it replaces the two-pane layout; `--once` is unchanged.
+- **One-window `agent-top` on Linux and Windows:** agent board, conversation pane, input box, a picker for Claude, Codex or OpenCode, playbooks (Claude only) and inline permission prompts. No bypass flags are passed to the agents. On Linux it replaces the two-pane layout.
     - The board groups agents by role and session title; `/parents` shows them by parent. The headings are the six roles of the team, in the order of their tiers.
     - AGENT HUB layout: platforms of this PC, team roles, the board and conversation in the middle with tabs for the diff or the real CLI and for the reviewers' evidence, a Kanban view, BINDING of the selected role, and a gate box for permission requests and pull requests with finished checks. The arrows lead from panel to panel; a merge needs two answers, and `gh` refuses it if the head has moved.
     - Enter on a platform opens its own CLI inside the window: Claude Code, Codex, OpenCode, Antigravity, Cursor Agent, and Ollama when its server has a model. `@codex` in the text box starts a conversation by message instead. `/open` always opens something or says why not, and the last lines of a CLI that failed are kept.
@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     - Linux reads transcripts of the own account only, and refuses links, foreign owners and files with a second hard link.
 - `agent-top`: talking to a session takes the arrow keys, Enter and typing. Enter or a click on a row of Flow opens that session in the whole window, with one input that talks only to it; Left in the empty input goes back, Esc interrupts the running turn. Text typed in Flow starts a new conversation. A session that cannot take text says why; no message goes to another one instead.
 - `agent-top` uses the keys of Claude Code, so there is no second set to learn: Enter, Esc, Backspace, the arrows, `/` and `@` do everything, `?` shows the rest. The old Ctrl keys and panel letters are gone; `/start`, `/team`, `/steps`, `/open`, `/stop`, `/exit` and others stand in the `/` list. Ctrl+C interrupts or clears, a second press leaves.
+- `agent-top` starts with what is live, and reads the events of older sessions only when `/history` asks for them. `/history` replaces `/running` and `--running`; `--once` prints what is live too.
 - `agent-top`: `/stop` ends the session you marked. For a background session of claude it asks first and names it.
 - `agent-top`: a permission request and a merge are lists to choose from with the arrows and Enter; Deny and No are chosen first.
 - `agent-top`: a status bar for the selected session with context, effort, 5h and 7d usage, permission mode and background tasks; Down and Enter open the list of tasks with their last output.

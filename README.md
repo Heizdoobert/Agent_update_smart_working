@@ -93,10 +93,10 @@ the flow_engine logs and the agent-bridge ledgers; unreadable sources are shown 
 
 ```bash
 python3.14 -m agent_system.observe.top          # or: agent-top; python3.11 and later work on Linux
-python3.14 -m agent_system.observe.top --once   # one plain-text frame to stdout
+python3.14 -m agent_system.observe.top --once   # one plain-text frame of what is live to stdout
 ```
 
-Options: `--cwd DIR` (where new conversations run, default: here), `--model claude=haiku`, `--running`.
+Options: `--cwd DIR` (where new conversations run, default: here), `--model claude=haiku`.
 
 - **Other agents in `--once` and in n8n:** metadata only (event type, tool name, Agent `description`, ids, cwd).
 - **Stale:** the agent's session ended or restarted without it, or it sent nothing for 30 minutes and has no live child. Its next
@@ -122,6 +122,7 @@ On Linux and on Windows it opens one window, the AGENT HUB. It needs at least 60
 - **Keys are those of Claude Code.** Enter, Esc, Backspace, the arrows, `/` and `@` are enough for everything; a key means what it means in `claude`. What is typed is always text for the input box.
 - **Moving with the arrows** while the input is empty: Left goes from the list to the roles, Up from there to the platforms, Right back to the list. Up from the first row goes to the tabs, Left and Right change them, Down goes back in. Down from the last row goes to the gate box, if there is one, then to `tasks`. The panel with the keys has a cyan frame. Esc goes back to the list.
 - **The gate box** below the tab appears only for a real event. A permission request goes first. Else, if the selected session's branch has an open pull request whose checks have all finished, it shows the number and the counts. Down from the last row leads to its rows: *Preview the changes*, *Send back* (puts a message for the builder into the input box) and *Merge*. Merge asks twice, each time with No chosen, about exactly the commit shown; only then it runs `gh pr merge --match-head-commit`. A question that is open for more than 20 seconds, or whose pull request changes, ends as No. Nothing is ever merged or approved by itself.
+- **Flow lists what is live:** agents that run, sessions that need you, every conversation started here, and background sessions of claude whose process is alive, also when they are idle. The lead of a listed agent is listed too. An idle session in another terminal is not. The marked row stays until you mark another one. The last line counts the rest (`282 older: /history`); `/history` lists it, and hides it again. Events of sessions that are over are read only then, so agent-top starts with the background sessions at once and fills in what they do a moment later.
 - **The agent board** in Flow, by role: Dr. Eggbot, Chief of Staff (leads), Engineering Lead (planners), Researcher (searchers, debuggers), Engineer / Builder (coders, docs), Independent Reviewer (testers, reviewers), other. With room to spare a line names the tier. Under each role stand the sessions by title, then their agents with model, progress and age; a second line says what the agent does now, its result, or `needs you`. What needs you comes first, then roles with running agents. Old agents fold into `+ N old` (Enter shows them). `/parents` shows the same agents nested under their parent instead.
 - **When the list is too long** every job gets one line (what it does now follows its title), a session with one job shares its line with it, and `▼ 6 running, 9 more` counts what is hidden. A helper's result folds into `+ N old` after 10 minutes even if nobody opened it; a failed one stays until it is opened.
 - **Needs you** also covers Claude sessions in other terminals: agent-top reads the word `waiting` (a permission prompt, a question) from the CLI's own list in `~/.claude/sessions`, once a second, own account only, and never answers for them. It shows this only when it can check that the session's process is still running; macOS has no `/proc` to check with, so there these sessions never show `needs you`. **Your turn** counts sessions that ended their turn and that you have not opened since. Codex and OpenCode in other terminals keep no such list, so they never show it. After Esc in the other terminal the CLI sends no event, so its last action stays until the next prompt. An agent's own description of a shell command is shown as the agent wrote it.
@@ -162,7 +163,8 @@ On Linux and on Windows it opens one window, the AGENT HUB. It needs at least 60
 | `/steps` | in a session: its steps, or its text |
 | `/flow`, `/changes`, `/trace`, `/kanban` | the four tabs |
 | `/platforms` | look for platforms again, and choose one |
-| `/parents`, `/running` | Flow by parent or by role; only what runs, or all |
+| `/history` | Flow: the sessions and helpers that are over too, or again only what is live |
+| `/parents` | Flow by parent or by role |
 | `/cd DIR` | folder of new conversations |
 | `/exit` | from a session back to Flow, from Flow quit (this ends the conversations started here) |
 

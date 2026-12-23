@@ -86,6 +86,9 @@ class App:
     def jobs(self) -> list[Job]:
         return self._jobs
 
+    def older(self) -> str:
+        return ""
+
     def everyone(self) -> list[Job]:
         return self._jobs
 

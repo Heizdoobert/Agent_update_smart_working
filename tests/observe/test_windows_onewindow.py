@@ -951,6 +951,72 @@ def test_running_only_keeps_who_needs_you(tmp_path: Path, state: str) -> None:
     assert re.search(r"\b1 needs? you", screen(a).split("\n")[0], re.I)
 
 
+def registered(sid: str, **more: Any) -> dict[str, dict[str, Any]]:
+    """What the registry says of a background session that is idle."""
+    return {sid: {"status": "idle", "bg": True, "for": "", "kind": "bg", "cwd": "", "started": time.time() - 9000, **more}}
+
+
+def ids(a: _wintop.App) -> list[str]:
+    return [j.id for j in a.jobs()]
+
+
+def test_flow_lists_what_is_live(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.v.only_run = True
+    main = f"main:{SESSION}"
+    a.m.ingest(event("UserPromptSubmit", 0, input="build it"))
+    a.m.ingest(event("SubagentStart", 1, agent_id="k1", agent_type="worker"))
+    a.m.ingest(event("SubagentStart", 1, agent_id="k2", agent_type="worker"))
+    a.m.ingest(event("SubagentStop", 2, agent_id="k2"))
+    a.m.ingest(event("SessionEnd", 3))
+    a.m.rows["k1"].update(status="running", ended_at=None)
+    assert ids(a) == [main, "k1"]  # with its lead, without the helper that is done
+    a.v.sel = "none"
+    a.m.rows["k1"]["status"] = "done"
+    assert ids(a) == []
+    conv = started(a)
+    conv.state = "done"
+    a.enter("")
+    assert ids(a) == [conv.id] and "3 older: /history" in screen(a)
+    say(a, "again")
+    assert len(ids(a)) == 2 and a.v.only_run  # a message does not bring the history back
+
+
+@pytest.mark.parametrize("heard", [True, False])
+def test_an_idle_background_session_is_live_while_its_process_is(tmp_path: Path, heard: bool) -> None:
+    a = app(tmp_path)
+    a.v.only_run = True
+    if heard:
+        a.m.ingest(own_event("UserPromptSubmit", 9000, input="go"))
+        a.m.rows[f"main:{SESSION}"]["status"] = "idle"
+    a.m.alive = registered(SESSION, bg=False, kind="interactive")
+    assert ids(a) == []
+    a.m.alive = registered(SESSION)
+    assert ids(a) == [f"main:{SESSION}"]
+    assert "1 idle" in screen(a) and " old" not in screen(a)  # nor is it folded
+
+
+def test_a_marked_row_does_not_turn_into_another_one(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    a.enter("")
+    a.v.only_run = True
+    for sid, chosen in ((SESSION, True), (SESSION.replace("9abc", "9abd"), False)):
+        a.v.sel, a.v.auto = (f"main:{sid}", None) if chosen else (None, f"main:{sid}")
+        a.m.ingest(event("UserPromptSubmit", 0, input="go", session_id=sid))
+        job = a.selected()
+        assert job and job.id == f"main:{sid}"
+        a.m.ingest(event("SessionEnd", 1, session_id=sid))
+        job = a.selected()
+        assert job and job.id == f"main:{sid}" and job.state == "done"  # it stays while it is marked
+        del a.m.rows[f"main:{sid}"]
+        assert a.selected() is None and conv.id in ids(a)
+        say(a, "/stop")
+        assert conv.state == "running" and "no row is marked" in a.v.msg
+    a.feed(["DOWN"])
+    assert a.selected() is not None
+
+
 def test_a_call_without_an_end_does_not_come_back(tmp_path: Path) -> None:
     a = app(tmp_path)
 
@@ -1435,7 +1501,7 @@ def test_commands_of_the_hub(tmp_path: Path) -> None:
         ("kanban", lambda: a.hub.kanban),
         ("flow", lambda: not a.hub.kanban and not a.hub.tab),
         ("parents", lambda: a.tree),
-        ("running", lambda: a.v.only_run),
+        ("history", lambda: a.v.only_run),
         ("team", lambda: a.hub.area == "binding"),
         ("platforms", lambda: a.hub.area == "platforms"),
         ("start", lambda: a.picker),

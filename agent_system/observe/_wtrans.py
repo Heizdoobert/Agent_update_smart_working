@@ -367,7 +367,13 @@ def _live(sid: str, own: Collection[int]) -> tuple[str, float | None]:
 
 
 def waiting() -> dict[str, dict[str, Any]]:
-    """Session id -> what the registry says of each running session that waits for a person. Read only; what is unclear is left out."""
+    """Session id -> what the registry says of each running session that waits for a person."""
+    keys = ("for", "kind", "cwd", "started")
+    return {sid: {k: s[k] for k in keys} for sid, s in alive().items() if s["status"] == "waiting"}
+
+
+def alive() -> dict[str, dict[str, Any]]:
+    """Session id -> what the registry says of each running session. Read only; what is unclear is left out."""
     out: dict[str, dict[str, Any]] = {}
     try:
         _folder(SESSIONS)
@@ -381,7 +387,7 @@ def waiting() -> dict[str, dict[str, Any]]:
             d = json.loads(_small(SESSIONS, os.path.join(SESSIONS, name)))
         except (_No, OSError, ValueError, RecursionError):
             continue
-        if not isinstance(d, dict) or d.get("status") != "waiting":
+        if not isinstance(d, dict):
             continue
         sid, pid = d.get("sessionId"), d.get("pid")
         if not isinstance(sid, str) or not _SID.fullmatch(sid) or type(pid) is not int or not 0 < pid < 1 << 32:
@@ -389,7 +395,12 @@ def waiting() -> dict[str, dict[str, Any]]:
         began = d.get("startedAt")
         # A crashed one may have left the word behind; 0.0 ("cannot tell") is left out too, or it would stay for ever.
         if _running(pid, d.get("procStart"), d.get("pidDomain")):
+            job, other = d.get("jobId"), out.get(sid.lower())
+            if other and other["status"] == "waiting":  # two processes on one session: what waits goes first
+                continue
             out[sid.lower()] = {
+                "status": _short(d.get("status"), 20),
+                "bg": d.get("kind") == "bg" and isinstance(job, str) and bool(_JOB.fullmatch(job)),  # one that `running` can open
                 "for": _short(d.get("waitingFor"), 60),
                 "kind": _short(d.get("kind"), 20),
                 "cwd": _short(d.get("cwd"), 300),

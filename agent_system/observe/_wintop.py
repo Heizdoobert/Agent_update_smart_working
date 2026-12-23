@@ -134,6 +134,10 @@ def _own_words(tool: str, inp: str) -> str:
     return said.strip()[:100] if isinstance(said, str) else ""
 
 
+def _in_words(tool: str, head: str, inp: str) -> str:
+    return chat.clean(_wrole.now(tool, head, _own_words(tool, inp)))
+
+
 def _aged(text: str, secs: float) -> str:
     return f"{text} {_winboard._ago(secs)}" if secs > LONG else text
 
@@ -255,8 +259,9 @@ class Model(top.Model):
         self.roots: list[Live] = []
         self.looked: dict[str, object] = {}
         self.recent: dict[str, deque[tuple[str, str]]] = {}  # row id -> (tool, detail) of its last calls
-        self.calls: dict[str, dict[str, tuple[str, str, float]]] = {}  # row id -> call id -> (tool, words, start) of its open calls
-        self.ended: dict[str, tuple[str, float]] = {}  # row id -> (words, end) of its last call
+        # row id -> call id -> (tool, words, start) of its open calls; the words are made when somebody looks at them
+        self.calls: dict[str, dict[str, tuple[str, Callable[[], str], float]]] = {}
+        self.ended: dict[str, tuple[Callable[[], str] | str, float]] = {}  # row id -> (words, end) of its last call
         self.turns: dict[str, str] = {}  # main row -> how its last turn ended, own account only
         self.waits: dict[str, dict[str, Any]] = {}  # session id -> what it waits for, from the CLI's own registry
         self.busy: set[str] = set()  # rows inside a shell command
@@ -315,8 +320,8 @@ class Model(top.Model):
             if name == "PreToolUse":
                 head = _detail(ev["input"]) if isinstance(ev.get("input"), str) else ""
                 self.recent.setdefault(key, deque(maxlen=20)).append((tool, head))
-                said = _own_words(tool, ev["input"]) if uid == top._uid() and isinstance(ev.get("input"), str) else ""
-                words = chat.clean(_wrole.now(tool, head, said))
+                full = ev["input"] if uid == top._uid() and isinstance(ev.get("input"), str) else ""
+                words = functools.partial(_in_words, tool, head, full)
                 at = _epoch(ev.get("ts"))
                 # some calls never report their end: a much later one of the same agent tells that they are over
                 before = self.calls.get(key, {}).items()
@@ -347,6 +352,8 @@ class Model(top.Model):
         return _SID.sub(lambda m: next((account(u) for u in self.uids if u.startswith(m[0])), m[0]), text)
 
     def _add(self, ts: str, key: str, segs: chat.Line) -> None:
+        if self.live_only and not self.loaded:  # nothing of this window shows these lines, and there are thousands
+            return
         segs = [(self.scrub(t), s) for t, s in segs]
         who = self._who(key)
         if who and len(segs) == 3 and segs[1][0].endswith("$ "):  # a shell line: the role says more than the ids
@@ -392,7 +399,8 @@ class Model(top.Model):
     # -- jobs --
 
     def jobs(self, only_run: bool = False) -> list[top.Job]:
-        """Trees with depth: what needs you, then running (quiet ones first), failed, idle or stale, done (newest first)."""
+        """Trees with depth: what needs you, then running (quiet ones first), failed, idle or stale, done (newest first).
+        With `only_run` those of `live`."""
         clock, wall = time.monotonic(), time.time()
         nodes: dict[int, _Node] = {}
         trees: list[_Node] = []
@@ -407,7 +415,18 @@ class Model(top.Model):
                 n.job.quiet = None
         trees += self._row_trees(wall)
         out: list[top.Job] = [*_ordered(trees)]
-        return [j for j in out if j.state == "running" or cast(Job, j).needs_you] if only_run else out
+        return self.live(out) if only_run else out
+
+    def live(self, jobs: list[top.Job], keep: str | None = None) -> list[top.Job]:
+        """What runs or needs you, conversations of this window, background sessions with a process, and `keep`; each with its leads."""
+        out: list[top.Job] = []
+        depth = 0  # of the job last taken: what stands above it with a smaller one is its lead
+        for j in cast("list[Job]", reversed(jobs)):
+            own = j.conv is not None and not isinstance(j.conv, Kid)
+            if j.depth < depth or own or j.state == "running" or j.needs_you or j.id == keep or self.background(j.row):
+                out.append(j)
+                depth = j.depth
+        return out[::-1]
 
     def _conv_job(self, c: chat.Conv, clock: float) -> Job:
         root = c.root if isinstance(c, Kid) else cast(Live, c)
@@ -496,19 +515,24 @@ class Model(top.Model):
     def _row_trees(self, wall: float) -> list[_Node]:
         own = {r.sid for r in self.roots if r.sid}  # a session resumed here is shown once, as its conversation
         nodes: dict[str, _Node] = {}
-        rows = {**self._unheard(), **self.rows}
+        # until all is read a row may still say what was true hours ago: the registry alone tells what runs
+        reading = self.live_only and not self.loaded
+        rows = self._unheard() if reading else {**self._unheard(), **self.rows}
         for key, r in rows.items():
             flow = key.startswith("flow:")
             listed = r["agent_type"] in ("plan", "plan_step") and r["status"] == "running"
             if (flow and not listed) or (not flow and r.get("session_id") in own):
                 continue
             waits = key.startswith("main:") and r.get("uid") == top._uid() and self.waits.get(str(r.get("session_id")).lower())
-            if not flow and not waits and not r["tool_calls"] and r["status"] != "running":
+            if not flow and not waits and not self.background(r) and not r["tool_calls"] and r["status"] != "running":
                 if r["started_at"] == r["ended_at"] or (key.startswith("main:") and not r["role"]):
                     continue  # one stray end event, or a session without a prompt: no job
             nodes[key] = self._row_node(key, r, flow, wall)
             if waits:
                 nodes[key].job.needs_you = _waits_for(waits)
+            if reading:
+                job = nodes[key].job
+                job.now, job.quiet, job.idle = "", None, 0.0
         trees: list[_Node] = []
         for key, n in sorted(nodes.items(), key=lambda kv: kv[1].started):
             parent = rows[key].get("parent_id") or (f"main:{rows[key].get('session_id')}" if key[:5] != "main:" else None)
@@ -538,10 +562,11 @@ class Model(top.Model):
                 n.job.turn = self.turns.get(n.job.id, "")
                 n.job.token = (rows[n.job.id]["updated_at"], n.job.turn)
                 n.job.new = bool(n.job.turn) and self.looked.get(n.job.id) != n.job.token
+            n.job.old = n.job.old and not self.background(n.job.row)  # its process is there: it does not fold
         trees += [dataclasses.replace(n, kids=[]) for k, n in nodes.items() if k not in reach]  # a cycle of parents
         kept: tuple[dict[str, Any], ...] = (self._nodes, self.asked, self.todos, self.calls, self.ended, self.turns)
         for d in kept:
-            for k in [k for k in d if k not in rows]:
+            for k in [k for k in d if k not in rows and k not in self.rows]:
                 del d[k]
         return trees
 
@@ -578,27 +603,37 @@ class Model(top.Model):
         calls = self.calls.get(key)
         if calls:
             _, words, at = list(calls.values())[-1]
-            return _aged(words, wall - at)
-        words, at = self.ended.get(key, ("thinking", 0.0))
-        return f"thinking {_winboard._ago(wall - at)}" if at and wall - at > THINKING else words
+            return _aged(words(), wall - at)
+        last, at = self.ended.get(key, ("thinking", 0.0))
+        if at and wall - at > THINKING:
+            return f"thinking {_winboard._ago(wall - at)}"
+        return last if isinstance(last, str) else last()
 
     def look_up_waits(self) -> bool:
-        """Which Claude sessions of this account wait for a person. True if that changed."""
+        """Which Claude sessions of this account run, and which wait for a person. True if that changed."""
         from agent_system.observe import _wtrans
 
         old, self.waits = self.waits, _wtrans.waiting()
-        return old != self.waits
+        return self.look_up_alive() | (old != self.waits)
+
+    def listed(self, sid: str) -> bool:
+        """Is that session in the list even without an event of it?"""
+        return sid.lower() in self.waits or bool(self.alive.get(sid.lower(), {}).get("bg"))
 
     def _unheard(self) -> dict[str, dict[str, Any]]:
-        """Rows for sessions that wait for a person but never sent an event."""
-        known = {k[5:].lower() for k in self.rows if k.startswith("main:")} if self.waits else set()
+        """Rows for sessions that wait for a person, or run in the background, but never sent an event."""
+        there = {**{s: a for s, a in self.alive.items() if a["bg"]}, **self.waits}
+        read = self.loaded or not self.live_only
+        known = {k[5:].lower() for k in self.rows if k.startswith("main:")} if there and read else set()
         out = {}
-        for sid, w in self.waits.items():
+        for sid, w in there.items():
             if sid not in known:
                 ts = dt.datetime.fromtimestamp(w["started"] or time.time(), dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
                 ev = {"session_id": sid, "uid": top._uid(), "ts": ts, "source_tool": "claude-code"}
-                out[f"main:{sid}"] = roster._new(f"main:{sid}", ev, "main", None)
-                self.info[f"main:{sid}"] = {"cwd": w["cwd"]}
+                out[f"main:{sid}"] = r = roster._new(f"main:{sid}", ev, "main", None)
+                if sid not in self.waits and self.alive[sid]["status"] != "busy":
+                    r["status"] = "idle"
+                self.info.setdefault(f"main:{sid}", {"cwd": w["cwd"]})
         return out
 
     def _build_node(self, key: str, r: dict[str, Any], flow: bool) -> _Node:
@@ -666,6 +701,7 @@ class Model(top.Model):
 
         now, changed = time.monotonic(), False
         own = {str(r.get("session_id")) for r in self.rows.values() if r.get("uid") == top._uid() and r.get("session_id")}
+        own |= {s for s in self.alive if self.listed(s)}
         due = sorted(
             (s for s in own if s not in self.titles or now - self.titles[s][0] > 60), key=lambda s: self.titles.get(s, (0.0, ""))[0]
         )
@@ -710,6 +746,7 @@ class App(top.App):
     def __init__(self, m: Model, cwd: str, extra: dict[str, list[str]] | None = None, only_run: bool = False) -> None:
         super().__init__(m, cwd, extra, only_run)
         self.steps_view = self.show_done = self.tree = False
+        self.hidden = 0  # rows that were read but are not in the list of Flow
         self.opened: set[str] = set()  # roles whose old agents are shown
         self.picker: Picker | None = None
         self.team: _wteam.Editor | None = None
@@ -756,14 +793,30 @@ class App(top.App):
     # -- selection --
 
     def jobs(self) -> list[top.Job]:
-        jobs = self.m.jobs(self.v.only_run)
+        v, jobs = self.v, self.m.jobs()
+        if v.only_run and (self.hub.kanban or self.hub.tab != 2):  # QA Trace is about finished reviews
+            shown = self.m.live(jobs, v.sel or v.auto)  # the marked one stays: a key must not mean another one all at once
+            self.hidden, jobs = len(jobs) - len(shown), shown
         name = _wrole.TEAM[self.hub.kind][0]
         return [j for j in jobs if cast(Job, j).group == name] if self.hub.only else jobs
 
     def selected(self) -> Job | None:
         if self.v.chat:  # never another one in its place
             return cast("Job | None", next((j for j in self.m.jobs() if j.id == self.v.target), None))
-        return cast("Job | None", _winboard.selected(cast("list[Any]", self.jobs()), self.v))
+        v, jobs = self.v, cast("list[Any]", self.jobs())
+        mark = v.sel or v.auto
+        if mark and not _winboard.is_fold(mark) and all(j.id != mark for j in jobs) and all(j.id != mark for j in self.m.jobs()):
+            return None  # it is gone altogether: the next one is for the arrows to choose, not for a key that comes now
+        return cast("Job | None", _winboard.selected(jobs, v))
+
+    def older(self) -> str:
+        """What stands below the list of Flow."""
+        if not self.m.loaded:
+            return "reading what they did…"
+        if not self.v.only_run:
+            return "reading older sessions…" if self.m.held else ""
+        n = self.hidden + self.m.older()
+        return f"{n} older: /history" if n else ""
 
     def _select(self, job_id: str) -> None:
         v = self.v
@@ -805,7 +858,7 @@ class App(top.App):
             return why
         if not why:
             return "its CLI is still closing" if self.pane and self.pane_job == job_id else ""
-        if not r and job_id[5:].lower() not in self.m.waits:
+        if not r and not self.m.listed(job_id[5:]):
             return "no longer listed: ← goes back to Flow"
         if r and r.get("uid") != top._uid():
             return "it belongs to another user and takes no input here"
@@ -897,7 +950,7 @@ class App(top.App):
         from agent_system.observe import _wtrans
 
         r, sid = self.m.rows.get(job_id), self._session(job_id)
-        ours = r.get("uid") == top._uid() if r else sid.lower() in self.m.waits
+        ours = r.get("uid") == top._uid() if r else self.m.listed(sid)
         found = _wtrans.running(sid) if ours and not self._own(sid) else None
         if not found:
             return "", "", ""
@@ -944,7 +997,7 @@ class App(top.App):
         r, sid = self.m.rows.get(job_id), self._session(job_id)
         if why := self._look_running(job_id)[0]:
             return why, "", ""
-        if not r and sid.lower() not in self.m.waits:  # one that waits is listed without a row
+        if not r and not self.m.listed(sid):  # one that waits is listed without a row
             return "this agent is no longer listed", "", ""
         if not r:
             return "it belongs to its own terminal and takes no input here", "", ""
@@ -1305,8 +1358,11 @@ class App(top.App):
             if _winboard.is_fold(self.v.sel):  # that line is only in the other view
                 self.v.sel = None
 
-        def running() -> None:
+        def history() -> None:
+            flow(0)()
             self.v.only_run = not self.v.only_run
+            self.m.live_only &= self.v.only_run  # what was read stays read
+            self.v.msg = "" if self.v.only_run else "all sessions are listed: /history again hides those that are over"
 
         def steps() -> None:
             if self.v.chat:
@@ -1319,11 +1375,11 @@ class App(top.App):
             "changes": ("Flow: the changes in the folder of the marked row", flow(1)),
             "exit": ("back to Flow" if self.v.chat else "quit agent-top", leave),
             "flow": ("the list of all agents", flow(0)),
+            "history": ("Flow: older sessions too, or only what is live", history),
             "kanban": ("Flow: the jobs in columns", flow(3)),
             "open": ("the CLI itself on this session, inside this window", self.open_cli),
             "parents": ("Flow: sort by parent or by role", parents),
             "platforms": ("look for platforms again and choose one", platforms),
-            "running": ("Flow: only what runs, or all", running),
             "start": ("new conversation: platform, model, folder, playbook", self._pick_open),
             "steps": ("the steps of this session, or its text", steps),
             "stop": ("stop this session or the marked row", self.stop_row),
@@ -1758,7 +1814,7 @@ class App(top.App):
             v.msg = "queued: it is sent when the running turn ends"
         self.hist.append(v.buf)
         self.hidx = len(self.hist)
-        v.buf, v.pos, v.scroll, v.only_run = "", 0, 0, False
+        v.buf, v.pos, v.scroll = "", 0, 0
         if not v.chat or v.target != conv.id:
             self.enter(conv.id)
 
@@ -1988,7 +2044,7 @@ class App(top.App):
             return
         if root not in self.m.roots:
             self.m.roots.append(root)
-        self.hub.only = v.only_run = False  # else its row, and with it the way back, may be hidden
+        self.hub.only = False  # else its row, and with it the way back, may be hidden
         if command:
             v.buf, v.pos = "", 0
         if not v.chat or v.target != root.id:
@@ -2124,7 +2180,7 @@ class App(top.App):
         return ops
 
     def everyone(self) -> list[top.Job]:
-        return self.m.jobs(self.v.only_run)
+        return self.m.jobs()
 
     def folder(self, job: Any) -> str:
         """Where an agent works, "" if that is not known or not ours to look into."""
@@ -2294,11 +2350,12 @@ class App(top.App):
 def run(args: argparse.Namespace) -> int:
     base = top.build_model(args)
     m = Model(base.args.spool, base.args.flow_logs, base.args.bridge)
+    m.live_only = True
     m.backends = dict(drivers())
     for b in m.backends.values():
         threading.Thread(target=b.probe, daemon=True).start()
     extra = {n: ["--model", x] for n, _, x in (s.partition("=") for s in args.model)}
-    app = App(m, os.path.abspath(args.cwd), extra, args.running)
+    app = App(m, os.path.abspath(args.cwd), extra, True)
     import curses
 
     app.beep = curses.beep
