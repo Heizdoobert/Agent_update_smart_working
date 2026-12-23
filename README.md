@@ -1,25 +1,41 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
+  <img src="docs/assets/readme/hero-light.svg" width="100%" alt="Agent System: a pixel-art farm. The farmhouse is a terminal, six small villagers stand behind rows of growing crops.">
+</picture>
+
 # Agent System
 
 Cognitive engine for AI agents. CLI + zero-dependency MCP server. 3-tier memory, A*/MCTS planning, critic + reflection loop.
 
-**Current release: v0.5.1** — 445 tests passing, adversarial-audit hardened (Rounds 16–20), rules-quality fixes. See [CHANGELOG.md](CHANGELOG.md).
+**Current release: v0.5.1.** See [CHANGELOG.md](CHANGELOG.md).
+
+[Install](#install) · [Core flow](#core-flow) · [Memory](#memory-3-tier--context-budgeting) · [Modules](#modules) · [Team](#the-team) · [agent-top](#agent-top-terminal-dashboard) · [Windows](#windows-notes) · [Docs](#docs)
 
 ## Install
 
 Linux, one command, no sudo. It installs this repo and [Close_workflow](https://github.com/Heizdoobert/Close_workflow) next to it:
 
 ```bash
-git clone https://github.com/Heizdoobert/Agent_update_smart_working.git ~/agent-system/Agent_system && ~/agent-system/Agent_system/install.sh
+git clone https://github.com/Heizdoobert/Agent_update_smart_working.git ~/agent-system/Agent_system \
+  && ~/agent-system/Agent_system/install.sh
 ```
 
 Update: run `install.sh` again. `install.sh --check` changes nothing and lists what is installed, missing or outdated.
+
+<details>
+<summary><b>What the installer sets up</b></summary>
 
 It sets up Python 3.14 when it is missing (private copy, via uv), both packages, `agent-system`, `flow-task`, `agent-top`, the MCP server and the
 Claude Code hooks, and with Docker also Redis and a local n8n. Secrets are generated with mode 600 and never printed; the n8n login is
 `owner@agent-system.local` with the password in `~/.config/agent-events/n8n_owner_password`. A checkout with uncommitted changes or not on
 `main` is refused. Changed user files are kept in `~/.local/state/agent-system/backup-*`.
 
-By hand, or on Windows (Python **>=3.14**):
+</details>
+
+<details>
+<summary><b>Install by hand, or on Windows</b></summary>
+
+Needs Python **>=3.14**. Run this inside a clone of the repo:
 
 ```bash
 pip install -e ".[embed]"     # [embed] = vector search (fastembed); drop if BM25 only
@@ -28,14 +44,27 @@ agent-system install --target hooks   # Claude Code hooks: events for agent-top 
 agent-system doctor              # health: python>=3.14, schema-v2 tables, priors-smoke, embeddings, clients, flow-task
 ```
 
-Env:
+</details>
+
+<details>
+<summary><b>Environment variables</b></summary>
+
 - `AGENT_SYSTEM_DB_DIR` — move DB (default `~/.agent_system/agent_system.db`)
 - `AGENT_SYSTEM_NO_EMBED=1` — force BM25
 - `AGENT_SYSTEM_LLM_PATCH=1` — `reflect` calls Claude to patch what rule-patcher can't (sends the artifact source to the Anthropic API via the `claude` CLI; the model's output is only accepted if it adds no new imports or calls, so it cannot repair syntax errors and rejects fixes that add or change calls. The AST check is a best-effort heuristic, not a security boundary; accepted LLM output is untrusted, is flagged `llm_patched`/`requires_review`, and must be reviewed before use)
 
+</details>
+
 ## Core flow
 
-Plan (A*/MCTS), Critic score, Reflect (<=5 rounds), Output. Every output passes Critic before delivery.
+<p align="center">
+<img src="docs/assets/readme/core-flow.svg" width="720" alt="Four garden beds in a row. Plan: seeds. Critic: sprouts. Reflect: plants in flower. Output: ripe fruit.">
+</p>
+
+1. **Plan.** A* or MCTS finds the steps to the goal.
+2. **Critic.** Static rules score the result.
+3. **Reflect.** Problems are repaired where possible and scored again, in at most 5 rounds.
+4. **Output.** Every output passes Critic before delivery.
 
 ## Memory (3-tier) + Context budgeting
 
@@ -44,6 +73,9 @@ Three-tier memory with hybrid retrieval (FTS5 BM25 + optional vectors, RRF fusio
 - **Semantic** — `semantic_memories` + `memory_vectors` + `semantic_fts`. Parent-Child ingestion: docs split by heading into short "child" insights, each linked to a `doc_parent:<file>` parent for trace expansion.
 - **Episodic** — recovery recipes, keyed lookup, scoped per checkout (`checkout_recipes`, with untagged `recovery_recipes` as fallback).
 - **Scratchpad** — per-step observation, clamped at `SCRATCHPAD_STEP_BYTES`.
+
+<details>
+<summary><b>Byte budgets (<code>ContextBudget</code>)</b></summary>
 
 **`ContextBudget`** (`core/truncator.py`) — byte ceilings every egress path enforces:
 
@@ -56,6 +88,11 @@ Three-tier memory with hybrid retrieval (FTS5 BM25 + optional vectors, RRF fusio
 | `MCP_EXPANDED_BYTES` | 49 152 | `agent_context_prepare` / expanded search |
 | `TOTAL_MEMORY_PROMPT_BYTES` | 98 304 | total memory injection ceiling |
 
+</details>
+
+<details>
+<summary><b>MCP tools and telemetry</b></summary>
+
 New / upgraded MCP surface (all budgeted, valid JSON under the cap):
 
 - **`agent_context_prepare`** — goal → `{memories, matched_skills, budget_info}`; best-memory-first "anti lost-in-the-middle" ordering; `detail_level = summary|expanded` (`expanded` = `expand_parents`).
@@ -66,119 +103,197 @@ New / upgraded MCP surface (all budgeted, valid JSON under the cap):
 - **Per-tool MCP telemetry** — `agent-system metrics --by-tool` shows call counts, payload sizes, and budget utilization by tool for dispatches observed in the current process. A fresh CLI process can show an empty breakdown.
 - **Session Token Accounting** — on by default on the MCP stdio path. `MCPServer` self-constructs a `SessionManager` (or accepts an injected one) and threads it into the dispatcher; dispatches carrying a `session_id` persist token usage (atomic `BEGIN IMMEDIATE`) to the `sessions` table. `agent-system metrics` surfaces a **Runtime Telemetry** section (9 metrics from `RuntimeTelemetryCollector`).
 
+</details>
+
 ## Modules
 
-| | |
+| Module | What is in it |
 |---|---|
-| `core/` | contracts, truncator (`ContextBudget`), session |
-| `reasoning/` | AStarPlanner, MCTSPlanner, ThoughtGraph, `priors.py` (memory-guided priors) |
-| `reflection/` | CriticEngine + adapters, SelfReflector |
-| `memory/` | Episodic (recipe), Semantic (FTS5 BM25 + opt vectors, parent-child), Scratchpad |
-| `skills/` | scan + inject `SKILL.md` |
-| `sdk/` | codebase scanner, `ingestion.py` (2-tier doc→memory), onboarding wizard |
-| `mcp/` | stdio server, JSON-RPC 2.0, `CognitiveToolsDispatcher` (budgeted egress) |
-| `cli/` | init, scan, mcp, plan, critic, reflect, memory, skill, session |
-| `flow.py` | FLOW_SKILL task-engine bridge |
+| <img src="docs/assets/readme/slot-core.svg" width="44" height="44" alt="Scroll"><br>`core/` | contracts, truncator (`ContextBudget`), session |
+| <img src="docs/assets/readme/slot-reasoning.svg" width="44" height="44" alt="Compass"><br>`reasoning/` | AStarPlanner, MCTSPlanner, ThoughtGraph, `priors.py` (memory-guided priors) |
+| <img src="docs/assets/readme/slot-reflection.svg" width="44" height="44" alt="Mirror"><br>`reflection/` | CriticEngine + adapters, SelfReflector |
+| <img src="docs/assets/readme/slot-memory.svg" width="44" height="44" alt="Chest"><br>`memory/` | Episodic (recipe), Semantic (FTS5 BM25 + opt vectors, parent-child), Scratchpad |
+| <img src="docs/assets/readme/slot-skills.svg" width="44" height="44" alt="Open book"><br>`skills/` | scan + inject `SKILL.md` |
+| <img src="docs/assets/readme/slot-sdk.svg" width="44" height="44" alt="Magnifying glass"><br>`sdk/` | codebase scanner, `ingestion.py` (2-tier doc→memory), onboarding wizard |
+| <img src="docs/assets/readme/slot-mcp.svg" width="44" height="44" alt="Plug"><br>`mcp/` | stdio server, JSON-RPC 2.0, `CognitiveToolsDispatcher` (budgeted egress) |
+| <img src="docs/assets/readme/slot-cli.svg" width="44" height="44" alt="Terminal"><br>`cli/` | init, scan, mcp, plan, critic, reflect, memory, skill, session |
+| <img src="docs/assets/readme/slot-flow.svg" width="44" height="44" alt="Bridge"><br>`flow.py` | FLOW_SKILL task-engine bridge |
 
 ## FLOW_SKILL
 
 MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_plan_approve` / `flow_plan_status`.
 `flow_plan_approve` = human gate. Sub-agents run in parallel only after approval.
 
+## The team
+
+<p align="center">
+<img src="docs/assets/readme/team-board.svg" width="648" alt="A quest board with six notes: Dr. Eggbot, Chief of Staff, Engineering Lead, Researcher, Builder, Independent Reviewer.">
+</p>
+
+`agent-top` can start a conversation with a team of six roles. Each role has one job and a limit.
+
+| Role | Job | Limit |
+|---|---|---|
+| **Dr. Eggbot** | Designs agents and repairs their prompts | Runs only when you ask |
+| **Chief of Staff** | Settles the goal and hands out the work | Told not to write code |
+| **Engineering Lead** | Cuts the work into tasks, each with a check | Has no tool to write files |
+| **Researcher** | Finds facts and reproduces bugs | Told not to change files |
+| **Builder** | Writes the code to the spec | Told to stay in the given files |
+| **Independent Reviewer** | Tests the result and shows proof | Told not to fix it |
+
+The table is for roles on Claude. Codex and OpenCode have other limits: see [Roles on platforms](#roles-on-platforms).
+
 ## agent-top (terminal dashboard)
 
-Live view of every agent on this host, plus a prompt line to talk to `claude` and `opencode`. Stdlib curses, no network of
-its own. On Linux it reads the observe spools (`~/.local/state/agent-events`, `/var/lib/agent-events/*`, `/var/lib/agent-bridge/events/*`),
-the flow_engine logs and the agent-bridge ledgers; unreadable sources are shown as `unavailable`.
+One window, the AGENT HUB, shows the agents that are live on this computer. You can open a session, talk to it, answer its questions and start new ones. It runs on Linux and Windows and needs a terminal of at least 60x14 characters.
 
 ```bash
-python3.14 -m agent_system.observe.top          # or: agent-top; python3.11 and later work on Linux
-python3.14 -m agent_system.observe.top --once   # one plain-text frame of what is live to stdout
+agent-top          # open the hub
+agent-top --once   # print what is live as plain text and exit
 ```
 
-Options: `--cwd DIR` (where new conversations run, default: here), `--model claude=haiku`.
+Without the installed command: `python3.14 -m agent_system.observe.top` (Python 3.11 and later work on Linux). Options: `--cwd DIR` is the folder of new conversations, `--model claude=haiku` their model.
 
-- **Other agents in `--once` and in n8n:** metadata only (event type, tool name, Agent `description`, ids, cwd).
-- **Stale:** the agent's session ended or restarted without it, or it sent nothing for 30 minutes and has no live child. Its next
-  event turns it back to running.
-- The mouse wheel is captured, so hold **Shift** while dragging to select and copy text.
+### First steps
 
-### Talk to a session
+1. **Start something.** Type a task and press Enter. The input box names the platform that gets it.
+2. **Open a session.** Choose a row with Up and Down and press Enter, or click it. What you type there goes to that session only.
+3. **Go back.** Press Left in the empty input. The session keeps running.
+4. **Answer a request.** A row that says `needs you` waits for you. Open it and choose *Deny* or *Allow once* with the arrows and Enter.
+5. **Leave.** Press Ctrl+C twice in the list. This ends the conversations started here; background sessions of claude keep running.
 
-1. Move to it in the Flow list with the arrow keys and press Enter, or click it.
-2. Type, press Enter. Everything typed there goes to that session and to no other.
-3. Left arrow in the empty input goes back to the list. Esc interrupts the running turn.
+The list shows only what is live. `/history` also lists what is over, and hides it again.
 
-Text typed in the list itself starts a new conversation on the platform that the input box names, and goes into it.
+### Keys
 
-### One window
+They mean the same as in Claude Code. Press `?` in the empty input to see them.
 
-On Linux and on Windows it opens one window, the AGENT HUB. It needs at least 60x14 characters, fills the terminal and redraws on resize.
+| Key | Action |
+|---|---|
+| Enter | send the text; with an empty input open the marked row |
+| Up, Down | choose a row; with a text: its lines, then what you sent before |
+| Left | from a session back to the list; from the list to the roles, then Up to the platforms |
+| Right | open the row; from the roles back to the list |
+| Esc | close a list; interrupt the running turn of the session on the screen; twice: clear the text |
+| Ctrl+C | interrupt the turn or clear the text; a second press within 2 seconds goes back to the list, and from the list quits |
+| `/`, `@`, `?` | commands; files, sub-agents and platforms; the shortcuts |
+| Tab | take what is marked in a list, without running it |
+| Ctrl+J, or `\` then Enter | new line (on Windows also Ctrl+Enter) |
+| Ctrl+O, Ctrl+T | show all tool output; show or hide the progress block |
+| Ctrl+] | from a CLI inside the window back to agent-top |
+| PgUp, PgDn, Home, End, wheel | scroll. Hold Shift while you drag to select text |
+
+Editing the line: Ctrl+A and Ctrl+E go to its start and end, Ctrl+U, Ctrl+K and Ctrl+W cut, Ctrl+Y pastes, Ctrl+L redraws. Ctrl+P and Ctrl+N are Up and Down. Ctrl+D deletes the next character; with an empty input it leaves like Ctrl+C, but interrupts nothing.
+
+### Commands
+
+| Command | Action |
+|---|---|
+| `/start` | new conversation: platform, model, folder, playbook; or switch to an open one |
+| `/stop` | stop the marked row, or what is on the screen. It asks before it stops a background session of claude |
+| `/open` | open the CLI itself on this session; only when the conversation is not running |
+| `/team` | the roles, with their platforms, models and prompts |
+| `/steps` | in a session: its steps, or its text |
+| `/flow`, `/changes`, `/trace`, `/kanban` | the four tabs: agents, changed files, work of the reviewers, board |
+| `/platforms` | look for platforms again, and choose one |
+| `/history` | also list what is over, or only what is live |
+| `/parents` | sort the list by parent or by role |
+| `/cd DIR` | folder of new conversations |
+| `/exit` | from a session back to the list, from the list quit |
+
+The `/` list also has the commands and skills of the CLI. If both have the same name, the CLI's is meant, and the one of agent-top is `/hub-NAME`.
+
+### Roles on platforms
+
+Each role of [the team](#the-team) can run on Claude, Codex or OpenCode. Choose a role with Left and Enter, then a platform and a model. The Chief of Staff always runs on Claude. This is what holds a role in a team run:
+
+| Role | Claude | Codex (sandbox) | OpenCode (rules, no sandbox) |
+|---|---|---|---|
+| Dr. Eggbot, Engineering Lead | no edit tools, no shell | cannot write files | cannot edit, no commands |
+| Researcher, Independent Reviewer | no edit tools; a shell, told not to change files | cannot write files; runs commands | cannot edit, no commands |
+| Builder | edits and runs commands; asks as Claude is set up | writes in the work folder and `/tmp`, runs commands unasked | edits in the work folder, no commands |
+
+- Before a Codex or OpenCode Builder starts, Claude asks you. The request says what does not hold it.
+- A job on Codex or OpenCode takes one brief. You can read its session, but not write to it.
+- START opens a session that has one role itself. There a role on Codex or OpenCode can do more, because your yes to a request goes past these limits.
+
+### Known limits
+
+- **Codex Builder:** it can write some agent settings in its work folder (`.claude`, `.mcp.json`, `.opencode`, `opencode.json`). The next agent there may run what they say, so look at the diff first.
+- **OpenCode Builder:** it can write through a link that leads out of the work folder. A formatter, plugin or hook of the project may run code that it edits.
+- **Stopping:** when a Codex sub-agent is stopped, its parent keeps running until you stop it too. In OpenCode only the parent can be stopped, with all of its work. Denying a permission in OpenCode ends the turn.
+- **Sessions in another terminal:** you can read them, but not write to them while they run there. Type `/bg` there first.
+- **Windows:** a platform's own CLI takes the whole terminal until it ends.
+- **macOS:** the hub cannot check whether a session's process is alive. Idle background sessions are only in `/history`, and sessions of other terminals never show `needs you`.
+- Playbooks run on Claude only.
+
+### More details
+
+<details>
+<summary><b>What is on the screen</b></summary>
 
 - **Top bar:** what the Chief of Staff, the Engineering Lead, the Builder and the Reviewer are doing (`○` idle, `◐` running, `◈` needs you, `✔` done, `✖` failed), how many agents need you, how full the context of the selected session is, its cost and its time. What is not known is left out.
 - **Left, platforms and roles.** PLATFORMS is what this PC has, looked up in the background: a filled dot can be used, a hollow one cannot, and the reason stands there when it is selected. Selecting one of the TEAM ROLES shows only its agents in the middle; Esc in the list shows all again.
 - **Right, BINDING** of the selected role: platform, model, rules, prompt and what its tools allow. See *Team* below.
 - **Middle, four tabs.** `Flow`: the agents. `Diff/Term`: the CLI that is open for the selected agent, else what is not committed in its folder, or the changes of the pull request. `QA Trace`: the reviewers' jobs, and of the selected one the result and the commands it ran with the end of their output. In the changes and in QA Trace known secret patterns are masked, which is best effort only; a CLI shows what it prints. `Kanban` shows the agents of Flow in the columns waiting, running, needs you and done.
-- **Keys are those of Claude Code.** Enter, Esc, Backspace, the arrows, `/` and `@` are enough for everything; a key means what it means in `claude`. What is typed is always text for the input box.
 - **Moving with the arrows** while the input is empty: Left goes from the list to the roles, Up from there to the platforms, Right back to the list. Up from the first row goes to the tabs, Left and Right change them, Down goes back in. Down from the last row goes to the gate box, if there is one, then to `tasks`. The panel with the keys has a cyan frame. Esc goes back to the list.
-- **The gate box** below the tab appears only for a real event. A permission request goes first. Else, if the selected session's branch has an open pull request whose checks have all finished, it shows the number and the counts. Down from the last row leads to its rows: *Preview the changes*, *Send back* (puts a message for the builder into the input box) and *Merge*. Merge asks twice, each time with No chosen, about exactly the commit shown; only then it runs `gh pr merge --match-head-commit`. A question that is open for more than 20 seconds, or whose pull request changes, ends as No. Nothing is ever merged or approved by itself.
 - **Flow lists what is live:** agents that run, sessions that need you, every conversation started here, and background sessions of claude whose process is alive, also when they are idle. The lead of a listed agent is listed too. An idle session in another terminal is not. The marked row stays until you mark another one. The last line counts the rest (`282 older: /history`); `/history` lists it, and hides it again. Events of sessions that are over are read only then, so agent-top starts with the background sessions at once and fills in what they do a moment later.
 - **The agent board** in Flow, by role: Dr. Eggbot, Chief of Staff (leads), Engineering Lead (planners), Researcher (searchers, debuggers), Engineer / Builder (coders, docs), Independent Reviewer (testers, reviewers), other. With room to spare a line names the tier. Under each role stand the sessions by title, then their agents with model, progress and age; a second line says what the agent does now, its result, or `needs you`. What needs you comes first, then roles with running agents. Old agents fold into `+ N old` (Enter shows them). `/parents` shows the same agents nested under their parent instead.
 - **When the list is too long** every job gets one line (what it does now follows its title), a session with one job shares its line with it, and `▼ 6 running, 9 more` counts what is hidden. A helper's result folds into `+ N old` after 10 minutes even if nobody opened it; a failed one stays until it is opened.
 - **Needs you** also covers Claude sessions in other terminals: agent-top reads the word `waiting` (a permission prompt, a question) from the CLI's own list in `~/.claude/sessions`, once a second, own account only, and never answers for them. It shows this only when it can check that the session's process is still running; macOS has no `/proc` to check with, so there these sessions never show `needs you`. **Your turn** counts sessions that ended their turn and that you have not opened since. Codex and OpenCode in other terminals keep no such list, so they never show it. After Esc in the other terminal the CLI sends no event, so its last action stays until the next prompt. An agent's own description of a shell command is shown as the agent wrote it.
-- **Progress** is never estimated. Each agent's own line has a bar in the same column: `[####----]  57% 4/7` counts finished items only, of a playbook, a plan or the agent's own task list, and says 100% only once the agent is done. Without such a list the bar has no number and slides (`[  ==    ]`) while the agent is active. After a minute without activity it stands still and says `silent`, later `quiet`; needs you, failed and stopped have their own fill and word. claude processes started here get `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, because newer models keep no task list without it; your settings are not changed. A lead's PROGRESS counts the sub-agents of its current request. With such an agent or a lead selected, a PROGRESS block above the conversation lists the steps, tasks or direct sub-agents; in a low window it is one line.
 - **A session** fills the window: one line names it, its platform and its state, below stand the conversation and one input box. Text that is half typed stays with its session. A permission request is shown inside the session it belongs to; in Flow its row says `needs you`. `/steps` switches to the steps view (tool calls as steps).
-- **A session that cannot take text** says why in the input box and what you can do, for example that it runs in another terminal. The text is never sent anywhere else.
-- **A session that runs in the background** opens itself: Enter or a click puts you inside it, in the whole window. Leaving only detaches, and you are back at its row in Flow.
 - **Bottom, the input box.** It names who gets the text: `new claude conversation` in Flow, `@name` in a session.
-- **The status bar** (windows of 20 rows or more) is about the session on the screen, in Flow the selected one: `ctx` used, reasoning `effort`, `5h` and `7d` usage windows of the account, permission `mode` (shown, never changed here), background `tasks`. Values come from what the CLIs report on their own; no usage is asked from a server. `-` is not known, `~` may be out of date (the session has no process here, or the usage was reported more than 10 minutes ago) or uses a context size from agent-top's own table. `5h` and `7d` appear after the first answer of a claude session started here; `effort` after its first or second. Codex reports no tasks, OpenCode only context and mode, sessions of other terminals no tasks. A narrow window drops token counts, reset times, `7d`, `effort`, `tasks`, in that order.
-- **Background tasks:** Down, when it has nothing left to do in the list or the history, goes to `tasks`; Enter opens them (what, state, how long, last output), Esc closes the list, then leaves the item.
 - **Below 120 columns** BINDING is shown when Enter on a role or `/team` leads to it, **below 90** one panel at a time. Where the locale is not UTF-8 all signs are ASCII.
 
-| Key | Action |
-|---|---|
-| Enter | send; with an empty input open the marked row, or do what is marked; in the `/` list run the command whose name was begun, in the `@` list take the name |
-| Ctrl+J, `\` then Enter | new line (on Windows also Ctrl+Enter) |
-| Up, Down (Ctrl+P, Ctrl+N) | choose a row; with a text: its lines, then what you sent before |
-| Right | in Flow with an empty input: open the row, as Enter |
-| Left | in a session with an empty input: back to Flow |
-| Esc | close a list or a question; interrupt the running turn of the session on the screen; twice: clear the text, Up brings it back |
-| Ctrl+C | interrupt the turn, or clear the text; a second press within 2 seconds goes from a session back to Flow, and from Flow quits. The last line says what the second press does |
-| Ctrl+D | delete the next character; with an empty input the same as Ctrl+C, but it interrupts nothing |
-| `/`, `@`, `?` | commands; files, sub-agents and platforms; the list of shortcuts (`?` with an empty input) |
-| Tab | take what is marked in a list, without running it |
-| Ctrl+O | expand or fold tool input and output |
-| Ctrl+T | show or hide the PROGRESS block |
-| Ctrl+A, Ctrl+E, Ctrl+K, Ctrl+U, Ctrl+W, Ctrl+Y, Ctrl+L | start and end of the line; delete to its end, to its start, a word; paste what was deleted; redraw |
-| PgUp, PgDn, Home, End, wheel, click | scroll or page; open a row |
-| Ctrl+] | the one key that Claude Code uses otherwise: from a CLI in the window back to agent-top, shown only there. The CLI stays open: Enter on its row goes back to it, `/stop` ends it. A message for that conversation is not sent before that |
-| Enter on an agent from elsewhere | leads into its session, for a sub-agent into that of its lead. A background session, running or stopped, opens in the whole window (`claude attach`). Any other that ended is resumed by the message you type. One that runs in another terminal: type /bg there first. Ctrl+] and Enter go out and in; whatever you do in Flow or quitting only leaves it, and it keeps running until `/stop`. Inside, Ctrl+C belongs to claude: it interrupts the turn, twice in an idle session leaves it |
+</details>
 
-| Command | Action |
-|---|---|
-| `/start` | new conversation: platform, model, folder, playbook; or switch to an open one |
-| `/stop` | what is on the screen, or the marked row. A conversation started here: stop its running turn. A background session of claude: after a question that names it, with No chosen, `claude stop`. A session in another terminal is stopped there, a sub-agent of it only in its session |
-| `/open` | the CLI itself on this session, in the whole window; only when the conversation is not running |
-| `/team` | the roles, their models and prompts, read from disk again |
-| `/steps` | in a session: its steps, or its text |
-| `/flow`, `/changes`, `/trace`, `/kanban` | the four tabs |
-| `/platforms` | look for platforms again, and choose one |
-| `/history` | Flow: the sessions and helpers that are over too, or again only what is live |
-| `/parents` | Flow by parent or by role |
-| `/cd DIR` | folder of new conversations |
-| `/exit` | from a session back to Flow, from Flow quit (this ends the conversations started here) |
+<details>
+<summary><b>Status bar, background tasks and progress</b></summary>
 
-If the CLI of the conversation has a command of the same name, that one is meant, and the one of agent-top is `/hub-NAME`.
+- **The status bar** (windows of 20 rows or more) is about the session on the screen, in Flow the selected one: `ctx` used, reasoning `effort`, `5h` and `7d` usage windows of the account, permission `mode` (shown, never changed here), background `tasks`. `-` is not known, `~` may be out of date (the session has no process here, or the usage was reported more than 10 minutes ago) or uses a context size from agent-top's own table. `5h` and `7d` are current for every Claude session: while the hub is open, a short `claude` process without a model call asks for them soon after the start and then every 5 minutes. Codex is asked while its usage is shown; its 24h window stands there when the plan has no 5h one. `effort` appears after the first or second answer of a claude session started here. Codex reports no tasks, OpenCode only context and mode, sessions of other terminals no tasks. A narrow window drops token counts, reset times, `7d`, `effort`, `tasks`, in that order.
+- **Background tasks:** Down, when it has nothing left to do in the list or the history, goes to `tasks`; Enter opens them (what, state, how long, last output), Esc closes the list, then leaves the item.
+- **Progress** is never estimated. Each agent's own line has a bar in the same column: `[####----]  57% 4/7` counts finished items only, of a playbook, a plan or the agent's own task list, and says 100% only once the agent is done. Without such a list the bar has no number and slides (`[  ==    ]`) while the agent is active. After a minute without activity it stands still and says `silent`, later `quiet`; needs you, failed and stopped have their own fill and word. claude processes started here get `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, because newer models keep no task list without it; your settings are not changed. A lead's PROGRESS counts the sub-agents of its current request. With such an agent or a lead selected, a PROGRESS block above the conversation lists the steps, tasks or direct sub-agents; in a low window it is one line.
+
+</details>
+
+<details>
+<summary><b>Permission requests and merging</b></summary>
+
+- **Permission requests** show the whole input in the gate box, wrapped and scrolled with PgUp/PgDn, with the CLI's reason when one is given. Below it stand *Deny*, which is chosen first, and *Allow once*: arrows and Enter. Allow counts only after every line of the request was on the screen, for at least 0.5 s. Pasted text, a held key, keys that come together and an Enter for a text you were typing never answer it. Typing sets the choice back to Deny. While there is text in the box the arrows are for the text: Ctrl+U takes it away, and Up brings it back after the request. No bypass or permission-mode flag is ever passed, and the allow reply carries no rule, so no rule is saved. A question from the CLI takes a number or your own text, then Enter.
+- **The gate box** below the tab appears only for a real event. A permission request goes first. Else, if the selected session's branch has an open pull request whose checks have all finished, it shows the number and the counts. Down from the last row leads to its rows: *Preview the changes*, *Send back* (puts a message for the builder into the input box) and *Merge*. Merge asks twice, each time with No chosen, about exactly the commit shown; only then it runs `gh pr merge --match-head-commit`. A question that is open for more than 20 seconds, or whose pull request changes, ends as No. Nothing is ever merged or approved by itself.
+
+</details>
+
+<details>
+<summary><b>Platforms, conversations and sessions from elsewhere</b></summary>
 
 - **Platforms.** Enter on Claude Code, Codex, OpenCode, Antigravity or Cursor Agent runs that CLI itself in the whole window, in the folder of new conversations, with no flags that change permissions. Questions it asks at the start (login, folder trust, updates) are yours to answer there. One CLI is open at a time: Ctrl+] goes back, `/stop` on its row ends it. If it fails, its last lines stay in the conversation. To write to a new conversation instead, type `@codex` (or claude, opencode) in the text box and take it with Enter. Antigravity, Cursor Agent and Ollama take no messages from the text box. Ollama opens `ollama run` with the newest model (`/load NAME` there takes another) when its server on 127.0.0.1:11434 answers; agent-top never starts that server. On Windows the CLI takes the whole terminal until it ends.
 - **The picker of `/start`.** The *new conversation* tab asks for platform, model, folder and playbook. A platform that cannot run is listed with its reason (`unavailable: ...`, or `checking` while it is probed). Model empty means the CLI default; Left/Right pick from the list or type a name. Folder defaults to the current one. Playbook (claude only) is picked with Left/Right. Enter chooses; the next message opens the conversation, and the choice is kept for that platform. Up from the first field goes to its two tabs, Left and Right change them: *switch to* lists the open conversations.
 - **Conversations started here** run as one persistent CLI process each (`claude -p` with stream-json, `codex app-server`, opencode over JSON-RPC). A message sent while Claude works goes out at once: Claude reads it when the running tool ends, or right after the text it is writing. Until then the last line says `sent`; Esc takes it back. Slash commands, and all messages for Codex and OpenCode, wait for the end of the turn (`queued`). Sub-agents are nested and shown with their full text. The process gets `AGENT_EVENTS_DIR` set to the null device, so the observe hook does not spool it.
-- **Permission requests** show the whole input in the gate box, wrapped and scrolled with PgUp/PgDn, with the CLI's reason when one is given. Below it stand *Deny*, which is chosen first, and *Allow once*: arrows and Enter. Allow counts only after every line of the request was on the screen, for at least 0.5 s. Pasted text, a held key, keys that come together and an Enter for a text you were typing never answer it. Typing sets the choice back to Deny. While there is text in the box the arrows are for the text: Ctrl+U takes it away, and Up brings it back after the request. No bypass or permission-mode flag is ever passed, and the allow reply carries no rule, so no rule is saved. A question from the CLI takes a number or your own text, then Enter.
 - **Messages to a sub-agent** go directly when the CLI accepts direct input for it (codex: its thread reports `canAcceptDirectInput`). Otherwise they are relayed through the parent, and the header says `(relay)`. Claude and opencode always relay.
+- **A session that cannot take text** says why in the input box and what you can do, for example that it runs in another terminal. The text is never sent anywhere else.
+- **A session that runs in the background** opens itself: Enter or a click puts you inside it, in the whole window. Leaving only detaches, and you are back at its row in Flow.
 - **Agents started elsewhere** appear from their events. When selected, their text is read from transcripts under `~/.claude/projects` (`%USERPROFILE%` on Windows), own account only: read-only, links on the way and files with a second hard link are refused, nothing is written. Agents of other accounts show events only. Input works only by resuming a session that has ended and runs in no other process; the next message resumes it.
+- **Enter on an agent from elsewhere** leads into its session, for a sub-agent into that of its lead. A background session, running or stopped, opens in the whole window (`claude attach`) and keeps running until `/stop`. Any other that ended is resumed by the message you type. Inside, Ctrl+C belongs to claude: it interrupts the turn, twice in an idle session leaves it.
+- **Where the data comes from:** on Linux the observe spools (`~/.local/state/agent-events`, `/var/lib/agent-events/*`, `/var/lib/agent-bridge/events/*`), the flow_engine logs and the agent-bridge ledgers. Sources that cannot be read are shown as `unavailable`.
+- **Other agents in `--once` and in n8n:** metadata only (event type, tool name, Agent `description`, ids, cwd).
+- **Stale:** the agent's session ended or restarted without it, or it sent nothing for 30 minutes and has no live child. Its next
+  event turns it back to running.
+- The mouse wheel is captured, so hold **Shift** while dragging to select and copy text.
+
+</details>
+
+<details>
+<summary><b>Commands of the CLIs, skills and <code>@</code></b></summary>
+
 - **Slash commands and skills.** `/` opens a completion list (Enter runs what is marked if its name starts with what was typed, else it completes it as Tab does) with the CLI's own commands and skills and those of agent-top, marked `hub:`. Run as control requests with no turn, for this session only: `/plan [off]`, `/effort low|medium|high|xhigh|max`, `/model NAME`, `/btw QUESTION`, `/diff`, `/rename TITLE`, `/help`. Commands that only claude's own window has (`/resume`, `/hooks`, `/permissions`, `/memory`, `/status`, `/login` and others) are marked `claude opens here`: Enter runs the real `claude` on that session and command in the whole window, and `/exit` comes back with the conversation read again. What it writes only changes that pane: clipboard, title and other sequences for the terminal are dropped. Windows has no pty in the stdlib: there claude takes the whole terminal until `/exit`, and the mark says so. A running conversation must end or be stopped first. Without a conversation a new one starts in the chosen folder. A name the CLI does not list is not sent. Other commands and skills go to the CLI as text.
 - **`@` completion.** `@` at the start of a word lists the sub-agents of the session and the files and folders below the conversation's folder, without those git ignores. Claude puts the content of `@path` into the message; Codex and OpenCode do not, so there the plain path is inserted and the agent opens the file itself.
-- **Known limits.** codex: after one of its sub-agents is stopped, the parent keeps running until it is stopped too (`/stop` on the parent). opencode: one sub-agent cannot be stopped; `/stop` on the parent stops all of it. opencode: denying a permission ends the turn.
+
+</details>
+
+<details>
+<summary><b>Playbooks and team settings</b></summary>
+
 - **Playbooks** (claude only). A playbook makes the conversation a lead that briefs sub-agents by role and runs the steps in order; the lead does not edit files itself. Playbooks: `investigation`, `bug-fix`, `feature`, `refactoring`, `perf-issue`, `hillclimb`, `forensics`, `prototype`, `plan`. Roles and models: searcher (haiku), planner (opus), debugger (opus), coder (sonnet), tester (sonnet), reviewer (opus), docs (haiku). A playbook grants no permission.
 - **Team.** Six roles in three tiers: Dr. Eggbot, Chief of Staff, Engineering Lead; Researcher, Engineer / Builder; Independent Reviewer. BINDING (`/team`, or Enter on a role) shows the selected one: Enter on a model takes it, Enter on RULES or PROMPT opens the editor (Up and Down also lead from one to the other, an empty prompt goes back to the built-in one, Esc saves). Its last rows switch the role on or off, take the recommended models for all, and start a conversation with the team; Up from its first row leads to them. Every change is saved at once. Enter on a platform binds the role to it: Claude, Codex or OpenCode; one that cannot run it says why, and the Chief of Staff always leads from Claude. START, the first entry, opens a session that has the role itself; type its task there. Playbook `team` in the picker of `/start` starts one too.
   - It applies to the next conversation started. The Chief of Staff is that conversation and its model is the session's; the other active roles are its sub-agents, or on another platform jobs of that CLI. Such a job takes one brief only: its session can be read, not written to. For a job on another platform that may write files Claude asks you first, also in mode auto; the request says which CLI, which model and what does not hold it. It hands out the Engineering Lead's tasks itself, because a sub-agent that may start agents could start one that edits files. Dr. Eggbot runs only when you ask for it.
@@ -189,7 +304,14 @@ If the CLI of the conversation has a command of the same name, that one is meant
   - A Claude session with a role from START that you go on with after agent-top was closed gets the tools and the model of that role again, and keeps the prompt it was started with. If BINDING has it on another platform by then, or `team.json` is not valid, it goes on without those limits; the line above it says so before you send.
   - Saved in `$XDG_CONFIG_HOME/agent-top/team.json` (`~/.config`, on Windows `%APPDATA%`), mode 600: one object, role -> `{"model", "active", "prompt", "constraints"}`. A file that is not valid is left as it is and the defaults are used, with a line that says why; saving then moves it to `team.json.bad` (or the next free name). Nothing is saved or started if the file changed since it was read (`/team` reads it again), and nothing is saved if it is a link.
 
+</details>
+
 ### Install the event hook
+
+agent-top sees other Claude Code sessions through this hook. `install.sh` and `agent-system install --target hooks` set it up for you.
+
+<details>
+<summary><b>Install by hand, what it records, and how to turn it off</b></summary>
 
 `agent-top` sees other Claude Code sessions through the events that `agent_system/observe/hook.py` writes. Merge the
 entries below into your Claude Code `settings.json` and keep the hooks you already have. Replace `<python>` with a
@@ -230,6 +352,10 @@ oldest ones while the folder exceeds 50 MiB.
 null device (`/dev/null`, or `NUL` on Windows) in the environment Claude Code runs in. Neither removes files already
 written; delete the spool folder for that.
 
+</details>
+
+<img src="docs/assets/readme/seasons.svg" width="100%" alt="Trees in spring, summer, autumn and winter">
+
 ## Windows notes
 
 - `agent-system memory search` can crash with `UnicodeEncodeError` (cp1252) when its output is piped or redirected.
@@ -243,7 +369,7 @@ written; delete the spool folder for that.
 ## Test
 
 ```bash
-pytest -q   # 445 passed, 1 skipped (Python 3.14)
+pytest -q   # Python 3.14
 ```
 
 ## Static gate
@@ -265,7 +391,8 @@ Restore the recorded value, or unset it only when there was no prior hook path.
 
 ## Docs
 
-- `QUICKSTART.md` — install + usage (verified commands)
-- `docs/PROJECT_MAP.md` · `docs/specs/` · `docs/failure-taxonomy.md`
-- `CAPABILITY_MAP.md` — 7-module map + specs
-- `Archive/bigdata-v04/` — archived, not part of runtime
+- [QUICKSTART.md](QUICKSTART.md) — install + usage (verified commands)
+- [docs/README.md](docs/README.md) — index of all documents: architecture, API, database, roles and rights, decisions
+- [CAPABILITY_MAP.md](CAPABILITY_MAP.md) — 7-module map + specs
+
+<sub>Look inspired by cosy farming games. All pixel art here is original.</sub>

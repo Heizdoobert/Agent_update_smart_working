@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -362,7 +363,10 @@ def settings(fetched: float, five: Any = 40, resets: float | None = 3600, accoun
     if account:
         d["oauthAccount"] = {"accountUuid": account}
     p = Path.home() / ".claude.json"
+    before = p.stat().st_mtime_ns if p.exists() else 0
     p.write_text(json.dumps(d))
+    now = max(p.stat().st_mtime_ns, before + 1_000_000)  # the clock of Windows can give two writes the same time
+    os.utime(p, ns=(now, now))
     return p
 
 
