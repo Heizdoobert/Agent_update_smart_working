@@ -276,7 +276,11 @@ def test_a_job_on_another_cli_is_only_read(app: _wintop.App, state: str) -> None
     assert "one brief" in app.v.msg and not app.open and not app._pending
     if state == "running":
         app.feed(["\x1b"])
-        assert "select #1 and press Ctrl+C" in app.v.msg and lead.state == "running"
+        assert "only with the turn of its lead: Ctrl+C on #1" in app.v.msg and lead.state == "running"
+        lead.asks.append(Ask("r", kid, "builder", "{}", lambda allow, text: None))
+        said = len(kid.items)
+        app.feed(["\x1b"])  # not started yet: the request is denied, and no more is said to its lead
+        assert not lead.asks and "denied by you" in kid.items[-1].text and len(kid.items) == said + 1 and "stopping" in app.v.msg
     assert sent(app) == [(lead.id, "one")] and app.m.roots == [lead] and not lead.waiting and app.v.target == kid.id
     app.feed(["LEFT"])
     assert not app.v.chat and app.v.sel == kid.id

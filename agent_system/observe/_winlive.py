@@ -267,8 +267,11 @@ class Live(chat.Conv):
                 self.backend.stop_kid(self, kid)
 
     def stop_kid(self, kid: Kid) -> None:
-        for ask in [a for a in self.asks if a.who is kid]:
+        asks = [a for a in self.asks if a.who is kid]
+        for ask in asks:
             self.answer(ask, False)
+        if asks and kid.backend is not self.backend:
+            return  # that was the request to start it
         if not self.proc or not self.backend.stop_kid(self, kid):
             kid.add(chat.Item("note", f"{self.backend.name} cannot stop one sub-agent: stop #{self.n} instead", status="hint"))
 

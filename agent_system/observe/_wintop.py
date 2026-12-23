@@ -1183,6 +1183,7 @@ class App(top.App):
             return
         c = job.conv if job else None
         if isinstance(c, Kid) and c.state == "running":
+            starts = any(a.who is c for a in c.root.asks)
             c.stop()
             be, n = c.root.backend.name, c.root.n
             self.v.msg = f"stopping {c.title}…"
@@ -1190,8 +1191,8 @@ class App(top.App):
                 self.v.msg = f"stopping {c.title}; if codex #{n} stays running, stop it with ^C too"
             elif be == "opencode":
                 self.v.msg = f"opencode cannot stop one sub-agent: select #{n} and press ^C"
-            elif self.one_brief(c):
-                self.v.msg = f"the job on {c.backend.name} ends only with the turn of its lead: select #{n} and press Ctrl+C"
+            elif self.one_brief(c) and not starts:
+                self.v.msg = f"it ends only with the turn of its lead: Ctrl+C on #{n}"
         elif isinstance(c, Live) and (c.proc or c.asks):
             c.stop()
             self.v.msg = f"stopping {c.backend.name} #{c.n}…"
