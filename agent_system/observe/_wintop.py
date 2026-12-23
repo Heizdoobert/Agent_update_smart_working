@@ -1271,7 +1271,10 @@ class App(top.App):
         extra = ["--model", model] if model else list(self.extra.get(name, []))
         bad = ""
         if playbook == _wteam.NAME:
-            cfg, bad = _wteam.load()
+            cfg, bad, seen = _wteam.read()
+            if bad or seen != self.hub.seen:  # another team than the one BINDING shows
+                v.msg = f"nothing sent: {bad or 'team.json changed on disk'}; ^R opens the team"
+                return None
             args = _wteam.launch_args(cfg)
             if not args:
                 v.msg = "every role of the team is off: ^R opens it"

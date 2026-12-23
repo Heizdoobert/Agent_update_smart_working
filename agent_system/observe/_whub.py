@@ -386,6 +386,9 @@ class Hub:
         if self.bad or _wteam.read()[2] != self.seen:
             v.msg = f"{self.bad}; [P] saves them" if self.bad else "team.json changed on disk: ^R reads it again, then [S]"
             return
+        if not _wteam.launch_args(self.cfg):
+            v.msg = "every role of the team is off: [Space] switches one on"
+            return
         app.choice["claude"] = app.choice.get("claude", ("", ""))[0], _wteam.NAME
         v.target, v.sel, v.scroll, self.area = "claude", None, 0, "input"
         v.msg = "type the goal: a new claude conversation starts with the team"
@@ -692,17 +695,24 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     c.box(y, x, height, width, "cyan" if mine else "border", [], [])
     y, x, width, stop = y + 1, x + 1, width - 2, y + height - 1
     end, gap, on = x + width, int(height >= 27), own["active"]
-    c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb"), ("BINDING", "orangeb")], end)
-    c.put(y + 1, x + 1, [(TEAM[hub.kind][0], "orange"), ("  on" if on else "  off", "green" if on else "comment")], end)
+    tight = height < 14  # what can be chosen needs the rows
+    who: Line = [(TEAM[hub.kind][0], "orange"), ("  on" if on else "  off", "green" if on else "comment")]
+    c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb"), ("BINDING", "orangeb"), *([("  ", ""), *who] if tight else [])], end)
+    if not tight:
+        c.put(y + 1, x + 1, who, end)
     # what the role can do is always there as a whole: one with a shell must not look as if it could only read
     tools = _wteam.limits(hub.kind)
-    foot: list[Line] = [[], [("TOOLS", "comment")], *([("  " + tools[a:b], "")] for a, b in wb._layout(tools, width - 4))]
-    if mine:
+    foot: list[Line] = [
+        *([] if tight else [[]]),
+        [("TOOLS", "comment")],
+        *([("  " + tools[a:b], "")] for a, b in wb._layout(tools, width - 4)),
+    ]
+    if mine and not tight:
         foot.append([("[Space] on/off  [S] Start", "cyan")])
     stop -= len(foot)
     for i, ln in enumerate(foot):
         c.put(stop + i, x + 1, ln, end)
-    y += 2 + gap
+    y += 1 if tight else 2 + gap
 
     for a, b in wb._layout(hub.bad, width - 2) if hub.bad else ():
         c.put(y, x + 1, [(hub.bad[a:b], "gold")], end)
@@ -733,7 +743,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     room = max(0, stop - y)
     first = max(0, min(at - room // 2, len(lines) - room)) if mine else 0
     for i, (line, bg) in enumerate(lines[first : first + room]):
-        if room > 1 and i == room - 1 and first + room < len(lines):
+        if i == room - 1 and first + room < len(lines) and not (mine and first + i == at):
             line, bg = [("  …", "comment")], ""
         if bg:
             c.raw(y + i, x, " " * width, "base" + bg)
