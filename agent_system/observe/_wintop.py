@@ -1201,6 +1201,9 @@ class App(top.App):
         v, job = self.v, self.selected()
         if job and self._in_pane(job.id):
             return
+        if self._pending or self.open:
+            v.msg = "another CLI is just being opened: try again in a moment"
+            return
         root = self._conv()
         if root:
             if root.state == "running":
@@ -1236,7 +1239,7 @@ class App(top.App):
 
     def _open_pending(self) -> bool:
         c = self._pending
-        if not c or c.proc:
+        if not c or c.proc or self.pane:
             return False
         be, command = c.backend, self._command
         self._pending, self.v.msg = None, be.refuse(c)

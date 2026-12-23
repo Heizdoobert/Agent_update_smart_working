@@ -367,3 +367,26 @@ def test_a_session_opened_from_its_row_takes_no_message_meanwhile(tmp_path: Path
     a.feed([*"next", "\r"])
     assert not conv.proc and conv.state == "new" and a.v.buf == "next"
     a.close()
+
+
+def test_a_second_cli_is_refused_while_one_waits_to_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = window(tmp_path)
+    conv = Live(1, a.m.backends["claude"], str(tmp_path), [], a.m.conv_event, sid=SID)
+    a.m.roots.append(conv)
+    conv.state, a.v.sel = "done", conv.id
+    with monkeypatch.context() as mp:
+        mp.setattr(conv, "release", lambda: None)
+        mp.setattr(conv, "proc", object())  # it takes a while to exit
+        a.feed(["\x0f"])
+        assert not a.open
+        row_opened(a, tmp_path, monkeypatch)
+        assert not a.open and "another CLI" in a.v.msg
+    a.pump()
+    assert a.open
+    a.start_pane(30, 120)
+    assert a.pane_job == conv.id
+    a._pending = conv  # however it came to this: one pane at a time
+    a.pump()
+    assert not a.open
+    a._pending = None
+    a.close()
