@@ -18,6 +18,8 @@ _ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped
 _BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
 _LOCAL = re.compile(r"\s*<local-command-(stdout|stderr)>(.*)</local-command-\1>", re.S)
 _SLASH = re.compile(r"/([\w:.-]+)(?:\s+(.*))?\Z", re.S)  # "/usr/bin is broken" is no command
+TOOL = "mcp__agent-top-team__"  # of `_wteamrun`, and then the role
+_USED = re.compile(r"\[[^\]\n·]+ · (\S+) · ")  # the first line of its answers
 _HIDDEN = ("workflow-launch-exec", "agents")  # and names that start with "__"
 _EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MAPPED = {  # the CLI refuses these as text ("isn't available in this environment"): each has a control request
@@ -89,8 +91,9 @@ class Claude(_winlive.Driver):
         else:
             conv.sid = str(uuid.uuid4())
             argv = ["claude", "--session-id", conv.sid]
-            if "--model" in conv.extra:
+            if "--model" in conv.extra and not conv.duty:
                 argv += conv.extra[(at := conv.extra.index("--model")) : at + 2]
+        argv += conv.extra if conv.duty else []  # its role, and with it its tools
         return [*argv, *([f"/{command}"] if command in _OPENS else [])]
 
     def reread(self, conv: _winlive.Live) -> bool:
@@ -216,10 +219,14 @@ class Claude(_winlive.Driver):
             conv.turn_done()
 
     def stop_kid(self, conv: _winlive.Live, kid: _winlive.Kid) -> bool:
+        if kid.key in conv.mem.get("away", ()):
+            return False  # a tool call: it ends with the turn
         self._request(conv, {"subtype": "stop_task", "task_id": kid.key})
         return True
 
-    def tell(self, conv: _winlive.Live, kid: _winlive.Kid, text: str) -> str:
+    def tell(self, conv: _winlive.Live, kid: _winlive.Kid, text: str) -> str | None:
+        if kid.backend is not self:
+            return None  # another CLI does that job, and it takes one brief only
         parent = kid.parent
         whose = (
             f" It is a sub-agent of your sub-agent {parent.key} ({parent.role}: {parent.desc}), not one you started yourself;"
@@ -335,9 +342,11 @@ class Claude(_winlive.Driver):
             if b["type"] == "tool_use":
                 conv.owner[b["id"]] = who
                 who.tool(b["id"], ("↳ " if sub and who is conv else "") + b["name"], inp=b["input"])
+                self._hand_out(conv, who, b)
             elif b["type"] == "tool_result":
                 owner = conv.owner.get(b["tool_use_id"], who)
                 owner.tool(b["tool_use_id"], out=b.get("content") or "", status="fail" if b.get("is_error") else "ok")
+                self._came_back(conv, b)
             elif b["type"] != "text":
                 continue
             elif d["type"] == "assistant":
@@ -345,6 +354,29 @@ class Claude(_winlive.Driver):
                     who.add(chat.Item("text", b["text"]))
             elif who is not conv and not any(i.kind == "user" for i in who.items):
                 who.add(chat.Item("user", b["text"]))
+
+    def _hand_out(self, conv: _winlive.Live, who: chat.Conv, b: dict[str, Any]) -> None:
+        """A tool of `_wteamrun` is a job of a role on another CLI: it gets a row of its own, with that platform and model."""
+        kind = str(b["name"]).removeprefix(TOOL)
+        if kind == b["name"] or kind not in conv.away or b["id"] in conv.kids:
+            return
+        inp, (platform, model) = b["input"], conv.away[kind]
+        kid = conv.kid(b["id"], who, kind, chat.clean(str(inp.get("title") or "")[:200]))
+        kid.backend, kid.model = _winlive.Driver(platform), model
+        kid.add(chat.Item("user", str(inp.get("brief") or "")))
+        conv.mem.setdefault("away", set()).add(b["id"])
+
+    def _came_back(self, conv: _winlive.Live, b: dict[str, Any]) -> None:
+        if b["tool_use_id"] not in conv.mem.get("away", ()):
+            return
+        kid, out = conv.kids[b["tool_use_id"]], chat._text(b.get("content") or "")
+        if used := _USED.match(out):  # what the CLI said it used goes before what it was asked for
+            kid.model = used[1]
+        ended = bool(conv.stop_at) or any(i.kind == "note" and i.text.startswith("denied by you") for i in kid.items)
+        bad = bool(b.get("is_error"))
+        kid.add(chat.Item("text", out))
+        why = [ln for ln in out.split("\n") if ln.strip()][1 if used else 0 :]  # it is there as a whole; this is for the note
+        kid.end("stopped" if bad and ended else "failed" if bad else "done", why[0][:200] if bad and why and not ended else "")
 
     def _system(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
         sub = d.get("subtype")
@@ -405,6 +437,9 @@ class Claude(_winlive.Driver):
             conv.wake()
             conv.mem["between"] = True
             return
+        for key in conv.mem.get("away", ()):  # its answer would have come within the turn
+            if conv.kids[key].parent is conv:
+                conv.kids[key].end("stopped", "the turn ended without its answer")
         conv.turn_done(err)
 
     # -- requests of the CLI --
@@ -434,8 +469,11 @@ class Claude(_winlive.Driver):
         if not isinstance(inp, dict):
             raise TypeError("input")
         agent = r.get("agent_id")
-        who = conv.kid(agent) if agent else conv.owner.get(r.get("tool_use_id") or "", conv)
-        why = str(r.get("decision_reason") or r.get("description") or "")
+        call = str(r.get("tool_use_id") or "")
+        why, far = str(r.get("decision_reason") or r.get("description") or ""), call in conv.mem.get("away", ())
+        who = conv.kids[call] if far else conv.kid(agent) if agent else conv.owner.get(call, conv)
+        if far:
+            why = f"it runs on {who.backend.name} with {conv.kids[call].model}"
         if tool == "AskUserQuestion" and inp.get("questions"):
             self._question(conv, rid, who, inp, why, {})
             return
