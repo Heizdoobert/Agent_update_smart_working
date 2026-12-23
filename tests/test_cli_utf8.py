@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import sys
@@ -47,10 +48,13 @@ def test_approved_search_writes_utf8_on_windows(monkeypatch, tmp_path):
     assert TEXT in _written(out)
 
 
-def test_forwarder_dry_run_writes_utf8_on_windows(monkeypatch, tmp_path):
+def test_forwarder_dry_run_writes_utf8_on_windows(monkeypatch):
     out, _ = _cp1252_streams(monkeypatch, "win32")
     monkeypatch.setattr(forwarder, "cycle", lambda *a: (print(json.dumps(TEXT, ensure_ascii=False)) or True, 0))
-    assert forwarder.main(["--dry-run", "--state", str(tmp_path / "state.json")]) == 0
+    # both pick Windows paths from the faked platform, and _win is not imported elsewhere
+    monkeypatch.setattr(forwarder, "parse_args", lambda argv: argparse.Namespace(dry_run=True, once=False, state=""))
+    monkeypatch.setattr(forwarder, "load_state", lambda path: {})
+    assert forwarder.main([]) == 0
     assert TEXT in _written(out)
 
 
