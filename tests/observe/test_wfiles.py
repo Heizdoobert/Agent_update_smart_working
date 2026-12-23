@@ -162,6 +162,8 @@ def test_names_that_cannot_be_typed_are_left_out(tmp_path: Path, repo: bool) -> 
     if sys.platform != "darwin":  # it refuses such a name
         with open(os.fsencode(tmp_path) + b"/\xff", "wb"):
             pass
+    if repo and sys.platform == "darwin":  # git there gives composed names; the file system opens either form
+        nfd = unicodedata.normalize("NFC", nfd)
     assert wf.load(str(tmp_path)) == sorted(["ok", nfd])
 
 
