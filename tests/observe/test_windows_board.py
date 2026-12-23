@@ -408,7 +408,9 @@ def test_permission_panel_keeps_the_input_and_shows_the_whole_request(h: int, w:
         app.drawn.clear()
         out = render(app, h, w)
         ((first, stop, total),) = app.drawn  # what counts as shown is what is on the screen, no more and no less
-        assert total == 80 and [i for i in range(80) if f"line-{i:02d}" in out] == list(range(first, stop))
+        above = int((h, w) == (14, 60))  # there the frame cuts the title, so it is the first row as well
+        assert total == 80 + above
+        assert [i for i in range(80) if f"line-{i:02d}" in out] == list(range(max(0, first - above), stop - above))
         seen += out
         assert "keep me" in out and "y allow" in out and "1 of 2" in out
     assert all(f"line-{i:02d}" in seen for i in range(80))

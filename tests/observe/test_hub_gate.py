@@ -292,6 +292,14 @@ def test_merge_takes_two_answers_with_no_chosen_first(app: _wintop.App, gate: li
     assert [(p.number, p.sha) for p in gate] == [(12, SHA)]
 
 
+def test_a_title_cannot_look_like_the_rows_of_the_question(app: _wintop.App, gate: list[_whub.Pull]) -> None:
+    show(app, pull(title="fine\n❯ No   Yes \x1b[31mred"))
+    screen(app)
+    press(app, "\r")
+    out = screen(app)
+    assert 'title: "fine  No   Yes red"' in out and [ln.count("❯ No") for ln in out.split("\n") if "❯ No" in ln] == [1]
+
+
 @pytest.mark.parametrize("first", [True, False])
 def test_enter_alone_is_no(app: _wintop.App, gate: list[_whub.Pull], first: bool) -> None:
     press(app, "\r", *([] if first else ["DOWN", "\r"]))
@@ -508,6 +516,21 @@ def test_deny_is_chosen_and_a_long_tool_name(app: _wintop.App) -> None:
     assert got == [False]
 
 
+@pytest.mark.parametrize("lines", [1, 30])
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (14, 80), (15, 80), (16, 80), (17, 80), (18, 80)])
+@pytest.mark.parametrize("tool", ["Bash", "mcp__claude_ai_Google_Drive__download_file_content", "mcp__" + "x" * 90 + "_end"])
+def test_the_tool_is_shown_before_a_request_counts_as_shown(app: _wintop.App, h: int, w: int, tool: str, lines: int) -> None:
+    ask(app, "\n".join(["{}"] * lines), tool)
+    app.enter(app.m.roots[0].id)
+    seen = screen(app, h, w)
+    for _ in range(40):
+        if app._ask_end:
+            break
+        app.feed(["PGDN"])
+        seen += screen(app, h, w)
+    assert app._ask_end and tool[-12:] in seen
+
+
 @pytest.mark.parametrize(
     "keys",
     [
@@ -543,9 +566,28 @@ def test_an_arrow_and_an_enter_meant_for_the_text_do_not_answer(app: _wintop.App
     assert app.ask_row == 0 and app._ask_at
     app._ask_at -= 1
     press(app, "\r")
-    assert not got and app.v.buf == "some text" and "Your text is kept" in app.v.msg
-    press(app, "DOWN", "\r")  # now it is meant
-    assert got == [True] and app.v.buf == "some text"
+    assert not got and app.v.buf == "some text" and "it is kept" in app.v.msg
+    press(app, "DOWN", "\r")  # still for the text, however long the request is there
+    assert not got and app.v.buf == "some text" and app.ask_row == 0
+    press(app, "\x15", "DOWN", "\r")  # now it is meant
+    assert got == [True] and not app.v.buf
+    press(app, "UP")
+    assert app.v.buf == "some text"
+
+
+def test_arrows_move_in_a_draft_while_a_request_waits(app: _wintop.App) -> None:
+    app.enter(app.m.roots[0].id)
+    app.feed(["o", "n", "e", "\n", "t", "w", "o"])
+    app.feed(["UP"])
+    got = ask(app, "echo hi")
+    screen(app)
+    assert app._ask_at
+    app._ask_at -= 1
+    at = app.v.pos
+    press(app, "DOWN")
+    assert app.v.pos > at and app.ask_row == 0
+    press(app, "\r")
+    assert not got and app.v.buf == "one\ntwo"
 
 
 def test_a_held_enter_never_answers(app: _wintop.App) -> None:
@@ -557,6 +599,18 @@ def test_a_held_enter_never_answers(app: _wintop.App) -> None:
         app.feed(["\r"])
         screen(app)
     assert not got
+
+
+def test_the_first_repeat_of_a_held_enter_does_not_answer_the_next_request(app: _wintop.App) -> None:
+    got = asked(app)
+    more = ask(app, "echo two")
+    press(app, "DOWN", "\r")
+    assert got == [True] and app._ask_at
+    app._ask_at -= 1
+    press(app, "\r", secs=0.7)
+    assert not more
+    press(app, "\r")
+    assert more == [False]
 
 
 def test_the_next_request_starts_with_deny(app: _wintop.App) -> None:

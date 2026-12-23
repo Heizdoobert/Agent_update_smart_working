@@ -305,6 +305,7 @@ def test_allow_needs_the_end_seen_time_and_a_lone_key(tmp_path: Path) -> None:
         a._entered = 0.0
         a.feed(keys)
     assert not got and a.v.buf.endswith("y") and a.ask_row == 0  # who types takes the choice back
+    a.feed(["\x15"])  # and with a text in the box nothing is chosen
     a.feed(["DOWN"])
     screen(a)
     seen(a)
@@ -1217,6 +1218,33 @@ def test_stop_asks_and_then_ends_only_that_background_session(tmp_path: Path, al
     assert not a._stopping and a.v.msg == f"stopped: {title}"
 
 
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (15, 80), (24, 80), (45, 160)])
+def test_the_question_of_stop_fits_a_low_window(tmp_path: Path, alive: None, h: int, w: int) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    job = a.selected()
+    assert job
+    job.description, job.now = "a title of many words " * 9, "a command with many words " * 9
+    a._ask_stop(job, JOB, "/a/long/folder" * 20 + "/last")
+    out = screen(a, h, w)
+    assert "/last" in out
+    assert a.confirm and "Stop the background session" in out and JOB in out and "1 sub-agent at work in it" in out
+    assert "❯ No" in out and "  Yes, stop it" in out and (h < 24 or "now: " in out)
+    a.confirm.lines += ["one more line"] * 40
+    assert "not stopped: the window is too low" in screen(a, h, w) and not a.confirm  # said in the same frame
+
+
+def test_a_question_ends_when_a_cli_gets_the_keys(tmp_path: Path, alive: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    say(a, "/stop")
+    assert "❯ No" in screen(a) and a.confirm
+    monkeypatch.setattr(_whub, "draw", lambda *_: [])
+    a.focus = True  # one that was still starting
+    a.draw(40, 140)
+    assert not a.confirm and a.v.msg == "not stopped"
+
+
 def test_stop_that_fails_says_so(tmp_path: Path, alive: None, monkeypatch: pytest.MonkeyPatch) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)
@@ -1324,6 +1352,27 @@ def test_stop_on_a_conversation_from_here_ends_its_turn(tmp_path: Path, stops: l
     assert "no row is marked" in a.v.msg
 
 
+@pytest.mark.parametrize("marked", [True, False])
+def test_stop_never_takes_another_row_for_the_marked_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marked: bool) -> None:
+    turns: list[str] = []
+    monkeypatch.setattr(Live, "stop", lambda self: turns.append(self.id))
+    a = app(tmp_path)
+    one, two = started(a, "one"), started(a, "two")
+    a.enter("")
+    say(a, "/running")
+    a.v.sel, a.v.auto = (one.id, None) if marked else (None, one.id)  # by the user, or by itself
+    screen(a)
+    a.feed([*"/stop"])
+    assert (job := a.selected()) and job.id == one.id
+    one.finish("done")  # and is no longer listed
+    screen(a)
+    a.feed(["\r"])
+    assert not turns and "Mark one first" in a.v.msg and two.state == "running"
+    a._select(two.id)
+    say(a, "/stop")
+    assert turns == [two.id]
+
+
 # -- the keys of Claude Code and the commands of the hub --
 
 
@@ -1374,6 +1423,20 @@ def test_esc_twice_clears_and_keeps_the_text_in_the_history(tmp_path: Path) -> N
     assert a.v.buf == "some words"
 
 
+@pytest.mark.parametrize("keys", [["\x1b", "\x1b"], ["\x03"]])
+def test_up_brings_a_cleared_text_back_in_flow(tmp_path: Path, keys: list[str]) -> None:
+    a = app(tmp_path)
+    a.feed([*"some words"])
+    for k in keys:
+        a.feed([k])
+    assert not a.v.buf
+    a.feed(["UP"])
+    assert a.v.buf == "some words" and a.hub.area == "input"
+    for k in (*keys, "DOWN", "UP"):  # only right after it: else the arrows are for the list
+        a.feed([k])
+    assert not a.v.buf
+
+
 def test_esc_with_nothing_to_close_keeps_the_place(tmp_path: Path) -> None:
     a = app(tmp_path)
     first = started(a, "one")
@@ -1414,6 +1477,19 @@ def test_question_mark_shows_the_shortcuts_until_the_next_key(tmp_path: Path) ->
         assert "Ctrl+C twice to leave" not in screen(a, h, w)
     a.feed([*"why?"])
     assert a.v.buf == "why?" and not a.help
+
+
+@pytest.mark.parametrize("chat", [True, False])
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (14, 80), (15, 80), (16, 80), (24, 80), (45, 160)])
+def test_the_shortcuts_never_leave_a_low_window(tmp_path: Path, h: int, w: int, chat: bool) -> None:
+    a = app(tmp_path)
+    if chat:
+        started(a)
+    a.feed(["?"])
+    assert min(y for y, *_ in a.draw(h, w)) >= 0
+    out = screen(a, h, w)
+    assert "/ for commands" in out and "Ctrl+C twice to leave" in out and ("back to Flow" if chat else "to open a row") in out
+    assert h < 15 or "Ctrl+L to redraw" in out  # all of them
 
 
 def test_ctrl_o_and_ctrl_t(tmp_path: Path) -> None:
@@ -1485,6 +1561,49 @@ def test_enter_runs_the_marked_command_and_tab_only_completes(tmp_path: Path) ->
     a.feed([*"/cd"])
     a.feed(["\r"])
     assert a.v.buf == "/cd "
+
+
+def test_enter_only_completes_a_command_that_starts_with_other_letters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    turns: list[str] = []
+    monkeypatch.setattr(Live, "stop", lambda self: turns.append(self.id))
+    a = app(tmp_path)
+    a._select(started(a).id)
+    a.enter("")
+    for typed, name in (("/top", "/stop "), ("/xit", "/exit ")):
+        say(a, typed)
+        assert a.v.buf == name and not turns and not a.quit
+        a.feed(["\x15"])
+    say(a, "/top")
+    a.feed(["\r"])  # seen as a whole now
+    assert len(turns) == 1
+
+
+def test_the_mark_in_the_list_stays_on_its_command(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.feed(["/"])
+    names = [n for n, _ in a.completion()]
+    for _ in range(names.index("kanban")):
+        a.feed(["DOWN"])
+    screen(a)
+    a.known["claude"] = {"cd": "its own", "changes": "its own"}  # the CLI has just said what it has
+    a.feed(["\r"])
+    assert a.hub.kanban and not a.v.buf
+    a.feed(["/"])
+    names = [n for n, _ in a.completion()]
+    for _ in range(names.index("hub-cd")):
+        a.feed(["DOWN"])
+    screen(a)
+    a.known["claude"] = {}  # and "hub-cd" is "cd" again
+    a.feed(["\r"])
+    assert a.v.buf == "/" and "choose again" in a.v.msg
+
+
+def test_the_plain_frame_names_no_key_that_is_gone(tmp_path: Path) -> None:
+    m = _wintop.Model([], {}, "")
+    m.poll()
+    for chat_on in (True, False):
+        out = top.plain(top.frame(m, 40, 140, top.View(cwd=str(tmp_path), chat=chat_on)), 40, 140)
+        assert "message for" in out and "Tab:" not in out and "Ctrl-O" not in out
 
 
 def test_nothing_the_user_reads_has_caret_notation() -> None:

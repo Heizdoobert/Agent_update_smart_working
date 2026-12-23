@@ -537,6 +537,7 @@ class Confirm:
     holds: Callable[[], bool]  # still the same thing as the one on the screen
     run: Callable[[], None]
     asks: list[Any]  # requests for permission that were there before it: a new one ends it
+    spare: str = ""  # one of `lines` that a low window goes without
     row: int = 0  # 0 = No
     drawn: bool = False  # as a whole, with this row chosen
     since: float | None = None  # when that was first so
@@ -864,7 +865,7 @@ class Hub:
             sure = [f"Merge PR #{pull.number} now, commit {pull.sha[:12]}?", "It cannot be taken back from here."]
             app.confirm = Confirm(sure, "Yes, merge it now", "not merged", holds, merge, app._asks())
 
-        ask = [f"Merge PR #{pull.number} ({pull.sha[:12]}) into {pull.base} of {pull.repo}?", pull.title]
+        ask = [f"Merge PR #{pull.number} ({pull.sha[:12]}) into {pull.base} of {pull.repo}?", f'title: "{pull.title}"']
         app.confirm = Confirm(ask, "Yes, ask me once more", "not merged", holds, again, app._asks())
 
 
@@ -1335,6 +1336,10 @@ def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
         at += size
 
 
+def _panel_size(height: int, rows: int) -> int:
+    return min(height, max(min(height, 6), min(rows + 2, height * 2 // 3)))
+
+
 def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     """A request for permission, else a pull request with finished checks, at the bottom of the panel; the rows used."""
     y, x, height, width = r
@@ -1342,7 +1347,12 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     if p:
         if height < 14:  # no room for its frame
             rows = wb._panel_rows(p, width - 4)
-            size = min(height, max(min(height, 6), min(len(rows) + 2, height * 2 // 3)))
+            size = _panel_size(height, len(rows))
+            place = len(f"lines {len(rows)}-{len(rows)} of {len(rows)} · PgUp/PgDn") + 1 if len(rows) > size - 2 else 0
+            count = len(f"(1 of {p.waiting}) ") if p.waiting > 1 else 0
+            if count + wid(clean(p.title)) + place > width - 6:  # its frame cuts it, and the tool is part of the request
+                rows = [p.title[a:b] for a, b in wb._layout(p.title, width - 4)] + rows
+                size = _panel_size(height, len(rows))
             wb._panel(c, app, p, y + height - size, x, width, size, rows)
             return size
         name = f"◈ PERMISSION · {p.title}" + (f"  1 of {p.waiting}" if p.waiting > 1 else "")
@@ -1379,34 +1389,44 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
 
 
 def _confirm(c: wb._Canvas, app: Any, r: Rect) -> None:
-    """The question of `app.confirm`, over the bottom of `r`. It counts as shown only as a whole."""
+    """The question of `app.confirm`, over the bottom of `r`. It counts as shown only as a whole.
+    The sign of the chosen row is left out of what it quotes."""
     q, width = app.confirm, r[3]
-    lines: list[Line] = [[(ln[a:b], "goldb_gate")] for ln in q.lines for a, b in wb._layout(clean(ln), width - 8)]
-    lines += [[(f"{'❯' if i == q.row else ' '} {name}", "bold_gate")] for i, name in enumerate(("No", q.yes))]
-    lines.append([("↑/↓ to choose · Enter to confirm · Esc: no", "comment_gate")])
-    if len(lines) + 2 > r[2]:
+    lines: list[Line] = []
+    for left_out in ((), (q.spare,), (q.spare, "keys")):
+        asked = (clean(ln).replace("❯", "") for ln in q.lines if ln not in left_out)
+        lines = [[(ln[a:b], "goldb_gate")] for ln in asked for a, b in wb._layout(ln, width - 8)]
+        lines += [[(f"{'❯' if i == q.row else ' '} {name}", "bold_gate")] for i, name in enumerate(("No", q.yes))]
+        lines += [] if "keys" in left_out else [[("↑/↓ to choose · Enter to confirm · Esc: no", "comment_gate")]]
+        if len(lines) + 2 <= r[2]:
+            break
+    else:
         app.confirm, app.v.msg = None, f"{q.no}: the window is too low for the question"
+        c.raw(c.h - 1, 0, " " * (c.w - 1), "")  # the status line was drawn before
+        _status(c, app)
         return
     _shade(c, r, lines)
     q.drawn, q.since = True, q.since or time.monotonic()
 
 
 def _help(c: wb._Canvas, app: Any, r: Rect) -> None:
-    """What `?` shows, as Claude Code does."""
-    rows = ["/ for commands", "@ for files, or a platform in Flow", "? for shortcuts", "↑/↓ to choose, or what you sent before"]
+    """What `?` shows, as Claude Code does. A low window leaves out the last ones, and none is too long for two columns at 80."""
+    rows = ["/ for commands", "Ctrl+C twice to leave", "Esc twice to clear the text"]
     if app.v.chat:
         rows += ["Enter to send", "Esc to interrupt", "← on an empty line: back to Flow"]
     else:
         rows += [
             "Enter or → to open a row",
-            "↑ from the first row: the tabs, ←/→",
-            "← to the roles, ↑ there to platforms",
-            "Enter with text: a new conversation",
+            "← to the roles, ↑ to platforms",
+            "↑ above the first row: the tabs",
+            "Enter with text: new conversation",
         ]
-    rows += ["Esc twice to clear the text", "\\ + Enter or Ctrl+J for a new line", "Ctrl+C twice to leave", "Ctrl+O to show all detail"]
-    rows += ["Ctrl+T to toggle the tasks", "Ctrl+L to redraw", "Ctrl+A/E start, end of the line", "Ctrl+U/K/W to cut, Ctrl+Y to paste"]
+    rows += ["↑/↓ to choose, or earlier texts", "@ for files, in Flow a platform", "\\ + Enter or Ctrl+J: a new line"]
+    rows += ["Ctrl+O to show all detail", "Ctrl+T to toggle the tasks", "Ctrl+U/K/W cut, Ctrl+Y pastes"]
+    rows += ["Ctrl+A/E start, end of the line", "Ctrl+L to redraw", "? for shortcuts"]
     most = max(map(wid, rows)) + 3
     columns = max(1, (r[3] - 8) // most)
+    del rows[max(1, r[2] - 2) * columns :]
     high = -(-len(rows) // columns)
     _shade(c, r, [[(("".join(t + " " * (most - wid(t)) for t in rows[i::high])).rstrip(), "_gate")] for i in range(high)])
 
