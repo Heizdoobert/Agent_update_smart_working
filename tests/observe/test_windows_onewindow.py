@@ -282,8 +282,12 @@ def test_default_is_deny_and_the_second_request_waits(tmp_path: Path) -> None:
     assert panel and "#1" in panel.title and panel.waiting == 2
     third = ask(one)
     assert a.current_ask() is shown
+    screen(a)
     a.feed(["\r"])
     assert first == [(False, "")] and not second and not third
+    a.feed(["\x04"])
+    assert not second  # it was not on the screen yet
+    screen(a)
     a.feed(["\x04"])
     assert second == [(False, "")]
     a._select(one.id)
@@ -509,7 +513,8 @@ def test_a_request_out_of_sight_is_not_allowed(tmp_path: Path) -> None:
     assert "PERMISSION" not in screen(a, 30, 80)
     a.feed(["\x19"])
     assert not got and "only just appeared" in a.v.msg
-    a.hub.area = "input"
+    a.feed(["\x04"])
+    assert not got and "not denied" in a.v.msg and a.hub.area == "input"
     assert "PERMISSION" in screen(a, 30, 80)
     a.feed(["\x19"])
     assert got == [(True, "")]
@@ -877,3 +882,15 @@ def test_a_call_without_an_end_does_not_come_back(tmp_path: Path) -> None:
         a.m.ingest(own_event("PostToolUse", ago - 5, tool_name="Read", tool_use_id=key, input="{}"))
         assert "Delete" not in jobs(a)[0].now
     assert set(a.m.calls[f"main:{SESSION}"]) == {"0"}  # a helper may well work for longer
+
+
+@pytest.mark.parametrize("tab", ["new", "switch"])
+def test_text_after_the_picker_is_text(tmp_path: Path, tab: str) -> None:
+    a = app(tmp_path)
+    started(a)
+    a.hub.area = "roles"
+    a.feed(["\x0b"])
+    assert a.picker
+    a.picker.tab = tab
+    a.feed(["\r", *"spa1"])
+    assert a.picker is None and a.v.buf == "spa1" and a.hub.area == "input"

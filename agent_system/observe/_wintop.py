@@ -21,7 +21,7 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, cast
 
-from agent_system.observe import _wfiles, _whub, _winboard, _wrole, _wteam, chat, roster, top
+from agent_system.observe import _wfiles, _whub, _winboard, _wrole, _wteam, chat, redact, roster, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -118,8 +118,9 @@ def _aged(text: str, secs: float) -> str:
     return f"{text} {_winboard._ago(secs)}" if secs > LONG else text
 
 
+@functools.lru_cache(maxsize=256)
 def _first_line(text: str) -> str:
-    return chat.clean(next((ln for ln in text[:2000].split("\n") if ln.strip()), "").strip())[:200]
+    return redact.mask_text(chat.clean(next((ln for ln in text[:2000].split("\n") if ln.strip()), "").strip()))[:200]
 
 
 def _tally(todos: chat.Todos | None) -> tuple[int, int] | None:
@@ -787,6 +788,7 @@ class App(top.App):
     # -- keys --
 
     def feed(self, keys: list[str]) -> None:
+        self.hub.hear(keys)
         if self.hub.small:  # nobody sees what a key would do
             self.redraw |= "REDRAW" in keys
             text = "".join(k if len(k) == 1 else "\0" for k in keys)
@@ -802,7 +804,6 @@ class App(top.App):
             if self.pane.keys("".join(k for k in keys if len(k) == 1)) is not None:
                 self.focus = False
             return
-        self.hub.alone = len(keys) == 1
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
             self.m.looked[self._seen.id] = self._seen.token
         if keys == ["\x19"] and not self.paste:
@@ -1038,7 +1039,10 @@ class App(top.App):
 
     def _deny(self) -> None:
         ask = self.current_ask()
-        if ask:
+        if ask and not self._ask_visible:  # in a narrow window another panel can have its place
+            self.picker, self.hub.area = None, "input"
+            self.v.msg = "not denied: the request was not on the screen, here it is"
+        elif ask:
             self._root_of(ask).answer(ask, False)
 
     # -- picker --
@@ -1113,7 +1117,7 @@ class App(top.App):
         if p.tab == "switch":
             if p.open:
                 self._select(self._open_ids[p.row])
-                v.chat, self.picker = True, None
+                v.chat, self.picker, self.hub.area = True, None, "input"
             return
         name, why = p.platforms[p.platform]
         folder = os.path.abspath(os.path.join(v.cwd, os.path.expanduser(p.folder.strip() or "~")))
@@ -1124,7 +1128,7 @@ class App(top.App):
         else:
             self.choice[name] = (p.model.strip(), p.playbooks[p.playbook] if name == "claude" else "")
             v.cwd, v.target, v.sel, v.scroll = folder, name, None, 0
-            self.picker = None
+            self.picker, self.hub.area = None, "input"
             v.msg = f"type the first message for the new {name} conversation"
 
     # -- "/" and "@" completion --

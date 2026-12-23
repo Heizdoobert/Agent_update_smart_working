@@ -11,18 +11,20 @@ import dataclasses
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
 import urllib.request
+from collections import Counter
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
 
 from agent_system.observe import _winboard as wb
-from agent_system.observe import _wteam, chat
+from agent_system.observe import _wteam, chat, redact
 from agent_system.observe._wrole import TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -189,35 +191,74 @@ class Pull:
     base: str
     passed: int
     total: int
+    skipped: int  # they say nothing, good or bad
     why: str  # it cannot be merged; "" = it can
     note: str = ""
 
 
+# why GitHub would not merge it, by its mergeStateStatus; one that is not here is not known to be fine
+BLOCKS = {
+    "CLEAN": "",
+    "HAS_HOOKS": "",
+    "UNSTABLE": "",  # a check that is not required did not pass: the checks themselves say it
+    "DRAFT": "",
+    "DIRTY": "it has conflicts",
+    "BEHIND": "its branch is behind the base branch",
+    "BLOCKED": "a rule of the base branch is not met",
+}
+
+
+def _verdict(c: dict[str, Any]) -> str:
+    """How a check ended, "" while it has not."""
+    word = str(c.get("conclusion") or c.get("state") or "")
+    return "" if (c.get("status") or "COMPLETED") != "COMPLETED" or word in ("PENDING", "EXPECTED") else word
+
+
+def _latest(checks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Without the runs that a re-run replaced. The same name in another workflow run (push and pull_request) is another check."""
+    last: dict[tuple[str, ...], tuple[tuple[bool, str], dict[str, Any]]] = {}
+    for c in checks:
+        run = re.search(r"/actions/runs/(\d+)", str(c.get("detailsUrl") or ""))
+        key = (str(c.get("name") or c.get("context")), str(c.get("workflowName") or ""), run[1] if run else "")
+        when = (not _verdict(c), str(c.get("startedAt") or ""))  # one that has not started yet has no time
+        if key not in last or when >= last[key][0]:
+            last[key] = when, c
+    return [c for _, c in last.values()]
+
+
 def pull_of(d: dict[str, Any], folder: str) -> Pull | None:
     """What `gh pr view --json` says, None unless it is open and its checks have finished."""
-    passed = waiting = 0
-    checks = d.get("statusCheckRollup") or []
-    for c in checks:
-        word = c.get("conclusion") or c.get("state") or ""
-        waiting += c.get("status", "COMPLETED") != "COMPLETED" or word in ("", "PENDING", "EXPECTED")
-        passed += word in ("SUCCESS", "NEUTRAL", "SKIPPED")
-    if d.get("state") != "OPEN" or not checks or waiting:
-        return None
-    failed = len(checks) - passed
-    why = "it is a draft" if d.get("isDraft") else ""
-    if d.get("mergeable") != "MERGEABLE":
-        why = "it has conflicts" if d.get("mergeable") == "CONFLICTING" else "GitHub does not know yet whether it can be merged"
-    if failed:
-        why = f"{failed} check{'s' if failed > 1 else ''} failed"
-    base = clean(str(d.get("baseRefName")))
-    return Pull(folder, int(d["number"]), clean(str(d.get("title"))), str(d["headRefOid"]), base, passed, len(checks), why)
+    ends = [_verdict(c) for c in _latest(d.get("statusCheckRollup") or [])]
+    sha = str(d["headRefOid"])
+    if d.get("state") != "OPEN" or not ends or "" in ends or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        return None  # without a commit id `gh pr merge` would take any head
+    passed, skipped = ends.count("SUCCESS"), ends.count("SKIPPED") + ends.count("NEUTRAL")
+    words = {"FAILURE": "failed", "ERROR": "failed"}
+    bad = Counter(words.get(e, clean(e.lower().replace("_", " "))) for e in ends if e not in ("SUCCESS", "SKIPPED", "NEUTRAL"))
+    why = ["it is a draft"] if d.get("isDraft") else []
+    if bad:
+        why.append("checks: " + ", ".join(f"{n} {word}" for word, n in bad.items()))
+    elif not passed:
+        why.append("every check was skipped")
+    review = {"CHANGES_REQUESTED": "a reviewer wants changes", "REVIEW_REQUIRED": "it needs a review"}.get(str(d.get("reviewDecision")))
+    block = BLOCKS.get(str(d.get("mergeStateStatus")), "?")
+    if d.get("mergeable") == "CONFLICTING":
+        block = BLOCKS["DIRTY"]
+    elif d.get("mergeable") != "MERGEABLE" or block == "?":
+        block = "GitHub does not know yet whether it can be merged"
+    if review:
+        why.append(review)
+    if block and not (review and block == BLOCKS["BLOCKED"]):  # the review is that rule
+        why.append(block)
+    base = clean(str(d["baseRefName"]))
+    return Pull(folder, int(d["number"]), clean(str(d.get("title"))), sha, base, passed, len(ends), skipped, " · ".join(why))
 
 
 # no program that the folder's own settings could name is started for it: fsmonitor and hooks here, the others in `_git`
 GIT = ("git", "--no-pager", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "core.quotePath=false")
 STATUS = ("status", "--porcelain", "--branch", "--untracked-files=normal", "--ignore-submodules=dirty")
 DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=dirty")
-FIELDS = "number,title,state,isDraft,headRefOid,baseRefName,mergeable,statusCheckRollup"
+FIELDS = "number,title,state,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup"
 MOST = 5000  # lines of a diff
 BYTES = 1 << 20  # of the output of one git command
 LONG = 2000  # characters of one line
@@ -236,7 +277,8 @@ class Repo:
         self.pulls: dict[str, tuple[float, Pull | None]] = {}
         self.preview: tuple[int, list[str]] | None = None  # number, lines
         self.said = ""  # the end of a merge, for the person
-        self.merging = self.dirty = False
+        self.merging: Pull | None = None
+        self.dirty = False
         self._wake = threading.Event()
         self._turn = threading.Event()  # the same for the changes: GitHub does not keep them waiting
 
@@ -368,38 +410,57 @@ class Repo:
                     self.head.pop(old, None)
 
     def read_pull(self, folder: str) -> None:
-        got = None
+        self.pulls[folder], self.dirty = (time.monotonic(), self._pull(folder)), True
+
+    def _pull(self, folder: str) -> Pull | None:
         code, branch = _call([*GIT, "rev-parse", "--abbrev-ref", "HEAD"], folder)
-        if code == 0 and branch.strip() not in ("HEAD", "main", "master"):
-            code, said = _call(["gh", "pr", "view", "--json", FIELDS], folder, 30)
-            try:
-                got = pull_of(json.loads(said), folder) if code == 0 else None
-            except (ValueError, KeyError, TypeError, AttributeError):
-                got = None
-            if got and _call([*GIT, "rev-parse", "HEAD"], folder)[1].strip() != got.sha:
-                got.note = "this folder is not at its last commit"
-        self.pulls[folder], self.dirty = (time.monotonic(), got), True
+        if code or branch.strip() in ("HEAD", "main", "master"):
+            return None
+        code, said = _call(["gh", "pr", "view", "--json", FIELDS], folder, 30)
+        try:
+            got = pull_of(json.loads(said), folder) if code == 0 else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+        if got and _call([*GIT, "rev-parse", "HEAD"], folder)[1].strip() != got.sha:
+            got.note = "this folder is not at its last commit"
+        return got
 
     def show(self, p: Pull) -> None:
+        mine = self.preview = p.number, ["loading…"]
+
         def work() -> None:
             code, said = _call(["gh", "pr", "diff", str(p.number)], p.folder, 60)
-            self.preview = p.number, said.split("\n")[:MOST] if code == 0 else [f"cannot be shown: {_line(said)}"]
-            self.dirty = True
+            if self.preview is mine:  # else it was closed, or another one was asked for
+                self.preview = p.number, said.split("\n")[:MOST] if code == 0 else [f"cannot be shown: {_line(said)}"]
+                self.dirty = True
 
-        self.preview = p.number, ["loading…"]
         threading.Thread(target=work, daemon=True).start()
 
     def merge(self, p: Pull) -> None:
-        """Only from `Hub.char`, after the second confirmation. GitHub refuses it if the head is another commit by now."""
+        """Only from `Hub.char`, after the second confirmation. What was shown can be a minute old: it is read again first,
+        and GitHub itself refuses if the head is another commit by then."""
 
         def work() -> None:
-            code, said = _call(["gh", "pr", "merge", str(p.number), "--merge", "--match-head-commit", p.sha], p.folder, 120)
-            self.said = f"PR #{p.number} is merged" if code == 0 else f"PR #{p.number} is not merged: {_line(said)}"
-            self.pulls.pop(p.folder, None)
-            self.merging, self.dirty = False, True
+            now = self._pull(p.folder)
+            if now != p:
+                self.pulls[p.folder] = time.monotonic(), now
+                self.said = f"PR #{p.number} is not merged: it changed since it was shown, look at it again"
+            else:
+                number = str(p.number)
+                code, said = _call(["gh", "pr", "merge", number, "--merge", "--match-head-commit", p.sha], p.folder, 120)
+                # it can also have gone to a merge queue, or be done although no answer came in time
+                state = _call(["gh", "pr", "view", number, "--json", "state", "--jq", ".state"], p.folder)[1].strip()
+                if state == "MERGED":
+                    self.said = f"PR #{p.number} is merged"
+                elif code == 0:
+                    self.said = f"PR #{p.number}: GitHub took the merge, but it is not done yet"
+                else:
+                    self.said = f"PR #{p.number} is not merged: {_line(said)}"
+                self.pulls.pop(p.folder, None)
+            self.merging, self.dirty = None, True
             self._wake.set()
 
-        self.merging = True
+        self.merging = p
         threading.Thread(target=work, daemon=True).start()
 
 
@@ -432,7 +493,10 @@ class Hub:
         self.small = False  # the window is too small to show anything
         self.alone = False  # the key came by itself, not with other input
         self.gate: Pull | None = None  # as it was last drawn
-        self.sure: tuple[Pull, float] | None = None  # Y was pressed on it, and when
+        self.gate_job = ""  # that was selected then
+        self.sure: tuple[Pull, str, float] | None = None  # Y was pressed on it, with which job selected, and when
+        self.asked: tuple[Pull, str, float] | None = None  # the same, for the one key after Y
+        self.mark = ("", "", 0)  # QA Trace: the job, the command at the top of what is shown, and its line then
 
     @property
     def kind(self) -> str:
@@ -508,12 +572,18 @@ class Hub:
 
     # -- keys --
 
+    def hear(self, keys: list[str]) -> None:
+        """Before anything is done with what came in: whatever it is, it uses up the question of Y."""
+        if keys:
+            self.alone = len(keys) == 1
+            self.asked, self.sure = self.sure, None
+
     def next(self) -> None:
-        self.area, self.sure = AREAS[(AREAS.index(self.area) + 1) % len(AREAS)], None
+        self.area = AREAS[(AREAS.index(self.area) + 1) % len(AREAS)]
 
     def key(self, k: str) -> bool:
         """A named key; False if it means here what it always does."""
-        app, v, sure, self.sure = self.app, self.app.v, self.sure, None
+        app, v = self.app, self.app.v
         if k in ("PGUP", "PGDN", "WHEELUP", "WHEELDOWN", "HOME", "END") and self.tab and not self.kanban:
             if self.area == "input" and v.buf and k in ("HOME", "END"):
                 return False
@@ -527,7 +597,7 @@ class Hub:
         if k == "ESC":
             if self.kanban:
                 self.kanban = False
-            elif not sure:
+            elif not self.asked:
                 self.area = "input"
         elif k == "TAB":
             self.kanban, self.area = not self.kanban, "centre"
@@ -587,11 +657,11 @@ class Hub:
 
     def char(self, k: str) -> None:
         """A letter or digit while a panel has the keys."""
-        v, sure, self.sure = self.app.v, self.sure, None
-        if sure:
-            pull, since = sure
-            waited = time.monotonic() - since
-            if k == "M" and self.alone and CONFIRM[0] <= waited <= CONFIRM[1] and self.gate == pull and not self.repo.merging:
+        v, asked, self.asked = self.app.v, self.asked, None
+        if asked:
+            pull, _, since = asked
+            same = self.gate == pull == self.repo.pull(pull.folder) and not self.repo.merging
+            if k == "M" and self.alone and same and CONFIRM[0] <= time.monotonic() - since <= CONFIRM[1]:
                 self.repo.merge(pull)
                 v.msg = f"merging PR #{pull.number}…"
             else:
@@ -627,15 +697,15 @@ class Hub:
         elif k == "Y":
             if pull.why:
                 v.msg = f"PR #{pull.number} cannot be merged: {pull.why}"
-            elif self.alone and not self.repo.merging:
-                self.sure = pull, time.monotonic()
+            elif self.repo.merging:
+                v.msg = f"PR #{self.repo.merging.number} is being merged: wait for it"
+            elif self.alone:
+                self.sure = pull, self.gate_job, time.monotonic()
         elif v.buf:
             v.msg = "there is text in the box already: send or clear it first"
         else:
             mine = (j for j in app.everyone() if j.conv and j.group == TEAM["builder"][0] and app.folder(j) == pull.folder)
-            builder = next(mine, None)
-            if builder:
-                app._select(builder.id)
+            app._select(next((j.id for j in mine), self.gate_job))  # without a builder: the session that the gate is for
             v.buf = f"PR #{pull.number} goes back to you{': ' + pull.why if pull.why else ''}. What to change: "
             v.pos, self.area = len(v.buf), "input"
 
@@ -959,14 +1029,42 @@ def _changes(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
     _lines(c, app.hub, rows, (y + 1, x, height - 1, width))
 
 
+@lru_cache(maxsize=512)
+def _masked(text: str) -> str:
+    """Text of a session as it may be shown: without secrets, which an escape sequence in the middle would hide."""
+    return redact.mask_text("\n".join(clean(ln) for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))
+
+
+@lru_cache(maxsize=512)
+def _evidence(name: str, inp: str, text: str) -> tuple[str, list[str]]:
+    """(a command, the last lines it printed). All of it is masked before anything is cut."""
+    try:
+        d = json.loads(inp)
+        if redact.sensitive_input(name, d):
+            return "it reads or writes a file with secrets: not shown", []
+        d = {k: _masked(v.strip()) for k, v in d.items() if isinstance(v, str)}
+        command = wb._target(json.dumps(d)) + (" …" if "\n" in d.get("command", "") else "")
+    except (ValueError, AttributeError, TypeError, RecursionError):  # it is still being written
+        command = wb._target(_masked(inp))
+    return command, [ln for ln in _masked(text).split("\n") if ln.strip()][-2:]
+
+
+@lru_cache(maxsize=16)
+def _result(text: str, width: int) -> list[Line]:
+    return chat.fmt(_masked(text).strip("\n"), width)
+
+
 def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) -> None:
     """The reviewers' jobs, and of one of them the result with every command it ran."""
     y, x, height, width = r
-    jobs = reviews(everyone)
+    hub, jobs = app.hub, reviews(everyone)
     if not jobs:
         c.put(y, x, [("No reviewer has worked yet.", "comment")], x + width)
         return
-    at = next((i for i, j in enumerate(jobs) if job and j.id == job.id), 0)
+    ids = [j.id for j in jobs]
+    at = ids.index(job.id) if job and job.id in ids else 0
+    if not (job and job.id in ids) and hub.scroll and hub.mark[0] in ids:  # a new job does not take away what is being read
+        at = ids.index(hub.mark[0])
     room = min(len(jobs), max(1, height // 3))
     first = max(0, min(at - room // 2, len(jobs) - room))
     for i, j in enumerate(jobs[first : first + room], first):
@@ -977,25 +1075,38 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
         sign, style = SIGNS[kind]
         secs = wb._secs(j, dt.datetime.now(dt.UTC))
         tail = f" {wb._ago(secs) if secs is not None else '':>6}"
-        c.put(y, x, [(f"{sign} ", style + bg), (j.description, "bold" + bg), (f"  {j.result or j.now}", "comment" + bg)], x + width - 7)
+        said = [(_masked(j.description), "bold" + bg), (f"  {_masked(j.result or j.now)}", "comment" + bg)]
+        c.put(y, x, [(f"{sign} ", style + bg), *said], x + width - 7)
         c.put(y, x + width - 7, [(tail, "comment" + bg)], x + width)
         y += 1
     j, items = jobs[at], app.items(jobs[at])
     c.raw(y, x, "─" * width, "dark")
     lines: list[Line] = [[("RESULT", "purpleb"), (f"  {j.state}", "comment")]]
-    said = next((i for i in reversed(items) if i.kind == "text" and i.text.strip()), None)
-    if said:
-        lines += said.lines(width, False)
+    last = next((i.text for i in reversed(items) if i.kind == "text" and i.text.strip()), "")
+    if last:
+        lines += _result(last, width)
     else:
-        lines += [[(i.text, "comment")] for i in items if i.kind == "note"] or [[("none yet", "comment")]]
+        lines += [[(_masked(i.text), "comment")] for i in items if i.kind == "note"] or [[("none yet", "comment")]]
     runs = [i for i in items if i.kind == "tool" and wb._kind(i.name) == "run"]
-    lines += [[], [("EVIDENCE", "purpleb"), (f"  {len(runs)} command{'s' if len(runs) != 1 else ''} it ran, the newest first", "comment")]]
+    many = f"{len(runs)} command{'s' if len(runs) != 1 else ''} it ran, the newest first"
+    if items and all(i.kind == "note" for i in items):
+        many = "not known"
+    lines += [[], [("EVIDENCE", "purpleb"), (f"  {many}", "comment")]]
+    starts = {"": 0}
     for run in reversed(runs):
+        starts[run.id] = len(lines)
         sign, style = {"ok": ("✔", "green"), "run": ("◐", "")}.get(run.status, ("✖", "red"))
-        lines.append([(f"{sign} ", style), ("$ ", "comment"), (wb._target(run.inp), "")])
-        out = [ln for ln in run.text[-2000:].split("\n") if ln.strip()]
-        lines += [[("    " + ln, "comment")] for ln in out[-2:]]
-    _lines(c, app.hub, lines, (y + 1, x, height - (y + 1 - r[0]), width))
+        command, out = _evidence(run.name, run.inp, run.text)
+        lines.append([(f"{sign} ", style), ("$ ", "comment"), (command, "")])
+        lines += [[("    " + ln, "comment")] for ln in out]
+    shown, run_id, was = hub.mark
+    if shown != j.id:
+        hub.scroll = 0
+    elif hub.scroll:  # newer commands came above the one that is being read
+        hub.scroll += starts.get(run_id, was) - was
+    _lines(c, hub, lines, (y + 1, x, height - (y + 1 - r[0]), width))
+    top = max((n, i) for i, n in starts.items() if n <= hub.scroll)
+    hub.mark = j.id, top[1], top[0]
 
 
 def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
@@ -1026,60 +1137,64 @@ def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
 def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     """A request for permission, else a pull request with finished checks, at the bottom of the panel; the rows used."""
     y, x, height, width = r
-    hub, keys = app.hub, list[tuple[str, str]]()
-    p = app.panel()
+    hub, p = app.hub, app.panel()
     if p:
+        hub.sure = None
         if height < 14:  # no room for its frame
             rows = wb._panel_rows(p, width - 4)
             size = min(height, max(min(height, 6), min(len(rows) + 2, height * 2 // 3)))
             wb._panel(c, app, p, y + height - size, x, width, size, rows)
             return size
-        rows = wb._panel_rows(p, width - 8)
-        body = max(2, min(len(rows), height * 2 // 3 - 7))
+        name = f"◈ PERMISSION · {p.title}" + (f"  1 of {p.waiting}" if p.waiting > 1 else "")
+        names = [name[a:b] for a, b in wb._layout(name, width - 8)]  # the tool is part of the request
+        text: list[Line] = [[(t, "goldb_gate")] for t in names[:3]]
+        rows = [*names[3:], *wb._panel_rows(p, width - 8)]
+        body = max(2, min(len(rows), height * 2 // 3 - len(text) - 4))
         app.panel_scroll = max(0, min(app.panel_scroll, len(rows) - body))
         first = app.panel_scroll
-        count = f" 1 of {p.waiting}" if p.waiting > 1 else ""  # before the title, which may be cut
-        title: Line = [("◈ PERMISSION", "goldb_gate"), (count, "gold_gate"), (" · " + p.title, "goldb_gate")]
-        more = f"   lines {first + 1}-{first + body} of {len(rows)} · PgUp/PgDn" if len(rows) > body else ""
-        keys = [(p.keys, "bold_gate"), (more, "gold_gate")]
-        text: list[Line] = [[(t, "_gate")] for t in rows[first : first + body]]
-        _shade(c, (y + height - body - 6, x, body + 6, width), width - 2, title, text, keys)
+        text += [[(t, "_gate")] for t in rows[first : first + body]]
+        if len(rows) > body:
+            text.append([(f"lines {first + 1}-{first + body} of {len(rows)} · PgUp/PgDn", "gold_gate")])
+        size = _shade(c, r, [*text, [(p.keys, "bold_gate")]])
         app.panel_drawn(first, min(len(rows), first + body), len(rows), width - 4)  # wrapped narrower than by `_panel`
-        return body + 6
-    pull = hub.repo.pull(app.folder(job)) if job else None
-    if not pull or height < 12:
+        return size
+    pull = hub.repo.pull(app.folder(job)) if job and height >= 12 else None
+    if hub.sure and (hub.sure[:2] != (pull, job.id if job else "") or time.monotonic() - hub.sure[2] > CONFIRM[1]):
+        hub.sure = None
+    if not pull:
         return 0
-    hub.gate = pull
-    word = "MERGING" if hub.repo.merging else "NOT READY" if pull.why else "READY"
-    title = [(f"◈ QA GATE · PR #{pull.number} {word}", "goldb_gate")]
-    lines: list[Line] = [[(f"{pull.passed}/{pull.total} checks passed · {pull.title}", "gold_gate")]]
-    if pull.why or pull.note:
-        lines.append([(" · ".join(filter(None, (pull.why, pull.note))), "red_gate")])
-    if hub.sure and hub.sure[0] == pull and time.monotonic() - hub.sure[1] <= CONFIRM[1]:
-        keys = [(f"Merge {pull.sha[:7]} into {pull.base}?  [M] Merge now   any other key: no", "goldb_gate")]
+    hub.gate, hub.gate_job = pull, job.id
+    word = "MERGING" if hub.repo.merging == pull else "NOT READY" if pull.why else "READY"
+    skipped = f", {pull.skipped} skipped" if pull.skipped else ""
+    lines: list[Line] = [[(f"◈ QA GATE · PR #{pull.number} {word}", "goldb_gate")]]
+    lines.append([(f"{pull.passed}/{pull.total} checks passed{skipped} · {pull.title}", "gold_gate")])
+    bad = " · ".join(filter(None, (pull.why, pull.note)))
+    lines += [[(bad[a:b], "red_gate")] for a, b in (wb._layout(bad, width - 8)[:3] if bad else ())]
+    if hub.sure:
+        ask: Line = [(f"Merge PR #{pull.number} ({pull.sha[:7]}) into {pull.base}?  ", "goldb_gate")]
+        keys: Line = [("[M] Merge now   any other key: no", "goldb_gate")]
+        lines += [[*ask, *keys]] if wb._width([*ask, *keys]) <= width - 6 else [ask, keys]
     else:
-        keys = [("[V] Preview   ", "gold_gate"), ("" if pull.why else "[Y] Merge   ", "gold_gate"), ("[N] Send back", "gold_gate")]
-        if hub.area == "input":
-            keys = [("[⇧Tab], then  ", "bold_gate"), *((k, "comment_gate") for k, _ in keys)]
-    size = len(lines) + 6
-    _shade(c, (y + height - size, x, size, width), min(width - 2, 72), title, lines, keys)
-    return size
+        can = not pull.why and not hub.repo.merging
+        keys = [("[V] Preview   ", "gold_gate"), ("[Y] Merge   " if can else "", "gold_gate"), ("[N] Send back", "gold_gate")]
+        lines.append([("[⇧Tab], then  ", "bold_gate"), *((k, "comment_gate") for k, _ in keys)] if hub.area == "input" else keys)
+    return _shade(c, r, lines)
 
 
-def _shade(c: wb._Canvas, r: Rect, inner: int, title: Line, lines: Sequence[Line], keys: Line) -> None:
-    """The frame of the gate, `inner` wide, on its own background."""
+def _shade(c: wb._Canvas, r: Rect, lines: Sequence[Line]) -> int:
+    """The gate at the bottom of `r`, framed, on its own background; the rows used."""
     y, x, height, width = r
-    for i in range(height):
+    size, left, end = len(lines) + 2, x + 1, x + width - 2
+    y += height - size
+    for i in range(size):
         c.raw(y + i, x, " " * width, "base_gate")
-    left, end, last = x + 1, x + inner, y + height - 1
-    c.raw(y, left, "╭" + "─" * (inner - 2) + "╮", "gold_gate")
-    c.raw(last, left, "╰" + "─" * (inner - 2) + "╯", "gold_gate")
-    for yy in range(y + 1, last):
-        c.raw(yy, left, "│", "gold_gate")
-        c.raw(yy, end, "│", "gold_gate")
-    for i, ln in enumerate([title, *lines]):
-        c.put(y + 1 + i, x + 3, ln, end - 1)
-    c.put(last - 1, x + 3, keys, end - 1)
+    c.raw(y, left, "╭" + "─" * (width - 4) + "╮", "gold_gate")
+    c.raw(y + size - 1, left, "╰" + "─" * (width - 4) + "╯", "gold_gate")
+    for i, ln in enumerate(lines, y + 1):
+        c.raw(i, left, "│", "gold_gate")
+        c.raw(i, end, "│", "gold_gate")
+        c.put(i, x + 3, ln, end - 1)
+    return size
 
 
 def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], int, int], who: str) -> None:
