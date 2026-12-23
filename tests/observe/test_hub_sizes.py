@@ -187,7 +187,8 @@ def does(a: _wintop.App, hint: str, area: str, was: Any) -> bool:
         "[↓] Into it": lambda: hub.area == "input",
         "[←→] View": lambda: (3 if hub.kanban else hub.tab) == min(3, was[0] + 1),
         "[→] Back to the list": lambda: hub.area == "input" and not v.chat,
-        "[Enter] Its model and prompt": lambda: hub.area == "binding",
+        "[Esc] Back to the list": lambda: hub.area == "input" and not v.chat,
+        "[→] BINDING: model, prompt": lambda: hub.area == "binding",
         "[Enter] Start it": lambda: v.chat and a.m.roots[-1].duty is not None,
         "[Enter] Change": lambda: hub.cfg[hub.kind]["model"] == "haiku",
         "[Esc] Back": lambda: hub.area == "roles",
@@ -256,7 +257,8 @@ def test_arrows_alone_reach_every_panel_and_tab(tmp_path: Path) -> None:
         return a.hub.area, 3 if a.hub.kanban else a.hub.tab
 
     assert go("LEFT") == ("roles", 0) and go(*["UP"] * 9)[0] == "platforms"
-    assert go(*["DOWN"] * 20)[0] == "roles" and go("RIGHT")[0] == "input"
+    assert go(*["DOWN"] * 20)[0] == "roles" and go("RIGHT")[0] == "binding"  # it stands on the right
+    assert go("LEFT")[0] == "roles" and go("\x1b")[0] == "input"
     assert go("LEFT", "\r")[0] == "binding" and go("LEFT")[0] == "roles" and go("\r", "\x1b")[0] == "roles"
     assert go("\x1b")[0] == "input" and go(*["UP"] * 30) == ("tabs", 0)
     assert [go("RIGHT")[1] for _ in range(4)] == [1, 2, 3, 3] and go("DOWN") == ("input", 3)
@@ -293,7 +295,7 @@ def test_kanban_arrows_enter_and_columns(tmp_path: Path) -> None:
     assert seen == [2, 3, 3, 3, 2, 1, 0]
     a.feed(["LEFT"])  # from the first column on
     assert a.hub.area == "roles" and a.hub.kanban
-    a.feed(["RIGHT"])
+    a.feed(["\x1b"])
     a.feed(["RIGHT"])
     a.feed(["\r"])
     assert not a.hub.kanban and a.v.chat and a.hub.area == "input"

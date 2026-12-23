@@ -23,8 +23,10 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Any, cast
 
-from agent_system.observe import _wbar, _wfiles, _whub, _winboard, _wrole, _wteam, _wusage, chat, redact, roster, top
-from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
+from agent_system.observe import _wbar, _wegg, _wfiles, _whub, _winboard, _wpool, _wrole, _wteam, _wusage, chat, redact, roster, top
+from agent_system.observe._winlive import EXIT_SECS, WHERE, Ask, Driver, Kid, Live
+
+Live.preparer = _wegg.Prep
 
 # one line per backend: (module, class)
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
@@ -196,6 +198,8 @@ class Job(top.Job):
     progress: tuple[int, int | None] | None = None  # finished, all: the steps of a plan or playbook, or the agent's own tasks
     unit: str = "steps"  # "" for its own tasks
     group: str = "other"  # heading in the role view
+    prepares: str = ""  # the job that this one, of Dr. Eggbot, is the first step of
+    under: str = ""  # and the heading of that one
     session: str = ""  # jobs with the same one belong together
     session_title: str = ""
     active: float = 0.0  # when it last did something
@@ -277,6 +281,7 @@ class Model(top.Model):
         self._nodes: dict[str, tuple[object, _Node]] = {}  # rows as last built: most are unchanged between frames
         self.uids: set[str] = {str(top._uid())}
         self.born = time.time()
+        self.pool = _wpool.Pool()
         super().__init__(spools, flow_logs, bridge)
 
     @property
@@ -299,6 +304,10 @@ class Model(top.Model):
         pass  # `top.Model.__init__` assigns a list; here it follows from `roots`
 
     # -- events --
+
+    def conv_event(self, conv: chat.Conv, name: str, tool: str) -> None:
+        super().conv_event(conv, name, tool)
+        self.pool.event(conv, name)
 
     def ingest(self, ev: dict[str, Any]) -> None:
         try:
@@ -444,6 +453,14 @@ class Model(top.Model):
                     progress = at if state != "done" or at[0] + 1 < at[1] else (at[1], at[1])
             elif m := re.match(r"\[([^\]]{1,30})\]\s*", desc):
                 step, desc = m[1], desc[m.end() :]
+        prepares = under = ""
+        if isinstance(c, Kid) and c.prepares:
+            under = _wrole.group(_wrole.role(c.prepares, ""))
+            prepares = c.next.id if c.next else root.id if root.duty else ""
+        if isinstance(c, Kid) and c.prepares:
+            step = "1/2 prepare"
+        elif any(k.next is c for k in root.kids.values()):
+            step = "2/2 work"
         if isinstance(c, Kid):
             role = self._role(c.id, c.role, desc or c.title, last)
         else:
@@ -485,6 +502,8 @@ class Model(top.Model):
             progress=progress,
             unit="",
             group=_wrole.group("lead" if root.playbook and c is root else role),
+            prepares=prepares,
+            under=under,
             session=root.id,
             session_title=" · ".join(filter(None, (root.title, _wrole._base(root.cwd)))),
         )
@@ -492,6 +511,8 @@ class Model(top.Model):
     def _now(self, c: chat.Conv, root: Live, asks: list[Ask], running: list[chat.Item], silent: float) -> str:
         if asks:
             return "waiting for your answer"
+        if any(k.next is c and k.state == "running" for k in root.kids.values()):
+            return "waiting for Dr. Eggbot"
         helpers = sum(k.state == "running" and k.parent is c for k in root.kids.values())
         if helpers and (not running or running[-1].name.lower() in ("agent", "task")):
             return f"waiting for {helpers} helper{'s' if helpers > 1 else ''}"
@@ -792,6 +813,7 @@ class App(top.App):
         # typed, agents, files on the screen: a key means these, whatever came since
         self._drawn: tuple[str | None, list[tuple[str, str]], list[str]] = (None, [], [])
         self._opened: Live | None = None
+        self._aside = False  # it was asked for from one of its sub-agents
         self.pane_job = self.pane_sid = self.pane_hint = ""  # the job it was opened from, its session, what is said about it
         self.attached = False  # the pane shows a session that runs on without it
         self._next: Callable[[], Any] | None = None  # what to open once an attached session is left
@@ -1377,6 +1399,10 @@ class App(top.App):
             flow(0)()
             self.hub.look_again()
 
+        def pool() -> None:
+            flow(0)()
+            self.hub.pool = True
+
         def leave() -> None:
             if self.v.chat:
                 self.enter("")
@@ -1407,8 +1433,9 @@ class App(top.App):
             "flow": ("the list of all agents", flow(0)),
             "history": ("Flow: older sessions too, or only what is live", history),
             "kanban": ("Flow: the jobs in columns", flow(3)),
-            "open": ("the CLI itself on this session, inside this window", self.open_cli),
+            "open": (f"the CLI itself on the main conversation, {WHERE}", self.open_cli),
             "parents": ("Flow: sort by parent or by role", parents),
+            "pool": ("Flow: the results of all roles, and whether the Chief of Staff has them", pool),
             "platforms": ("look for platforms again and choose one", platforms),
             "start": ("new conversation: platform, model, folder, playbook", self._pick_open),
             "steps": ("the steps of this session, or its text", steps),
@@ -1533,7 +1560,7 @@ class App(top.App):
                 self.v.msg = f"opencode cannot stop one sub-agent: /stop on the row of #{n} stops all of it"
             elif self.one_brief(c) and not starts:
                 self.v.msg = f"it ends only with the turn of its lead: /stop on the row of #{n}"
-        elif isinstance(c, Live) and (c.proc or c.asks):
+        elif isinstance(c, Live) and (c.proc or c.asks or c.prep):
             c.stop()
             self.v.msg = f"stopping {c.backend.name} #{c.n}…"
         else:
@@ -1846,12 +1873,15 @@ class App(top.App):
             v.msg = f"not sent: {why}"
             return
         root = conv.root if isinstance(conv, Kid) else cast(Live, conv)
+        m = _SLASH.match(text)
+        if m and isinstance(conv, Kid) and m[1] in root.backend.own:  # relayed, it would be plain text to the lead
+            v.msg = f"nothing sent: /{m[1]} is for the main conversation, {root.backend.name} #{root.n}, not for a sub-agent"
+            return
         if root is self._pending:
             v.msg = "it is being opened in its own CLI"
             return
         if self._unusable(root.backend):
             return
-        m = _SLASH.match(text)
         if m and m[1] not in (root.commands or self.known.get(root.backend.name, {})) and m[1] in root.backend.opens:
             self._open_window(root, m[1])
             return
@@ -1859,7 +1889,7 @@ class App(top.App):
             v.msg = why
             return
         busy = root.state == "running"
-        sent = root.tell(conv, text) if isinstance(conv, Kid) else root.send(text)
+        sent = root.tell(conv, text) if isinstance(conv, Kid) else self.m.pool.send(root, text)
         if not sent:
             v.msg = f"{root.backend.name} cannot take a message for it now"
             return
@@ -1948,7 +1978,7 @@ class App(top.App):
             if bad or seen != self.hub.seen:  # another team than the one BINDING shows
                 v.msg = f"nothing sent: {bad or 'team.json changed on disk'}; /team opens the team"
                 return None
-            args = _wteam.launch_args(cfg)
+            args = _wteam.launch_args(cfg, self.m.pool.file(v.cwd))
             if not args:
                 v.msg = "every role of the team is off: /team opens it"
                 return None
@@ -1964,6 +1994,7 @@ class App(top.App):
         conv = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
         conv.team = playbook == _wteam.NAME
         conv.away = _wteam.away(cfg) if conv.team else {}
+        conv.egg = _wteam.egg(cfg) if conv.team else None
         conv.playbook = "" if conv.team else playbook
         v.msg = bad
         return conv
@@ -2113,13 +2144,16 @@ class App(top.App):
         if root not in self.m.roots:
             self.m.roots.append(root)
         self.hub.only = False  # else its row, and with it the way back, may be hidden
+        job = self.selected()
+        self._aside = isinstance(self._target() if v.chat else job.conv if job else None, Kid)
         if command:
             v.buf, v.pos = "", 0
         if not v.chat or v.target != root.id:
             self.enter(root.id)
         root.release()
         self._pending, self._command = root, command
-        v.msg = f"opening {name} when its process has exited (up to {EXIT_SECS} s)…"
+        what = f"the main conversation, {name} #{root.n}," if self._aside else name
+        v.msg = f"opening {what} when its process has exited (up to {EXIT_SECS} s)…"
         self._open_pending()
 
     def _open_pending(self) -> bool:
@@ -2135,9 +2169,10 @@ class App(top.App):
         self.open = (argv, c.cwd, chat.private_env())
         self.pane_job, self.pane_sid = c.id, c.sid
         say = f" on /{command}" if f"/{command}" in argv else f": type /{command} there" if command else ""
-        self.why = f"agent-top: opening {be.name}{say}. {be.leave} brings you back here."
+        name = f"the main conversation, {be.name} #{c.n}," if self._aside else be.name  # it was asked for from a sub-agent
+        self.why = f"agent-top: opening {name}{say}. {be.leave} brings you back here."
         if sys.platform != "win32":
-            self.why = f"{be.name}{say} · {be.leave} there ends it"
+            self.why = f"{name}{say} · {be.leave} there ends it"
         return True
 
     def returned(self, argv: list[str]) -> None:
@@ -2157,6 +2192,7 @@ class App(top.App):
         changed = any([r.pump() for r in self.m.roots]) | self.hub.pump()
         changed |= self.usage.dirty
         self.usage.dirty = False
+        changed |= self.m.pool.pump(self)
         self._stamp()
         for r in self.m.roots:
             if r.commands:
@@ -2206,6 +2242,7 @@ class App(top.App):
         self.usage.close()
         for r in self.m.roots:
             r.quit()
+        self.m.pool.save()
         if self.pane:
             self.pane.stop(EXIT_SECS)
 
