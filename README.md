@@ -1,25 +1,41 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
+  <img src="docs/assets/readme/hero-light.svg" width="100%" alt="Agent System: a pixel-art farm. The farmhouse is a terminal, six small villagers stand behind rows of growing crops.">
+</picture>
+
 # Agent System
 
 Cognitive engine for AI agents. CLI + zero-dependency MCP server. 3-tier memory, A*/MCTS planning, critic + reflection loop.
 
-**Current release: v0.5.1** — 445 tests passing, adversarial-audit hardened (Rounds 16–20), rules-quality fixes. See [CHANGELOG.md](CHANGELOG.md).
+**Current release: v0.5.1.** See [CHANGELOG.md](CHANGELOG.md).
+
+[Install](#install) · [Core flow](#core-flow) · [Memory](#memory-3-tier--context-budgeting) · [Modules](#modules) · [Team](#the-team) · [agent-top](#agent-top-terminal-dashboard) · [Windows](#windows-notes) · [Docs](#docs)
 
 ## Install
 
 Linux, one command, no sudo. It installs this repo and [Close_workflow](https://github.com/Heizdoobert/Close_workflow) next to it:
 
 ```bash
-git clone https://github.com/Heizdoobert/Agent_update_smart_working.git ~/agent-system/Agent_system && ~/agent-system/Agent_system/install.sh
+git clone https://github.com/Heizdoobert/Agent_update_smart_working.git ~/agent-system/Agent_system \
+  && ~/agent-system/Agent_system/install.sh
 ```
 
 Update: run `install.sh` again. `install.sh --check` changes nothing and lists what is installed, missing or outdated.
+
+<details>
+<summary><b>What the installer sets up</b></summary>
 
 It sets up Python 3.14 when it is missing (private copy, via uv), both packages, `agent-system`, `flow-task`, `agent-top`, the MCP server and the
 Claude Code hooks, and with Docker also Redis and a local n8n. Secrets are generated with mode 600 and never printed; the n8n login is
 `owner@agent-system.local` with the password in `~/.config/agent-events/n8n_owner_password`. A checkout with uncommitted changes or not on
 `main` is refused. Changed user files are kept in `~/.local/state/agent-system/backup-*`.
 
-By hand, or on Windows (Python **>=3.14**):
+</details>
+
+<details>
+<summary><b>Install by hand, or on Windows</b></summary>
+
+Needs Python **>=3.14**. Run this inside a clone of the repo:
 
 ```bash
 pip install -e ".[embed]"     # [embed] = vector search (fastembed); drop if BM25 only
@@ -28,14 +44,27 @@ agent-system install --target hooks   # Claude Code hooks: events for agent-top 
 agent-system doctor              # health: python>=3.14, schema-v2 tables, priors-smoke, embeddings, clients, flow-task
 ```
 
-Env:
+</details>
+
+<details>
+<summary><b>Environment variables</b></summary>
+
 - `AGENT_SYSTEM_DB_DIR` — move DB (default `~/.agent_system/agent_system.db`)
 - `AGENT_SYSTEM_NO_EMBED=1` — force BM25
 - `AGENT_SYSTEM_LLM_PATCH=1` — `reflect` calls Claude to patch what rule-patcher can't (sends the artifact source to the Anthropic API via the `claude` CLI; the model's output is only accepted if it adds no new imports or calls, so it cannot repair syntax errors and rejects fixes that add or change calls. The AST check is a best-effort heuristic, not a security boundary; accepted LLM output is untrusted, is flagged `llm_patched`/`requires_review`, and must be reviewed before use)
 
+</details>
+
 ## Core flow
 
-Plan (A*/MCTS), Critic score, Reflect (<=5 rounds), Output. Every output passes Critic before delivery.
+<p align="center">
+<img src="docs/assets/readme/core-flow.svg" width="720" alt="Four garden beds in a row. Plan: seeds. Critic: sprouts. Reflect: plants in flower. Output: ripe fruit.">
+</p>
+
+1. **Plan.** A* or MCTS finds the steps to the goal.
+2. **Critic.** Static rules score the result.
+3. **Reflect.** Problems are repaired where possible and scored again, in at most 5 rounds.
+4. **Output.** Every output passes Critic before delivery.
 
 ## Memory (3-tier) + Context budgeting
 
@@ -44,6 +73,9 @@ Three-tier memory with hybrid retrieval (FTS5 BM25 + optional vectors, RRF fusio
 - **Semantic** — `semantic_memories` + `memory_vectors` + `semantic_fts`. Parent-Child ingestion: docs split by heading into short "child" insights, each linked to a `doc_parent:<file>` parent for trace expansion.
 - **Episodic** — recovery recipes, keyed lookup, scoped per checkout (`checkout_recipes`, with untagged `recovery_recipes` as fallback).
 - **Scratchpad** — per-step observation, clamped at `SCRATCHPAD_STEP_BYTES`.
+
+<details>
+<summary><b>Byte budgets (<code>ContextBudget</code>)</b></summary>
 
 **`ContextBudget`** (`core/truncator.py`) — byte ceilings every egress path enforces:
 
@@ -56,6 +88,11 @@ Three-tier memory with hybrid retrieval (FTS5 BM25 + optional vectors, RRF fusio
 | `MCP_EXPANDED_BYTES` | 49 152 | `agent_context_prepare` / expanded search |
 | `TOTAL_MEMORY_PROMPT_BYTES` | 98 304 | total memory injection ceiling |
 
+</details>
+
+<details>
+<summary><b>MCP tools and telemetry</b></summary>
+
 New / upgraded MCP surface (all budgeted, valid JSON under the cap):
 
 - **`agent_context_prepare`** — goal → `{memories, matched_skills, budget_info}`; best-memory-first "anti lost-in-the-middle" ordering; `detail_level = summary|expanded` (`expanded` = `expand_parents`).
@@ -66,24 +103,45 @@ New / upgraded MCP surface (all budgeted, valid JSON under the cap):
 - **Per-tool MCP telemetry** — `agent-system metrics --by-tool` shows call counts, payload sizes, and budget utilization by tool for dispatches observed in the current process. A fresh CLI process can show an empty breakdown.
 - **Session Token Accounting** — on by default on the MCP stdio path. `MCPServer` self-constructs a `SessionManager` (or accepts an injected one) and threads it into the dispatcher; dispatches carrying a `session_id` persist token usage (atomic `BEGIN IMMEDIATE`) to the `sessions` table. `agent-system metrics` surfaces a **Runtime Telemetry** section (9 metrics from `RuntimeTelemetryCollector`).
 
+</details>
+
 ## Modules
 
-| | |
+| Module | What is in it |
 |---|---|
-| `core/` | contracts, truncator (`ContextBudget`), session |
-| `reasoning/` | AStarPlanner, MCTSPlanner, ThoughtGraph, `priors.py` (memory-guided priors) |
-| `reflection/` | CriticEngine + adapters, SelfReflector |
-| `memory/` | Episodic (recipe), Semantic (FTS5 BM25 + opt vectors, parent-child), Scratchpad |
-| `skills/` | scan + inject `SKILL.md` |
-| `sdk/` | codebase scanner, `ingestion.py` (2-tier doc→memory), onboarding wizard |
-| `mcp/` | stdio server, JSON-RPC 2.0, `CognitiveToolsDispatcher` (budgeted egress) |
-| `cli/` | init, scan, mcp, plan, critic, reflect, memory, skill, session |
-| `flow.py` | FLOW_SKILL task-engine bridge |
+| <img src="docs/assets/readme/slot-core.svg" width="44" height="44" alt="Scroll"><br>`core/` | contracts, truncator (`ContextBudget`), session |
+| <img src="docs/assets/readme/slot-reasoning.svg" width="44" height="44" alt="Compass"><br>`reasoning/` | AStarPlanner, MCTSPlanner, ThoughtGraph, `priors.py` (memory-guided priors) |
+| <img src="docs/assets/readme/slot-reflection.svg" width="44" height="44" alt="Mirror"><br>`reflection/` | CriticEngine + adapters, SelfReflector |
+| <img src="docs/assets/readme/slot-memory.svg" width="44" height="44" alt="Chest"><br>`memory/` | Episodic (recipe), Semantic (FTS5 BM25 + opt vectors, parent-child), Scratchpad |
+| <img src="docs/assets/readme/slot-skills.svg" width="44" height="44" alt="Open book"><br>`skills/` | scan + inject `SKILL.md` |
+| <img src="docs/assets/readme/slot-sdk.svg" width="44" height="44" alt="Magnifying glass"><br>`sdk/` | codebase scanner, `ingestion.py` (2-tier doc→memory), onboarding wizard |
+| <img src="docs/assets/readme/slot-mcp.svg" width="44" height="44" alt="Plug"><br>`mcp/` | stdio server, JSON-RPC 2.0, `CognitiveToolsDispatcher` (budgeted egress) |
+| <img src="docs/assets/readme/slot-cli.svg" width="44" height="44" alt="Terminal"><br>`cli/` | init, scan, mcp, plan, critic, reflect, memory, skill, session |
+| <img src="docs/assets/readme/slot-flow.svg" width="44" height="44" alt="Bridge"><br>`flow.py` | FLOW_SKILL task-engine bridge |
 
 ## FLOW_SKILL
 
 MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_plan_approve` / `flow_plan_status`.
 `flow_plan_approve` = human gate. Sub-agents run in parallel only after approval.
+
+## The team
+
+<p align="center">
+<img src="docs/assets/readme/team-board.svg" width="648" alt="A quest board with six notes: Dr. Eggbot, Chief of Staff, Engineering Lead, Researcher, Builder, Independent Reviewer.">
+</p>
+
+`agent-top` can start a conversation with a team of six roles. Each role has one job and a limit.
+
+| Role | Job | Limit |
+|---|---|---|
+| **Dr. Eggbot** | Designs agents and repairs their prompts | Runs only when you ask |
+| **Chief of Staff** | Settles the goal and hands out the work | Told not to write code |
+| **Engineering Lead** | Cuts the work into tasks, each with a check | Cannot write files |
+| **Researcher** | Finds facts and reproduces bugs | Told not to fix them |
+| **Builder** | Writes the code to the spec | Told to stay in the given files |
+| **Independent Reviewer** | Tests the result and shows proof | Told not to fix it |
+
+Models, prompts and permissions: see *Team* under [agent-top](#agent-top-terminal-dashboard).
 
 ## agent-top (terminal dashboard)
 
@@ -215,6 +273,8 @@ oldest ones while the folder exceeds 50 MiB.
 null device (`/dev/null`, or `NUL` on Windows) in the environment Claude Code runs in. Neither removes files already
 written; delete the spool folder for that.
 
+<img src="docs/assets/readme/seasons.svg" width="100%" alt="Trees in spring, summer, autumn and winter">
+
 ## Windows notes
 
 - `agent-system memory search` can crash with `UnicodeEncodeError` (cp1252) when its output is piped or redirected.
@@ -228,7 +288,7 @@ written; delete the spool folder for that.
 ## Test
 
 ```bash
-pytest -q   # 445 passed, 1 skipped (Python 3.14)
+pytest -q   # Python 3.14
 ```
 
 ## Static gate
@@ -250,7 +310,8 @@ Restore the recorded value, or unset it only when there was no prior hook path.
 
 ## Docs
 
-- `QUICKSTART.md` — install + usage (verified commands)
-- `docs/PROJECT_MAP.md` · `docs/specs/` · `docs/failure-taxonomy.md`
-- `CAPABILITY_MAP.md` — 7-module map + specs
-- `Archive/bigdata-v04/` — archived, not part of runtime
+- [QUICKSTART.md](QUICKSTART.md) — install + usage (verified commands)
+- [docs/README.md](docs/README.md) — index of all documents: architecture, API, database, roles and rights, decisions
+- [CAPABILITY_MAP.md](CAPABILITY_MAP.md) — 7-module map + specs
+
+<sub>Look inspired by cosy farming games. All pixel art here is original.</sub>
