@@ -1410,13 +1410,14 @@ class App(top.App):
                 f'Stop the background session "{title}"?',
                 f"claude session {sid} · {top._tilde(cwd)}",
                 f"now: {now}",
-                f"{kids or 'no'} sub-agent{'' if kids == 1 else 's'} at work in it; commands in its background end too",
+                f"{kids or 'no'} sub-agent{'' if kids == 1 else 's'} at work in it; background jobs end too",
             ],
             "Yes, stop it and what runs in it",
             "not stopped",
             lambda: self._look_running(key)[1] == sid,
             run,
             self._asks(),
+            f"now: {now}",
         )
 
     def _stopped(self) -> bool:

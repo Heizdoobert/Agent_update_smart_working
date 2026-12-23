@@ -537,6 +537,7 @@ class Confirm:
     holds: Callable[[], bool]  # still the same thing as the one on the screen
     run: Callable[[], None]
     asks: list[Any]  # requests for permission that were there before it: a new one ends it
+    spare: str = ""  # one of `lines` that a low window goes without
     row: int = 0  # 0 = No
     drawn: bool = False  # as a whole, with this row chosen
     since: float | None = None  # when that was first so
@@ -1390,11 +1391,18 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
 def _confirm(c: wb._Canvas, app: Any, r: Rect) -> None:
     """The question of `app.confirm`, over the bottom of `r`. It counts as shown only as a whole."""
     q, width = app.confirm, r[3]
-    lines: list[Line] = [[(ln[a:b], "goldb_gate")] for ln in q.lines for a, b in wb._layout(clean(ln), width - 8)]
-    lines += [[(f"{'❯' if i == q.row else ' '} {name}", "bold_gate")] for i, name in enumerate(("No", q.yes))]
-    lines.append([("↑/↓ to choose · Enter to confirm · Esc: no", "comment_gate")])
-    if len(lines) + 2 > r[2]:
+    lines: list[Line] = []
+    for left_out in ((), (q.spare,), (q.spare, "keys")):
+        asked = (clean(ln) for ln in q.lines if ln not in left_out)
+        lines = [[(ln[a:b], "goldb_gate")] for ln in asked for a, b in wb._layout(ln, width - 8)]
+        lines += [[(f"{'❯' if i == q.row else ' '} {name}", "bold_gate")] for i, name in enumerate(("No", q.yes))]
+        lines += [] if "keys" in left_out else [[("↑/↓ to choose · Enter to confirm · Esc: no", "comment_gate")]]
+        if len(lines) + 2 <= r[2]:
+            break
+    else:
         app.confirm, app.v.msg = None, f"{q.no}: the window is too low for the question"
+        c.raw(c.h - 1, 0, " " * (c.w - 1), "")  # the status line was drawn before
+        _status(c, app)
         return
     _shade(c, r, lines)
     q.drawn, q.since = True, q.since or time.monotonic()

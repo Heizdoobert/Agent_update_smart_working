@@ -1216,6 +1216,21 @@ def test_stop_asks_and_then_ends_only_that_background_session(tmp_path: Path, al
     assert not a._stopping and a.v.msg == f"stopped: {title}"
 
 
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (15, 80), (24, 80), (45, 160)])
+def test_the_question_of_stop_fits_a_low_window(tmp_path: Path, alive: None, h: int, w: int) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    job = a.selected()
+    assert job
+    job.description, job.now = "a title of many words " * 9, "a command with many words " * 9
+    a._ask_stop(job, JOB, "/w")
+    out = screen(a, h, w)
+    assert a.confirm and "Stop the background session" in out and JOB in out and "1 sub-agent at work in it" in out
+    assert "❯ No" in out and "  Yes, stop it" in out and (h < 24 or "now: " in out)
+    a.confirm.lines += ["one more line"] * 40
+    assert "not stopped: the window is too low" in screen(a, h, w) and not a.confirm  # said in the same frame
+
+
 def test_stop_that_fails_says_so(tmp_path: Path, alive: None, monkeypatch: pytest.MonkeyPatch) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)
