@@ -548,7 +548,7 @@ class Pane:
                 rest, self._held = "".join(parts[i + 1 :]) + self._held, ""
                 break
             elif not self.paste:
-                part = _MOUSE.sub(self._mouse, part)
+                part = _MOUSE.sub(self._mouse, part).replace("\x1a", "")  # claude suspends itself on ^Z, and no shell wakes it
                 if 1 in self.screen.modes:
                     part = re.sub(r"\x1b\[([ABCDHF])", "\x1bO\\1", part)
             out += part

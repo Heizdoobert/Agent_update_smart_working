@@ -549,7 +549,7 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
 def test_no_key_suspends_the_cli(tmp_path: Path) -> None:
     p = pane(tmp_path, "print('ready', flush=True); print(repr(input()), flush=True); input()")
     wait(lambda: "ready" in text(p))
-    p.keys("a\x19b\x1ac\r")  # ^Y suspends on macOS, ^Z everywhere, while the CLI has its terminal in line mode
-    wait(lambda: r"'a\x19b\x1ac'" in text(p))
+    p.keys("a\x19b\x1ac\x1b[200~\x1a\x1b[201~\r")  # ^Y suspends on macOS, ^Z everywhere, in line mode; claude acts on ^Z itself
+    wait(lambda: r"'a\x19bc\x1a'" in text(p))
     p.stop(0)
     wait(p.ended)
