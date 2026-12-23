@@ -461,3 +461,86 @@ def test_what_is_typed_after_the_way_back_is_kept(tmp_path: Path) -> None:
     a.feed([*"\x1b[200~a\x1db\x1b[201~\x1dhi\x19 there\x1b[A"])  # the first ^] is pasted text
     assert not a.focus and a.v.buf == "hi there"
     a.close()
+
+
+@pytest.mark.parametrize("end", ["^Q", "TERM", "HUP", "TERM and HUP", "error"])
+@pytest.mark.parametrize("focus", [True, False])
+def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus: bool) -> None:
+    """The real app with a CLI in the pane that asked for the mouse, closed its terminal and goes on."""
+    import re
+    import select
+    import signal
+    import termios
+
+    cli = tmp_path / "claude"
+    code = (
+        "import os,sys,time\nif '--version' in sys.argv: sys.exit()\nprint('\\x1b[?1000h\\x1b[?1003hINSIDE', flush=True); time.sleep(0.5)\n"
+    )
+    cli.write_text(f"#!{sys.executable}\n{code}for n in (0, 1, 2): os.close(n)\ntime.sleep(60)\n")
+    cli.chmod(0o755)
+    run = "import sys; from agent_system.observe import _wintop, top; "
+    if end == "error":  # raised in the loop on ^L
+        run += "_wintop.App.redraw = property(lambda s: s.__dict__.get('r'), lambda s, x: 1 / 0 if x else None); "
+    argv = [sys.executable, "-c", run + "sys.exit(top.main())", "--spool", str(tmp_path), "--flow-log", "x=/nonexistent", "--bridge", ""]
+    env = {**os.environ, "TERM": "xterm-256color", "PATH": f"{tmp_path}:{os.environ['PATH']}", "PYTHONPATH": str(Path(__file__).parents[2])}
+    master, slave = os.openpty()
+    termios.tcsetwinsize(slave, (30, 100))
+    pid = os.fork()
+    if not pid:
+        try:
+            os.login_tty(slave)
+            os.chdir(tmp_path)
+            os.execve(sys.executable, argv, env)
+        finally:
+            os._exit(99)
+    out, status = b"", []
+
+    def read() -> bytes:
+        nonlocal out
+        while select.select([master], [], [], 0.02)[0]:
+            out += os.read(master, 1 << 16)
+        return out
+
+    def ended() -> bool:
+        read()
+        p, s = os.waitpid(pid, os.WNOHANG)
+        status.extend([s] if p else [])
+        return bool(p)
+
+    def cpu() -> int:
+        if sys.platform != "linux":
+            return 0
+        return sum(map(int, Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[11:13]))
+
+    try:
+        wait(lambda: b"To: " in read())
+        time.sleep(0.5)  # the probe of the CLI
+        os.write(master, b"/hooks\r")
+        wait(lambda: b"INSIDE" in read())
+        if end == "^Q" or not focus:
+            os.write(master, b"\x1d")
+            wait(lambda: b"goes back to it" in read())
+        assert not termios.tcgetattr(slave)[3] & (termios.ISIG | termios.IEXTEN)  # ^Y, ^Z and ^C are keys, on macOS too
+        time.sleep(0.8)
+        before = cpu()
+        time.sleep(1)
+        assert cpu() - before < 30, "it spins"
+        if end == "error":
+            os.write(master, b"\x0c" if not focus else b"\x1d\x0c")
+        elif end == "^Q":
+            os.write(master, b"\x11")
+        for name in re.findall("TERM|HUP", end):
+            os.kill(pid, signal.Signals[f"SIG{name}"])
+        wait(ended, 25)
+    finally:
+        if not status:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(master)
+        os.close(slave)
+    on: set[bytes] = set()
+    for modes, how in re.findall(rb"\x1b\[\?([0-9;]+)([hl])", out):
+        on = on | set(modes.split(b";")) if how == b"h" else on - set(modes.split(b";"))
+    assert b"?1000" in out or b";1000" in out
+    assert not on & {b"9", b"1000", b"1002", b"1003", b"1005", b"1006", b"1015", b"1049", b"2004"}
+    assert os.waitstatus_to_exitcode(status[0]) == (1 if end == "error" else 0)

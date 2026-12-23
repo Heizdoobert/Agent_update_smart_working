@@ -824,6 +824,8 @@ def run_tui(app: App) -> None:
     forwarder.log = lambda msg: None  # its warnings must not hit stderr under curses
 
     def hang_up(*_: Any) -> None:
+        for sig in {signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)}:  # a second one must not cut the clean-up short
+            signal.signal(sig, signal.SIG_IGN)
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, hang_up)
