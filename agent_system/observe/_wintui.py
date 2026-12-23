@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 
 
@@ -90,6 +92,7 @@ _STYLES = {
 }
 
 
+@lru_cache(maxsize=4096)
 def _nearest(rgb: int) -> int:
     """The closest of the 240 fixed colours of the 256-colour table (cube and grey ramp)."""
     levels = (0, 95, 135, 175, 215, 255)
@@ -97,6 +100,58 @@ def _nearest(rgb: int) -> int:
     table += [(232 + i, (8 + 10 * i,) * 3) for i in range(24)]
     want = (rgb >> 16, rgb >> 8 & 255, rgb & 255)
     return min(table, key=lambda t: sum((a - b) ** 2 for a, b in zip(t[1], want, strict=True)))[0]
+
+
+def child_colours(curses: Any) -> Callable[[str], int]:
+    """Curses attributes for the styles of `_wpane.Screen`, in the colours this terminal has."""
+    if not curses.has_colors():
+        return lambda style: _flags(curses, style.split(" ")[3]) if style.startswith("pty ") else 0
+    number = _numbers(curses)
+    first, last = 48, min(curses.COLOR_PAIRS, 256) - 1  # `theme` has the lower ones; a pair above 255 does not fit an attribute
+    pairs: dict[tuple[int, int], int] = {}
+
+    def colour(text: str, default: str) -> int:
+        if text == "-":
+            return number[default]
+        rgb = int(text[1:], 16) if text[0] == "#" else None
+        if curses.COLORS >= 256:
+            return int(text) if rgb is None else _nearest(rgb)
+        if rgb is None:
+            n = int(text)
+            if n < 16:
+                return n % 8
+            rgb = _rgb(n)
+        return sum(bit for bit, shift in ((1, 16), (2, 8), (4, 0)) if (rgb >> shift & 255) > 110)
+
+    def attribute(style: str) -> int:
+        if not style.startswith("pty "):
+            style = "pty - - "
+        _, fg, bg, flags = style.split(" ")
+        key = colour(fg, "fg"), colour(bg, "bg")
+        if key not in pairs:
+            if first + len(pairs) > last:
+                if first > last:
+                    return _flags(curses, flags)
+                pairs.clear()  # start again: the whole screen is drawn anew each time
+            pairs[key] = first + len(pairs)
+            curses.init_pair(pairs[key], *key)
+        return int(curses.color_pair(pairs[key])) | _flags(curses, flags)
+
+    return attribute
+
+
+def _flags(curses: Any, flags: str) -> int:
+    known = {"b": curses.A_BOLD, "d": curses.A_DIM, "u": curses.A_UNDERLINE, "r": curses.A_REVERSE, "h": curses.A_INVIS}
+    known["i"] = getattr(curses, "A_ITALIC", 0)
+    return sum(known[f] for f in flags)
+
+
+def _rgb(n: int) -> int:
+    """Colour 16..255 of the 256-colour table."""
+    if n >= 232:
+        return (8 + 10 * (n - 232)) * 0x10101
+    levels, n = (0, 95, 135, 175, 215, 255), n - 16
+    return levels[n // 36] << 16 | levels[n // 6 % 6] << 8 | levels[n % 6]
 
 
 def _numbers(curses: Any) -> dict[str, int]:

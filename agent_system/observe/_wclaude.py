@@ -62,7 +62,7 @@ _OPENS = {  # only claude's own window has these
     "upgrade": "change the plan",
 }
 _HELP = "Type /name to run a command or skill. Also: " + ", ".join(f"/{n} {h}" for n, h in _MAPPED.items() if n != "help") + "."
-_HELP += " These open claude itself, in this terminal: " + ", ".join(f"/{n}" for n in _OPENS) + "."
+_HELP += " These open claude itself, " + _winlive.WHERE + ": " + ", ".join(f"/{n}" for n in _OPENS) + "."
 
 
 class Claude(_winlive.Driver):
