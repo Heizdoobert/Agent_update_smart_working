@@ -161,6 +161,11 @@ def text(p: _wpane.Pane) -> str:
     return "\n".join("".join(t for t, _ in row).rstrip() for row in p.screen.grid)
 
 
+def end_now(p: _wpane.Pane) -> None:
+    p.stop(0)
+    wait(lambda: (p.pump(), p.ended())[1])  # on macOS a process cannot exit before its output was read
+
+
 def test_it_has_a_terminal_of_its_own_and_learns_its_size(tmp_path: Path) -> None:
     code = (
         "import os, signal, sys, time\n"
@@ -174,7 +179,7 @@ def test_it_has_a_terminal_of_its_own_and_learns_its_size(tmp_path: Path) -> Non
     p.resize(8, 50)
     wait(lambda: "50 8 True" in text(p))
     p.stop(5)
-    wait(p.ended)
+    wait(lambda: (p.pump(), p.ended())[1])
     assert p.fd == -1 and p.ended()
 
 
@@ -212,8 +217,7 @@ def test_keys_paste_and_mouse(tmp_path: Path) -> None:
     p.screen.feed(b"\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h")
     p.keys("\x1b[A\x1b[200~q\x1b[201~\x1b[<64;15;5M\x1b[<64;5;5M")
     assert sent[-1] == b"\x1bOA\x1b[200~q\x1b[201~\x1b[<64;5;3M"
-    p.stop(0)
-    wait(p.ended)
+    end_now(p)
 
 
 class Fake(Driver):
@@ -409,8 +413,7 @@ def test_a_flood_does_not_hold_up_the_keys(tmp_path: Path) -> None:
         start = time.monotonic()
         p.pump()
         assert time.monotonic() - start < 0.5
-    p.stop(0)
-    wait(lambda: (p.pump(), p.ended())[1])
+    end_now(p)
 
 
 def test_answers_do_not_pile_up_for_a_process_that_never_reads(tmp_path: Path) -> None:
@@ -421,16 +424,14 @@ def test_answers_do_not_pile_up_for_a_process_that_never_reads(tmp_path: Path) -
             p.screen.feed(b"\x1b[c" * 1000)
             p.pump()
     assert 0 < len(p._out) < 80_000 and not p.screen.reply
-    p.stop(0)
-    wait(p.ended)
+    end_now(p)
 
 
 def test_a_process_that_closed_its_terminal_is_not_waited_for(tmp_path: Path) -> None:
     p = pane(tmp_path, "import os, time\nfor n in (0, 1, 2): os.close(n)\ntime.sleep(60)")
     wait(lambda: (p.pump(), p.closed)[1])
     assert not p.ended()
-    p.stop(0)
-    wait(p.ended)
+    end_now(p)
 
 
 def test_a_paste_marker_cut_between_two_reads(tmp_path: Path) -> None:
@@ -450,8 +451,7 @@ def test_a_paste_marker_cut_between_two_reads(tmp_path: Path) -> None:
     p.keys("\x1b[20")
     p.keys("0~x")
     assert p.paste
-    p.stop(0)
-    wait(p.ended)
+    end_now(p)
 
 
 def test_what_is_typed_after_the_way_back_is_kept(tmp_path: Path) -> None:
@@ -533,9 +533,10 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
             os.kill(pid, signal.Signals[f"SIG{name}"])
         wait(ended, 25)
     finally:
-        if not status:
+        if not status:  # it failed: say what was on the screen
             os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+            print(out[-3000:])
+            wait(ended)  # reads on: on macOS a process cannot exit while its output is unread
         os.close(master)
         os.close(slave)
     on: set[bytes] = set()
@@ -551,5 +552,4 @@ def test_no_key_suspends_the_cli(tmp_path: Path) -> None:
     wait(lambda: "ready" in text(p))
     p.keys("a\x19b\x1ac\x1b[200~\x1a\x1b[201~\r")  # ^Y suspends on macOS, ^Z everywhere, in line mode; claude acts on ^Z itself
     wait(lambda: r"'a\x19bc\x1a'" in text(p))
-    p.stop(0)
-    wait(p.ended)
+    end_now(p)
