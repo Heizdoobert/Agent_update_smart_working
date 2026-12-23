@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import importlib
 import os
 import re
 import shutil
@@ -1010,9 +1011,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
     if sys.platform == "win32" and not args.once:
-        from agent_system.observe import _wintop  # everything in one window
-
-        return _wintop.run(args)
+        # everything in one window. Imported by name: _wintop imports this module, and a plain import is a cycle
+        wintop = importlib.import_module("agent_system.observe._wintop")
+        return int(wintop.run(args))
     m = build_model(args)
     m.backends = chat.backends()
     if args.once:
