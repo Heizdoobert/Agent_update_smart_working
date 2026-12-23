@@ -65,6 +65,7 @@ class Run:
     ended: float = 0.0
     result: str = ""
     # whether the Chief of Staff has the result: "" = not yet over | waiting | sent | received | no: the user stopped it
+    # | role: Dr. Eggbot prepared a job, and the role has it
     chief: str = ""
     to: str = ""  # the conversation it was sent to
 
@@ -117,7 +118,7 @@ def digest(runs: Iterable[Run], room: int = ROOM) -> tuple[str, list[Run]]:
     """(the results as a part of a message, the runs that are in it): the newest that fit, the oldest of them first."""
     used: list[Run] = []
     said: list[str] = []
-    for r in sorted((r for r in runs if r.state in OVER), key=lambda r: -r.ended):
+    for r in sorted((r for r in runs if r.state in OVER and r.chief != "role"), key=lambda r: -r.ended):
         what = f"[{r.role} · {r.platform} {r.model} · {r.state}] {r.title}\n{r.result or 'It gave no answer.'}"
         if used and len(what) > room:
             break
@@ -159,7 +160,7 @@ class Pool:
     def _run(self, conv: chat.Conv) -> Run | None:
         """The present job of a conversation; None if it has no role of a team."""
         if isinstance(conv, Kid):
-            role, lead = conv.role if conv.root.team else "", conv.parent.id
+            role, lead = conv.role if conv.root.team or conv.prepares else "", conv.parent.id
         else:
             duty = getattr(conv, "duty", None)
             role, lead = duty.kind if duty else "", ""
@@ -221,7 +222,9 @@ class Pool:
         if len(said) > RESULT:
             said = f"{said[:RESULT]}\n[{len(said) - RESULT} more characters in its session]"
         run.state, run.ended, run.result, run.needs = conv.state, time.time(), said, ""
-        if isinstance(conv, Kid):
+        if isinstance(conv, Kid) and conv.prepares:
+            run.chief = "role"
+        elif isinstance(conv, Kid):
             root = conv.root
             # its answer is the result of a tool of its lead, unless the turn or the process of that one ended before
             lost = conv.state == "stopped" and conv.error and not isinstance(conv.parent, Kid)
@@ -351,7 +354,8 @@ class Pool:
     def chief(self, app: Any, r: Run) -> str:
         """Whether the Chief of Staff has it, in words."""
         if r.chief != "waiting":
-            return {"": "", "sent": "on its way", "received": "received", "no": "not sent, stopped by you"}[r.chief]
+            words = {"": "", "sent": "on its way", "received": "received", "no": "not sent, stopped by you", "role": "went to the role"}
+            return words[r.chief]
         chief = next((c for c in app.m.roots if c.team and not c.closing and r in self._for(c, app.m.roots)), None)
         if r.key not in self.runs:
             return "never received"

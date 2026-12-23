@@ -73,7 +73,9 @@ def chief(hub: _wintop.App) -> _winlive.Live:
     return cos
 
 
-def job(hub: _wintop.App, role: str = "researcher", said: str = "found it", error: str = "", name: str = "codex", cwd: str = "") -> _winlive.Live:
+def job(
+    hub: _wintop.App, role: str = "researcher", said: str = "found it", error: str = "", name: str = "codex", cwd: str = ""
+) -> _winlive.Live:
     conv = add(hub, name, role, cwd)
     say(hub, conv, f"task for {role}")
     end(conv, said, error)
@@ -248,12 +250,12 @@ def test_a_command_is_no_job(hub: _wintop.App) -> None:
 def test_a_job_on_another_platform_gets_the_pool(config: Path, tmp_path: Path) -> None:  # noqa: F811
     cfg = abroad()
     file = str(tmp_path / "a $HOME b" / "1.json")
-    args = _wteam.launch_args(cfg, file)
+    args = [a for a in _wteam.launch_args(cfg, file) if a != "--include-hook-events"]  # it takes no value
     flags = dict(zip(args[::2], args[1::2], strict=True))
     server = json.loads(flags["--mcp-config"])["mcpServers"][_wteam.SERVER]["args"]
     assert "$" not in server[-1] and json.loads(server[-1]) == os.path.dirname(file)
     assert file in flags["--append-system-prompt"] and file in json.loads(flags["--agents"])["researcher"]["prompt"]
-    assert json.loads(flags["--settings"]).keys() == {"permissions"} and "allow" not in flags["--settings"]
+    assert json.loads(flags["--settings"]).keys() == {"permissions", "hooks"} and "allow" not in flags["--settings"]
 
 
 @pytest.mark.parametrize(("h", "w"), [(45, 160), (24, 80), (14, 60)])

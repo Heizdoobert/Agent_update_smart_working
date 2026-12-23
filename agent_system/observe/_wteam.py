@@ -35,6 +35,8 @@ CANNOT = {
 }
 BEYOND = {"codex": ". Your own Codex rules, MCP servers and connectors are not held by its sandbox"}  # in a conversation of its own
 BOOT = "import sys; sys.path.insert(0, sys.argv[1]); from agent_system.observe._wteamrun import main; sys.exit(main(*sys.argv[2:]))"
+EGG = "import sys; sys.path.insert(0, sys.argv[1]); from agent_system.observe._wegg import main; sys.exit(main())"
+EGG_SECS = 180  # that Dr. Eggbot may take for one job
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,99}")  # it goes into a command: no option and nothing for a shell
 
 NAME = "team"  # in the playbook field of the picker
@@ -60,7 +62,7 @@ class Role(NamedTuple):
 ROLES: dict[str, Role] = {
     "eggbot": Role(
         "Meta-Agent",
-        "Designs agents, guardrails; mends prompts. On request.",
+        "Prepares each job before its role gets it. Mends prompts.",
         "opus",
         READ,
         "You design agents and repair the instructions of agents that fail.\n"
@@ -307,6 +309,11 @@ def away(cfg: Config) -> dict[str, tuple[str, str]]:
     return {k: (platform(cfg[k]), cfg[k]["model"]) for k in _members(cfg) if platform(cfg[k]) != "claude"}
 
 
+def egg(cfg: Config) -> tuple[str, str] | None:
+    """(platform, model) of Dr. Eggbot if he prepares the jobs."""
+    return (platform(cfg["eggbot"]), cfg["eggbot"]["model"]) if cfg["eggbot"]["active"] else None
+
+
 def duty(cfg: Config, kind: str) -> Duty:
     tools = set(ROLES[kind].tools)
     return Duty(kind, _text(cfg[kind]), bool(tools & set(EDIT)), bool(tools & set(SHELL)))
@@ -393,7 +400,12 @@ def brief(cfg: Config, pool: str = "") -> str:
     if on:
         out.append("- An agent knows only its brief: give it the goal, the paths, the results so far and what counts as done.")
     if "eggbot" in on:
-        out.append("- eggbot is outside the order of work: call it only when the user asks for it.")
+        out.append(
+            "- agent-top lets eggbot prepare every job by itself before the role gets it: your brief stays, he adds to it. "
+            "Never call eggbot for that. Call it only when the user asks for it."
+        )
+    else:
+        out.append("- Nobody prepares the jobs in this team.")
     if "reviewer" not in on:
         out.append("- Nobody checks the work in this team: say so to the user when you report a result.")
     return "\n".join([*out, "- End with what was done, the evidence for it, and what is still open."])
@@ -411,7 +423,14 @@ def launch_args(cfg: Config, pool: str = "") -> list[str]:
     args += ["--mcp-config", _server(cfg, pool)] if far else []
     # mode "auto" judges a call by its title and brief, not by what the other CLI may do: for one that writes, the user is asked
     ask = [f"mcp__{SERVER}__{k}" for k in far if duty(cfg, k).writes]
-    args += ["--settings", json.dumps({"permissions": {"ask": ask}})] if ask else []
+    more: dict[str, Any] = {"permissions": {"ask": ask}} if ask else {}
+    if egg(cfg) and on != ["eggbot"]:
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        # it reads the team itself, so that nothing of it stands here; it decides nothing: claude asks as before
+        hook = {"type": "command", "command": sys.executable, "args": ["-I", "-c", EGG, root], "timeout": EGG_SECS + 60}
+        more["hooks"] = {"PreToolUse": [{"matcher": f"Agent|mcp__{SERVER}__.*", "hooks": [hook]}]}
+        args.append("--include-hook-events")
+    args += ["--settings", json.dumps(more)] if more else []
     return [*args, "--append-system-prompt", brief(cfg, pool)]
 
 

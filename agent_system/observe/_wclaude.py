@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Any
 
-from agent_system.observe import _winlive, _wusage, chat
+from agent_system.observe import _winlive, _wrole, _wusage, chat
 
 _ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}  # task status -> kid state
 _BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
@@ -71,6 +71,25 @@ _OPENS = {  # only claude's own window has these
 }
 _HELP = "Type /name to run a command or skill. Also: " + ", ".join(f"/{n} {h}" for n, h in _MAPPED.items() if n != "help") + "."
 _HELP += " These open claude itself, " + _winlive.WHERE + ": " + ", ".join(f"/{n}" for n in _OPENS) + "."
+
+
+def work(duty: _winlive.Duty, model: str) -> tuple[list[str], dict[str, str]]:
+    """(command, more environment) of one run that takes its prompt from stdin: here for Dr. Eggbot, who only reads."""
+    argv = ["claude", "-p", "--model", model, "--output-format", "json", "--no-session-persistence", "--safe-mode"]
+    argv += ["--max-budget-usd", "0.50", "--tools", "Read,Grep,Glob", "--system-prompt", f"You are {duty.kind}, one role of a team."]
+    keep = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")  # who is logged in
+    return argv, {k: os.environ[k] for k in keep if k in os.environ}
+
+
+def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
+    """(answer, the model that did it, what it cost)."""
+    try:
+        d = json.loads(out)
+        cost = d.get("total_cost_usd")
+        model = max(d.get("modelUsage") or {"": {}}, key=lambda m: (d.get("modelUsage") or {}).get(m, {}).get("costUSD", 0))
+        return str(d.get("result") or d.get("subtype") or "").strip(), model, f"${cost:.4f}" if cost is not None else "cost unknown"
+    except _BAD:
+        return "", "", "no result"
 
 
 class Claude(_winlive.Driver):
@@ -445,6 +464,7 @@ class Claude(_winlive.Driver):
             if b["type"] == "tool_use":
                 conv.owner[b["id"]] = who
                 who.tool(b["id"], ("↳ " if sub and who is conv else "") + b["name"], inp=b["input"])
+                self._egg(conv, who, b)
                 self._hand_out(conv, who, b)
             elif b["type"] == "tool_result":
                 owner = conv.owner.get(b["tool_use_id"], who)
@@ -458,6 +478,34 @@ class Claude(_winlive.Driver):
             elif who is not conv and not any(i.kind == "user" for i in who.items):
                 who.add(chat.Item("user", b["text"]))
 
+    def _egg(self, conv: _winlive.Live, who: chat.Conv, b: dict[str, Any]) -> None:
+        """Dr. Eggbot prepares that job first, as a hook of the call (`_wegg`): he has a row before that of the role."""
+        far, inp, key = str(b["name"]).removeprefix(TOOL), b["input"], f"egg:{b['id']}"
+        role = far if far in conv.away else str(inp.get("subagent_type") or "general-purpose") if b["name"] == "Agent" else ""
+        if not conv.egg or role in ("", "eggbot") or key in conv.kids:
+            return
+        what = chat.clean(str(inp.get("title") or inp.get("description") or "")[:200])
+        kid = conv.kid(key, who, "eggbot", f"prepares {_wrole.SHORT.get(role, role)}: {what}")
+        kid.show_egg(conv.egg, role, str(inp.get("brief") or inp.get("prompt") or ""))
+        conv.mem.setdefault("away", set()).add(key)
+
+    @staticmethod
+    def _egg_over(conv: _winlive.Live, call: Any, role: _winlive.Kid | None = None) -> None:
+        """The call went on. Normally the hook has said before how it went."""
+        if egg := conv.kids.get(f"egg:{call}"):
+            egg.next = role or egg.next
+            egg.egg_done("Dr. Eggbot did not run, or was cut off: the role got its brief as it was.", False)
+
+    def _hook(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
+        from agent_system.observe import _wegg
+
+        out = str(d.get("stdout") or "")
+        if d.get("hook_event") != "PreToolUse" or not (m := _wegg.SAID.search(out)) or not (egg := conv.kids.get(f"egg:{m[2]}")):
+            return
+        new = json.loads(out)["hookSpecificOutput"]["updatedInput"]
+        given = next(i.text for i in egg.items if i.kind == "user")
+        egg.egg_done(str(new.get("brief") or new.get("prompt"))[len(given) :].strip(), m[1] == "prepared")
+
     def _hand_out(self, conv: _winlive.Live, who: chat.Conv, b: dict[str, Any]) -> None:
         """A tool of `_wteamrun` is a job of a role on another CLI: it gets a row of its own, with that platform and model."""
         kind = str(b["name"]).removeprefix(TOOL)
@@ -468,8 +516,11 @@ class Claude(_winlive.Driver):
         kid.backend, kid.model = _winlive.Driver(platform), model
         kid.add(chat.Item("user", str(inp.get("brief") or "")))
         conv.mem.setdefault("away", set()).add(b["id"])
+        if egg := conv.kids.get(f"egg:{b['id']}"):
+            egg.next = kid
 
     def _came_back(self, conv: _winlive.Live, b: dict[str, Any]) -> None:
+        self._egg_over(conv, b["tool_use_id"])
         if b["tool_use_id"] not in conv.mem.get("away", ()):
             return
         kid, out = conv.kids[b["tool_use_id"]], chat._text(b.get("content") or "")
@@ -499,6 +550,8 @@ class Claude(_winlive.Driver):
             if uid := next((u for u in conv.unread if said.endswith(sent[u])), ""):
                 conv.add(chat.Item("note", said, status="fail"))
                 self._taken(conv, [uid])
+        elif sub == "hook_response":
+            self._hook(conv, d)
         elif sub == "permission_denied":
             conv.owner.get(d["tool_use_id"], conv).tool(d["tool_use_id"], d.get("tool_name") or "", status="denied")
         elif sub == "status":
@@ -527,6 +580,7 @@ class Claude(_winlive.Driver):
         parent = conv.kids.get(d.get("parent_task_id") or "")
         kid = conv.kid(key, parent, d.get("subagent_type") or "", d.get("description") or "")
         conv.mem.setdefault("by_tool", {}).setdefault(d.get("tool_use_id"), key)
+        self._egg_over(conv, d.get("tool_use_id"), kid)
         kid.wake()
         prompt = d.get("prompt")  # a background sub-agent gets no `user` message with it
         last = next((i.text for i in reversed(kid.items) if i.kind == "user"), None)
@@ -588,6 +642,7 @@ class Claude(_winlive.Driver):
             raise TypeError("input")
         agent = r.get("agent_id")
         call = str(r.get("tool_use_id") or "")
+        self._egg_over(conv, call)
         why, far = str(r.get("decision_reason") or r.get("description") or ""), call in conv.mem.get("away", ())
         who = conv.kids[call] if far else conv.kid(agent) if agent else conv.owner.get(call, conv)
         if far:

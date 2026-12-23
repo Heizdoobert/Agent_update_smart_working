@@ -72,8 +72,9 @@ def press(a: _wintop.App, *keys: str) -> None:
 
 
 def args_of(cfg: _wteam.Config) -> tuple[dict[str, str], dict[str, Any]]:
-    args = _wteam.launch_args(cfg)
+    args = [a for a in _wteam.launch_args(cfg) if a != "--include-hook-events"]  # it takes no value
     flags = dict(zip(args[::2], args[1::2], strict=True))
+    assert json.loads(flags.pop("--settings", '{"hooks": 1}')).keys() == {"hooks"}  # the one of Dr. Eggbot
     assert flags.keys() <= {"--model", "--agents", "--append-system-prompt"}  # never a flag about permissions
     return flags, json.loads(flags.get("--agents", "{}"))
 
@@ -326,11 +327,11 @@ def abroad() -> _wteam.Config:
 
 def test_roles_on_other_platforms_are_tools_and_no_agents() -> None:
     cfg = abroad()
-    args = _wteam.launch_args(cfg)
+    args = [a for a in _wteam.launch_args(cfg) if a != "--include-hook-events"]  # it takes no value
     flags = dict(zip(args[::2], args[1::2], strict=True))
     assert flags.keys() == {"--model", "--agents", "--mcp-config", "--settings", "--append-system-prompt"}
     # one that writes is asked for, also in mode auto; nothing is ever allowed here
-    assert json.loads(flags["--settings"]) == {"permissions": {"ask": [_wclaude.TOOL + "builder"]}}
+    assert json.loads(flags["--settings"])["permissions"] == {"ask": [_wclaude.TOOL + "builder"]}
     assert json.loads(flags["--agents"]).keys() == {"eggbot", "engineering-lead", "researcher"}
     ((name, server),) = json.loads(flags["--mcp-config"])["mcpServers"].items()
     jobs = json.loads(server["args"][-1])

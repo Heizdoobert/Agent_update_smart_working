@@ -17,14 +17,14 @@ import sys
 import threading
 from typing import Any
 
-from agent_system.observe import _wcodex, _whold, _wopencode, _wpool, _wteam, chat, redact
+from agent_system.observe import _wclaude, _wcodex, _whold, _wopencode, _wpool, _wteam, chat, redact
 from agent_system.observe._winlive import Duty
 from agent_system.observe._wrole import TEAM
 
 if sys.platform == "win32":
     from agent_system.observe import _winproc
 
-CLIS: dict[str, Any] = {"codex": _wcodex, "opencode": _wopencode}  # each with `work` and `worked`
+CLIS: dict[str, Any] = {"claude": _wclaude, "codex": _wcodex, "opencode": _wopencode}  # each with `work` and `worked`
 BEAT = 20.0  # seconds between signs of life, so that claude does not take a long job for a dead one
 LATE = 5.0  # seconds for the last output; one that could not be ended may keep the pipe open for ever
 MOST = 1_000_000  # bytes of an answer: a job that writes more is ended
@@ -43,7 +43,8 @@ SCHEMA = {
 class Job:
     """One run of a CLI, which can be ended from another thread, also before it has started."""
 
-    def __init__(self) -> None:
+    def __init__(self, cwd: str | None = None) -> None:
+        self.cwd = cwd  # None = that of this process
         self.proc: subprocess.Popen[bytes] | None = None
         self.gone = self.big = False
         self.out, self.err = bytearray(), bytearray()
@@ -62,7 +63,7 @@ class Job:
             argv = [sys.executable, "-I", "-c", _whold.BOOT, root, str(os.getpid()), *argv]
         with self._lock:
             if not self.gone:
-                self.proc = popen(argv, env=env, start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe)
+                self.proc = popen(argv, cwd=self.cwd, env=env, start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe)
             return self.proc
 
     def talk(self, p: subprocess.Popen[bytes], given: bytes, beat: Any) -> None:
@@ -134,7 +135,7 @@ def run(kind: str, r: dict[str, Any], brief: str, job: Job, beat: Any) -> tuple[
     duty = Duty(kind, r["text"], r["writes"], r["shell"])
     argv, more = cli.work(duty, r["model"])
     text = brief
-    if r["platform"] == "codex":  # it has no other place for them that a .cmd shim could take
+    if r["platform"] != "opencode":  # it has no other place for them that a .cmd shim could take
         text = f"Your role in a team:\n{duty.text}\n\nYour job, from the lead of the team:\n{brief}"
     # what claude gives its own children stays here, like the socket and the token of the session; keys of providers go on
     env = {k: v for k, v in chat.private_env().items() if not k.startswith("CLAUDE")}

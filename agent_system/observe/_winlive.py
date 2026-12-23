@@ -182,6 +182,22 @@ class Kid(chat.Conv):
         super().__init__(root.n, root.backend, root.cwd, [], root.emit)
         self.root, self.key, self.parent, self.role, self.desc, self.model = root, key, parent, role, desc, ""
         self.state, self.started = "running", time.monotonic()
+        self.prepares = ""  # it is Dr. Eggbot, who prepares a job for that role (`_wegg`)
+        self.next: Kid | None = None  # and this is that job
+
+    def show_egg(self, who: tuple[str, str], role: str, request: str) -> None:
+        """`who`: his platform and model. He is no sub-agent of the CLI, so nothing can be written to him."""
+        self.backend, self.model, self.prepares = Driver(who[0]), who[1], role
+        self.add(chat.Item("user", request))
+
+    def egg_done(self, said: str, ok: bool) -> None:
+        if self.state != "running":
+            return
+        if self.root.stop_at:
+            self.end("stopped")
+            return
+        self.add(chat.Item("text", said))
+        self.end("done" if ok else "failed", "" if ok else said)
 
     @property
     def id(self) -> str:
@@ -227,6 +243,8 @@ class Live(chat.Conv):
         self.team = False  # its main agent is the Chief of Staff of _wteam
         self.away: dict[str, tuple[str, str]] = {}  # roles of that team on another CLI -> (platform, model)
         self.duty: Duty | None = None  # the conversation itself has a role of the team
+        self.egg: tuple[str, str] | None = None  # platform and model of Dr. Eggbot, who prepares each job of a role first
+        self.prep: Any = None  # he is at work on the message that is to be sent: `_wegg.Prep`
         self.playbook = ""  # a name from _wplaybook; its arguments are part of `extra`
         self.commands: dict[str, str] = {}  # what may follow "/" (without it) -> one-line help, as the CLI reported it
         self.kids: dict[str, Kid] = {}  # in order of appearance
@@ -246,7 +264,7 @@ class Live(chat.Conv):
         """Start a turn; while one runs, send it into that turn, or queue it if the CLI cannot take it now."""
         if self.closing:
             return False
-        if self.proc and self.state == "running" and not (self.waiting or self.leaving or self.stop_at):
+        if self.proc and self.state == "running" and not (self.waiting or self.leaving or self.stop_at or self.prep):
             if uid := self.backend.steer(self, prompt):
                 self.unread[uid] = shown or prompt
                 self.add(chat.Item("user", shown or prompt))
@@ -276,7 +294,7 @@ class Live(chat.Conv):
         """End the turn and the sub-agents. The process stays for the next message unless it does not react."""
         self._deny_all()
         self.waiting.clear()
-        if not self.proc:
+        if self._unprepared() or not self.proc:
             return
         if self.stop_at:  # asked twice
             self._signal()
@@ -288,7 +306,18 @@ class Live(chat.Conv):
             if kid.state == "running":
                 self.backend.stop_kid(self, kid)
 
+    def _unprepared(self) -> bool:
+        """End what Dr. Eggbot does for the next message, and with it that turn. False = he does nothing."""
+        prep, self.prep = self.prep, None
+        if prep:
+            prep.stop()
+            self.finish("stopped")
+        return bool(prep)
+
     def stop_kid(self, kid: Kid) -> None:
+        if self.prep and kid is self.prep.kid:
+            self._unprepared()
+            return
         asks = [a for a in self.asks if a.who is kid]
         for ask in asks:
             self.answer(ask, False)
@@ -307,6 +336,7 @@ class Live(chat.Conv):
         """
         self._deny_all()
         self.waiting.clear()
+        self._unprepared()
         if self.proc and not self.leaving:
             self.leaving = True
             self.stop_at, self.kills = time.monotonic() + EXIT_SECS, 1
@@ -378,7 +408,11 @@ class Live(chat.Conv):
         self.state, self.error, self.started, self.stop_at, self.kills = "running", "", time.monotonic(), 0.0, 0
         self.asked = self.started
         self.emit(self, "Start", "")
-        if self.proc or self._start():
+        if self.duty and self.egg and not prompt.startswith("/"):
+            from agent_system.observe import _wegg
+
+            self.prep = _wegg.Prep(self, prompt)  # `pump` goes on
+        elif self.proc or self._start():
             self.backend.prompt(self, prompt)
 
     def _start(self) -> bool:
@@ -418,6 +452,11 @@ class Live(chat.Conv):
             pass  # the CLI is gone; `pump` reports how it ended
 
     def pump(self) -> bool:
+        if self.prep and (prompt := self.prep.done()):
+            self.prep = None
+            if self.proc or self._start():
+                self.backend.prompt(self, prompt)
+            return True
         if not self.proc:
             return False
         busy = self.state == "running" and not self.stop_at

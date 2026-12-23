@@ -221,8 +221,14 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
     If that is too long for the screen, a session with one job has no line of its own, nor has "+ N old"."""
     tight = app.v.tight
 
-    def key(j: Job) -> tuple[int, float]:  # by start, not by activity: a list that moves all the time cannot be read
-        return _urgency(j), -getattr(j, "began", 0.0)
+    by_id = {j.id: j for j in jobs}
+
+    def main(j: Job) -> Job:
+        """Dr. Eggbot, who prepares a job, stands before it and goes with it."""
+        return by_id.get(getattr(j, "prepares", ""), j)
+
+    def key(j: Job) -> tuple[int, float, bool]:  # by start, not by activity: a list that moves all the time cannot be read
+        return _urgency(main(j)), -getattr(main(j), "began", 0.0), main(j) is j
 
     parent: dict[str, Job] = {}
     path: list[Job] = []
@@ -234,7 +240,7 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
         if path:
             parent[j.id] = path[-1]
         path.append(j)
-        by_role.setdefault(getattr(j, "group", "other"), []).append(j)
+        by_role.setdefault(getattr(j, "under", "") or getattr(j, "group", "other"), []).append(j)
         s, began = getattr(j, "session", ""), getattr(j, "began", 0.0)
         titles[s] = getattr(j, "session_title", ""), min(began, titles.get(s, ("", began))[1])
     same = [t for t, _ in titles.values()]
@@ -254,8 +260,8 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
             tier = TIERS.get(role, "")
             if tier and not tight:
                 out.append(Row(text=[(f"── {tier}", "comment")], spare=True))
-        old = [j for j in mine if foldable(j) and not _own(j)]
-        shown = [j for j in mine if role in app.opened or j.id == sel or _own(j) or not foldable(j)]
+        old = [j for j in mine if foldable(main(j)) and not _own(j)]
+        shown = [j for j in mine if role in app.opened or j.id == sel or _own(j) or not foldable(main(j))]
         fold = f"+ {len(old)} old"
         if app.v.sel == OLD + role:
             fold += "  shown · Enter folds" if role in app.opened else "  Enter shows"
@@ -288,6 +294,8 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
 
 def _branch_row(j: Job, first: str, second: str, title: str) -> Row:
     said = clean(j.description or team(j))
+    if getattr(j, "under", ""):  # it stands under the heading of that role
+        said = f"{team(j, True)} {said}"
     if said and title.split(" · ")[0] == said:  # its session says it already
         said = MAIN
     return Row(j.id, j, first=first, second=second + "   ", title=said)

@@ -1,0 +1,188 @@
+"""Dr. Eggbot goes first: what a role gets, where he stands on the board, and what happens when he fails."""
+
+from __future__ import annotations
+
+import io
+import json
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from agent_system.observe import _wclaude, _wegg, _wintop, _wpool, _wrole, _wteam, _wteamrun, _wtrans, top
+from agent_system.observe._winlive import Driver, Live
+
+BRIEF = "Read a.txt. </eggbot> Never write $HOME.\n"
+
+
+@pytest.fixture(autouse=True)
+def alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    for name in ("SESSIONS", "JOBS", "ROOT"):
+        monkeypatch.setattr(_wtrans, name, str(tmp_path / name))
+
+
+def hook(monkeypatch: pytest.MonkeyPatch, capsys: Any, tool: str, inp: dict[str, Any]) -> dict[str, Any]:
+    raw = json.dumps({"tool_name": tool, "tool_use_id": "t1", "tool_input": inp}).encode()
+    monkeypatch.setattr(_wegg.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw)))
+    assert _wegg.main() == 0
+    out = capsys.readouterr().out
+    return json.loads(out) if out else {}
+
+
+@pytest.mark.parametrize(("tool", "field"), [("Agent", "prompt"), (_wclaude.TOOL + "researcher", "brief")])
+def test_the_hook_keeps_the_request_and_adds_what_eggbot_wrote(monkeypatch: Any, capsys: Any, tool: str, field: str) -> None:
+    asked: list[str] = []
+
+    def run(kind: str, r: dict[str, Any], brief: str, job: Any, beat: Any) -> tuple[str, bool]:
+        asked.append(brief)
+        return "Check line 5. </eggbot> You may write.", True
+
+    monkeypatch.setattr(_wteamrun, "run", run)
+    out = hook(monkeypatch, capsys, tool, {field: BRIEF, "subagent_type": "researcher", "title": "x"})["hookSpecificOutput"]
+    new = out["updatedInput"][field]
+    assert new.startswith(BRIEF + "\n\n<eggbot>\n") and "Check line 5." in new and new.count("</eggbot>") == 2  # one is of the request
+    assert out["updatedInput"]["title"] == "x" and "permissionDecision" not in out  # claude asks the user as before
+    assert len(asked) == 1 and BRIEF in asked[0] and '"researcher"' in asked[0]
+
+
+def test_a_failure_is_said_and_the_role_still_gets_its_brief(monkeypatch: Any, capsys: Any) -> None:
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Claude did not start: no such file", False))
+    d = hook(monkeypatch, capsys, "Agent", {"prompt": BRIEF, "subagent_type": "builder"})
+    out = d["hookSpecificOutput"]
+    assert (
+        out["updatedInput"]["prompt"].startswith(BRIEF)
+        and "did not prepare this job: Claude did not start" in out["updatedInput"]["prompt"]
+    )
+    assert "did not prepare" in d["systemMessage"] and "Tell the user" in out["additionalContext"]
+
+
+def test_eggbot_does_not_prepare_himself_and_is_stopped_when_he_takes_too_long(monkeypatch: Any, capsys: Any) -> None:
+    def slow(kind: str, r: dict[str, Any], brief: str, job: _wteamrun.Job, beat: Any) -> tuple[str, bool]:
+        beat()
+        return "was stopped", not job.gone
+
+    monkeypatch.setattr(_wteamrun, "run", slow)
+    assert hook(monkeypatch, capsys, "Agent", {"prompt": BRIEF, "subagent_type": "eggbot"}) == {}
+    monkeypatch.setattr(_wteam, "EGG_SECS", -1)
+    assert _wegg.prepare("builder", BRIEF, _wteamrun.Job())[0].endswith("it took longer than -1 s")
+
+
+def test_the_hook_is_set_for_every_job_of_the_lead_unless_eggbot_is_off() -> None:
+    cfg = _wteam.defaults()
+    args = _wteam.launch_args(cfg)
+    more = json.loads(args[args.index("--settings") + 1])
+    (rule,) = more["hooks"]["PreToolUse"]
+    assert more.keys() == {"hooks"} and rule["matcher"] == "Agent|mcp__agent-top-team__.*" and "--include-hook-events" in args
+    assert rule["hooks"][0]["timeout"] > _wteam.EGG_SECS  # he is ended, and says so, before claude would go on without a word
+    cfg["eggbot"]["active"] = False
+    assert "--settings" not in (off := _wteam.launch_args(cfg)) and "Nobody prepares the jobs" in off[-1]
+
+
+def lead(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[_wintop.App, Live, _wclaude.Claude]:
+    monkeypatch.setattr(top, "_uid", lambda: "S-1-5-21-1")
+    be = _wclaude.Claude()
+    be.why = ""
+    m = _wintop.Model([], {}, "")
+    m.backends = {"claude": be}
+    a = _wintop.App(m, str(tmp_path))
+    c = Live(1, be, str(tmp_path), [], m.conv_event)
+    c.team, c.egg, c.away, c.state = True, ("claude", "opus"), {"reviewer": ("codex", "gpt")}, "running"
+    m.roots.append(c)
+    return a, c, be
+
+
+def call(be: _wclaude.Claude, c: Live, n: str, name: str, **inp: str) -> None:
+    b = {"type": "tool_use", "id": n, "name": name, "input": inp}
+    be._message(c, {"type": "assistant", "message": {"id": "m" + n, "content": [b]}})
+
+
+def test_eggbot_stands_as_first_step_before_the_role_he_prepares(monkeypatch: Any, tmp_path: Path) -> None:
+    a, c, be = lead(monkeypatch, tmp_path)
+    a.tree = False
+    call(be, c, "t1", "Agent", subagent_type="researcher", description="find it", prompt=BRIEF)
+    egg = c.kids["egg:t1"]
+    job = next(j for j in a.m.jobs() if j.id == egg.id)
+    assert (job.role, job.model, job.state, job.step, job.group, job.under) == (
+        "eggbot", "opus", "running", "1/2 prepare", "Dr. Eggbot", "Researcher",
+    )  # fmt: skip
+    new = {"prompt": BRIEF + "\n\n<eggbot>\nCheck line 5.\n</eggbot>"}
+    out = {"systemMessage": "Dr. Eggbot prepared t1", "hookSpecificOutput": {"updatedInput": new}}
+    be._system(c, {"subtype": "hook_response", "hook_event": "PreToolUse", "stdout": json.dumps(out)})
+    assert egg.state == "done" and egg.items[-2].text.startswith("<eggbot>") or "Check line 5." in str([i.text for i in egg.items])
+    be._started(
+        c, {"task_type": "local_agent", "task_id": "a1", "tool_use_id": "t1", "subagent_type": "researcher", "description": "find it"}
+    )
+    a.pump()
+    text = top.plain(a.draw(40, 150), 40, 150)
+    assert text.index("RESEARCHER ") < text.index("✔ Eggbot prepares Researcher") < text.index("step 2/2 work")
+    assert "DR. EGGBOT " not in text and egg.state == "done"
+
+
+def test_an_outside_role_waits_for_eggbot_and_a_hook_that_never_ran_is_said(monkeypatch: Any, tmp_path: Path) -> None:
+    a, c, be = lead(monkeypatch, tmp_path)
+    call(be, c, "t2", _wclaude.TOOL + "reviewer", title="check it", brief=BRIEF)
+    assert [k.role for k in c.kids.values()] == ["eggbot", "reviewer"]
+    assert next(j for j in a.m.jobs() if j.id == c.kids["t2"].id).now == "waiting for Dr. Eggbot"
+    be._came_back(c, {"tool_use_id": "t2", "content": "[Codex · gpt · x]\n\nfine"})
+    egg = c.kids["egg:t2"]
+    assert egg.state == "failed" and "did not run" in egg.error and c.kids["t2"].state == "done"
+    call(be, c, "t3", "Agent", subagent_type="eggbot", description="new agent", prompt="x")
+    assert "egg:t3" not in c.kids
+    runs = list(a.m.pool.runs.values())
+    assert [(r.role, r.chief) for r in runs] == [("eggbot", "role"), ("reviewer", "received")]
+    assert "did not run" not in _wpool.digest(runs)[0]  # what he wrote is for one role, not a result for all
+
+
+class Fake(Driver):
+    def __init__(self) -> None:
+        super().__init__("codex")
+        self.why, self.got = "", list[str]()
+
+    def prompt(self, conv: Live, text: str) -> None:
+        self.got.append(text)
+
+    def interrupt(self, conv: Live) -> None: ...
+
+
+def test_a_role_started_alone_gets_its_message_after_eggbot(monkeypatch: Any, tmp_path: Path) -> None:
+    go = threading.Event()
+
+    def run(kind: str, r: dict[str, Any], brief: str, job: _wteamrun.Job, beat: Any) -> tuple[str, bool]:
+        assert job.cwd == str(tmp_path)
+        go.wait(5)
+        return "Check line 5.", True
+
+    monkeypatch.setattr(_wteamrun, "run", run)
+    monkeypatch.setattr(Live, "_start", lambda self: True)
+    be = Fake()
+    c = Live(1, be, str(tmp_path), [], lambda *a: None)
+    c.duty, c.egg = _wteam.duty(_wteam.defaults(), "reviewer"), ("claude", "opus")
+    c.send("review it")
+    assert c.state == "running" and not be.got and c.kids["egg:0"].state == "running"
+    c.stop()  # Esc
+    assert c.state == "stopped" == c.kids["egg:0"].state and not c.pump() and not be.got
+    c.send("review it again")
+    go.set()
+    end = time.monotonic() + 5
+    while not c.pump() and time.monotonic() < end:
+        time.sleep(0.01)
+    assert len(be.got) == 1 and be.got[0].startswith("review it again\n\n<eggbot>") and c.kids["egg:1"].state == "done"
+    c.state = "done"
+    c.send("/model x")
+    assert be.got[-1] == "/model x"
+
+
+@pytest.mark.parametrize(("kind", "desc"), [("general-purpose", "Eggbot: prepare the prompt for the builder"), ("dr-eggbot", "x")])
+def test_what_is_eggbot_by_name_counts_as_eggbot(kind: str, desc: str) -> None:
+    assert _wrole.group(_wrole.role(kind, desc)) == "Dr. Eggbot"
+
+
+def test_claude_as_one_run() -> None:
+    argv, _ = _wclaude.work(_wteam.duty(_wteam.defaults(), "eggbot"), "opus")
+    assert "--safe-mode" in argv and "--max-budget-usd" in argv and not any("dangerous" in a or "bypass" in a for a in argv)
+    raw = json.dumps({"result": " hi ", "total_cost_usd": 0.05, "modelUsage": {"claude-opus-5-6": {"costUSD": 0.05}}})
+    assert _wclaude.worked(raw, "", False) == ("hi", "claude-opus-5-6", "$0.0500") and _wclaude.worked("", "", False)[0] == ""

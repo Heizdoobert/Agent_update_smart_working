@@ -32,6 +32,7 @@ from agent_system.observe.chat import Line, clean, clip, wid
 
 PIPELINE = (
     (_wteam.CHIEF, "CoS", "cyan"),
+    ("eggbot", "Egg", "cyan"),
     ("engineering-lead", "Lead", "cyan"),
     ("builder", "Build", "purple"),
     ("reviewer", "QA", "purple"),
@@ -642,6 +643,7 @@ class Hub:
                 root = Live(len(roots) + 1, be, v.cwd, extra, app.m.conv_event)
                 roots.append(root)
             root.backend, root.extra, root.cwd, root.duty = be, extra, v.cwd, _wteam.duty(self.cfg, self.kind)
+            root.egg = _wteam.egg(self.cfg) if self.kind != "eggbot" else None
             root.model = own["model"]
             v.only_run = self.only = False  # else its row may be hidden on the way back
             app.enter(root.id)
@@ -986,7 +988,7 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
         state = state_of(kind, jobs)
         sign, colour = SIGNS[state]
         if i:
-            left.append(("  ──▶  " if roomy else " ▶ " if c.w >= 76 else " ", "purple" if i == 3 else "cyan"))
+            left.append(("  ──▶  " if roomy else " ▶ " if c.w >= 76 else " ", "purple" if i == 4 else "cyan"))
         left += [(name + " ", style), (sign, colour if state != "running" else style)]
     needs = sum(bool(j.needs_you) for j in jobs)
     left += [*bar, (f"{needs} NEED YOU", "goldb") if needs else ("0 need you", "dim")]

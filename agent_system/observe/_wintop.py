@@ -195,6 +195,8 @@ class Job(top.Job):
     progress: tuple[int, int | None] | None = None  # finished, all: the steps of a plan or playbook, or the agent's own tasks
     unit: str = "steps"  # "" for its own tasks
     group: str = "other"  # heading in the role view
+    prepares: str = ""  # the job that this one, of Dr. Eggbot, is the first step of
+    under: str = ""  # and the heading of that one
     session: str = ""  # jobs with the same one belong together
     session_title: str = ""
     active: float = 0.0  # when it last did something
@@ -448,6 +450,14 @@ class Model(top.Model):
                     progress = at if state != "done" or at[0] + 1 < at[1] else (at[1], at[1])
             elif m := re.match(r"\[([^\]]{1,30})\]\s*", desc):
                 step, desc = m[1], desc[m.end() :]
+        prepares = under = ""
+        if isinstance(c, Kid) and c.prepares:
+            under = _wrole.group(_wrole.role(c.prepares, ""))
+            prepares = c.next.id if c.next else root.id if root.duty else ""
+        if isinstance(c, Kid) and c.prepares:
+            step = "1/2 prepare"
+        elif any(k.next is c for k in root.kids.values()):
+            step = "2/2 work"
         if isinstance(c, Kid):
             role = self._role(c.id, c.role, desc or c.title, last)
         else:
@@ -488,6 +498,8 @@ class Model(top.Model):
             progress=progress,
             unit="",
             group=_wrole.group("lead" if root.playbook and c is root else role),
+            prepares=prepares,
+            under=under,
             session=root.id,
             session_title=" · ".join(filter(None, (root.title, _wrole._base(root.cwd)))),
         )
@@ -495,6 +507,8 @@ class Model(top.Model):
     def _now(self, c: chat.Conv, root: Live, asks: list[Ask], running: list[chat.Item], silent: float) -> str:
         if asks:
             return "waiting for your answer"
+        if any(k.next is c and k.state == "running" for k in root.kids.values()):
+            return "waiting for Dr. Eggbot"
         helpers = sum(k.state == "running" and k.parent is c for k in root.kids.values())
         if helpers and (not running or running[-1].name.lower() in ("agent", "task")):
             return f"waiting for {helpers} helper{'s' if helpers > 1 else ''}"
@@ -1540,7 +1554,7 @@ class App(top.App):
                 self.v.msg = f"opencode cannot stop one sub-agent: /stop on the row of #{n} stops all of it"
             elif self.one_brief(c) and not starts:
                 self.v.msg = f"it ends only with the turn of its lead: /stop on the row of #{n}"
-        elif isinstance(c, Live) and (c.proc or c.asks):
+        elif isinstance(c, Live) and (c.proc or c.asks or c.prep):
             c.stop()
             self.v.msg = f"stopping {c.backend.name} #{c.n}…"
         else:
@@ -1974,6 +1988,7 @@ class App(top.App):
         conv = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
         conv.team = playbook == _wteam.NAME
         conv.away = _wteam.away(cfg) if conv.team else {}
+        conv.egg = _wteam.egg(cfg) if conv.team else None
         conv.playbook = "" if conv.team else playbook
         v.msg = bad
         return conv
