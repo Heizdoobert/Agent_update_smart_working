@@ -1,4 +1,4 @@
-"""Live conversations for agent-top on Windows: one CLI process per conversation, kept over many turns.
+"""Live conversations for agent-top: one CLI process per conversation, kept over many turns.
 
 `Live` is the conversation and owns the process; `Kid` is one of its sub-agents (nested to any depth); `Ask` is a permission
 request that waits for the user. A `Driver` speaks the protocol of one CLI. Everything runs on the TUI thread from `pump`,
@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from agent_system.observe import chat
@@ -31,6 +31,9 @@ Emit = Callable[[chat.Conv, str, str], None]
 class Driver(chat.Backend):
     """One CLI. `launch` builds the command; the other methods write to `conv` or read one message of it."""
 
+    opens: Mapping[str, str] = {}  # commands that only its own window has -> what they do
+    leave = "/exit"  # how to leave that window
+    expands = True  # the CLI puts the file behind "@path" into the message
     relays = True  # a message to a sub-agent goes through its parent; False = the CLI takes it directly
 
     def __init__(self, name: str) -> None:
@@ -42,6 +45,14 @@ class Driver(chat.Backend):
     def interactive(self, sid: str) -> list[str]:
         """The CLI's own window on that session (the old ^O)."""
         raise NotImplementedError
+
+    def own_window(self, conv: Live, command: str) -> list[str]:
+        """Its own window for that conversation, on `command` if the CLI can start there. It may give a new one its session id."""
+        return self.interactive(conv.sid)
+
+    def reread(self, conv: Live) -> bool:
+        """Take over what was said in the CLI's own window. False = this CLI keeps nothing we may read."""
+        return False
 
     def extra(self, conv: Live) -> list[str]:
         """Arguments added to the command; a CLI that takes the model in its protocol returns []."""
@@ -194,7 +205,7 @@ class Live(chat.Conv):
             self._signal()
             return
         if self.state == "running":
-            self.stop_at, self.kills = time.monotonic() + INTERRUPT_SECS, 1  # step 1 of _winproc.stop ends the whole job
+            self.stop_at, self.kills = time.monotonic() + INTERRUPT_SECS, 1  # step 1 ends the job (Windows) or sends SIGTERM
             self.backend.interrupt(self)
         for kid in self.kids.values():
             if kid.state == "running":
@@ -291,7 +302,9 @@ class Live(chat.Conv):
                 popen: Any = subprocess.Popen
                 if sys.platform == "win32":
                     popen = _winproc.popen
-                self.proc = popen(argv, cwd=self.cwd, env=self.backend.env(self), stdin=pipe, stdout=pipe, stderr=pipe)
+                self.proc = popen(
+                    argv, cwd=self.cwd, env=self.backend.env(self), start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe
+                )
             except OSError as e:
                 why = f"cannot start {self.backend.name}: {e.strerror}"
         if why or not self.proc:
@@ -314,7 +327,7 @@ class Live(chat.Conv):
                 while (data := box.get()) is not None:
                     f.write(data)
                     f.flush()
-        except OSError, ValueError:
+        except (OSError, ValueError):
             pass  # the CLI is gone; `pump` reports how it ended
 
     def pump(self) -> bool:

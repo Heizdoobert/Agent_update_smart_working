@@ -1,4 +1,4 @@
-"""Read-only view of Claude sessions and sub-agents started elsewhere, from their transcripts (Windows).
+"""Read-only view of Claude sessions and sub-agents started elsewhere, from their transcripts.
 
 A file is opened anew for every read, through folders that are real and ours, and read only through that descriptor.
 Nothing is ever written, locked or deleted.
@@ -6,10 +6,13 @@ Nothing is ever written, locked or deleted.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
+import errno
 import json
 import os
 import re
+import stat
 import sys
 import time
 from collections.abc import Collection
@@ -22,15 +25,13 @@ SESSIONS = os.path.join(os.path.expanduser("~"), ".claude", "sessions")
 TAIL = 2 << 20  # bytes of an existing transcript that the first read shows
 STEP = 4 << 20  # bytes read by one later poll
 MARK = 64  # bytes before the offset that must not change between polls
+PEEK = 1 << 16  # bytes at the start and at the end that are searched for a title
 SMALL = 1 << 20  # largest .meta.json or registry file
 DEPTH = 4  # folders searched below subagents/
 LIVE_SECS = 2.0
 
 _SID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
-_COMMAND = re.compile(r"<command-name>(.*?)</command-name>", re.S)
-_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 
 
 class _No(Exception):
@@ -120,18 +121,99 @@ if sys.platform == "win32":
         finally:
             _k32.CloseHandle(h)
 else:
+    _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+    def _enter(name: str, at: int | None = None) -> int:
+        """Descriptor of a real folder of ours, `name` taken inside the folder `at`. FileNotFoundError passes through."""
+        try:
+            fd = os.open(name, _DIR, dir_fd=at)
+        except OSError as e:
+            if e.errno in (errno.ENOTDIR, errno.ELOOP):
+                raise _No("a folder on the way is a link or not a folder") from None
+            raise
+        if os.fstat(fd).st_uid != os.getuid():
+            os.close(fd)
+            raise _No("a folder on the way belongs to another user")
+        return fd
 
     def _folder(path: str) -> None:
-        raise _No("transcripts are read on Windows only")
+        """_No unless `path` is a real folder of ours. FileNotFoundError passes through."""
+        os.close(_enter(path))
 
     def _open(root: str, path: str) -> tuple[int, int, int, int]:
-        raise _No("transcripts are read on Windows only")
+        """(descriptor, size, file id, mtime in ns) of a regular file of ours below `root`. The caller closes it.
+
+        Each step is opened inside the folder opened before it, so a folder swapped meanwhile changes nothing.
+        """
+        root, path = os.path.abspath(root), os.path.abspath(path)
+        if not path.startswith(root + os.sep):
+            raise _No("the path is outside the Claude folder")
+        *parts, name = os.path.relpath(path, root).split(os.sep)
+        at = _enter(root)
+        try:
+            for part in parts:
+                below = _enter(part, at)
+                os.close(at)
+                at = below
+            try:  # O_NONBLOCK: a pipe must not hold the screen
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=at)
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    raise _No("the file is a link") from None
+                raise
+        finally:
+            os.close(at)
+        st = os.fstat(fd)
+        why = ""
+        if not stat.S_ISREG(st.st_mode):
+            why = "it is not a regular file"
+        elif st.st_uid != os.getuid():
+            why = "the file belongs to another user"
+        elif st.st_nlink != 1:
+            why = "the file has more than one name (hard link)"
+        if why:
+            os.close(fd)
+            raise _No(why)
+        return fd, st.st_size, st.st_ino, st.st_mtime_ns
 
     def _pread(fd: int, n: int, off: int) -> bytes:
-        return b""
+        return os.pread(fd, n, off)
 
     def _running(pid: int, start: Any, domain: Any) -> float | None:
-        return 0.0
+        """None if `pid` is dead or is not the process that registered; else its start (Unix time), 0 if that cannot be told.
+
+        Everything that cannot be told counts as alive.
+        """
+        if domain is not None and domain != _domain():  # another machine or container: its pids say nothing here
+            return 0.0
+        try:
+            os.kill(pid, 0)  # sends nothing
+        except ProcessLookupError:
+            return None
+        except (OSError, OverflowError):
+            pass  # it exists, but is not ours
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                state, *rest = f.read().rpartition(b")")[2].split()  # the name before it may hold anything
+            made = int(rest[18])  # starttime, in clock ticks since boot
+            with open("/proc/stat", "rb") as f:
+                boot = next(int(ln.split()[1]) for ln in f if ln.startswith(b"btime "))
+        except (OSError, ValueError, IndexError, StopIteration):
+            return 0.0
+        if state in (b"Z", b"X"):  # exited, not collected yet
+            return None
+        # procStart is that starttime as a decimal string
+        if domain is None or not isinstance(start, str) or not start.isdecimal():
+            return 0.0
+        return boot + made / os.sysconf("SC_CLK_TCK") if int(start) == made else None
+
+    def _domain() -> str:
+        """The pidDomain that a Claude process of this machine and pid namespace registers; "" if it cannot be told."""
+        try:
+            with open("/etc/machine-id", encoding="ascii") as f:
+                return f"linux:{f.read().strip()}:{os.readlink('/proc/self/ns/pid')}"
+        except (OSError, ValueError):
+            return ""
 
 
 def _small(root: str, path: str) -> bytes:
@@ -155,14 +237,14 @@ def _subdirs(path: str) -> list[str]:
 def _real(path: str) -> bool:
     try:
         _folder(path)
-    except _No, OSError:
+    except (_No, OSError):
         return False
     return True
 
 
 def find(sid: str, agent: str = "") -> str | None:
     """The transcript of a session, or of one of its sub-agents; the newest if several projects have one."""
-    if sys.platform != "win32" or not _SID.fullmatch(sid) or (agent and not _AGENT.fullmatch(agent)) or not _real(ROOT):
+    if not _SID.fullmatch(sid) or (agent and not _AGENT.fullmatch(agent)) or not _real(ROOT):
         return None
     found: list[tuple[float, str]] = []
     for project in _subdirs(ROOT):
@@ -190,6 +272,31 @@ def find(sid: str, agent: str = "") -> str | None:
     return max(found)[1] if found else None
 
 
+def title(path: str) -> str:
+    """The title of a session: the one the user or the CLI gave it, else the start of its first prompt; "" if it has none."""
+    try:
+        fd, size, _, _ = _open(ROOT, path)
+        try:
+            head, tail = _pread(fd, PEEK, 0), _pread(fd, PEEK, max(0, size - PEEK))
+        finally:
+            os.close(fd)
+    except (_No, OSError):
+        return ""
+    got: dict[str, str] = {}
+    for line in tail.split(b"\n"):  # the CLI writes them again and again, so the last ones are near the end
+        if b'-title"' in line[:200]:
+            try:
+                d = json.loads(line)
+                got[d["type"]] = _short(d.get("customTitle") or d.get("aiTitle"), 80).strip()
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                pass  # cut off
+    if found := got.get("custom-title") or got.get("ai-title"):
+        return found
+    t = Transcript(path)
+    t._feed_bytes(head)
+    return t.title.strip()
+
+
 # ---- who runs a session -----------------------------------------------------
 
 
@@ -201,7 +308,7 @@ def _live(sid: str, own: Collection[int]) -> tuple[str, float | None]:
     try:
         _folder(SESSIONS)
         names = os.listdir(SESSIONS)
-    except _No, OSError:
+    except (_No, OSError):
         return cannot + "the list of running sessions cannot be read", None
     sid, unsure = sid.lower(), ""
     for name in names:
@@ -211,14 +318,14 @@ def _live(sid: str, own: Collection[int]) -> tuple[str, float | None]:
             raw = _small(SESSIONS, os.path.join(SESSIONS, name))
         except FileNotFoundError:  # that process just ended
             continue
-        except _No, OSError:
+        except (_No, OSError):
             unsure = cannot + "an entry of the running sessions cannot be read"
             continue
         named = sid.encode() in raw.lower()
         try:
             d = json.loads(raw)
             other = d.get("sessionId")
-        except ValueError, AttributeError, RecursionError:
+        except (ValueError, AttributeError, RecursionError):
             stem = name[:-5]
             if named or (re.fullmatch(r"[1-9]\d{0,8}", stem) and _running(int(stem), None, None) is not None):
                 unsure = cannot + "an entry of the running sessions is damaged"
@@ -244,9 +351,33 @@ def live_elsewhere(sid: str, own: Collection[int] = ()) -> str:
 # ---- the conversation -------------------------------------------------------
 
 
+def _tagged(s: str, tag: str) -> str:
+    """What the first such tag holds. No pattern: text full of opening tags would take one hours."""
+    _, _, rest = s.partition(f"<{tag}>")
+    inner, end, _ = rest.partition(f"</{tag}>")
+    return inner if end else ""
+
+
+def _no_reminders(s: str) -> str:
+    first, last = "<system-reminder>", "</system-reminder>"
+    out, at = [], 0
+    while (a := s.find(first, at)) >= 0 and (b := s.find(last, a)) >= 0:
+        out.append(s[at:a])
+        at = b + len(last)
+    return "".join(out) + s[at:]
+
+
 def _short(v: Any, n: int) -> str:
     """For what is drawn without passing through Item.lines."""
     return chat.clip(chat.clean(v[: 4 * n]), n) if isinstance(v, str) else ""
+
+
+def hand_over(t: chat.Conv, conv: chat.Conv) -> None:
+    """Show what was read of a transcript so far in another conversation."""
+    conv.items[:] = [dataclasses.replace(i, cache=None) for i in t.items]
+    for i in conv.items:
+        i.__dict__["at"] = 0.0  # when it was said is not known here
+    conv.todos = dict(t.todos) if t.todos else t.todos
 
 
 class Transcript(chat.Conv):
@@ -271,6 +402,7 @@ class Transcript(chat.Conv):
     def _forget(self) -> None:
         self.items.clear()
         self.out, self.skip = b"", False
+        self.todos = {}
         self._off, self._ino, self._mark = 0, -1, b""
         self._uuids: set[str] = set()
         self._last, self._turn, self._at = "", 0.0, 0.0  # kind of the newest record; its turn began; it was written
@@ -356,6 +488,7 @@ class Transcript(chat.Conv):
             self._forget()
             self._note("the transcript was replaced or cut: read again", "hint")
         if self._ino == -1 and size > TAIL:
+            self.todos = None
             data = _pread(fd, TAIL + 1, size - TAIL - 1)  # one byte more: the tail may begin exactly at a line
             self._off = size - TAIL - 1 + len(data)
             nl = data.find(b"\n")
@@ -384,7 +517,7 @@ class Transcript(chat.Conv):
                 d = json.loads(line)
                 if isinstance(d, dict):
                     self._record(d)
-            except ValueError, TypeError, KeyError, AttributeError, RecursionError:
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 pass  # not JSON, or not a shape we know
         if len(self.out) > chat.LINE_CAP:
             self.out, self.skip = b"", True
@@ -401,7 +534,7 @@ class Transcript(chat.Conv):
             self._uuids.add(uid)
         try:
             at = dt.datetime.fromisoformat(d["timestamp"]).timestamp()
-        except KeyError, TypeError, ValueError, OverflowError, OSError:
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
             at = self._at
         if typ == "attachment":  # a prompt typed while a turn was running is stored only like this
             a = d["attachment"]
@@ -431,10 +564,10 @@ class Transcript(chat.Conv):
             )
         if not isinstance(content, str):
             return
-        s = _REMINDER.sub("", content).strip()
+        s = _no_reminders(content).strip()
         if s.startswith(("<command-name>", "<command-message>")):
-            name, args = _COMMAND.search(s), _ARGS.search(s)
-            s = f"{name.group(1)} {args.group(1) if args else ''}".strip() if name else ""
+            name, args = _tagged(s, "command-name"), _tagged(s, "command-args")
+            s = f"{name} {args}".strip() if name else ""
         if s.startswith("<local-command-stdout"):  # a local slash command: no answer of the model follows
             self._last, self._at = "end", at
         if not s or s.startswith(("<task-notification", "<local-command-")):
@@ -484,7 +617,7 @@ class Transcript(chat.Conv):
             if why != self._meta_problem:
                 self._meta_problem = why
                 self._note(f"the description of this sub-agent is not shown: {why}", "hint")
-        except ValueError, AttributeError, RecursionError:
+        except (ValueError, AttributeError, RecursionError):
             pass  # half written: the next poll reads it again
         self.model = self.model or self._meta_model
 

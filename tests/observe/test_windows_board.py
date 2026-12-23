@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import sys
 import time
 import unicodedata
+from typing import Any, cast
 
 import pytest
 
-if sys.platform != "win32":
-    pytest.skip("Windows only", allow_module_level=True)
-
-from agent_system.observe import _winboard as wb  # noqa: E402
-from agent_system.observe import chat, top  # noqa: E402
+from agent_system.observe import _winboard as wb
+from agent_system.observe import chat, top
 
 SIZES = [(14, 60), (24, 80), (30, 100), (50, 160), (90, 300)]
 NAMES = ("green", "orange", "purple", "cyan", "red", "comment")
@@ -54,9 +51,12 @@ class App:
         self.commands: list[tuple[str, str]] = []
         self.ends: list[bool] = []
         self.steps_view = self.show_done = False
+        self.tree = True  # most tests are about the view by parent
+        self.opened: set[str] = set()
         self.picker: wb.Picker | None = None
         self.ask: wb.Panel | None = None
         self.waiting = ""
+        self.parts: list[wb.Part] = []
 
     def jobs(self) -> list[Job]:
         return self._jobs
@@ -76,8 +76,11 @@ class App:
     def panel(self) -> wb.Panel | None:
         return self.ask
 
-    def panel_drawn(self, at_end: bool) -> None:
-        self.ends.append(at_end)
+    def progress(self, job: Job) -> tuple[str, list[wb.Part]]:
+        return "tasks", self.parts
+
+    def panel_drawn(self, first: int, stop: int, total: int, width: int) -> None:
+        self.ends.append(stop >= total)
 
     def completion(self) -> list[tuple[str, str]]:
         return self.commands
@@ -214,6 +217,40 @@ def test_board_keeps_the_selection_visible(h: int, w: int) -> None:
         out = render(app, h, w)
         assert f"> * job number {i:03d}" in out, out
         assert ("▲" in out) == (i > 1 and "job number 000" not in out)
+
+
+def test_old_idle_jobs_fold_but_never_what_runs_or_needs_you() -> None:
+    old = [
+        Job("i", state="idle"),
+        Job("s", 1, state="stale"),
+        Job("p", state="idle"),
+        Job("k", 1, state="running"),
+        Job("n", state="idle", needs_you="x"),
+    ]
+    for j in old:
+        j.__dict__["old"] = True
+    old[3].__dict__["old"] = False
+    assert wb.folded(old, None) == {"i", "s"}
+    assert "+ done 0, idle 2" in render(App(old), 30, 100)
+
+
+@pytest.mark.parametrize("w", [160, 100, 80])
+@pytest.mark.parametrize("depth", [0, 1])
+def test_no_character_of_a_conversation_is_lost(w: int, depth: int) -> None:
+    words = " ".join(f"w{i:03d}{'x' * (i % 7)}" for i in range(80)) + " " + "0123456789" * 30
+    for item in (
+        chat.Item("user", words),
+        chat.Item("text", words),
+        chat.Item("text", f"- {words}"),
+        chat.Item("text", f"```\n{words}\n```"),
+        chat.Item("note", words),
+    ):
+        app = App([Job("a", depth)], [item])
+        app.v.sel, app.v.chat = "a", True
+        out = render(app, 60, w)
+        pane = [ln.split("│", 1)[1] if w >= wb.WIDE and "│" in ln else ln for ln in out.split("\n")[3:55]]
+        got = "".join("".join(pane).replace("│", "").split())
+        assert "".join(words.split()) in got, out
 
 
 def test_steps_folded_and_open() -> None:
@@ -378,3 +415,60 @@ def test_a_busy_frame_is_fast() -> None:
     slow = max(1.0, (time.perf_counter() - start) / 0.008)  # 30 ms is for an unthrottled machine
     print({k: f"{v * 1000:.1f}ms" for k, v in took.items()}, f"slow={slow:.1f}")
     assert max(took.values()) < 0.03 * slow, (took, slow)
+
+
+def test_role_view_groups_by_role_and_session_with_the_urgent_ones_first() -> None:
+    def job(name: str, group: str, session: str, state: str = "running", **kw: Any) -> Job:
+        j = Job(name, state=state, description=name)
+        for k, val in {"group": group, "session": session, "session_title": f"title {session}", "unit": "steps", **kw}.items():
+            setattr(j, k, val)
+        return j
+
+    jobs = [
+        job("old one", "coder", "s1", "done", active=1.0),
+        job("writes it", "coder", "s1", active=900.0, progress=(2, 5), step="3/5 fix"),
+        job("other work", "coder", "s2", active=300.0),
+        job("tests it", "tester", "s1", "done", active=800.0),
+        job("asks", "reviewer", "s2", needs_you="allow Bash?"),
+    ]
+    a = App(jobs)
+    a.tree = False
+    text = render(a, 50, 160)
+    order = ["REVIEWER", "asks", "CODER", "title s1", "writes it", "title s2", "other work", "TESTER"]
+    at = 0
+    for x in [*order, "+ 1 old"]:
+        at = text.index(x, at)  # each one after the last
+    assert "2 running" in text and "3/5 fix" in text and "├─" in text and "└─" in text
+    ids = [r.id for r in wb.rows(cast(Any, a), cast(Any, jobs), None) if r.id]
+    assert {"asks", "writes it", "other work"} <= set(ids)  # never folded
+    a.v.sel = "other work"
+    render(a, 50, 160)
+    jobs.reverse()
+    render(a, 50, 160)
+    assert a.v.sel == "other work"
+
+
+def test_progress_is_never_full_while_it_runs() -> None:
+    def bar(state: str, progress: Any, step: str = "") -> str:
+        j = Job("x", state=state)
+        j.__dict__.update(progress=progress, step=step, unit="steps")
+        return wb._bar(cast(Any, j))
+
+    assert bar("running", (2, 5), "3/5 fix") == "[##>--] 3/5 fix"
+    assert bar("running", (5, 5), "5/5 review") == "5/5 review"
+    assert bar("done", (5, 5), "5/5 review") == "[#####] 5/5 review"
+    assert bar("running", (3, None)) == "3 steps done" and bar("running", None) == ""
+
+
+def test_progress_block() -> None:
+    a = App([Job("x", state="running", description="lead")], [chat.Item("text", "hello")])
+    assert "PROGRESS" not in render(a, 50, 160)
+    a.parts = [wb.Part("done", f"part {i}", "tester", "ok", 60.0) for i in range(5)]
+    a.parts += [wb.Part("running", "part 5", "coder", "editing auth.py", 5.0), *(wb.Part("todo", f"part {i}") for i in range(6, 12))]
+    text = render(a, 50, 160)
+    block = text[text.index("PROGRESS") :]
+    assert "+ part 3" in block and "* part 5" in block and "editing auth.py" in block and ". part 8" in block
+    assert "+ 6 more" in block and "part 9" not in block and "part 2" not in block and "hello" in text
+    a.v.chat = True
+    small = render(a, 24, 80)
+    assert "PROGRESS" in small and "part 5" in small and "part 6" not in small  # one line

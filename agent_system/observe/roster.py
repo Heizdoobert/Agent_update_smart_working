@@ -20,6 +20,8 @@ STALE_MIN = 30  # a live agent is never silent this long: a foreground tool call
 LATE_SEC = 5  # events of parallel hooks may arrive out of order by less than this
 FLOW_OK = ("done", "failed")
 
+RESERVED = ("flow:", "spawn:", "main:", "conv:", "done:", "old:")  # ids that agent-top gives itself
+
 
 class _Foreign(Exception):
     """The row exists and belongs to another uid: the event is ignored."""
@@ -87,7 +89,7 @@ def apply(rows: dict[str, Row], ev: dict[str, Any], pending: dict[str, Any] | No
     try:
         if ev.get("pool", "claude") != "claude":
             _flow(rows, ev, changed)
-        elif not str(ev.get("agent_id") or "").startswith(("flow:", "spawn:", "main:")):
+        elif not str(ev.get("agent_id") or "").startswith(RESERVED):
             _claude(rows, ev, pending, changed)
     except _Foreign:
         pass
@@ -139,7 +141,7 @@ def _claude(rows: dict[str, Row], ev: dict[str, Any], pending: dict[str, Any], c
             }  # fmt: skip
     elif name == "PostToolUse" and tool == "Agent":
         pd = _pop(pending, ev)
-        if meta.get("child_agent_id"):
+        if isinstance(child := meta.get("child_agent_id"), str) and child and not child.startswith(RESERVED):
             _link(rows, meta, pd, me, ev, changed)
     elif name == "PostToolUseFailure" and tool == "Agent":
         pd = _pop(pending, ev)

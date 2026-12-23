@@ -1,4 +1,4 @@
-"""What the agent-top TUI needs only on Windows (PDCurses through windows-curses)."""
+"""The Dracula theme of the agent-top TUI, and what it needs only on Windows (PDCurses through windows-curses)."""
 
 from __future__ import annotations
 
@@ -102,7 +102,7 @@ def _nearest(rgb: int) -> int:
 def _numbers(curses: Any) -> dict[str, int]:
     """A colour number for every Dracula name: defined exactly if the console allows it, else the closest one."""
     if curses.COLORS >= 256:
-        if curses.can_change_color():
+        if sys.platform == "win32" and curses.can_change_color():  # elsewhere the terminal would keep our palette after a crash
             # from 16 up: the user's 16 colours stay as they are. It is also the only way that works when Windows
             # Terminal is the default terminal: there a redefined colour below 16 is not shown.
             try:
@@ -126,7 +126,7 @@ def theme(curses: Any) -> dict[str, int]:
         return {**st, "badge": curses.A_REVERSE, "tab": curses.A_REVERSE, "base_row": 0, "base_bar": 0}
     number = _numbers(curses)
     # PDCurses makes bold by setting bit 8 of the colour number: with 256 colours that is another colour altogether
-    bold = curses.A_BOLD if curses.COLORS < 256 else 0
+    bold = curses.A_BOLD if curses.COLORS < 256 or sys.platform != "win32" else 0
     pairs: dict[tuple[int, int], int] = {}
 
     def pair(fg: str, bg: str) -> int:

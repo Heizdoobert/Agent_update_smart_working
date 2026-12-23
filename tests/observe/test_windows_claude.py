@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
-if sys.platform != "win32":
-    pytest.skip("Windows only", allow_module_level=True)
+if sys.platform not in ("win32", "linux"):
+    pytest.skip("Windows and Linux only", allow_module_level=True)
 
 from agent_system.observe import _wclaude, _winlive  # noqa: E402
 
@@ -269,12 +269,19 @@ def next_ask(c: _winlive.Live) -> _winlive.Ask:
 
 
 def handle_of(pid: int) -> int:
+    if sys.platform != "win32":
+        return pid
     k32 = ctypes.WinDLL("kernel32")
     k32.OpenProcess.restype = ctypes.c_void_p
     return k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
 
 
 def ended(handle: int) -> bool:
+    if sys.platform != "win32":
+        end = time.monotonic() + 5
+        while Path(f"/proc/{handle}").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        return not Path(f"/proc/{handle}").exists()
     k32 = ctypes.WinDLL("kernel32")
     k32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
     return k32.WaitForSingleObject(handle, 5000) == 0
@@ -379,7 +386,7 @@ def test_mapped_commands(conv: _winlive.Live) -> None:
     assert note("/btw what is 2+2") == "four"
     assert note("/diff") == "no diff: no-repository"
     assert note("/rename x y") == "session renamed: x y"
-    assert "does not work here" in note("/resume")
+    assert "nothing was sent" in note("/resume")  # the window opens claude itself before it comes to this
     assert "/btw" in note("/help")
     assert "nothing was sent" in note("/nosuch arg") and "nothing was sent" in note("/__nope")
     assert conv.proc is proc

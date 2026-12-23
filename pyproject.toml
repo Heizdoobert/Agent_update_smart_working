@@ -36,6 +36,8 @@ python_functions = ["test_*"]
 [tool.ruff]
 line-length = 140
 target-version = "py314"
+# agent-top and the hook also run on the system's python3.11: keep syntax it can read
+per-file-target-version = { "agent_system/observe/*" = "py311" }
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP"]

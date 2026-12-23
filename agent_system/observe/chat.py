@@ -6,6 +6,7 @@ keeps the observe hook from spooling these conversations; every other hook of th
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import errno
 import json
@@ -171,8 +172,45 @@ def _brief(inp: str) -> str:
             (d[k] for k in ("command", "file_path", "path", "pattern", "url", "description") if isinstance(d.get(k), str)),
             "".join(vals[:1]),
         )
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return inp
+
+
+Todos = dict[str, tuple[str, str]]  # an agent's own task list: id -> (status, text)
+
+
+def todo(state: Todos | None, name: str, inp: str, out: str) -> None:
+    """Follow a task list from one finished tool call. Anything unclear changes nothing."""
+    kind = name.removeprefix("↳ ").lower()
+    if state is None or kind not in ("todowrite", "taskcreate", "taskupdate"):
+        return
+    try:
+        d = json.loads(inp)
+        if kind == "todowrite":
+            new = {str(i): (str(t["status"]), str(t.get("content") or "")[:200]) for i, t in enumerate(d["todos"])}
+            state.clear()
+            state.update(new)
+        elif kind == "taskcreate":
+            if m := re.search(r'Task #(\d+)|"id"\s*:\s*"?(\d+)', out):
+                state.setdefault(m[1] or m[2], ("pending", str(d.get("subject") or "")[:200]))
+        elif (tid := str(d["taskId"])) in state:
+            if d.get("status") == "deleted":
+                del state[tid]
+            else:
+                was = state[tid]
+                state[tid] = str(d.get("status") or was[0]), str(d.get("subject") or was[1])[:200]
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        pass
+
+
+def _end_group(proc: subprocess.Popen[bytes]) -> None:
+    """Once the CLI has exited: kill what it left running in its process group, as closing the job does on Windows.
+
+    Asked before the exit is collected: until then no other group can get this id.
+    """
+    if sys.platform != "win32" and proc.returncode is None and os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+        with contextlib.suppress(PermissionError, ProcessLookupError):  # macOS: only the exited CLI is left in it
+            os.killpg(proc.pid, signal.SIGKILL)
 
 
 class Conv:
@@ -189,6 +227,7 @@ class Conv:
         self.seen: set[str] = set()  # message ids whose text already arrived as deltas
         self.denied = False
         self.queued = ""
+        self.todos: Todos | None = {}  # None = only partly known
 
     @property
     def id(self) -> str:
@@ -241,6 +280,8 @@ class Conv:
         if not self.proc:
             return False
         assert self.proc.stdout and self.proc.stderr
+        if sys.platform != "win32":
+            _end_group(self.proc)
         dead = self.proc.poll() is not None  # before the read, so that nothing printed last is lost
         new = self._read(self.proc.stdout, 1 << 20)
         self.err = (self.err + self._read(self.proc.stderr, 1 << 16))[-4000:]
@@ -292,7 +333,7 @@ class Conv:
             d = json.loads(line)
             if isinstance(d, dict):
                 self.backend.parse(self, d)
-        except (ValueError, TypeError, AttributeError, KeyError):
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
             pass  # not JSON, or not a shape we know: the exit status still tells how the run ended
 
     def stop(self) -> None:
@@ -307,7 +348,8 @@ class Conv:
                 self.kills, self.stop_at = self.kills + 1, time.monotonic() + 3
             return
         if self.proc and self.proc.poll() is None:
-            os.killpg(self.proc.pid, (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)[min(self.kills, 2)])
+            with contextlib.suppress(PermissionError, ProcessLookupError):  # it exited just now
+                os.killpg(self.proc.pid, (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)[min(self.kills, 2)])
             self.kills, self.stop_at = self.kills + 1, time.monotonic() + 3
 
     # -- content --
@@ -335,6 +377,8 @@ class Conv:
             it.inp = json.dumps(inp, ensure_ascii=False, indent=1)[:TOOL_CAP]
         if out is not None:
             it.text = _text(out)[:TOOL_CAP]
+            if status not in ("fail", "denied"):
+                todo(self.todos, it.name, it.inp, it.text)
         if status and it.status == "run":
             it.status = status
             self.denied |= status == "denied"

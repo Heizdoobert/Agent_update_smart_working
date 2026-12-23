@@ -29,19 +29,45 @@ _MAPPED = {  # the CLI refuses these as text ("isn't available in this environme
     "rename": "TITLE rename the session",
     "help": "what works here",
 }
-_OWN_WINDOW = "does not work here: use it in claude's own window (claude --resume)."
-_UNAVAILABLE = {
-    "resume": "does not work here: open the other session from agent-top's list.",
-    "rewind": _OWN_WINDOW,
-    "hooks": _OWN_WINDOW,
-    "permissions": "does not work here: each request is asked when it comes; edit the rules in .claude/settings.json.",
-    "memory": "does not work here: edit CLAUDE.md in an editor.",
-    "status": "does not work here: /context, /cost and /usage show the session.",
+_OPENS = {  # only claude's own window has these
+    "add-dir": "work in one more folder",
+    "agents": "manage agent definitions",
+    "branch": "go on in a copy of the session",
+    "config": "settings",
+    "copy": "copy the last answer",
+    "doctor": "check the installation",
+    "export": "save the conversation",
+    "feedback": "report a problem",
+    "hooks": "configured hooks",
+    "ide": "connect an editor",
+    "install-github-app": "set up GitHub Actions",
+    "keybindings": "edit the keys",
+    "login": "sign in",
+    "logout": "sign out",
+    "mcp": "MCP servers",
+    "memory": "edit CLAUDE.md",
+    "permissions": "allow and deny rules",
+    "plugin": "plugins",
+    "privacy-settings": "privacy",
+    "remote-control": "go on from another device",
+    "resume": "pick another session",
+    "rewind": "go back to an earlier point",
+    "sandbox": "sandbox settings",
+    "skills": "list the skills",
+    "status": "version, account and connection",
+    "statusline": "set up the status line",
+    "tasks": "background tasks",
+    "terminal-setup": "keys of this terminal",
+    "theme": "colours",
+    "upgrade": "change the plan",
 }
 _HELP = "Type /name to run a command or skill. Also: " + ", ".join(f"/{n} {h}" for n, h in _MAPPED.items() if n != "help") + "."
+_HELP += " These open claude itself, in this terminal: " + ", ".join(f"/{n}" for n in _OPENS) + "."
 
 
 class Claude(_winlive.Driver):
+    opens = _OPENS
+
     def __init__(self) -> None:
         super().__init__("claude")
 
@@ -53,6 +79,27 @@ class Claude(_winlive.Driver):
     def interactive(self, sid: str) -> list[str]:
         return ["claude", "--resume", sid]
 
+    def own_window(self, conv: _winlive.Live, command: str) -> list[str]:
+        if conv.sid:
+            argv = self.interactive(conv.sid)
+        else:
+            conv.sid = str(uuid.uuid4())
+            argv = ["claude", "--session-id", conv.sid]
+            if "--model" in conv.extra:
+                argv += conv.extra[(at := conv.extra.index("--model")) : at + 2]
+        return [*argv, *([f"/{command}"] if command in _OPENS else [])]
+
+    def reread(self, conv: _winlive.Live) -> bool:
+        from agent_system.observe import _wtrans
+
+        path = _wtrans.find(conv.sid)
+        if not path:
+            return False
+        t = _wtrans.Transcript(path)
+        t.poll()
+        _wtrans.hand_over(t, conv)
+        return bool(t.items)
+
     def refuse(self, conv: _winlive.Live) -> str:
         if not conv.sid:
             return ""
@@ -63,11 +110,15 @@ class Claude(_winlive.Driver):
     # -- to the CLI --
 
     def begin(self, conv: _winlive.Live) -> None:
-        self._request(conv, {"subtype": "initialize"})
+        conv.mem["asked"] = self._request(conv, {"subtype": "initialize"})
 
     def prompt(self, conv: _winlive.Live, text: str) -> None:
         if text.lstrip().startswith("/"):
             text = text.lstrip()
+            named = _SLASH.match(text)
+            if named and named[1] not in _MAPPED and "known" not in conv.mem and "asked" in conv.mem:
+                conv.mem["held"] = text  # what is a command is not known yet, and an unknown one would cost a turn
+                return
             if (m := _SLASH.match(text)) and self._command(conv, m.group(1), (m.group(2) or "").strip()):
                 return
         conv.mem["user"] = uid = str(uuid.uuid4())  # until the CLI echoes it: then a turn has taken it
@@ -78,8 +129,6 @@ class Claude(_winlive.Driver):
         """A command that does not go to the CLI as text. False = send it."""
         if name == "help":
             self._local(conv, _HELP)
-        elif name in _UNAVAILABLE:
-            self._local(conv, f"/{name} {_UNAVAILABLE[name]}")
         elif name == "plan":
             self._ask_cli(conv, name, {"subtype": "set_permission_mode", "mode": "default" if arg == "off" else "plan"}, arg)
         elif name in ("effort", "model", "btw", "rename") and (not arg or name == "effort" and arg not in _EFFORTS):
@@ -135,7 +184,7 @@ class Claude(_winlive.Driver):
             self._local(conv, f"{'effort' if name == 'effort' else 'session renamed'}: {arg}")
 
     def interrupt(self, conv: _winlive.Live) -> None:
-        if conv.mem.pop("cmd", None):  # no turn runs that would end with a result
+        if conv.mem.pop("cmd", None) or conv.mem.pop("held", None):  # no turn runs that would end with a result
             conv.turn_done()
             return
         self._request(conv, {"subtype": "interrupt"})
@@ -190,7 +239,14 @@ class Claude(_winlive.Driver):
             del conv.mem["cmd"]
             self._answered(conv, cmd[1], cmd[2], r)
             return
-        commands = (r.get("response") or {}).get("commands")  # the answer to `initialize`, many seconds after the start
+        if r.get("request_id") != conv.mem.get("asked"):
+            return
+        del conv.mem["asked"]
+        self._learn(conv, (r.get("response") or {}).get("commands") or [])  # many seconds after the start
+        if held := conv.mem.pop("held", ""):
+            self.prompt(conv, held)
+
+    def _learn(self, conv: _winlive.Live, commands: list[dict[str, Any]]) -> None:
         if not commands:
             return
         known = conv.mem.setdefault("known", set())

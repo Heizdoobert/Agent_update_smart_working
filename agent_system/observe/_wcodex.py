@@ -1,4 +1,4 @@
-"""Codex for agent-top on Windows: one `codex app-server` per conversation, JSON-RPC lines over its pipes.
+"""Codex for agent-top: one `codex app-server` per conversation, JSON-RPC lines over its pipes.
 
 The user's hooks, plugins and MCP servers stay on. Every approval is answered once, for that one request.
 """
@@ -6,6 +6,8 @@ The user's hooks, plugins and MCP servers stay on. Every approval is answered on
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from typing import Any
 
 from agent_system.observe import chat
@@ -14,17 +16,31 @@ from agent_system.observe._winlive import Ask, Driver, Kid, Live
 # never wider than this: no full access, no session grants, no policy amendments
 RULES = {"approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "workspace-write"}
 CLIENT = {"clientInfo": {"name": "agent_top", "title": "agent-top", "version": "1"}, "capabilities": {"experimentalApi": True}}
+PLAN = ["-c", "tools.update_plan={enabled=true}"]  # for this process only: the agent may keep a task list
 QUIET = {"userMessage", "agentMessage", "plan", "reasoning", "hookPrompt", "subAgentActivity", "contextCompaction"}
 STATUS = {"completed": "ok", "failed": "fail", "declined": "denied"}
 BOOKKEEPING = {"type", "id", "status", "startedAtMs", "completedAtMs", "durationMs", "pluginId", "processId", "scriptPath"}
 
 
 class Codex(Driver):
+    expands = False
+
     def __init__(self) -> None:
         super().__init__("codex")
+        self.planning = False  # this codex takes PLAN
+
+    def probe(self) -> None:
+        super().probe()
+        if sys.platform != "win32" and not self.why:  # a .cmd shim mangles the braces
+            try:
+                null = subprocess.DEVNULL
+                p = subprocess.run(["codex", *PLAN, "features", "list"], stdin=null, stdout=null, stderr=null, timeout=20)
+                self.planning = p.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
     def launch(self, sid: str) -> list[str]:
-        return ["codex", "app-server"]
+        return ["codex", "app-server", *(PLAN if self.planning else [])]
 
     def interactive(self, sid: str) -> list[str]:
         return ["codex", "resume", sid] if sid else ["codex"]
@@ -207,7 +223,7 @@ class Codex(Driver):
         elif "id" in d:  # a request of the CLI; its id may be 0
             try:
                 self._request(conv, d["id"], method, d.get("params") or {})
-            except ValueError, TypeError, AttributeError, KeyError:
+            except (ValueError, TypeError, AttributeError, KeyError):
                 conv.write({"id": d["id"], "error": {"code": -32603, "message": "agent-top cannot read this request"}})
                 conv.add(chat.Item("note", f"refused an unreadable request: {method}", status="fail"))
         else:
@@ -242,6 +258,8 @@ class Codex(Driver):
             self._item(conv, who, p["item"], method == "item/completed")
         elif method in ("item/agentMessage/delta", "item/plan/delta"):
             self._say(who, p["itemId"], p["delta"])
+        elif method == "turn/plan/updated":
+            who.todos = {str(i): (str(s["status"]), str(s.get("step") or "")[:200]) for i, s in enumerate(p["plan"])}
         elif method == "item/commandExecution/outputDelta":
             it = _find(who, "tool", p["itemId"])
             if it:

@@ -1,4 +1,4 @@
-"""OpenCode for agent-top on Windows: one `opencode acp` per conversation, Agent Client Protocol lines over its pipes.
+"""OpenCode for agent-top: one `opencode acp` per conversation, Agent Client Protocol lines over its pipes.
 
 Shell and edit ask; a user rule that denies them still denies. A later rule wins in OpenCode and OPENCODE_CONFIG_CONTENT comes
 after the user's own files, so a plain "ask everything" would undo a deny. The process started here therefore reads the
@@ -13,6 +13,7 @@ import difflib
 import fnmatch
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -130,6 +131,8 @@ def executable() -> str:
 
 
 class OpenCode(Driver):
+    expands = False
+
     def __init__(self) -> None:
         super().__init__("opencode")
 
@@ -238,7 +241,7 @@ class OpenCode(Driver):
         if not tag:
             return
         res, err = d.get("result") or {}, d.get("error") or {}
-        msg = str(err.get("message") or err) if err else ""
+        msg = _refused(str(err.get("message") or err)) if err else ""
         if tag == "hello":
             if msg:
                 self._fail(conv, msg)
@@ -307,7 +310,7 @@ class OpenCode(Driver):
                 try:
                     self._request(conv, d["id"], p)
                     return
-                except ValueError, TypeError, AttributeError, KeyError:
+                except (ValueError, TypeError, AttributeError, KeyError):
                     conv.add(chat.Item("note", "refused an unreadable permission request", status="fail"))
             conv.write({"jsonrpc": "2.0", "id": d["id"], "error": {"code": -32601, "message": f"agent-top cannot answer {method}"}})
         elif method == "session/update" and not conv.mem["replay"]:
@@ -353,6 +356,8 @@ class OpenCode(Driver):
             self._say(who, str(u.get("messageId")), u["content"].get("text") or "")
         elif kind in ("tool_call", "tool_call_update"):
             self._tool(conv, who, u)
+        elif kind == "plan":
+            who.todos = {str(i): (str(e["status"]), str(e.get("content") or "")[:200]) for i, e in enumerate(u["entries"])}
         elif kind == "usage_update" and who is conv:
             amount = (u.get("cost") or {}).get("amount")
             conv.cost = amount if isinstance(amount, (int, float)) else conv.cost
@@ -406,6 +411,14 @@ class OpenCode(Driver):
             conv.write({"jsonrpc": "2.0", "id": rid, "result": {"outcome": outcome}})
 
         conv.ask(Ask(str(rid), who, str(call.get("name") or call.get("kind") or "tool"), body, reply))
+
+
+def _refused(msg: str) -> str:
+    """An error that is about the provider's key says what to do about it."""
+    if not re.search(r"\b401\b|authenticat|unauthorized", msg, re.I):
+        return msg
+    first = msg.strip().split("\n")[0][:120]
+    return f"401, the key of this model is refused ({first}): pick another model with ^K or renew the key"
 
 
 def _content(blocks: Sequence[dict[str, Any]]) -> str:

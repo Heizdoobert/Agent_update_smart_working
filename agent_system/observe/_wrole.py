@@ -6,7 +6,11 @@ import re
 from collections.abc import Sequence
 
 # agent types that say nothing about the job
-VAGUE = ("", "main", "general-purpose", "sub-agent", "subagent", "claude", "codex", "opencode", "agent", "default", "unknown", "fork")
+VAGUE = (
+    "", "main", "general-purpose", "sub-agent", "subagent", "claude", "codex", "opencode", "agent", "default", "unknown", "fork",
+    "worker",
+)  # fmt: skip
+GROUPS = ("lead", "planner", "searcher", "coder", "tester", "debugger", "reviewer", "docs", "other")  # headings of the board
 _WORDS = (  # in this order: the first word of the text that is found decides
     ("debugger", r"debug\w*|diagnos\w*|root cause"),
     ("reviewer", r"review\w*|audit\w*|verif(?:y|ies|ication)"),
@@ -15,7 +19,11 @@ _WORDS = (  # in this order: the first word of the text that is found decides
     ("docs", r"docs?|document(?:s|ing|ation)?|readme|changelog"),
     ("searcher", r"search\w*|find|explor\w*|locat\w*|investigat\w*|research\w*|map|read"),
     ("orchestrator", r"orchestrat\w*|delegat\w*|coordinat\w*"),
-    ("coder", r"implement\w*|fix\w*|write|writing|add|adding|build\w*|refactor\w*|cod(?:e|er|ing)|edit\w*|creat\w*|updat\w*"),
+    (
+        "coder",
+        r"implement\w*|fix\w*|write|writing|add|adding|build\w*|refactor\w*|cod(?:e|er|ing)|edit\w*|creat\w*|updat\w*"
+        r"|port(?:s|ing)?|migrat\w*",
+    ),
 )
 _TEST = re.compile(r"\b(pytest|unittest|jest|vitest|(npm|yarn|pnpm|cargo|go|make|dotnet)\s+(run\s+)?test)\b")
 _DOC = re.compile(r"\.(md|rst|adoc)\b", re.I)
@@ -30,21 +38,30 @@ def _tool(name: str) -> str:
     return name.removeprefix("↳ ").lower()
 
 
+def _word(text: str) -> str:
+    """The first word of the text that names a role: "fix the failing test" is a coder. "" if there is none."""
+    found = [(m.start(), i, word) for i, (word, pat) in enumerate(_WORDS) if (m := re.search(rf"\b(?:{pat})\b", text.lower()))]
+    return min(found)[2] if found else ""
+
+
+def group(role: str) -> str:
+    """The heading a role stands under."""
+    word = role if role in GROUPS else _word(role)
+    return "lead" if word == "orchestrator" else word or "other"
+
+
 def role(agent_type: str, desc: str, tools: Sequence[tuple[str, str]] = ()) -> str:
     """coder, tester, searcher, planner, reviewer, docs, debugger, orchestrator or helper; an unknown custom type as it is."""
     kind = agent_type.strip().lower()
     if "review" in kind:
         return "reviewer"
+    kind = re.sub(r"^worker-(opus|sonnet|haiku|fable)$", "worker", kind)  # a model tier, not a job
     known = {"explore": "searcher", "plan": "planner"}.get(kind)
     if known:
         return known
     if kind not in VAGUE:
         return agent_type.strip()
-    text = desc.lower()
-    found = [(m.start(), i, word) for i, (word, pat) in enumerate(_WORDS) if (m := re.search(rf"\b(?:{pat})\b", text))]
-    if found:
-        return min(found)[2]  # the verb of a description comes first: "fix the failing test" is a coder
-    return _from_tools(tools)
+    return _word(desc) or _from_tools(tools)
 
 
 def _from_tools(tools: Sequence[tuple[str, str]]) -> str:
