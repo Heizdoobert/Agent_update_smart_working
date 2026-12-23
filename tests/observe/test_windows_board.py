@@ -299,6 +299,24 @@ def test_no_character_of_a_conversation_is_lost(w: int, depth: int) -> None:
         assert "".join(words.split()) in got, out
 
 
+@pytest.mark.parametrize(
+    ("commands", "want"),
+    [
+        (["touch gate-test.txt"], "ran touch gate-test.txt"),
+        (["cat tests/a.py"], "ran cat tests/a.py"),
+        (["cd x\npytest -q | tail"], "ran tests and more"),
+        (["pytest -q", "npm test", "ls"], "ran tests, ran ls"),
+        (["curl -u me:hunter2 x", "ls"], "ran 2 commands"),
+        (["curl -u me:hunter2 x"], "ran curl"),
+        (["sleep 5"], "waited"),
+        ([""], "ran a command"),
+    ],
+)
+def test_the_summary_says_what_a_command_was(commands: list[str], want: str) -> None:
+    line = wb._summary(tuple(("Bash", json.dumps({"command": c}), "ok") for c in commands), 100)
+    assert line[2][0] == want
+
+
 def test_steps_folded_and_open() -> None:
     app = App(jobs(), talk())
     closed = render(app, 40, 120)

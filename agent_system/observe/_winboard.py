@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
-from agent_system.observe import chat
+from agent_system.observe import _wrole, chat
 from agent_system.observe._wrole import GROUPS, TIERS
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -625,13 +625,23 @@ def _words(it: chat.Item) -> str:
     return sub + (f"{verb} {what}".rstrip() if verb else f"Use {it.name.removeprefix('↳ ')} {what}".rstrip())
 
 
+def _ran(inp: str) -> str:
+    """What a shell call did, in the words of the board: "ran tests", "ran touch a.txt"."""
+    try:
+        command = str(json.loads(inp)["command"])
+    except (ValueError, KeyError, TypeError, RecursionError):  # cut off, or still being written
+        command = _target(inp)
+    words = _wrole.now("bash", command[:200])
+    return "waited" if words == "waiting" else re.sub("^running", "ran", words)
+
+
 @lru_cache(maxsize=8192)
 def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
     """One line for a run of tool calls, each given as (name, input, status)."""
     groups: dict[str, list[tuple[str, str]]] = {}
     for name, inp, _ in tools:
         kind = _kind(name)
-        if kind == "run" and re.search(r"\b(pytest|test|tests)\b", _target(inp)):
+        if kind == "run" and _ran(inp).startswith("ran tests"):
             kind = "test"
         groups.setdefault(kind, []).append((name, inp))
     parts = []
@@ -644,7 +654,9 @@ def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
             one = re.split(r"[\\/]", names[0])[-1] or "a file"
             parts.append(f"{'read' if kind == 'read' else 'edited'} {one if count == 1 else f'{count} files'}")
         elif kind == "test":
-            parts.append("ran tests")
+            parts.append(_ran(got[0][1]) if n == 1 else "ran tests")
+        elif kind == "run" and n == 1:
+            parts.append(_ran(got[0][1]))
         elif kind == "use":
             parts.append("used " + ", ".join(dict.fromkeys(name.removeprefix("↳ ") for name, _ in got[:3])))
         else:
