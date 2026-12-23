@@ -424,6 +424,8 @@ class Hub:
                 self.area = "input"
         elif k == "TAB":
             self.kanban, self.area = not self.kanban, "centre"
+        elif k in ("LEFT", "RIGHT") and self.kanban and self.area == "centre":
+            self._across(1 if k == "RIGHT" else -1)
         elif k in ("LEFT", "RIGHT"):
             at = AREAS.index(self.area) + (1 if k == "RIGHT" else -1)
             self.area = AREAS[max(1, min(len(AREAS) - 1, at))]
@@ -453,6 +455,16 @@ class Hub:
         else:
             app._move(step)
 
+    def _across(self, step: int) -> None:
+        """To the next column of the Kanban view that has a job, in the same place from the top."""
+        columns, job = lanes(self.app.jobs()), self.app.selected()
+        at = [(k, i) for k, column in enumerate(columns) for i, j in enumerate(column) if job and j.id == job.id]
+        k, i = at[0] if at else (-1, 0)
+        for column in columns[k + 1 :] if step > 0 or not at else columns[:k][::-1]:
+            if column:
+                self.app._select(column[min(i, len(column) - 1)].id)
+                return
+
     def _enter(self) -> None:
         app, v = self.app, self.app.v
         if self.area == "platforms":
@@ -475,8 +487,9 @@ class Hub:
                 app.team = _wteam.Editor(app, self.cfg, self.kind, kind)
         elif wb.is_fold(v.sel) and not self.tab and not self.kanban:
             app.toggle_fold()
-        else:
-            self.area, self.kanban = "input", False
+        else:  # in a low window the conversation takes the place of the list
+            self.tab = 0 if self.kanban else self.tab
+            self.area, self.kanban, v.chat = "input", False, True
 
     def char(self, k: str) -> None:
         """A letter or digit while a panel has the keys."""
@@ -854,27 +867,55 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
 
 def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
     y, x, height, width = r
-    cw = width // len(LANES)
-    room = (height - 2) // 3
-    for k, ((name, style), column) in enumerate(zip(LANES, lanes(jobs), strict=True)):
-        at, end = x + k * cw, x + (k + 1) * cw - 2
-        c.put(y, at, [(name, style + "b"), (f" {len(column)}", "comment")], end)
-        here = next((i for i, j in enumerate(column) if job and j.id == job.id), 0)
-        first = max(0, min(here - room + 1, len(column) - room))
-        for i, j in enumerate(column[first : first + room]):
-            yy, bg = y + 1 + 3 * i, "_row" if job and j.id == job.id else ""
-            if bg:
-                for n in (yy, yy + 1):
-                    c.raw(n, at, " " * (end - at), "base_row")
-            c.put(yy, at, [(j.description or j.role, "bold" + bg)], end)
-            secs = wb._secs(j, dt.datetime.now(dt.UTC))
-            what: Line = [(j.role, "purple" + bg), (f" {wb._ago(secs)}" if secs is not None else "", "comment" + bg)]
-            c.put(yy + 1, at, [*what, (f" {j.needs_you or j.now or j.result}", "comment" + bg)], end)
-        if len(column) > room:
-            c.put(y + height - 1, at, [(f"+ {len(column) - room} more", "comment")], end)
+    columns, now = lanes(jobs), dt.datetime.now(dt.UTC)
+    heads = [wid(name) + len(str(len(column))) + 3 for (name, _), column in zip(LANES, columns, strict=True)]
+    full = sum(map(bool, columns)) or len(LANES)
+    # an empty column is as wide as its heading, the others share the rest
+    share = (width - sum(n for n, column in zip(heads, columns, strict=True) if not column)) // full if any(columns) else width // full
+    at = x
+    for k, ((name, style), column) in enumerate(zip(LANES, columns, strict=True)):
+        size = share if column or not any(columns) else heads[k]
+        end = at + size - 2
         if k:
             for yy in range(y, y + height):
                 c.raw(yy, at - 1, "│", "dark")
+        c.put(y, at, [(name, style + "b"), (f" {len(column)}", "comment")], end)
+        cards, most = [], 2 if end - at >= 20 else 3  # rows of a title
+        for j in column:
+            title = clean(j.description or j.role)
+            spans = [(a, b) for a, b in wb._layout(title, end - at) if a < b]
+            lines = [title[a:b].strip() for a, b in spans[:most]]
+            if len(spans) > most:
+                lines[-1] = wb._cut(title[spans[most - 1][0] :].strip(), end - at)
+            cards.append(lines)
+        here = next((i for i, j in enumerate(column) if job and j.id == job.id), 0)
+        sizes = [len(t) + 1 for t in cards]
+        air = int(sum(sizes) + len(sizes) <= height - 1)
+        first, room = 0, height - 1 - (sum(sizes) + air * len(sizes) > height - 1)
+        while first < here and sum(sizes[first : here + 1]) > room:
+            first += 1
+        yy, i = y + 1, first
+        while i < len(column) and yy + sizes[i] <= y + 1 + room:
+            j, bg = column[i], "_row" if job and column[i].id == job.id else ""
+            if bg:
+                for n in range(yy, yy + sizes[i]):
+                    c.raw(n, at, " " * (end - at), "base_row")
+            for n, text in enumerate(cards[i]):
+                c.put(yy + n, at, [(text, "bold" + bg)], end)
+            sign, colour, _ = wb._sign(j)
+            secs = wb._secs(j, now)
+            what: Line = [(wb._ROUND.get(sign, sign + " "), colour + bg), (j.role, "purple" + bg)]
+            what += [
+                (f" {wb._ago(secs)}" if secs is not None else "", "comment" + bg),
+                (f" {j.needs_you or j.now or j.result}", "comment" + bg),
+            ]
+            c.put(yy + sizes[i] - 1, at, what, end)
+            yy += sizes[i] + air
+            i += 1
+        above, below = f"▲ {first} " if first else "", f"▼ {len(column) - i} more" if i < len(column) else ""
+        if above or below:
+            c.put(y + height - 1, at, [(above + below, "comment")], end)
+        at += size
 
 
 def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
