@@ -330,7 +330,8 @@ def _server(cfg: Config) -> str:
     """`claude --mcp-config`: the roles on other CLIs as tools. What a role may do is fixed here, not by who calls it."""
     jobs = {k: {"platform": p, "model": m, "about": ROLES[k].duty, **duty(cfg, k)._asdict()} for k, (p, m) in away(cfg).items()}
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    args = ["-I", "-c", BOOT, root, json.dumps(jobs, ensure_ascii=False)]
+    # claude puts its environment in for ${NAME} in here, and the texts are the user's: no "$" is left for it to see
+    args = ["-I", "-c", BOOT, root, json.dumps(jobs, ensure_ascii=False).replace("$", "\\u0024")]
     entry = {"type": "stdio", "command": sys.executable, "args": args, "alwaysLoad": True}
     return json.dumps({"mcpServers": {SERVER: entry}}, ensure_ascii=False)
 
