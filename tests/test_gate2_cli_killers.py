@@ -68,13 +68,14 @@ options:
 """,
     "install": """\
 usage: agent-system install [-h]
-                            [--target {all,agy,antigravity,claude,cursor,windsurf,hermes,opencode,mcp,rules}]
+                            [--target {all,agy,antigravity,claude,cursor,windsurf,hermes,opencode,mcp,rules,hooks}]
                             [--dry-run] [--print-instruction] [--json]
 
 options:
   -h, --help            show this help message and exit
-  --target {all,agy,antigravity,claude,cursor,windsurf,hermes,opencode,mcp,rules}
-                        Target client or component (default: all)
+  --target {all,agy,antigravity,claude,cursor,windsurf,hermes,opencode,mcp,rules,hooks}
+                        Target client or component (default: all; hooks =
+                        Claude Code hooks, never part of all)
   --dry-run             Preview changes without modifying config files
   --print-instruction   Print the Universal System Instruction markdown to
                         stdout
@@ -532,7 +533,7 @@ def test_parser_explicit_values_and_types(argv, expected):
         assert type(fields[key]) is type(value)
 
 
-@pytest.mark.parametrize("target", ["all", "agy", "antigravity", "claude", "cursor", "windsurf", "hermes", "opencode", "mcp", "rules"])
+@pytest.mark.parametrize("target", ["all", "agy", "antigravity", "claude", "cursor", "windsurf", "hermes", "opencode", "mcp", "rules", "hooks"])
 def test_install_target_choices_accepted(target):
     fields, _ = _parse(["install", "--target", target])
     assert fields["target"] == target

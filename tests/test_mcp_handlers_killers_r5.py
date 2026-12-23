@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import io
 import json
-import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -442,22 +442,19 @@ def test_reflect_empty_history_reports_unknown_status(server: MCPServer, monkeyp
 
 
 def test_reflect_llm_candidate_marks_llm_patched_and_review(
-    server: MCPServer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    server: MCPServer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_script: Callable[[Path, str], Path]
 ) -> None:
     """Three mutable defaults push the score to 70 (REJECT). The fake claude CLI, never the real binary, returns a candidate.
 
     The rule patcher then fixes nothing (MUTABLE_DEFAULT_ARG is not rule-fixable), so the LLM candidate is the only repair.
     """
     candidate = "def f(a=None):\n    return a\n\ndef g(b=None):\n    return b\n\ndef h(c=None):\n    return c\n"
-    script = tmp_path / "fake-claude"
-    script.write_text(
-        "#!" + sys.executable + "\n"
+    script = make_script(
+        tmp_path / "fake-claude",
         "import json, sys\n"
         "sys.stdin.read()\n"
         f"print(json.dumps({{'is_error': False, 'result': {candidate!r}}}))\n",
-        encoding="utf-8",
     )
-    script.chmod(0o755)
     monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", str(script))
     monkeypatch.setenv("AGENT_SYSTEM_LLM_PATCH", "1")
     code = "def f(a=[]):\n    return a\n\ndef g(b=[]):\n    return b\n\ndef h(c=[]):\n    return c\n"

@@ -88,7 +88,7 @@ def _unreadable_readme_project(base: Path) -> Path:
     return root
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads chmod 000 files")
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="chmod 000 is not enforced on Windows or for root")
 def test_cli_init_auto_reports_unreadable_document_in_text_and_json(tmp_path, monkeypatch, capsys):
     from agent_system.cli.commands.project import cmd_init
 

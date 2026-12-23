@@ -75,6 +75,8 @@ _ENV_NAMES = frozenset({
     "https_proxy", "http_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
 })
+if sys.platform == "win32":  # HOME, USER and TMPDIR under their Windows names, plus what a process needs to start there
+    _ENV_NAMES |= {"USERPROFILE", "USERNAME", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT"}
 _ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "XDG_")
 _MIN_LENGTH_RATIO = 0.5
 _FORBIDDEN_NAMES = frozenset({
@@ -479,20 +481,21 @@ class ClaudePatcher:
                     [exe, "-p", "--model", self.model, "--output-format", "json", "--no-session-persistence",
                      "--max-budget-usd", str(self.max_usd), "--setting-sources", "project", "--strict-mcp-config",
                      "--disable-slash-commands", "--tools", ""],
-                    input=prompt, capture_output=True, text=True, timeout=self.timeout,
+                    input=prompt.encode("utf-8", "surrogatepass"), capture_output=True, timeout=self.timeout,
                     cwd=scratch, env=_child_env(),
                 )
+                stdout = proc.stdout.decode("utf-8")  # not text=True: that is the ANSI code page on Windows
             except (OSError, subprocess.TimeoutExpired) as exc:
                 _note(f"claude invocation failed: {type(exc).__name__}; keeping original")
                 return None, None
-            except UnicodeDecodeError:  # text-mode decode of the child's stdout failed (undecodable bytes)
+            except UnicodeDecodeError:
                 _note("claude output is not JSON; keeping original")
                 return None, None
         if proc.returncode != 0:
             _note(f"claude exited with status {proc.returncode}; keeping original")
             return None, None
         try:
-            payload = json.loads(proc.stdout)
+            payload = json.loads(stdout)
         except (json.JSONDecodeError, RecursionError):  # deeply nested JSON overflows the decoder
             _note("claude output is not JSON; keeping original")
             return None, None

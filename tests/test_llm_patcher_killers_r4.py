@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from agent_system.core.contracts import DiagnosticItem
 from agent_system.reflection.llm_patcher import (
     ClaudePatcher,
     _accept,
+    _child_env,
     _mutation_root_is_import,
     claude_patcher,
     default_patcher,
@@ -54,7 +56,7 @@ EXPECTED_ARGV = [
     "--disable-slash-commands", "--tools", "",
 ]
 
-FAKE = """#!{python}
+FAKE = """\
 import json, os, sys, time
 state = {state!r}
 data = sys.stdin.read()
@@ -75,13 +77,11 @@ def ok(result: str) -> str:
 class Rig:
     """A fake claude installed as AGENT_SYSTEM_CLAUDE, plus its record and reply files."""
 
-    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_script: Callable[[Path, str], Path]) -> None:
         self.tmp = tmp_path
         self.state = tmp_path / "state"
         self.state.mkdir()
-        self.script = tmp_path / "fake-claude"
-        self.script.write_text(FAKE.format(python=sys.executable, state=str(self.state)), encoding="utf-8")
-        self.script.chmod(0o755)
+        self.script = make_script(tmp_path / "fake-claude", FAKE.format(state=str(self.state)))
         monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", str(self.script))
         self.reply(ok(FIX))
 
@@ -95,8 +95,8 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Rig:
-    return Rig(tmp_path, monkeypatch)
+def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_script: Callable[[Path, str], Path]) -> Rig:
+    return Rig(tmp_path, monkeypatch, make_script)
 
 
 # ── Regression: parser overflow in model output (fix commit) ──────────────
@@ -345,6 +345,7 @@ def test_timeout_note_is_exact_and_returns_original(rig: Rig, capsys: pytest.Cap
     assert capsys.readouterr().err == "[llm-patcher] claude invocation failed: TimeoutExpired; keeping original\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no execute permission bit on Windows")
 def test_unexecutable_binary_note_is_exact(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
     rig.script.chmod(0o644)
     assert claude_patcher()(ORIGINAL, DIAG) == ORIGINAL
@@ -358,7 +359,7 @@ def test_unexecutable_binary_note_is_exact(rig: Rig, capsys: pytest.CaptureFixtu
 def test_path_lookup_finds_claude_when_env_unset(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     bindir = rig.tmp / "pathbin"
     bindir.mkdir()
-    shutil.copy(rig.script, bindir / "claude")
+    shutil.copy(rig.script, bindir / f"claude{rig.script.suffix}")
     monkeypatch.delenv("AGENT_SYSTEM_CLAUDE")
     monkeypatch.setenv("PATH", str(bindir))
     assert claude_patcher()(ORIGINAL, DIAG).strip() == FIX_STRIPPED
@@ -369,7 +370,7 @@ def test_path_lookup_finds_claude_when_env_unset(rig: Rig, monkeypatch: pytest.M
 def test_empty_env_var_falls_back_to_path_lookup(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     bindir = rig.tmp / "pathbin"
     bindir.mkdir()
-    shutil.copy(rig.script, bindir / "claude")
+    shutil.copy(rig.script, bindir / f"claude{rig.script.suffix}")
     monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", "")
     monkeypatch.setenv("PATH", str(bindir))
     assert claude_patcher()(ORIGINAL, DIAG).strip() == FIX_STRIPPED
@@ -419,6 +420,11 @@ ALLOWED_NAMES = [
     "https_proxy", "http_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
 ]
+if sys.platform == "win32":
+    ALLOWED_NAMES = [n for n in ALLOWED_NAMES if n.isupper()]  # variable names are case-insensitive there
+    ALLOWED_NAMES += ["USERPROFILE", "USERNAME", "APPDATA", "LOCALAPPDATA", "COMSPEC"]
+# Not replaced by a sentinel: a Windows process cannot start, or make its temp dir, without the real value
+ALLOWED_AS_IS = ["SYSTEMROOT", "PATHEXT", "TEMP", "TMP"] if sys.platform == "win32" else []
 ALLOWED_PREFIX_NAMES = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_X", "XDG_CONFIG_HOME"]
 WITHHELD_NAMES = [
     "SECRET_TOKEN", "NO_SANDBOX", "AGENT_SYSTEM_LLM_PATCH", "AGENT_SYSTEM_DB_DIR",
@@ -455,10 +461,13 @@ def test_child_env_keys_are_exactly_the_allowlist(rig: Rig, monkeypatch: pytest.
     claude_patcher()(ORIGINAL, DIAG)
     record = rig.record()
     assert record is not None
-    names = set(ALLOWED_NAMES)
+    names = {*ALLOWED_NAMES, *ALLOWED_AS_IS}
     prefixes = ("ANTHROPIC_", "CLAUDE_", "XDG_")
     expected = {k for k in os.environ if k in names or k.startswith(prefixes)}
-    assert set(record["env"]) == expected
+    # Added to the child by libSystem on macOS and by cmd.exe on Windows; the patcher does not pass them
+    added = {"darwin": {"__CF_USER_TEXT_ENCODING"}, "win32": {"PROMPT"}}.get(sys.platform, set())
+    assert not added & set(_child_env())
+    assert set(record["env"]) - added == expected
     assert "AGENT_SYSTEM_CLAUDE" not in record["env"]
 
 

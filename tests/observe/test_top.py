@@ -18,7 +18,7 @@ CANARY = "CANARYxSECRETx42"
 
 
 def spool(tmp_path: Path, mutate: Any = None) -> Path:
-    payloads = [json.loads(line) for line in FIXTURE.read_text().splitlines()]
+    payloads = [json.loads(line) for line in FIXTURE.read_text(encoding="utf-8").splitlines()]
     if mutate:
         payloads = [mutate(copy.deepcopy(p)) for p in payloads]
     d = tmp_path / "spool"

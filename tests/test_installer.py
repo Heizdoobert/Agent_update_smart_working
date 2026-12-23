@@ -168,3 +168,20 @@ def test_install_agent_environment_live(monkeypatch, tmp_path):
     assert cursor_mcp.is_file()
     mcp_data = json.loads(cursor_mcp.read_text(encoding="utf-8"))
     assert "agent-system" in mcp_data["mcpServers"]
+
+
+def test_install_claude_hooks_adds_once_and_keeps_existing(tmp_path):
+    """Hooks are merged into settings.json once; a user's own hooks and an already installed observe hook stay as they are."""
+    import json
+
+    from agent_system.sdk.installer import install_claude_hooks
+
+    cfg = tmp_path / "settings.json"
+    own = {"hooks": [{"type": "command", "command": "python3 -I /usr/local/lib/agent-events/hook.py"}]}
+    cfg.write_text(json.dumps({"model": "opus", "hooks": {"Stop": [own]}}), encoding="utf-8")
+    assert install_claude_hooks(cfg) is True
+    first = cfg.read_bytes()
+    data = json.loads(first)
+    assert data["model"] == "opus" and data["hooks"]["Stop"] == [own] and len(data["hooks"]) == 9
+    assert [g.get("matcher") for g in data["hooks"]["PostToolUse"]] == [None, "Bash|Grep"]
+    assert install_claude_hooks(cfg) is False and cfg.read_bytes() == first

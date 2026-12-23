@@ -27,7 +27,7 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node not i
 
 
 def load(name: str) -> dict[str, Any]:
-    wf = json.loads((N8N / name).read_text())
+    wf = json.loads((N8N / name).read_text(encoding="utf-8"))
     assert isinstance(wf, dict)
     return wf
 
