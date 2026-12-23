@@ -191,9 +191,23 @@ PLAYBOOKS: dict[str, Playbook] = {
 }
 
 
+# what every role is told, also those of the team
+FINISH = (
+    "\n\nFinish the whole job within your limits before you report: do it, do not say what you could do. Report the result with "
+    "its evidence (command and output, or path:line). If something blocks you, say exactly what, and what you did until then."
+)
+# what every lead is told
+GO_ON = (
+    "- While work toward the user's goal remains, hand out the next task at once. Do not stop to ask whether to go on: "
+    "wait for the user only for a decision that is his, and for what he keeps to himself."
+)
+
+
 def agents_json() -> str:
     """All roles, for `claude --agents`."""
-    return json.dumps({k: {"description": r.about, "prompt": r.prompt, "tools": r.tools, "model": r.model} for k, r in ROLES.items()})
+    return json.dumps(
+        {k: {"description": r.about, "prompt": r.prompt + FINISH, "tools": r.tools, "model": r.model} for k, r in ROLES.items()}
+    )
 
 
 def brief(playbook: str) -> str:
@@ -218,6 +232,7 @@ Within a step, several agents may run at once if they do not write the same file
 - Leave out a step only if there is nothing for it to act on; a small task is no reason. Tell the user "skip [step]: reason".
 - A message that is no such task, like a greeting or a follow-up question, needs no steps.
 - Commit, push or publish only if the user asks for it.
+{GO_ON}
 - End with what was done, the evidence for it, and what is still open."""
 
 

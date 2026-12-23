@@ -221,8 +221,14 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
     If that is too long for the screen, a session with one job has no line of its own, nor has "+ N old"."""
     tight = app.v.tight
 
-    def key(j: Job) -> tuple[int, float]:  # by start, not by activity: a list that moves all the time cannot be read
-        return _urgency(j), -getattr(j, "began", 0.0)
+    by_id = {j.id: j for j in jobs}
+
+    def main(j: Job) -> Job:
+        """Dr. Eggbot, who prepares a job, stands before it and goes with it."""
+        return by_id.get(getattr(j, "prepares", ""), j)
+
+    def key(j: Job) -> tuple[int, float, bool]:  # by start, not by activity: a list that moves all the time cannot be read
+        return _urgency(main(j)), -getattr(main(j), "began", 0.0), main(j) is j
 
     parent: dict[str, Job] = {}
     path: list[Job] = []
@@ -234,7 +240,7 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
         if path:
             parent[j.id] = path[-1]
         path.append(j)
-        by_role.setdefault(getattr(j, "group", "other"), []).append(j)
+        by_role.setdefault(getattr(j, "under", "") or getattr(j, "group", "other"), []).append(j)
         s, began = getattr(j, "session", ""), getattr(j, "began", 0.0)
         titles[s] = getattr(j, "session_title", ""), min(began, titles.get(s, ("", began))[1])
     same = [t for t, _ in titles.values()]
@@ -254,8 +260,8 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
             tier = TIERS.get(role, "")
             if tier and not tight:
                 out.append(Row(text=[(f"── {tier}", "comment")], spare=True))
-        old = [j for j in mine if foldable(j) and not _own(j)]
-        shown = [j for j in mine if role in app.opened or j.id == sel or _own(j) or not foldable(j)]
+        old = [j for j in mine if foldable(main(j)) and not _own(j)]
+        shown = [j for j in mine if role in app.opened or j.id == sel or _own(j) or not foldable(main(j))]
         fold = f"+ {len(old)} old"
         if app.v.sel == OLD + role:
             fold += "  shown · Enter folds" if role in app.opened else "  Enter shows"
@@ -288,6 +294,8 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
 
 def _branch_row(j: Job, first: str, second: str, title: str) -> Row:
     said = clean(j.description or team(j))
+    if getattr(j, "under", ""):  # it stands under the heading of that role
+        said = f"{team(j, True)} {said}"
     if said and title.split(" · ")[0] == said:  # its session says it already
         said = MAIN
     return Row(j.id, j, first=first, second=second + "   ", title=said)
@@ -465,6 +473,14 @@ def gauge(j: Job, frame: int, cells: int = 8) -> tuple[str, str, str]:
     return f"[{' ' * at}=={' ' * (span - at)}]", "", word
 
 
+# the title of a sub-agent by how deep it is, so parent, child and grandchild differ; no colour that tells a state
+_DEPTH = ("cyan", "purple", "pink")
+
+
+def _count(n: int) -> str:
+    return f"{n / 1e6:.3g}M" if n >= 999_500 else f"{n / 1000:.0f}k" if n >= 1000 else str(n)
+
+
 def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me: bool, tick: int) -> None:
     j = row.job
     assert j
@@ -484,12 +500,15 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
         bar = (bar.replace(" ", "-") if moves(j) else bar).translate(_CELLS)
     tools = getattr(j, "tools", None)
     count = f"{tools} tool{'s' if tools != 1 else ''}" if isinstance(tools, int) else ""
+    used = getattr(j, "used", 0)  # tokens in its context at its last answer; 0 = not known
+    ctx = f"{_count(used)} ctx" if used else ""
     # every column has one width, so the bars of all rows stand under each other
     tint = ("purple" if sign != "!" and j.state == "running" and j.quiet is None else colour) + bg
     word = f" {clip(state, 7):<7}" if width >= 80 else ""  # the sign says it too
     tail.append((f" {bar:<10} {percent:>4}{word}" if wide else f" {bar:<6} {percent:>4}", tint))
     if width >= 100:
         tail.append((f" {count:>10}", "comment" + bg))
+        tail.append((f" {ctx or '-':>8}", "comment" + bg))
     size = 8 if wide else 6
     tail.append((f" {clip(_tier(clean(j.model or '')), size):<{size}}", "cyan" + bg))
     tail.append((f" {_ago(secs) if secs is not None else '':>6}", "comment" + bg))
@@ -501,10 +520,15 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     title = clean(j.description or team(j)) if row.title is None else row.title
     turn = getattr(j, "turn", "")
     new = " NEW" if j.new and (j.state in FINISHED or turn) else ""
+    strong = me or j.state not in FINISHED or j.new
+    if j.depth:
+        style = _DEPTH[min(j.depth, len(_DEPTH)) - 1] + ("b" if strong else "")
+    else:
+        style = "bold" if strong else "comment"
     left = c.put(
         y,
         left,
-        [(_cut(title, tx - len(new) - left), ("bold" if me or j.state not in FINISHED or j.new else "comment") + bg)],
+        [(_cut(title, tx - len(new) - left), style + bg)],
         tx - len(new),
     )
     left = c.put(y, left, [(new, "purpleb" + bg)], tx)
@@ -530,6 +554,9 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
         if said and tx - left >= ROOM:
             c.put(y, left, [(f" · {said}", ("orange" if j.needs_you else "comment") + bg)], tx)
         return
+    if ctx and width < 100:
+        c.put(y + 1, end - len(ctx), [(ctx, "comment" + bg)], end)
+        end -= len(ctx) + 1
     if count and width < 100 and (j.state not in FINISHED or not wide):
         c.put(y + 1, end - len(count), [(count, "comment" + bg)], end)
         end -= len(count) + 1

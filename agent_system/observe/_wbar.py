@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from agent_system.observe import _whub, _winboard, top
+from agent_system.observe import _whub, _winboard, _wpool, top
 from agent_system.observe._winlive import Kid, Limit, Live, Task
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -20,10 +20,6 @@ DROPS = ("tokens", "7d reset", "5h reset", "words", "7d", "effort", "tasks")
 
 def _tint(percent: float) -> str:
     return "green" if percent < 70 else "gold" if percent < 90 else "red"
-
-
-def _count(n: int) -> str:
-    return f"{n / 1e6:.3g}M" if n >= 999_500 else f"{n / 1000:.0f}k" if n >= 1000 else str(n)
 
 
 def ours(job: Any) -> bool:
@@ -69,9 +65,9 @@ def line(app: Any, job: Any, width: int, focused: bool = False) -> Line:
             percent = 100 * context[0] / context[1]
             ctx: Line = [("ctx ", "comment"), (f"{'' if conv.window else '~'}{percent:.0f}%", _tint(percent))]
             if "tokens" not in gone:
-                ctx.append((f" {_count(context[0])}/{_count(context[1])}", "comment"))
+                ctx.append((f" {_winboard._count(context[0])}/{_winboard._count(context[1])}", "comment"))
         else:
-            ctx = [("ctx ", "comment"), (f"{_count(used)} tokens" if used else "-", "" if used else "comment")]
+            ctx = [("ctx ", "comment"), (f"{_winboard._count(used)} tokens" if used else "-", "" if used else "comment")]
         parts: list[tuple[str, Line]] = [("ctx", ctx)]
         for label in ("effort", "mode"):
             value = clip(clean(getattr(conv, label, "")), 20)
@@ -212,4 +208,4 @@ class Bar:
     @staticmethod
     def _output(root: Live, t: Task) -> str:
         kid = root.kids.get(t.key)
-        return next((s for i in reversed(kid.items) if (s := _whub._said(i))), "") if kid else t.out
+        return next((s for i in reversed(kid.items) if (s := _wpool._said(i))), "") if kid else t.out

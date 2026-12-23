@@ -14,7 +14,7 @@ from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _wbar, _whub, _wintop, _wrole, _wteam, _wtrans, chat, forwarder, top
+from agent_system.observe import _wbar, _wclaude, _whub, _wintop, _wrole, _wteam, _wtrans, chat, forwarder, top
 from agent_system.observe._winlive import Ask, Driver, Kid, Limit, Live
 
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
@@ -1683,3 +1683,41 @@ def test_nothing_the_user_reads_has_caret_notation() -> None:
                 assert not caret.search(node.value), (file.name, node.lineno, node.value)
     text = (folder.parents[1] / "README.md").read_text("utf-8")
     assert "agent-top" in text and not caret.search(text)
+
+
+@pytest.mark.parametrize("command", ["plan", "model haiku", "diff", "rename x", "effort high", "btw why", "help"])
+def test_a_command_of_the_main_conversation_is_not_relayed_from_a_sub_agent(tmp_path: Path, command: str) -> None:
+    a = app(tmp_path)
+    be = a.m.backends["claude"] = _wclaude.Claude()
+    be.why = ""
+    conv = started(a)
+    kid = conv.kid("k1", role="coder", desc="do it")
+    said: list[str] = []
+    be.tell = lambda conv, kid, text: said.append(text) or ""  # type: ignore[method-assign, func-returns-value]
+    a.enter(kid.id)
+    say(a, f"/{command}")
+    assert not said and f"nothing sent: /{command.split()[0]} is for the main conversation, claude #{conv.n}" in a.v.msg
+    assert a.v.buf == f"/{command}" and a.v.target == kid.id
+    a.v.buf, a.v.pos = "", 0
+    say(a, "/etc is the folder")  # no command of claude: it is a message
+    assert said == ["/etc is the folder"]
+
+
+@pytest.mark.parametrize("command", ["status", "resume", "hooks", "open"])
+def test_what_opens_the_cli_from_a_sub_agent_names_the_main_conversation(tmp_path: Path, command: str) -> None:
+    a = app(tmp_path)
+    be = a.m.backends["claude"] = _wclaude.Claude()
+    be.why = ""
+    be.refuse = lambda conv: ""  # type: ignore[method-assign]
+    conv = started(a)
+    kid = conv.kid("k1", role="coder", desc="do it")
+    conv.sid, conv.state = SESSION, "done"
+    a.enter(kid.id)
+    say(a, f"/{command}")
+    assert f"opening the main conversation, claude #{conv.n}," in a.v.msg
+    conv.proc = None
+    assert a._open_pending() and f"the main conversation, claude #{conv.n}," in a.why
+    a.open = None
+    a.enter(conv.id)
+    say(a, f"/{command}")
+    assert a.why and "main conversation" not in a.why  # there it is what is on the screen

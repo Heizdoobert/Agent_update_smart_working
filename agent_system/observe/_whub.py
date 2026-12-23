@@ -25,13 +25,14 @@ from functools import lru_cache
 from typing import Any
 
 from agent_system.observe import _winboard as wb
-from agent_system.observe import _wteam, chat, redact
+from agent_system.observe import _wpool, _wteam, chat, redact
 from agent_system.observe._winlive import Driver, Live
 from agent_system.observe._wrole import SHORT, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
 
 PIPELINE = (
     (_wteam.CHIEF, "CoS", "cyan"),
+    ("eggbot", "Egg", "cyan"),
     ("engineering-lead", "Lead", "cyan"),
     ("builder", "Build", "purple"),
     ("reviewer", "QA", "purple"),
@@ -551,6 +552,7 @@ class Hub:
         self.area = "input"
         self.tab = 0
         self.kanban = False
+        self.pool = False  # its results are shown in place of the list
         self.scroll = 0  # of the tabs 2 and 3
         self.platform = 0
         self.role = KINDS.index("builder")  # whose binding is shown
@@ -641,6 +643,7 @@ class Hub:
                 root = Live(len(roots) + 1, be, v.cwd, extra, app.m.conv_event)
                 roots.append(root)
             root.backend, root.extra, root.cwd, root.duty = be, extra, v.cwd, _wteam.duty(self.cfg, self.kind)
+            root.egg = _wteam.egg(self.cfg) if self.kind != "eggbot" else None
             root.model = own["model"]
             v.only_run = self.only = False  # else its row may be hidden on the way back
             app.enter(root.id)
@@ -710,7 +713,7 @@ class Hub:
     def view(self, tab: int) -> None:
         """One of `TABS`."""
         self.tab, self.kanban, self.scroll, self.repo.preview = tab % 3, tab == 3, 0, None
-        self.area = "input"
+        self.area, self.pool = "input", False
 
     def look_again(self) -> None:
         self.scan.again()
@@ -719,7 +722,7 @@ class Hub:
 
     def key(self, k: str) -> bool:
         """A named key in Flow; False if it means here what it always does."""
-        app, v, reads = self.app, self.app.v, bool(self.tab) and not self.kanban
+        app, v, reads = self.app, self.app.v, self.pool or bool(self.tab) and not self.kanban
         if v.chat or (v.buf and self.area == "input"):
             return False
         pages = {"PGUP": -app.page, "PGDN": app.page, "HOME": -(1 << 30), "END": 1 << 30}
@@ -729,8 +732,8 @@ class Hub:
             app._move(pages[k])
         elif k == "ESC" and self.area != "input":
             self.area = "roles" if self.area == "binding" else "input"
-        elif k == "ESC" and (self.kanban or self.tab or self.only):
-            if self.kanban or self.tab:
+        elif k == "ESC" and (self.kanban or self.tab or self.only or self.pool):
+            if self.kanban or self.tab or self.pool:
                 self.view(0)
             else:
                 self.only = False
@@ -738,6 +741,8 @@ class Hub:
             self._move(1 if k == "DOWN" else -1)
         elif k in ("LEFT", "RIGHT"):
             self._side(1 if k == "RIGHT" else -1)
+        elif k == "ENTER" and self.pool and self.area == "input":
+            pass  # the list is not on the screen: no row of it is opened
         elif k == "ENTER" and self.area != "input":
             if self.alone:
                 self._enter()
@@ -779,7 +784,9 @@ class Hub:
 
     def _row(self, step: int) -> None:
         app = self.app
-        if self.kanban or self.tab == 2:
+        if self.pool:
+            self.scroll = max(0, min(self.most, self.scroll + step))
+        elif self.kanban or self.tab == 2:
             jobs = [j for column in lanes(app.jobs()) for j in column] if self.kanban else reviews(app.everyone())
             ids, job = [j.id for j in jobs], app.selected()
             if ids:
@@ -797,6 +804,8 @@ class Hub:
             self.area = "tabs"
         elif self.area == "binding":
             self.area = "roles" if step < 0 else "binding"
+        elif self.area == "roles" and step > 0:
+            self.show_team()
         elif self.area in ("platforms", "roles"):
             self.area = "input" if step > 0 else self.area
         elif self.area == "input":
@@ -805,7 +814,7 @@ class Hub:
                 self._across(step)
             if step < 0 and before == self._marked():
                 self.area = "roles"
-            elif step > 0 and not self.kanban:
+            elif step > 0 and not (self.kanban or self.pool):
                 self.open_row()
 
     def _across(self, step: int) -> None:
@@ -981,7 +990,7 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
         state = state_of(kind, jobs)
         sign, colour = SIGNS[state]
         if i:
-            left.append(("  ──▶  " if roomy else " ▶ " if c.w >= 76 else " ", "purple" if i == 3 else "cyan"))
+            left.append(("  ──▶  " if roomy else " ▶ " if c.w >= 90 else " ", "purple" if i == 4 else "cyan"))
         left += [(name + " ", style), (sign, colour if state != "running" else style)]
     needs = sum(bool(j.needs_you) for j in jobs)
     left += [*bar, (f"{needs} NEED YOU", "goldb") if needs else ("0 need you", "dim")]
@@ -1255,7 +1264,7 @@ def _changes(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
 @lru_cache(maxsize=512)
 def _masked(text: str) -> str:
     """Text of a session as it may be shown: without secrets, which an escape sequence in the middle would hide."""
-    return redact.mask_text("\n".join(clean(ln) for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))
+    return _wpool.masked(text)
 
 
 @lru_cache(maxsize=512)
@@ -1275,16 +1284,6 @@ def _evidence(name: str, inp: str, text: str) -> tuple[str, list[str]]:
 @lru_cache(maxsize=16)
 def _result(text: str, width: int) -> list[Line]:
     return chat.fmt(_masked(text).strip("\n"), width)
-
-
-def _said(i: chat.Item) -> str:
-    """What an agent answered; a helper of claude can hand its report over with a tool instead."""
-    if i.kind == "tool" and i.name == "SubagentHandback":
-        try:
-            return str(json.loads(i.inp)["message"]).strip()
-        except (ValueError, KeyError, TypeError):
-            return ""
-    return i.text.strip() if i.kind == "text" else ""
 
 
 def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) -> None:
@@ -1315,7 +1314,7 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
     j, items = jobs[at], app.items(jobs[at])
     c.raw(y, x, "─" * width, "dark")
     lines: list[Line] = [[("RESULT", "purpleb"), (f"  {j.state}", "comment")]]
-    last = next(filter(None, map(_said, reversed(items))), "")
+    last = next(filter(None, map(_wpool._said, reversed(items))), "")
     if last:
         lines += _result(last, width)
     else:
@@ -1393,6 +1392,37 @@ def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
         if above or below:
             c.put(y + height - 1, at, [(above + below, "comment")], end)
         at += size
+
+
+def _pool(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
+    """What each role of the team was given, who does it, what came out and whether the Chief of Staff has it."""
+    y, x, height, width = r
+    pool, cwd = app.m.pool, (app.folder(job) if job else "") or app.v.cwd
+    head: Line = [("Pool of the roles", "cyanb")]
+    for chief in [r for r in app.m.roots if r.team and not r.closing]:
+        n = pool.auto.get(chief.id, 0)
+        head.append((f"  CoS {chief.backend.name} #{chief.n} {chief.state}, by itself {n} of {_wpool.MOST}", "comment"))
+    if pool.why:
+        head.append((f"  not saved: {pool.why}", "yel"))
+    c.put(y, x, head, x + width)
+    lines: list[Line] = []
+    for run in pool.shown(cwd):
+        sign, style = SIGNS.get("needs" if run.needs else run.state, ("○", "comment"))
+        secs = _clock((run.ended or time.time()) - run.began)
+        lines.append([(f"{sign} ", style), (SHORT.get(run.role, run.role), "purpleb"), (f"  {run.platform} {run.model}", "comment")])
+        lines[-1] += [(f"  {run.needs or run.state} {secs}", style), (f"  {wb._cut(run.folder, 40)}", "dim")]
+        lines.append([(f"  {run.title}", "bold")])
+        if said := [ln for ln in run.result.split("\n") if ln.strip()]:
+            text = " / ".join(said)
+            spans = wb._layout(text, width - 4)
+            lines += [[(f"  {text[a:b]}", "")] for a, b in spans[:3]]
+            if len(spans) > 3:
+                lines[-1].append((" …", "comment"))
+        if chief_has := pool.chief(app, run):
+            lines.append([("  Chief of Staff: ", "comment"), (chief_has, "green" if run.chief == "received" else "gold")])
+        lines.append([])
+    empty: Line = [("no role has had a job yet: /team starts the team or one role of it", "comment")]
+    _lines(c, app.hub, lines or [empty], (y + 2, x, height - 2, width))
 
 
 def _panel_size(height: int, rows: int) -> int:
@@ -1588,17 +1618,17 @@ def _hints(app: Any) -> Line:
         starts = hub.area == "binding" and hub.entries()[hub.bind][:2] in (("start", ""), ("team", ROWS["start"]))
         keys = {
             "platforms": ["[↑↓] Choose", act, "[→] Back to the list"],
-            "roles": ["[↑↓] Choose", "[Enter] Its model and prompt", "[→] Back to the list"],
+            "roles": ["[↑↓] Choose", "[→] BINDING: model, prompt", "[Esc] Back to the list"],
             "tabs": ["[←→] View", "[↓] Into it"],
             "binding": ["[↑↓] Choose", "[Enter] Start it" if starts else "[Enter] Change", "[Esc] Back"],
             "gate": ["[↑↓] Choose", "[Enter] Do it", "[Esc] Back"],
         }.get(hub.area) or [
-            "[↑↓] Scroll" if hub.tab == 1 else "[↑↓] Choose",
-            "[Enter] Open",
+            "[↑↓] Scroll" if hub.tab == 1 or hub.pool else "[↑↓] Choose",
+            "" if hub.pool else "[Enter] Open",
             "[←→] Column" if hub.kanban else "[←] Roles",
             "[↑] Tabs",
         ]
-        if hub.area == "input" and (hub.kanban or hub.tab):
+        if hub.area == "input" and (hub.kanban or hub.tab or hub.pool):
             keys.append("[Esc] Close this view")
     return [(k + "  ", "") for k in keys if k]
 
@@ -1687,6 +1717,8 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
             pass
         elif app.bar.state == "list":
             app.bar.draw(c, inner)
+        elif hub.pool:
+            _pool(c, app, job, inner)
         elif hub.kanban:
             _kanban(c, jobs, job, inner)
         elif hub.tab == 1:

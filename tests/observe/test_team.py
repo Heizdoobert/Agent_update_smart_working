@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _wcodex, _whub, _winlive, _wintop, _wopencode, _wrole, _wteam, chat, top
+from agent_system.observe import _wclaude, _wcodex, _whub, _winlive, _wintop, _wopencode, _wplaybook, _wrole, _wteam, chat, top
 
 
 @pytest.fixture(autouse=True)
@@ -72,8 +72,9 @@ def press(a: _wintop.App, *keys: str) -> None:
 
 
 def args_of(cfg: _wteam.Config) -> tuple[dict[str, str], dict[str, Any]]:
-    args = _wteam.launch_args(cfg)
+    args = [a for a in _wteam.launch_args(cfg) if a != "--include-hook-events"]  # it takes no value
     flags = dict(zip(args[::2], args[1::2], strict=True))
+    assert json.loads(flags.pop("--settings", '{"hooks": 1}')).keys() == {"hooks"}  # the one of Dr. Eggbot
     assert flags.keys() <= {"--model", "--agents", "--append-system-prompt"}  # never a flag about permissions
     return flags, json.loads(flags.get("--agents", "{}"))
 
@@ -259,8 +260,17 @@ def test_launch_args_follow_the_config() -> None:
     cfg["reviewer"]["active"] = False
     flags, agents = args_of(cfg)
     assert flags["--model"] == "sonnet" and agents["builder"]["model"] == "haiku"
-    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files."
+    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files." + _wplaybook.FINISH
     assert "reviewer" not in " ".join(flags.values()).lower() and "Nobody checks the work" in flags["--append-system-prompt"]
+
+
+def test_the_roles_are_told_to_finish_and_the_lead_to_go_on() -> None:
+    cfg = _wteam.defaults()
+    flags, agents = args_of(cfg)
+    assert _wplaybook.GO_ON in flags["--append-system-prompt"] and _wplaybook.GO_ON in _wplaybook.brief("investigation")
+    known = json.loads(_wplaybook.agents_json())
+    assert all(_wplaybook.FINISH in a["prompt"] for a in [*agents.values(), *known.values()])
+    assert {k for k in _wteam.ROLES if _wplaybook.FINISH not in _wteam.duty(cfg, k).text} == {"eggbot"}  # he only prepares
 
 
 @pytest.mark.parametrize("off", _wteam.ROLES)
@@ -326,11 +336,11 @@ def abroad() -> _wteam.Config:
 
 def test_roles_on_other_platforms_are_tools_and_no_agents() -> None:
     cfg = abroad()
-    args = _wteam.launch_args(cfg)
+    args = [a for a in _wteam.launch_args(cfg) if a != "--include-hook-events"]  # it takes no value
     flags = dict(zip(args[::2], args[1::2], strict=True))
     assert flags.keys() == {"--model", "--agents", "--mcp-config", "--settings", "--append-system-prompt"}
     # one that writes is asked for, also in mode auto; nothing is ever allowed here
-    assert json.loads(flags["--settings"]) == {"permissions": {"ask": [_wclaude.TOOL + "builder"]}}
+    assert json.loads(flags["--settings"])["permissions"] == {"ask": [_wclaude.TOOL + "builder"]}
     assert json.loads(flags["--agents"]).keys() == {"eggbot", "engineering-lead", "researcher"}
     ((name, server),) = json.loads(flags["--mcp-config"])["mcpServers"].items()
     jobs = json.loads(server["args"][-1])
@@ -437,7 +447,8 @@ def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
     row(app, "start")
     press(app, "\x15", *"do it", "\r")
     conv = app.m.roots[0]
-    assert conv.extra == _wteam.launch_args(got | {"builder": {**got["builder"], "model": "sonnet"}})
+    cfg = got | {"builder": {**got["builder"], "model": "sonnet"}}
+    assert conv.extra == _wteam.launch_args(cfg, app.m.pool.file(conv.cwd))
     kid = conv.kid("k1", role="engineering-lead", desc="cut the work")
     conv.todos["1"] = ("pending", "a task")
     jobs = {j.id: j for j in app.m.jobs()}

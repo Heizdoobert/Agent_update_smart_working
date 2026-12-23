@@ -40,6 +40,7 @@ _HEADING = {
     "tester": "Independent Reviewer",
 }
 _WORDS = (  # in this order: the first word of the text that is found decides
+    ("eggbot", r"eggbot"),
     ("debugger", r"debug\w*|diagnos\w*|root cause"),
     ("reviewer", r"review\w*|audit\w*|verif(?:y|ies|ication)"),
     ("planner", r"plan(?:s|ning|ner)?|design\w*|architect\w*"),
@@ -92,6 +93,8 @@ def short(heading: str) -> str:
 def role(agent_type: str, desc: str, tools: Sequence[tuple[str, str]] = ()) -> str:
     """coder, tester, searcher, planner, reviewer, docs, debugger, orchestrator or helper; an unknown custom type as it is."""
     kind = agent_type.strip().lower()
+    if "eggbot" in kind:
+        return "eggbot"
     if "review" in kind:
         return "reviewer"
     kind = re.sub(r"^worker-(opus|sonnet|haiku|fable)$", "worker", kind)  # a model tier, not a job

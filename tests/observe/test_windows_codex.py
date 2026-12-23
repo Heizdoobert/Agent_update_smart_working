@@ -401,7 +401,42 @@ def test_a_role_has_its_sandbox_and_instructions_also_after_a_resume(tmp_path: P
         close(conv)
 
 
-def test_one_job_without_a_window(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("config", "passed"),
+    [
+        ('[windows]\nsandbox = "elevated"', "elevated"),
+        ('[windows]\nsandbox = "unelevated"', "unelevated"),
+        ('sandbox_mode = "danger-full-access"', ""),
+        ('[windows]\nsandbox = "danger-full-access"', ""),
+        ('[windows]\nsandbox = ["elevated"]', ""),
+        ("windows = 1", ""),
+        ("[windows", ""),
+        (None, ""),
+    ],
+)
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_only_the_windows_sandbox_of_the_user_goes_along(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str | None, passed: str, platform: str
+) -> None:
+    if config is not None:
+        (tmp_path / "config.toml").write_text(config)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", platform)
+    argv, _ = _wcodex.work(BUILDER, "small")
+    want = [f"windows.sandbox={passed}"] if passed and platform == "win32" else []
+    assert [a for a in argv if a.startswith("windows.")] == want and ("-c" in argv) == bool(want)
+    assert "--ignore-user-config" in argv and argv[-1] == "-"
+    why = _wcodex.refused("sandbox: read-only\nuser\n", True, True)
+    assert ("is not set" in why) == (platform == "win32" and not passed)
+
+
+def test_a_log_with_a_gap_does_not_say_that_all_was_rejected() -> None:
+    err = "sandbox: read-only\nuser\n2026-01-01T0Z ERROR codex_core::tools::router: error=Rejected(x)\n"
+    assert _wcodex.refused(err, False, True) and not _wcodex.refused(err, False, False)
+
+
+def test_one_job_without_a_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     for duty, box in ((READER, "read-only"), (BUILDER, "workspace-write")):
         argv, more = _wcodex.work(duty, "small")
         assert argv[:4] == ["codex", "exec", "-m", "small"] and argv[argv.index("-s") + 1] == box and argv[-1] == "-" and not more

@@ -8,7 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- agent-top on Windows, Flow: each row shows the tokens in the context of its agent, where known, and the titles of sub-agents are coloured by depth.
 ### Fixed
+- `agent-top` in Windows Terminal: after `/open` (or a CLI of PLATFORMS) gave the screen back, the top rows kept the terminal's own background until the window was resized.
+- Windows: `agent-system`, `python -m agent_system.memory.approved` and the forwarder dry run write UTF-8 to a pipe. Before, Vietnamese text ended them with `UnicodeEncodeError`.
 - Windows: the setup wizard, `agent_plugin.json` and merged client configs are written with LF line endings; a config that already uses CRLF keeps it.
 
 ### Docs
@@ -19,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 - **Windows support:** the observe hook, forwarder (`--dry-run` only), chat, `agent-top` and the grephook run natively, and the spend ledger lock works there. `windows-curses>=2.4.2` is a new dependency on Windows only.
 - **`agent-top`, the AGENT HUB:** one window on Linux and Windows that shows the live agents of this computer and lets you talk to them (Claude, Codex, OpenCode). No bypass flags are passed to the agents.
-    - **Layout:** platforms and team roles on the left, the list or the open session in the middle, the settings of a role (BINDING) on the right, the input box at the bottom. Four tabs: Flow, Diff/Term, QA Trace, Kanban.
+    - **Layout:** platforms and team roles on the left, the list or the open session in the middle, the settings of a role (BINDING, Right from the roles) on the right, the input box at the bottom. Four tabs: Flow, Diff/Term, QA Trace, Kanban.
     - **Keys are those of Claude Code:** Enter, Esc, the arrows, `/`, `@` and `?`. Ctrl+C interrupts or clears, a second press leaves. All else is a command: `/start`, `/stop`, `/open`, `/team`, `/steps`, `/flow`, `/changes`, `/trace`, `/kanban`, `/platforms`, `/history`, `/parents`, `/cd`, `/exit`.
     - **Live sessions only:** Flow and `--once` show what is live. `/history` also lists what is over, and only then reads its events.
     - **One session, one screen:** Enter or a click opens a session with an input that talks only to it. One that cannot take text says why.
@@ -29,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     - **Progress** comes from playbook steps and the agents' own task lists, and is never estimated.
     - **Platforms:** Enter opens the CLI of Claude Code, Codex, OpenCode, Antigravity, Cursor Agent or Ollama inside the window (on Windows in the whole terminal). `@codex` starts a conversation by message.
     - **Team:** six roles with model, on/off, prompt and hard constraints, saved in `~/.config/agent-top/team.json`. Each role except the Chief of Staff can run on Claude, Codex or OpenCode. A role that writes files on another platform asks before it starts.
+    - **Pool of the roles:** what each role was given, who did it, its state and its result are kept in one pool for each work folder (`~/.config/agent-top/pool/`, for this account only, secrets masked, sizes bounded). `/pool` shows it, and whether the Chief of Staff has each result. A role that is started alone and ends, well or not, is reported to the idle Chief of Staff of that folder, which goes on by itself; before, its result reached nobody. At most 5 turns begin like that without a message from you, and Esc stops them until you write again. Codex and OpenCode jobs and roles started alone get the results of the others with their task, as data. Claude sub-agents get the path of the file; reading it can ask you.
+    - **Dr. Eggbot goes first:** every job for a role of the team passes through him before the role gets it, on every platform. The request stays word for word and he adds to it. For the Chief of Staff a `PreToolUse` hook of Claude enforces it, and permission requests stay as they were. This costs one more run for each job (at most 180 s and $0.50); switch him off in BINDING. His row stands directly before the job he prepares, with step, model and state; jobs named after him no longer count as Builder or "other", and the line at the top shows him.
+    - The roles of the team and of the playbooks are told to finish a job and to report evidence, and the leads to hand out the next task while work remains.
+    - In the view of a sub-agent, `/plan`, `/model`, `/diff`, `/rename`, `/effort`, `/btw` and `/help` are no longer sent to its lead as text: a line says that they are for the main conversation. Commands that open the CLI itself (`/status`, `/resume`, `/hooks`, `/open`) say that it is the main conversation.
     - **Playbooks** (Claude only) run the steps of a kind of work with a sub-agent for each.
     - **Transcripts** are read for the own account only; on Linux links, foreign owners and files with a second hard link are refused.
 - **Memory screen gate and agent-writable inbox (F-7, GAP-10):** agents can now propose memory without writing to `agent_system.db`.
@@ -73,6 +81,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Probe P13 covers the full B1 fence (#16):** it now also checks local UDP and IPv6 `::1` rejects for both uids, that the `127.0.0.53` DNS stub still answers, and, as `flowexec`, that an unlisted local TCP port is rejected while `127.0.0.53:53` stays reachable.
 
 ### Fixed
+- Team roles on Codex under Windows: the user's own `[windows] sandbox` (`elevated` or `unelevated`, no other key) is passed to `codex exec`, which otherwise rejected every command and ran read-only. A job with a narrower sandbox than asked for, or with every command rejected, is now a failure (`isError`) with the reason.
 - Windows: the spend ledger lock uses `msvcrt` instead of an unconditional `fcntl` import, and `memory review` says it is unsupported instead of raising `AttributeError`.
 - **A crashing critic no longer fails `CriticEngine`:** it adds a `CRITIC_CRASHED` error diagnostic, scores 0 for that critic, and the aggregate result is REJECT. The other critics still run.
 - **Probe P13 accepts EPERM for rejected local UDP (#16):** when nft rejects locally generated UDP in the output hook, the kernel fails the send with EPERM (Python `PermissionError`), not `ECONNREFUSED`. P13 now accepts both for UDP. TCP still requires a refused connection, and a silently dropped packet still fails.

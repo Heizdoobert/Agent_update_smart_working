@@ -1017,7 +1017,7 @@ def run_tui(app: App) -> None:
             return _wintui.mark_paste([k for k in out if k])
         return [k for k in out if k]
 
-    def real_cli(scr: Any) -> None:
+    def real_cli(scr: Any, st: dict[str, int]) -> None:
         assert app.open
         argv, cwd, env = app.open
         app.open = None
@@ -1039,6 +1039,8 @@ def run_tui(app: App) -> None:
             v.msg = f"cannot start {argv[0]}: {e.strerror}"
         finally:
             signal.signal(signal.SIGINT, old)
+            if sys.platform == "win32":
+                _wintui.forget_colours(scr, st["base_row"], st[""])
             scr.clear()
             setup()
 
@@ -1100,7 +1102,8 @@ def run_tui(app: App) -> None:
                 getattr(app, "start_pane")(*scr.getmaxyx())  # noqa: B009
                 dirty = True
             elif app.open:
-                real_cli(scr)
+                real_cli(scr, st)
+                dirty = True
 
     restore = _wintui.true_colour() if hasattr(app, "draw") else lambda: None
 

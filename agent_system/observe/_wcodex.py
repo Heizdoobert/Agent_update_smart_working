@@ -6,9 +6,12 @@ The user's hooks, plugins and MCP servers stay on. Every approval is answered on
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
+import tomllib
+from pathlib import Path
 from typing import Any
 
 from agent_system.observe import chat
@@ -478,13 +481,26 @@ class Codex(Driver):
 # ---- one job of a role, without a window -----------------------------------------
 
 
+def windows_sandbox() -> str:
+    """`windows.sandbox` as the user's own codex config sets it, else empty. Nothing else is taken from there."""
+    home = os.environ.get("CODEX_HOME") or Path.home() / ".codex"
+    try:
+        value = tomllib.loads((Path(home) / "config.toml").read_text("utf-8-sig"))["windows"]["sandbox"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return value if value in ("elevated", "unelevated") else ""  # it goes through a .cmd shim: known words only
+
+
 def work(duty: Duty, model: str) -> tuple[list[str], dict[str, str]]:
     """(command, more environment) of one run that takes its prompt from stdin.
 
     `codex exec` rejects whatever its sandbox does not allow. The user's configuration and rules stay out: an MCP server
     or a rule with "allow" would work outside of the sandbox, and so would the connectors of the ChatGPT account.
+    On Windows its choice of sandbox goes along: without one codex may reject every command and only read.
     """
     limits = ["-s", SANDBOX[duty.writes], "--ignore-user-config", "--ignore-rules", "--disable", "apps", "--disable", "plugins"]
+    if sys.platform == "win32" and (box := windows_sandbox()):
+        limits += ["-c", f"windows.sandbox={box}"]
     return ["codex", "exec", "-m", model, *limits, "--skip-git-repo-check", "--color", "never", "-"], {}
 
 
@@ -493,6 +509,25 @@ def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
     head = {k: v.strip() for k, v in re.findall(r"^(model|sandbox|session id): (.+)$", err.partition("\nuser\n")[0], re.M)}
     note = " · ".join(f"{k} {head[k]}" for k in ("sandbox", "session id") if k in head)
     return out.strip(), head.get("model", ""), note
+
+
+def refused(err: str, writes: bool, whole: bool) -> str:
+    """Why a run that ended well did not do its job, else empty. `whole`: nothing of its log was dropped."""
+    head, _, log = err.replace("\r\n", "\n").partition("\nuser\n")
+    box = re.search(r"^sandbox: (\S+)", head, re.M)
+    if box and box[1] != SANDBOX[writes]:
+        why = f"its sandbox was {box[1]} although {SANDBOX[writes]} was asked for"
+    elif (
+        whole
+        and re.search(r"^\S+Z ERROR codex_core::tools::router: .*Rejected\(", log, re.M)
+        and not re.search(r"^ (succeeded|exited -?\d+) in \d|^patch: completed", log, re.M)  # a rejected one has no time
+    ):
+        why = "every command it tried was rejected"
+    else:
+        return ""
+    if sys.platform == "win32" and not windows_sandbox():
+        why += '. [windows] sandbox is not set to "elevated" or "unelevated" in the codex config, so none was passed on'
+    return why
 
 
 def _find(c: chat.Conv, kind: str, iid: str) -> chat.Item | None:
