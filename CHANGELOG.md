@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `agent-top`: `/stop` ends the session you marked. For a background session of claude it asks first and names it.
 - `agent-top`: a permission request and a merge are lists to choose from with the arrows and Enter; Deny and No are chosen first.
 - `agent-top`: a status bar for the selected session with context, effort, 5h and 7d usage, permission mode and background tasks; Down and Enter open the list of tasks with their last output.
+- `agent-top`: the 5h and 7d usage in the status bar is current for every Claude session, also when no conversation of the hub runs. It is refreshed every 5 minutes without a model call; Codex is asked while its usage is shown, also for its 24h window.
 - `agent-top`: a message typed while Claude works is sent at once. Claude reads it after the running tool or the text it is writing, not at the end of the whole turn; Esc takes back what it has not read. Slash commands, Codex and OpenCode still wait for the end of the turn.
 - **Live `agent-top` (#30):** a terminal dashboard of all agents on the host that follows new events, with a prompt line for claude and opencode.
 - **Memory screen gate and agent-writable inbox (F-7, GAP-10):** agents can now propose memory without writing to `agent_system.db`.
