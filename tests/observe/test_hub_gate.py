@@ -463,3 +463,10 @@ def test_the_place_is_kept_when_more_is_run(app: _wintop.App) -> None:
     assert "review 2" in after and [ln for ln in before if "cmd" in ln][1] in after
     app.hub.scroll = 0
     assert "cmd-44." in trace(app, jobs, items)
+
+
+def test_a_report_that_was_handed_over_is_the_result(app: _wintop.App) -> None:
+    job = reviewer(1)
+    report = chat.Item("tool", "ok", id="h", name="SubagentHandback", inp=json.dumps({"message": "Verdict: pass"}), status="ok")
+    out = trace(app, [job], [chat.Item("text", "Now I hand it over."), report])
+    assert "Verdict: pass" in out and "Now I hand" not in out

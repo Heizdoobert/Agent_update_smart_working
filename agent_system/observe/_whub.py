@@ -1080,6 +1080,16 @@ def _result(text: str, width: int) -> list[Line]:
     return chat.fmt(_masked(text).strip("\n"), width)
 
 
+def _said(i: chat.Item) -> str:
+    """What an agent answered; a helper of claude can hand its report over with a tool instead."""
+    if i.kind == "tool" and i.name == "SubagentHandback":
+        try:
+            return str(json.loads(i.inp)["message"]).strip()
+        except (ValueError, KeyError, TypeError):
+            return ""
+    return i.text.strip() if i.kind == "text" else ""
+
+
 def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) -> None:
     """The reviewers' jobs, and of one of them the result with every command it ran."""
     y, x, height, width = r
@@ -1108,7 +1118,7 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
     j, items = jobs[at], app.items(jobs[at])
     c.raw(y, x, "─" * width, "dark")
     lines: list[Line] = [[("RESULT", "purpleb"), (f"  {j.state}", "comment")]]
-    last = next((i.text for i in reversed(items) if i.kind == "text" and i.text.strip()), "")
+    last = next(filter(None, map(_said, reversed(items))), "")
     if last:
         lines += _result(last, width)
     else:
@@ -1329,7 +1339,8 @@ def _status(c: wb._Canvas, app: Any) -> None:
             break
         left = [ln for ln in left if not ln[-1][0].startswith(gone)]
         hints = [h for h in hints if not h[0].startswith(gone)]
-    c.put(y, 1, [seg for ln in left for seg in (*ln, bar)] + hints, c.w - 1)
+    row = [seg for ln in left for seg in (*ln, bar)] + hints
+    c.put(y, 1, row if hints else row[:-1], c.w - 1)
 
 
 def _hints(app: Any, w: int) -> Line:
