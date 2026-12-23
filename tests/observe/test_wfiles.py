@@ -164,7 +164,8 @@ def test_names_that_cannot_be_typed_are_left_out(tmp_path: Path, repo: bool) -> 
             pass
     if repo and sys.platform == "darwin":  # git there gives composed names; the file system opens either form
         nfd = unicodedata.normalize("NFC", nfd)
-    assert wf.load(str(tmp_path)) == sorted(["ok", nfd])
+    shown = unicodedata.normalize("NFC", nfd) if repo and sys.platform == "darwin" else nfd  # git composes names there
+    assert wf.load(str(tmp_path)) == sorted(["ok", shown])
 
 
 def test_caps(tmp_path: Path, no_git: None, monkeypatch: pytest.MonkeyPatch) -> None:
