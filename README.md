@@ -6,11 +6,25 @@ Cognitive engine for AI agents. CLI + zero-dependency MCP server. 3-tier memory,
 
 ## Install
 
-Python **>=3.14** (floor — 3.9–3.13 won't run).
+Linux, one command, no sudo. It installs this repo and [Close_workflow](https://github.com/Heizdoobert/Close_workflow) next to it:
+
+```bash
+git clone https://github.com/Heizdoobert/Agent_update_smart_working.git ~/agent-system/Agent_system && ~/agent-system/Agent_system/install.sh
+```
+
+Update: run `install.sh` again. `install.sh --check` changes nothing and lists what is installed, missing or outdated.
+
+It sets up Python 3.14 when it is missing (private copy, via uv), both packages, `agent-system`, `flow-task`, `agent-top`, the MCP server and the
+Claude Code hooks, and with Docker also Redis and a local n8n. Secrets are generated with mode 600 and never printed; the n8n login is
+`owner@agent-system.local` with the password in `~/.config/agent-events/n8n_owner_password`. A checkout with uncommitted changes or not on
+`main` is refused. Changed user files are kept in `~/.local/state/agent-system/backup-*`.
+
+By hand, or on Windows (Python **>=3.14**):
 
 ```bash
 pip install -e ".[embed]"     # [embed] = vector search (fastembed); drop if BM25 only
-agent-system install --target mcp   # register MCP: Claude Desktop, Cursor, Windsurf, Antigravity
+agent-system install --target mcp     # register MCP: Claude Desktop, Cursor, Windsurf, Antigravity, Hermes, OpenCode
+agent-system install --target hooks   # Claude Code hooks: events for agent-top and n8n, symbols for grep
 agent-system doctor              # health: python>=3.14, schema-v2 tables, priors-smoke, embeddings, clients, flow-task
 ```
 
