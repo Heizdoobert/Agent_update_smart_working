@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _wcodex, _whub, _winlive, _wintop, _wopencode, _wrole, _wteam, chat, top
+from agent_system.observe import _wclaude, _wcodex, _whub, _winlive, _wintop, _wopencode, _wplaybook, _wrole, _wteam, chat, top
 
 
 @pytest.fixture(autouse=True)
@@ -260,8 +260,17 @@ def test_launch_args_follow_the_config() -> None:
     cfg["reviewer"]["active"] = False
     flags, agents = args_of(cfg)
     assert flags["--model"] == "sonnet" and agents["builder"]["model"] == "haiku"
-    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files."
+    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files." + _wplaybook.FINISH
     assert "reviewer" not in " ".join(flags.values()).lower() and "Nobody checks the work" in flags["--append-system-prompt"]
+
+
+def test_the_roles_are_told_to_finish_and_the_lead_to_go_on() -> None:
+    cfg = _wteam.defaults()
+    flags, agents = args_of(cfg)
+    assert _wplaybook.GO_ON in flags["--append-system-prompt"] and _wplaybook.GO_ON in _wplaybook.brief("investigation")
+    known = json.loads(_wplaybook.agents_json())
+    assert all(_wplaybook.FINISH in a["prompt"] for a in [*agents.values(), *known.values()])
+    assert {k for k in _wteam.ROLES if _wplaybook.FINISH not in _wteam.duty(cfg, k).text} == {"eggbot"}  # he only prepares
 
 
 @pytest.mark.parametrize("off", _wteam.ROLES)

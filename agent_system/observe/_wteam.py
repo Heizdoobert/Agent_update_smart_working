@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 from agent_system.observe import _winboard as wb
 from agent_system.observe import top
 from agent_system.observe._winlive import Duty
-from agent_system.observe._wplaybook import EDIT, READ, SHELL
+from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, READ, SHELL
 from agent_system.observe._wrole import TEAM
 from agent_system.observe.chat import Line, clean, clip
 
@@ -316,7 +316,7 @@ def egg(cfg: Config) -> tuple[str, str] | None:
 
 def duty(cfg: Config, kind: str) -> Duty:
     tools = set(ROLES[kind].tools)
-    return Duty(kind, _text(cfg[kind]), bool(tools & set(EDIT)), bool(tools & set(SHELL)))
+    return Duty(kind, _text(cfg[kind]) + ("" if kind == "eggbot" else FINISH), bool(tools & set(EDIT)), bool(tools & set(SHELL)))
 
 
 def agents_json(cfg: Config, kinds: Iterable[str], pool: str = "") -> str:
@@ -326,7 +326,12 @@ def agents_json(cfg: Config, kinds: Iterable[str], pool: str = "") -> str:
     know = know if pool else ""
     for k in kinds:
         r = ROLES[k]
-        out[k] = {"description": f"{TEAM[k][0]}. {r.duty}", "prompt": _text(cfg[k]) + know, "tools": r.tools, "model": cfg[k]["model"]}
+        out[k] = {
+            "description": f"{TEAM[k][0]}. {r.duty}",
+            "prompt": _text(cfg[k]) + FINISH + know,
+            "tools": r.tools,
+            "model": cfg[k]["model"],
+        }
     return json.dumps(out, ensure_ascii=False)
 
 
@@ -399,6 +404,7 @@ def brief(cfg: Config, pool: str = "") -> str:
         ]
     if on:
         out.append("- An agent knows only its brief: give it the goal, the paths, the results so far and what counts as done.")
+        out.append(GO_ON)
     if "eggbot" in on:
         out.append(
             "- agent-top lets eggbot prepare every job by itself before the role gets it: your brief stays, he adds to it. "
