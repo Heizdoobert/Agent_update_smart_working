@@ -69,6 +69,30 @@ def test_save_and_load(config: Path) -> None:
         assert stat.S_IMODE(config.stat().st_mode) == 0o600
 
 
+def test_save_refuses_what_load_would_not_take(config: Path) -> None:
+    cfg = _wteam.defaults()
+    _wteam.save(cfg)
+    cfg["builder"]["model"] = "gpt-4o"
+    with pytest.raises(ValueError, match="unknown model for builder"):
+        _wteam.save(cfg)
+    assert _wteam.load() == (_wteam.defaults(), "")
+    _wteam.recommend(cfg)
+    assert cfg == _wteam.defaults()
+
+
+def test_models_that_can_be_used_and_why_others_cannot() -> None:
+    claude, codex, gone = Fake("claude"), Fake("codex"), Fake("opencode")
+    gone.why = "not on PATH"
+    all_ = {"claude": claude, "codex": codex, "opencode": gone}
+    usable = [(m, "") for m in _wteam.MODELS]
+    assert _wteam.models(all_) == [*usable, ("codex", "needs its own CLI, not wired yet")]
+    codex.models = lambda: ["one", "two"]  # type: ignore[attr-defined]
+    assert [m for m, why in _wteam.models(all_) if why] == ["codex one", "codex two"]
+    claude.why = "not logged in"
+    assert all("not logged in" in why for m, why in _wteam.models(all_) if m in _wteam.MODELS)
+    assert all(why for _, why in _wteam.models({}))
+
+
 def _with(role: str, **change: Any) -> str:
     cfg = _wteam.defaults()
     cfg.setdefault(role, dict(cfg["builder"])).update(change)

@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import unicodedata
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from agent_system.observe import _winboard as wb
@@ -112,6 +113,25 @@ def defaults() -> Config:
     return {k: {"model": r.model, "active": True, "prompt": r.prompt, "constraints": r.constraints} for k, r in ROLES.items()}
 
 
+def recommend(cfg: Config) -> None:
+    """Set the recommended model of every role, in place."""
+    for kind, r in ROLES.items():
+        cfg[kind]["model"] = r.model
+
+
+def models(backends: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(model, why it cannot be used for a role now; "" = it can). Other CLIs that cannot run are left out."""
+    claude: str | None = getattr(backends.get("claude"), "why", "not installed")
+    why = f"claude is unavailable: {clean(claude)}" if claude and claude != "checking" else ""
+    out = [(m, why) for m in MODELS]
+    for name, be in backends.items():
+        if name != "claude" and not be.why:
+            fn = getattr(be, "models", None)
+            own = [clean(str(m)) for m in fn()] if fn else []
+            out += [(f"{name} {m}".rstrip(), "needs its own CLI, not wired yet") for m in own or [""]]
+    return out
+
+
 # ---- the file ---------------------------------------------------------------
 
 
@@ -120,7 +140,7 @@ def path() -> str:
     return os.path.join(base if os.path.isabs(base) else os.path.expanduser("~/.config"), "agent-top", "team.json")
 
 
-def _wrong(d: Any) -> str:
+def problem(d: Any) -> str:
     """Why this is no team, "" if it is one."""
     if not isinstance(d, dict):
         return "it is no JSON object"
@@ -156,7 +176,7 @@ def load() -> tuple[Config, str]:
         if len(raw) > MAX_FILE:
             raise ValueError("it is too big")
         d = json.loads(raw)
-        why = _wrong(d)
+        why = problem(d)
     except FileNotFoundError:
         return defaults(), ""
     except OSError as e:
@@ -167,7 +187,9 @@ def load() -> tuple[Config, str]:
 
 
 def save(cfg: Config) -> None:
-    """Whole or not at all, for this account only. Raises OSError."""
+    """Whole or not at all, for this account only. Raises OSError, or ValueError for a team that `load` would not take."""
+    if why := problem(cfg):
+        raise ValueError(why)
     name = os.path.realpath(path())  # a link stays one
     os.makedirs(os.path.dirname(name), mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(name), prefix=".team-")  # mode 600
@@ -350,14 +372,13 @@ class Screen:
         if k == " ":
             own["active"] = not own["active"]
         elif k == "r":
-            for kind, r in ROLES.items():
-                self.cfg[kind]["model"] = r.model
+            recommend(self.cfg)
             v.msg = "recommended models are set" + (": s saves" if self.dirty else "")
         elif k == "s":
             try:
                 save(self.cfg)
-            except OSError as e:
-                v.msg = f"cannot save: {e.strerror}"
+            except (OSError, ValueError) as e:
+                v.msg = f"cannot save: {getattr(e, 'strerror', None) or e}"
                 return
             self.saved, self.bad = {n: dict(x) for n, x in self.cfg.items()}, ""
             v.msg = f"saved in {top._tilde(path())}"
@@ -436,7 +457,8 @@ class Screen:
         if tier == "GATEKEEPER" and not self.cfg["reviewer"]["active"]:
             return [(tier, "pinkb"), ("  ! off: nobody checks the work", "orangeb")]
         lead = self.cfg["engineering-lead"]["active"]
-        work = f"  ▼ the chief hands out {'the tasks of the lead' if lead else 'the tasks'}"
+        who = "the chief" if self.cfg[CHIEF]["active"] else "the session"
+        work = f"  ▼ {who} hands out {'the tasks of the lead' if lead else 'the tasks'}"
         return [(tier, "pinkb"), ({"WORKER": work, "GATEKEEPER": "  ▼ checks the result"}.get(tier, ""), "comment")]
 
     def _last(self) -> Line:
@@ -464,17 +486,12 @@ class Screen:
 
     def _models(self) -> tuple[Line, Line]:
         """Those that can be chosen, and those of the other CLIs."""
-        backends = self.app.m.backends
-        out: Line = [(f"{m}  ", "cyanb" if m == self.cfg[self.kind]["model"] else "") for m in MODELS]
-        why: str | None = getattr(backends.get("claude"), "why", "not installed")
-        if why and why != "checking":
-            out.append((f"claude is unavailable: {clip(clean(why), 40)}  ", "orange"))
-        others = []
-        for name, be in backends.items():
-            if name != "claude" and not be.why:
-                fn = getattr(be, "models", None)
-                others.append(" ".join([name, *map(str, fn() if fn else ())]))
-        return out, [(f"{', '.join(others)}: needs its own CLI, not wired yet", "comment")] if others else []
+        known = models(self.app.m.backends)
+        usable: Line = [(f"{m}  ", "cyanb" if m == self.cfg[self.kind]["model"] else "") for m, _ in known[: len(MODELS)]]
+        if known[0][1]:
+            usable.append((clip(known[0][1], 60), "orange"))
+        others = known[len(MODELS) :]
+        return usable, [(f"{', '.join(m for m, _ in others)}: {others[0][1]}", "comment")] if others else []
 
     def _editor(self, c: wb._Canvas) -> None:
         v = self.app.v
