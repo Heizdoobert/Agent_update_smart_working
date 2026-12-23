@@ -396,7 +396,7 @@ def gauge(j: Job, frame: int, cells: int = 8) -> tuple[str, str, str]:
     without a total the bar slides while the job is active. Every state has its own fill, so none needs its colour."""
     progress: tuple[int, int | None] = getattr(j, "progress", None) or (0, None)
     done, total = progress[0], progress[1] or 0
-    known = total > 0 and not (j.state == "running" and done >= total)  # all ticked off but still at work: not 100%
+    known = total > 0 and (done < total or j.state == "done")  # all ticked off but at work, failed or stopped: not 100%
     count = f"{done}/{total}" if total else f"{done} done" if done else ""
     live = moves(j)
     if j.needs_you:
