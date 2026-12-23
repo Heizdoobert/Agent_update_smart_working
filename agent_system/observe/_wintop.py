@@ -580,6 +580,8 @@ class App(top.App):
         self._command = ""  # on this command
         self._files = _wfiles.Files()
         self._found: tuple[Any, str, list[str]] = (None, "", [])  # names, typed, the best of them
+        # typed, agents, files on the screen: a key means these, whatever came since
+        self._drawn: tuple[str | None, list[tuple[str, str]], list[str]] = (None, [], [])
         self._opened: Live | None = None
         self._open_ids: list[str] = []
         self._polled = 0.0
@@ -972,10 +974,12 @@ class App(top.App):
 
     def _complete_at(self, at: tuple[int, int, str]) -> None:
         """Put the chosen name in, or make the chosen agent the target."""
-        v, agents = self.v, self._agents(at[2])
-        row = min(self.comp_row, len(agents) + len(self._names(at[2])) - 1)
+        v, (typed, agents, names) = self.v, self._drawn
+        if typed != at[2]:  # nothing was drawn for this text yet
+            agents, names = self._agents(at[2]), self._names(at[2])
+        row = min(self.comp_row, len(agents) + len(names) - 1)
         if row >= len(agents):
-            path = self._names(at[2])[row - len(agents)]
+            path = names[row - len(agents)]
             v.buf, v.pos = _wfiles.insert(v.buf, at[:2], path)
             c = self._target()
             be = self.m.backends.get(c.backend.name if c else v.target)
@@ -992,8 +996,10 @@ class App(top.App):
             return []
         at = _wfiles.token(buf, self.v.pos)
         if at:
-            agents = [(f"@{name}", "talk to it") for name, _ in self._agents(at[2])]
-            return agents + [(f"@{chat.clean(n)}", "") for n in self._names(at[2])]
+            typed, agents, names = self._drawn
+            if typed != at[2]:
+                agents, names = self._agents(at[2]), self._names(at[2])
+            return [(f"@{name}", "talk to it") for name, _ in agents] + [(f"@{chat.clean(n)}", "") for n in names]
         if not buf.startswith("/") or any(c.isspace() for c in buf):
             return []
         cmds = self._commands()
@@ -1218,6 +1224,8 @@ class App(top.App):
     def draw(self, h: int, w: int) -> list[top.Op]:
         self.narrow = w < _winboard.WIDE
         self._ask_visible = False
+        at = _wfiles.token(self.v.buf, self.v.pos)
+        self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
         ops = _winboard.draw(cast(Any, self), h, w)
         job = self.selected() if not self.picker and (self.v.chat or not self.narrow) else None
         if job and job.new:

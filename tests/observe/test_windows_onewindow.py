@@ -573,3 +573,21 @@ def test_mini_titles(tmp_path: Path) -> None:
     a.m.rows[f"main:{SESSION}"]["uid"] = "S-1-5-21-1-1-1-9"  # another account: its folder only
     title = a.m._session(a.m.rows[f"main:{SESSION}"])
     assert "Port" not in title and title.endswith("web")
+
+
+def test_a_child_id_that_is_no_text_is_ignored(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.m.ingest(event("PostToolUse", 0, tool_name="Agent", meta={"child_agent_id": 5}))
+    assert jobs(a)
+    screen(a)
+
+
+def test_tab_takes_the_agent_that_was_shown(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    first = conv.kid("k1", desc="edit parser")
+    a.feed([*"@"])
+    screen(a)
+    conv.kid("k2", desc="review parser")  # it would be the first row now
+    a.feed(["\t"])
+    assert a.v.target == first.id

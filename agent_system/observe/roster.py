@@ -139,7 +139,7 @@ def _claude(rows: dict[str, Row], ev: dict[str, Any], pending: dict[str, Any], c
             }  # fmt: skip
     elif name == "PostToolUse" and tool == "Agent":
         pd = _pop(pending, ev)
-        if meta.get("child_agent_id"):
+        if isinstance(child := meta.get("child_agent_id"), str) and child:
             _link(rows, meta, pd, me, ev, changed)
     elif name == "PostToolUseFailure" and tool == "Agent":
         pd = _pop(pending, ev)
