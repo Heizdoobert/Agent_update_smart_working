@@ -5,13 +5,14 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _wintop, _wrole, _wtrans, chat, forwarder, top
+from agent_system.observe import _whub, _wintop, _wrole, _wteam, _wtrans, chat, forwarder, top
 from agent_system.observe._winlive import Ask, Driver, Kid, Live
 
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
@@ -50,7 +51,9 @@ class Proc:
 
 
 @pytest.fixture(autouse=True)
-def no_process(monkeypatch: pytest.MonkeyPatch) -> None:
+def no_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))  # not the team of whoever runs the tests
+
     def start(self: Live) -> bool:
         self.proc = Proc()  # type: ignore[assignment]
         return True
@@ -134,8 +137,8 @@ def test_role(kind: str, desc: str, tools: list[tuple[str, str]], want: str) -> 
         ("Edit", r"D:\x\chat.py", "editing chat.py"),
         ("Bash", "pytest -q", "running tests"),
         ("Bash", "git log --oneline -3", "running git log"),
-        ("Bash", "# set up\nD='/tmp/a b'; . $D/env && timeout -k 5 100 ./bin/build.sh -v all", "running build.sh all"),
-        ("Bash", "sleep 90; tail -5 log", "running tail log"),
+        ("Bash", "# set up\nD='/tmp/a b'; . $D/env && timeout -k 5 100 ./bin/build.sh -v all", "running timeout"),
+        ("Bash", "sleep 90; tail -5 log", "running tail"),
         ("Bash", "sleep 90", "waiting"),
         ("Bash", "for i in 1 2; do x; done", "running a script"),
         ("Bash", "a=" * 100, "running a command"),
@@ -471,6 +474,92 @@ def test_a_request_must_be_drawn_without_a_gap(tmp_path: Path) -> None:
     assert got == [(True, "")]
 
 
+def test_another_wrap_of_a_request_starts_again(tmp_path: Path) -> None:
+    """A low window draws the request in a wider frame: what counts as shown must have been on the screen."""
+    a = app(tmp_path)
+    got = ask(started(a), body=" ".join(f"w{i:03d}" for i in range(500)))
+    missing = {f"w{i:03d}" for i in range(500)}
+
+    def look(h: int) -> None:
+        nonlocal missing
+        out = screen(a, h, 80)
+        missing = {w for w in missing if w not in out}
+        assert not (a._ask_end and missing), missing
+
+    look(30)
+    a._ask_at = 0.0
+    a.feed(["PGDN"] * 60)  # to the first row that was not shown yet, which is another one once it is wrapped anew
+    look(17)
+    a.feed(["\x19"])
+    assert not got and missing
+    for _ in range(60):  # goes on where the rows were not shown in this width: at the start
+        a.feed(["PGDN"])
+        look(17)
+    a.feed(["\x19"])
+    assert got == [(True, "")]
+
+
+def test_a_request_out_of_sight_is_not_allowed(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    got = ask(started(a))
+    screen(a, 30, 80)
+    assert a._ask_end
+    a._ask_at = 0.0
+    a.hub.area = "roles"  # in a narrow window that panel takes the place of the request
+    assert "PERMISSION" not in screen(a, 30, 80)
+    a.feed(["\x19"])
+    assert not got and "only just appeared" in a.v.msg
+    a.hub.area = "input"
+    assert "PERMISSION" in screen(a, 30, 80)
+    a.feed(["\x19"])
+    assert got == [(True, "")]
+
+
+@pytest.mark.parametrize("area", _whub.AREAS)
+def test_typed_text_never_allows_anything(tmp_path: Path, area: str) -> None:
+    a = app(tmp_path)
+    got = ask(started(a))
+    screen(a)
+    a._ask_at = 0.0
+    for k in "yYaAmMvV1 ":
+        a.hub.area = area
+        a.feed([k])
+        screen(a)
+    a.hub.area = area
+    a.feed(["\x1b", *"[200~", *"y\x19Y", "\r", "\x1b", *"[201~"])
+    assert not got and len(a.m.roots) == 1 and a.current_ask()
+
+
+def test_only_ctrl_q_acts_while_the_window_is_too_small(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    got = ask(conv)
+    a.feed([*"draft"])
+    screen(a)
+    a._ask_at = 0.0
+    assert screen(a, 13, 80).startswith("terminal too small")
+    for keys in (["\x19"], ["\x04"], ["\r"], ["\x03"], ["\x12"], ["\x0b"], ["\x0f"], ["\x15"], ["\t"], ["UP"], [*"xy"], PASTE):
+        a.feed(keys)
+    assert not got and conv.asks and conv.proc and not conv.waiting and a.open is None
+    assert (a.v.buf, a.team, a.picker, a.hub.area, a.quit) == ("draft", None, None, "input", False)
+    a.feed(["\x11"])
+    assert a.quit
+
+
+def test_ctrl_q_warns_once_about_unsaved_edits(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.team = _wteam.Editor(a, a.hub.cfg, "builder", "prompt")
+    a.feed(["\x11"])
+    assert a.quit  # nothing was changed
+    a.quit = False
+    a.feed(["x", "\x11"])
+    assert not a.quit and a.team and "not saved" in a.v.msg
+    a.feed(["y", "\x11"])  # the warning is for the next key only
+    assert not a.quit
+    a.feed(["\x11"])
+    assert a.quit
+
+
 def test_deeply_nested_events_end_nothing(tmp_path: Path) -> None:
     a = app(tmp_path)
     for name in ("PreToolUse", "PostToolUse"):
@@ -679,7 +768,7 @@ def test_what_an_agent_does_in_its_own_words(tmp_path: Path) -> None:
     assert now() == "thinking 3m"
     a.m.ingest(own_event("PreToolUse", 130, tool_name="Bash", tool_use_id="1", input=call))
     assert now() == "Run the installer 2m"
-    a.m.ingest(own_event("PreToolUse", 30, tool_name="Read", tool_use_id="2", input='{"file_path": "/a/b.py"}'))
+    a.m.ingest(own_event("PreToolUse", 127, tool_name="Read", tool_use_id="2", input='{"file_path": "/a/b.py"}'))
     a.m.ingest(own_event("PostToolUse", 5, tool_name="Read", tool_use_id="2", input="{}"))
     assert now() == "Run the installer 2m"  # that one is still open
     a.m.ingest(own_event("PostToolUse", 5, tool_name="Bash", tool_use_id="1", input="{}"))
@@ -712,9 +801,9 @@ def test_your_turn_is_told_apart_from_idle(tmp_path: Path) -> None:
     j = jobs(a)[0]
     assert (j.state, j.turn, j.new) == ("idle", "The report is ready", True)
     out = screen(a)
-    assert "your turn 1" in out and "your turn: The report is ready" in out
+    assert "1 your turn" in out and "your turn: The report is ready" in out
     a.feed(["x"])
-    assert not jobs(a)[0].new and "your turn 1" not in screen(a)
+    assert not jobs(a)[0].new and "1 your turn" not in screen(a)
     a.m.ingest(own_event("UserPromptSubmit", 10, input="again"))
     assert not jobs(a)[0].turn
     b = app(tmp_path)
@@ -735,7 +824,7 @@ def test_a_session_elsewhere_that_waits_needs_you(tmp_path: Path, monkeypatch: p
     assert a.pump()
     got = {j.id: j.needs_you for j in jobs(a)}
     assert got == {f"main:{SESSION}": "a permission prompt, in its own terminal", f"main:{silent}": "some new word"}
-    assert "NEEDS YOU 2" in screen(a)
+    assert re.search(r"\b2 needs? you", screen(a).split("\n")[0], re.I)
     a.feed(["\x19"])  # it is never answered from here
     monkeypatch.setattr(_wtrans, "waiting", dict)
     a._waited = 0.0
@@ -744,3 +833,47 @@ def test_a_session_elsewhere_that_waits_needs_you(tmp_path: Path, monkeypatch: p
     a.m.rows[f"main:{SESSION}"]["uid"] = OTHER
     a.m.waits = {SESSION.lower(): waits}
     assert [j.needs_you for j in jobs(a)] == [""]  # a row of another account is left as it is
+
+
+def test_text_for_a_waiting_session_starts_nothing(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    sid = "00000000-1111-2222-3333-444444444444"
+    a.m.waits = {sid: {"for": "permission prompt", "kind": "interactive", "cwd": str(tmp_path), "started": time.time() - 9}}
+    a._select(f"main:{sid}")
+    for why in ("takes no input here", "no longer listed"):  # the second time it does not wait any more and its row is gone
+        assert a.header().startswith("nobody: ") and a.short_target() == "@nobody"
+        say(a, "yes")
+        assert not a.m.roots and a.v.buf == "yes" and why in a.v.msg
+        a.m.waits, a.v.buf, a.v.pos = {}, "", 0
+    a._select("a-helper-whose-row-is-gone")
+    assert "@nobody" in screen(a)
+    say(a, "yes")
+    assert not a.m.roots and a.header().startswith("nobody: ") and "no longer listed" in a.v.msg
+
+
+@pytest.mark.parametrize("state", ["stale", "idle"])
+def test_running_only_keeps_who_needs_you(tmp_path: Path, state: str) -> None:
+    a = app(tmp_path)
+    a.m.ingest(own_event("UserPromptSubmit", 2400, input="go"))
+    a.m.rows[f"main:{SESSION}"]["status"] = state
+    assert not a.m.jobs(only_run=True)
+    a.m.waits = {SESSION: {"for": "permission prompt", "kind": "interactive", "cwd": "", "started": 0.0}}
+    a.v.only_run = True
+    assert [j.id for j in a.m.jobs(only_run=True)] == [f"main:{SESSION}"]
+    assert re.search(r"\b1 needs? you", screen(a).split("\n")[0], re.I)
+
+
+def test_a_call_without_an_end_does_not_come_back(tmp_path: Path) -> None:
+    a = app(tmp_path)
+
+    def pre(ago: float, tool: str, key: str, **inp: str) -> None:
+        a.m.ingest(own_event("PreToolUse", ago, tool_name=tool, tool_use_id=key, input=json.dumps(inp)))
+
+    a.m.ingest(own_event("UserPromptSubmit", 900, input="go"))
+    pre(850, "Agent", "0", description="look around")
+    pre(800, "Bash", "1", command="rm -rf build", description="Delete the build folder")
+    for ago, key in ((700, "2"), (30, "3")):
+        pre(ago, "Read", key, file_path="/a/b.py")
+        a.m.ingest(own_event("PostToolUse", ago - 5, tool_name="Read", tool_use_id=key, input="{}"))
+        assert "Delete" not in jobs(a)[0].now
+    assert set(a.m.calls[f"main:{SESSION}"]) == {"0"}  # a helper may well work for longer

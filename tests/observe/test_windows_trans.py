@@ -445,3 +445,31 @@ def test_who_waits_for_a_person(root: Path) -> None:
     (Path(_wtrans.SESSIONS) / "7.json").write_text("[" * 5000)
     (Path(_wtrans.SESSIONS) / "8.json").write_text("[]")
     assert len(_wtrans.waiting()) == 1
+
+
+def test_who_waits_must_be_a_process_that_can_be_told(root: Path) -> None:
+    proc = subprocess.Popen([sys.executable, "-c", ""])
+    start = created(os.getpid())
+    proc.wait()
+    me = os.getpid()
+    cases: list[tuple[int, dict[str, Any]]] = [
+        (proc.pid, {"pidDomain": "other:host"}),
+        (me, {"pidDomain": "other:host"}),
+        (me, {"procStart": None}),
+        (me, {"pidDomain": None}),
+        (1 << 31, {}),
+    ]
+    kept = []
+    for pid, kw in cases:
+        reg = register(pid, start=start, status="waiting", **kw)
+        if _wtrans.waiting():
+            kept.append((pid, kw))
+        reg.unlink()
+    assert not kept  # nothing would ever take their "needs you" away
+    register(me, pidDomain="other:host")
+    assert _wtrans.live_elsewhere(SID)  # the guard against a second resume still counts them as alive
+
+
+def test_a_live_process_that_waits_is_reported(root: Path) -> None:
+    register(os.getpid(), status="waiting", waitingFor="a question")
+    assert _wtrans.waiting()[SID.lower()]["for"] == "a question"

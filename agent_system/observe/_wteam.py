@@ -10,6 +10,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -27,6 +29,8 @@ CHIEF = "chief-of-staff"
 MODELS = ("opus", "sonnet", "haiku")  # aliases: claude picks the newest version the account may use
 LIMIT = 4000  # characters of one text
 MAX_FILE = 256 * 1024
+MAX_ARG = 130_000  # bytes: Linux takes 131072 for one argument
+MAX_LINE = 30_000  # UTF-16 units: Windows takes 32767 for the whole command
 
 Config = dict[str, dict[str, Any]]
 
@@ -54,7 +58,7 @@ ROLES: dict[str, Role] = {
     ),
     CHIEF: Role(
         "Coordinator",
-        "Scopes your goal, hands out work. Does none itself.",
+        "Scopes your goal, hands out work. Told not to do it.",
         "opus",
         (),
         "You take the user's goal, settle its scope and hand the work to your team.\n"
@@ -65,7 +69,7 @@ ROLES: dict[str, Role] = {
     ),
     "engineering-lead": Role(
         "Lead",
-        "Cuts work into tasks with checks. Never writes code.",
+        "Cuts work into tasks with checks. Cannot write files.",
         "opus",
         READ,
         "You break a technical goal down into tasks.\n"
@@ -76,7 +80,7 @@ ROLES: dict[str, Role] = {
     ),
     "researcher": Role(
         "Specialist",
-        "Digs, gathers data, reproduces bugs. Fixes nothing.",
+        "Digs, gathers data, reproduces bugs. Told not to fix.",
         "sonnet",
         (*READ, *SHELL),
         "You find facts: how the code works, what the data says, how a bug is reproduced.\n"
@@ -86,7 +90,7 @@ ROLES: dict[str, Role] = {
     ),
     "builder": Role(
         "Specialist",
-        "Writes code to the spec. Stays in the given files.",
+        "Writes code. Told to stay in the spec and given files.",
         "sonnet",
         (*READ, *EDIT, *SHELL),
         "You write code to the given spec, in the style of the code around it.\n"
@@ -96,7 +100,7 @@ ROLES: dict[str, Role] = {
     ),
     "reviewer": Role(
         "Gatekeeper",
-        "Tests from a clean context with evidence. Fixes nothing.",
+        "Tests in a clean context, with proof. Told not to fix.",
         "opus",
         (*READ, *SHELL),
         "You decide whether the work passes, from what you see yourself and not from what others report.\n"
@@ -133,6 +137,18 @@ def models(backends: Mapping[str, Any]) -> list[tuple[str, str]]:
 # ---- the file ---------------------------------------------------------------
 
 
+class _Bad(ValueError):
+    """Why the file is not used."""
+
+
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON lets the last of two equal keys win: a role could be on although the file says off."""
+    out = dict(pairs)
+    if len(out) < len(pairs):
+        raise _Bad("a key stands there twice")
+    return out
+
+
 def path() -> str:
     base = os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if sys.platform == "win32" else "") or ""
     return os.path.join(base if os.path.isabs(base) else os.path.expanduser("~/.config"), "agent-top", "team.json")
@@ -160,47 +176,81 @@ def problem(d: Any) -> str:
                 return f"{field} of {k} is no plain text of at most {LIMIT} characters"
         if not own["prompt"].strip():
             return f"prompt of {k} is empty"
+    args = launch_args({k: {**own, "active": True} for k, own in d.items()})  # so that switching a role on cannot break it
+    if max(len(a.encode()) for a in args) > MAX_ARG:
+        return "the texts together are too long for a command"
+    if sys.platform == "win32" and len(subprocess.list2cmdline(args).encode("utf-16-le")) // 2 > MAX_LINE:
+        return "the texts together are too long for a Windows command"
     return ""
+
+
+def read() -> tuple[Config, str, object]:
+    """The saved team, or the defaults and why the file is not used; and what was on disk, for `save` (None = no file)."""
+    name = path()
+    seen: object = None
+    try:
+        st = os.stat(name)
+        seen = (st.st_ino, st.st_mtime_ns, st.st_size)  # for what cannot be read, or not whole
+        if not stat.S_ISREG(st.st_mode):
+            raise _Bad("it is no file")
+        with open(name, "rb") as f:
+            raw = f.read(MAX_FILE + 1)
+        if len(raw) > MAX_FILE:
+            raise _Bad("it is too big")
+        seen = raw
+        d = json.loads(raw, object_pairs_hook=_once)
+        why = problem(d)
+    except FileNotFoundError:
+        return defaults(), "", None
+    except OSError as e:
+        why = str(e.strerror)
+    except _Bad as e:
+        why = str(e)
+    except (ValueError, RecursionError):
+        why = "it is no JSON"
+    return (defaults(), f"team.json not used, defaults shown: {why}", seen) if why else (d, "", seen)
 
 
 def load() -> tuple[Config, str]:
     """The saved team, or the defaults and why the file is not used. It is never written here."""
-    name = path()
-    try:
-        if os.path.exists(name) and not os.path.isfile(name):
-            raise ValueError("it is no file")
-        with open(name, "rb") as f:
-            raw = f.read(MAX_FILE + 1)
-        if len(raw) > MAX_FILE:
-            raise ValueError("it is too big")
-        d = json.loads(raw)
-        why = problem(d)
-    except FileNotFoundError:
-        return defaults(), ""
-    except OSError as e:
-        why = str(e.strerror)
-    except (ValueError, RecursionError) as e:
-        why = str(e) if str(e).startswith("it is") else "it is no JSON"
-    return (defaults(), f"team.json not used, defaults shown: {why}") if why else (d, "")
+    return read()[:2]
 
 
-def save(cfg: Config) -> None:
-    """Whole or not at all, for this account only. Raises OSError, or ValueError for a team that `load` would not take."""
+def save(cfg: Config, seen: object) -> tuple[object, str]:
+    """Whole or not at all, for this account only. `seen` is what `read` or the last `save` gave: another file is never lost.
+
+    Gives what is on disk now, and the name a file that was not valid was moved to ("" if none). Raises OSError, or
+    ValueError if `load` would not take the team, the file is a link, or it changed since `seen`: then nothing is written.
+    """
     if why := problem(cfg):
         raise ValueError(why)
-    name = os.path.realpath(path())  # a link stays one
+    name, raw, bad = path(), json.dumps(cfg, ensure_ascii=False, indent=2).encode(), ""
     os.makedirs(os.path.dirname(name), mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(name), prefix=".team-")  # mode 600
     try:
-        with open(fd, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        with open(fd, "wb") as f:
+            f.write(raw)
             f.flush()
             os.fsync(f.fileno())
+        # ponytail: no lock, so a write of another program in the next few microseconds is lost
+        if os.path.islink(name):
+            raise ValueError("team.json is a link, nothing saved")
+        _, why, now = read()
+        if now != seen:
+            raise ValueError("team.json changed on disk, nothing saved: reopen it")
+        if why:
+            if not os.path.isfile(name):
+                raise ValueError("team.json is no file, nothing saved")
+            n = 1
+            while os.path.lexists(bad := f"{name}.bad{n if n > 1 else ''}"):
+                n += 1
+            os.rename(name, bad)
         os.replace(tmp, name)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    return raw, os.path.basename(bad)
 
 
 # ---- what claude gets -------------------------------------------------------
@@ -221,7 +271,7 @@ def agents_json(cfg: Config) -> str:
     for k in _members(cfg):
         r = ROLES[k]
         out[k] = {"description": f"{TEAM[k][0]}. {r.duty}", "prompt": _text(cfg[k]), "tools": r.tools, "model": cfg[k]["model"]}
-    return json.dumps(out)
+    return json.dumps(out, ensure_ascii=False)
 
 
 def brief(cfg: Config) -> str:
@@ -271,13 +321,15 @@ def launch_args(cfg: Config) -> list[str]:
 
 
 def limits(kind: str) -> str:
-    """What the tools of a role allow, and no more than that."""
+    """What the tools of a role really allow, the caveat first: a narrow line cuts off the end."""
     tools = ROLES[kind].tools
     if not tools:
-        return "all of the session: only its prompt keeps it from doing the work itself"
+        return "can do all the session can, also edit files; only told not to"
     if set(EDIT) & set(tools):
-        return ", ".join(tools)
-    return ", ".join(tools) + (": no Edit or Write, but a shell can write files too" if set(SHELL) & set(tools) else ": it cannot write")
+        say = "can write any file, not only the given ones"
+    else:
+        say = "can write files through the shell; no Edit/Write" if set(SHELL) & set(tools) else "cannot write files"
+    return f"{say}. Tools: {', '.join(tools)}"
 
 
 class Editor:
@@ -287,6 +339,7 @@ class Editor:
         self.app, self.kind = app, kind
         self.cfg: Config = {k: dict(v) for k, v in cfg.items()}
         self.kept = app.v.buf, app.v.pos  # what stood in the text box
+        self.refused = False  # the last key was Esc, and the team could not be saved
         self._open(field)
 
     def _open(self, field: str) -> None:
@@ -307,13 +360,26 @@ class Editor:
 
     def key(self, k: str) -> None:
         v = self.app.v
-        if k in ("ESC", "TEAM"):
+        if k == "TEAM" and self.refused:  # the file as it is now, with the texts from here
             self._store()
-            said = v.msg
-            if self.app.hub.save(self.cfg):
+            mine, hub, self.refused = self.cfg[self.kind], self.app.hub, False
+            hub.cfg, hub.bad, hub.seen = read()
+            self.cfg = {n: dict(own) for n, own in hub.cfg.items()}
+            self.cfg[self.kind].update(prompt=mine["prompt"], constraints=mine["constraints"])
+            v.msg = "read again, these texts are kept: Esc saves them"
+        elif k in ("ESC", "TEAM"):
+            v.msg = ""
+            self._store()
+            said, again, self.refused = v.msg, self.refused, False
+            if again or self.app.hub.save(self.cfg):
                 (v.buf, v.pos), self.app.team = self.kept, None
-                v.msg = said or v.msg
-        elif k == "TAB":
+                v.msg = "closed without saving" if again else said or v.msg
+            else:
+                self.refused = True
+                v.msg += (" and keeps this text" if "^R" in v.msg else "") + "; Esc again drops it"
+            return
+        self.refused = False
+        if k == "TAB":
             self._store()
             self._open("constraints" if self.field == "prompt" else "prompt")
         elif k in ("ENTER", "NEWLINE"):
@@ -331,7 +397,7 @@ class Editor:
             top.App._key(self.app, k)
 
     def insert(self, k: str) -> None:
-        v = self.app.v
+        v, self.refused = self.app.v, False
         if len(v.buf) < LIMIT:
             top.App._insert(self.app, k)
         else:
@@ -339,7 +405,7 @@ class Editor:
 
     def draw(self, c: wb._Canvas) -> None:
         v = self.app.v
-        keys = "Tab prompt/constraints  Enter new line  Esc save and close"
+        keys = "Tab other text  Enter new line  Esc save and close"
         c.box(1, 0, c.h - 1, c.w, "cyan", [("EDIT  ", "purpleb"), (TEAM[self.kind][0], "bold")], [(keys, "comment")])
         inner = c.h - 5  # without the borders and two labels
         small = max(2, inner // 3)
@@ -350,7 +416,7 @@ class Editor:
             label = "SYSTEM PROMPT" if field == "prompt" else "HARD CONSTRAINTS"
             head: Line = [(label, "pinkb" if me else "comment")]
             if me:
-                head += [(f"  {len(text)}/{LIMIT}", "comment"), (f"  {v.msg}", "yel")]
+                head += [(f"  {len(text)}/{LIMIT}", "comment")]
             c.put(y, 2, head, c.w - 2)
             size = inner - small if me else small
             rows, row, col = wb._input_rows(text, v.pos if me else 0, width - 1)
@@ -360,3 +426,7 @@ class Editor:
             if me:
                 v.cursor = (y + 1 + row - first, min(2 + col, c.w - 3))
             y += 1 + size
+        said = [v.msg[a:b] for a, b in wb._layout(v.msg, width)[:3]] if v.msg else []
+        for i, ln in enumerate(said, c.h - 1 - len(said)):
+            c.raw(i, 2, " " * width, "")
+            c.put(i, 2, [(ln, "yel")], c.w - 2)

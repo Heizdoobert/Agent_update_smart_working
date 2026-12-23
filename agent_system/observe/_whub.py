@@ -6,16 +6,19 @@ the background threads found on this PC. No curses here, and nothing is run on t
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import json
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import Any
 
 from agent_system.observe import _winboard as wb
@@ -211,11 +214,15 @@ def pull_of(d: dict[str, Any], folder: str) -> Pull | None:
     return Pull(folder, int(d["number"]), clean(str(d.get("title"))), str(d["headRefOid"]), base, passed, len(checks), why)
 
 
-# no program that the folder's own settings could name is started for it
-GIT = ("git", "-c", "core.fsmonitor=false")
-DIFF = (*GIT, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD")
+# no program that the folder's own settings could name is started for it: fsmonitor and hooks here, the others in `_git`
+GIT = ("git", "--no-pager", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "core.quotePath=false")
+STATUS = ("status", "--porcelain", "--branch", "--untracked-files=normal", "--ignore-submodules=dirty")
+DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=dirty")
 FIELDS = "number,title,state,isDraft,headRefOid,baseRefName,mergeable,statusCheckRollup"
 MOST = 5000  # lines of a diff
+BYTES = 1 << 20  # of the output of one git command
+LONG = 2000  # characters of one line
+PATIENCE = 120.0  # seconds for one git command: a disk can be slow
 
 
 class Repo:
@@ -224,20 +231,25 @@ class Repo:
     def __init__(self) -> None:
         self.want, self.changes_too = "", False
         self.head: dict[str, str] = {}  # folder -> its branch and what is not in git yet, or why there is nothing
-        self.changes: dict[str, list[str]] = {}
+        self.changes: dict[str, tuple[str, ...]] = {}  # only of a folder that could be read
+        self.reading = ("", 0.0)  # the folder that git works on, and since when
+        self.shown = ""  # the folder on the screen
         self.pulls: dict[str, tuple[float, Pull | None]] = {}
         self.preview: tuple[int, list[str]] | None = None  # number, lines
         self.said = ""  # the end of a merge, for the person
         self.merging = self.dirty = False
         self._wake = threading.Event()
+        self._turn = threading.Event()  # the same for the changes: GitHub does not keep them waiting
 
     def start(self) -> None:
         threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._read_loop, daemon=True).start()
 
     def look(self, folder: str, changes: bool) -> None:
         if (folder, changes) != (self.want, self.changes_too):
             self.want, self.changes_too = folder, changes
             self._wake.set()
+            self._turn.set()
 
     def pull(self, folder: str) -> Pull | None:
         return self.pulls.get(folder, (0.0, None))[1]
@@ -245,27 +257,116 @@ class Repo:
     def _loop(self) -> None:
         while True:
             folder = self.want
-            if folder:
-                if self.changes_too:
-                    self.read_changes(folder)
-                if time.monotonic() - self.pulls.get(folder, (-1e9, None))[0] > 60:
-                    self.read_pull(folder)
+            if folder and time.monotonic() - self.pulls.get(folder, (-1e9, None))[0] > 60:
+                self.read_pull(folder)
             self._wake.wait(3)
             self._wake.clear()
 
+    def _read_loop(self) -> None:
+        while True:
+            self._turn.clear()
+            folder, began = self.want, time.monotonic()
+            if folder and self.changes_too:
+                self.reading = folder, began
+                try:
+                    self.read_changes(folder)
+                except (OSError, ValueError) as e:  # no room for a file in /tmp, or a folder name that cannot be one
+                    self.head[folder], self.dirty = f"cannot be read: {_line(str(e))}", True
+                self.reading = "", 0.0
+            self._turn.wait(max(3, time.monotonic() - began))  # a slow disk gets a rest as long as the work was
+
+    def _git(self, folder: str, *args: str) -> tuple[int, str]:
+        """(exit code, output) of git in a folder; -1 if it did not run or not to its end, then the output says why.
+
+        Given up when another folder is wanted. Enough output ends it too, with code 0."""
+        path = shutil.which("git")
+        if not path:
+            return -1, "git is not installed"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith(("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"))}
+        # nothing is written, and nothing fetched: a remote can name programs as well
+        env |= {
+            "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "none",
+            "GIT_TERMINAL_PROMPT": "0",
+            "LC_ALL": "C.UTF-8",
+        }
+        off: list[str] = []
+        if args[0] in ("status", "diff"):  # they run the filters of changed files, and only by name can those be turned off
+            code, said = self._git(folder, "config", "-z", "--name-only", "--get-regexp", r"^filter\.")
+            if code not in (0, 1) or len(said) >= BYTES // 4:
+                return code or -1, said if code else "its git settings are too long"
+            names = {k[7 : k.rindex(".")] for k in said.split("\0") if k.count(".") > 1}
+            if any("=" in n for n in names):  # -c would take it for another name; the variables that can say it need git 2.31
+                return -1, "not read: its git settings name a filter that cannot be turned off"
+            for n in names:
+                off += ["-c", f"filter.{n}.clean=", "-c", f"filter.{n}.process=", "-c", f"filter.{n}.required=false"]
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:  # not pipes: a git that hangs holds nobody here
+            try:
+                p = subprocess.Popen([path, *GIT[1:], *off, *args], stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=folder, env=env)
+            except OSError as e:
+                return -1, "this folder is gone" if not os.path.isdir(folder) else f"git does not start here: {e.strerror}"
+            end, why = time.monotonic() + PATIENCE, ""
+            while p.poll() is None and not why:
+                if self.want != folder:
+                    why = "another folder is wanted"
+                elif time.monotonic() > end:
+                    why = f"git did not answer in {PATIENCE:.0f} s"
+                elif os.fstat(out.fileno()).st_size > BYTES:
+                    break
+                else:
+                    time.sleep(0.02)
+            code = p.returncode
+            if p.returncode is None:
+                p.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    p.wait(1)
+                code = -1 if why else 0
+            for f in (out, err):
+                f.seek(0)
+            said = os.fsdecode(out.read(BYTES)) if args[0] == "config" else out.read(BYTES).decode("utf-8", "replace")
+            return code, why or said or ("" if code == 0 else err.read(4096).decode("utf-8", "replace"))
+
     def read_changes(self, folder: str) -> None:
-        code, status = _call([*GIT, "status", "--porcelain", "--branch"], folder)
-        lines: list[str] = []
+        code, status = self._git(folder, *STATUS)
+        lines: list[str] | None = None
         if code:
-            head = "not a git folder" if code > 0 else status
+            head = "not a git folder" if "not a git repository" in status else _line(status).removeprefix("fatal: ")
         else:
             first, *rest = status.rstrip("\n").split("\n")
             new = [ln[3:] for ln in rest if ln.startswith("??")]
-            head = first.removeprefix("## ") + f" · {len(rest) - len(new)} changed, {len(new)} new"
-            lines = [f"new file  {n}" for n in new[:20]]
-            lines += _call(list(DIFF), folder)[1].split("\n")[:MOST] if len(rest) > len(new) else []
-        if (head, lines) != (self.head.get(folder), self.changes.get(folder)):
-            self.head[folder], self.changes[folder], self.dirty = head, lines, True
+            branch, base = first.removeprefix("## "), "HEAD"
+            if branch == "HEAD (no branch)":
+                branch = f"detached at {self._git(folder, 'rev-parse', '--short', 'HEAD')[1].strip()}"
+            elif branch.startswith("No commits yet on "):  # compared with the empty tree, which each hash function names differently
+                base = self._git(folder, "hash-object", "-t", "tree", "--stdin")[1].strip()
+            head = f"{branch} · {len(rest) - len(new)} changed, {len(new)} new"
+            lines = [f"new file  {n}" for n in new[:20]] + ([f"new file  … and {len(new) - 20} more"] if len(new) > 20 else [])
+            if len(rest) > len(new):
+                if folder not in self.changes:
+                    self.head[folder], self.dirty = head, True
+                code, diff = self._git(folder, *DIFF, base, "--")
+                if code:
+                    head += f" · no diff: {_line(diff).removeprefix('fatal: ')}"
+                    lines = None
+                else:
+                    text = diff.rstrip("\n").split("\n")
+                    lines += text[:MOST]
+                    if len(text) > MOST or len(diff.encode()) >= BYTES:
+                        lines.append("… the diff is longer: the rest is not shown")
+        if self.want != folder:
+            return
+        got = None if lines is None else tuple(lines)
+        if got is None and code == -1:  # a slow moment: what was read before stays
+            got = self.changes.get(folder)
+        if (head, got) != (self.head.get(folder), self.changes.get(folder)):
+            self.changes.pop(folder, None)
+            self.head[folder], self.dirty = head, True
+            if got is not None:
+                self.changes[folder] = got
+                for old in list(self.changes)[:-8]:
+                    self.changes.pop(old, None)
+                    self.head.pop(old, None)
 
     def read_pull(self, folder: str) -> None:
         got = None
@@ -328,7 +429,7 @@ class Hub:
         self.only = False  # the middle shows that role alone
         self.bind = 0
         self.scan, self.repo = Scan(app.v.cwd), Repo()
-        self.cfg, self.bad = _wteam.load()
+        self.cfg, self.bad, self.seen = _wteam.read()
         self.small = False  # the window is too small to show anything
         self.alone = False  # the key came by itself, not with other input
         self.gate: Pull | None = None  # as it was last drawn
@@ -355,34 +456,40 @@ class Hub:
         """Once: what `_wteam.save` refuses is said and not tried again."""
         v = self.app.v
         try:
-            _wteam.save(cfg)
+            self.seen, moved = _wteam.save(cfg, self.seen)
         except (OSError, ValueError) as e:
-            v.msg = f"not saved: {getattr(e, 'strerror', None) or e}"
+            v.msg = f"not saved: {getattr(e, 'strerror', None) or e}".replace("reopen it", "^R reads it again")
             return False
         self.cfg, self.bad = {k: dict(own) for k, own in cfg.items()}, ""
-        v.msg = "saved: the next session with the team gets it ([S] starts one)"
+        v.msg = f"saved; the old file is now {moved}" if moved else "saved: the next session with the team gets it ([S] starts one)"
         return True
 
     def change(self, **own: Any) -> None:
         self.save({k: {**old, **own} if k == self.kind else old for k, old in self.cfg.items()})
 
     def show_team(self) -> None:
-        self.cfg, self.bad = _wteam.load()
+        self.cfg, self.bad, self.seen = _wteam.read()
         self.area, self.app.v.msg = "binding", self.bad
 
     def recommend(self) -> None:
         cfg = {k: dict(own) for k, own in self.cfg.items()}
         _wteam.recommend(cfg)
         new = [f"{SHORT[k]} {own['model']}" for k, own in cfg.items() if own["model"] != self.cfg[k]["model"]]
-        if not new:
+        if not new and not self.bad:
             self.app.v.msg = "every role has its recommended model already"
         elif self.save(cfg):
-            self.app.v.msg = f"recommended models saved: {', '.join(new)}"
+            self.app.v.msg += f"; recommended models: {', '.join(new) or 'no change'}"
 
     def start_team(self) -> None:
         app, v = self.app, self.app.v
         if "claude" not in app.m.backends:
             v.msg = "claude is not available"
+            return
+        if self.bad or _wteam.read()[2] != self.seen:
+            v.msg = f"{self.bad}; [P] saves them" if self.bad else "team.json changed on disk: ^R reads it again, then [S]"
+            return
+        if not _wteam.launch_args(self.cfg):
+            v.msg = "every role of the team is off: [Space] switches one on"
             return
         app.choice["claude"] = app.choice.get("claude", ("", ""))[0], _wteam.NAME
         v.target, v.sel, v.scroll, self.area = "claude", None, 0, "input"
@@ -519,6 +626,8 @@ class Hub:
             self.start_team()
         elif k == " " and self.area in ("roles", "binding"):
             self.change(active=not self.cfg[self.kind]["active"])
+            if self.kind == "reviewer" and not self.cfg["reviewer"]["active"]:
+                v.msg += ". Nobody checks the work now"
         elif k in "vVyYnN" and self.gate:
             self._gate_key(k.upper(), self.gate)
         else:
@@ -716,18 +825,31 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     c.box(y, x, height, width, "cyan" if mine else "border", [], [])
     y, x, width, stop = y + 1, x + 1, width - 2, y + height - 1
     end, gap, on = x + width, int(height >= 27), own["active"]
-    c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb"), ("BINDING", "orangeb")], end)
-    c.put(y + 1, x + 1, [(TEAM[hub.kind][0], "orange"), ("  on" if on else "  off", "green" if on else "comment")], end)
+    tight = height < 14  # what can be chosen needs the rows
+    who: Line = [(TEAM[hub.kind][0], "orange"), ("  on" if on else "  off", "green" if on else "comment")]
+    c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb"), ("BINDING", "orangeb"), *([("  ", ""), *who] if tight else [])], end)
+    if not tight:
+        c.put(y + 1, x + 1, who, end)
     # what the role can do is always there as a whole: one with a shell must not look as if it could only read
     tools = _wteam.limits(hub.kind)
-    foot: list[Line] = [[("TOOLS", "comment")], *([("  " + tools[a:b], "")] for a, b in wb._layout(tools, width - 4))]
-    if mine:
+    foot: list[Line] = [
+        *([] if tight else [[]]),
+        [("TOOLS", "comment")],
+        *([("  " + tools[a:b], "")] for a, b in wb._layout(tools, width - 4)),
+    ]
+    if mine and not tight:
         foot.append([("[Space] on/off  [S] Start", "cyan")])
     stop -= len(foot)
+    if stop <= y:  # what it can do stays whole, without its heading
+        del foot[0]
+        stop += 1
     for i, ln in enumerate(foot):
         c.put(stop + i, x + 1, ln, end)
-    y += 2 + gap
+    y += 1 if tight else 2 + gap
 
+    for a, b in wb._layout(hub.bad, width - 2) if hub.bad else ():
+        c.put(y, x + 1, [(hub.bad[a:b], "gold")], end)
+        y += 1
     lines: list[tuple[Line, str]] = []  # and the background of its row
     at, before = 0, ""
     for i, (kind, text, chosen, why) in enumerate(hub.entries()):
@@ -754,6 +876,8 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     room = max(0, stop - y)
     first = max(0, min(at - room // 2, len(lines) - room)) if mine else 0
     for i, (line, bg) in enumerate(lines[first : first + room]):
+        if i == room - 1 and first + room < len(lines) and not (mine and first + i == at):
+            line, bg = [("  …", "comment")], ""
         if bg:
             c.raw(y + i, x, " " * width, "base" + bg)
         c.put(y + i, x + 1, line, end)
@@ -768,7 +892,7 @@ def _tabs(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any]) -> None:
         at = c.put(y, at, [(f" [{i + 1}] {name} ", "bold_row" if me else "comment")], x + width)
     if hub.kanban:
         at = c.put(y, at, [(" Kanban ", "bold_row")], x + width)
-    running = sum(j.state == "running" and not j.needs_you for j in jobs)
+    running = sum(wb._sign(j)[0] == "*" for j in jobs)  # not one that is quiet
     notes = [(f"  {running} running", "green")] if running else []
     if hub.only and (hub.kanban or not hub.tab):
         notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in (", [0] shows all", "") if not more or hub.area != "input"]
@@ -789,7 +913,8 @@ def _flow(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any, r: Rect) -> No
         return
     app.v.tight = False
     need = sum(2 if e.job else 1 for e in wb.rows(app, jobs, job.id if job else app.v.sel)) or 2
-    top = min(need, max(8, height // 2) if height >= 14 else height)
+    most = height if height < 14 else height - 6 if app.narrow else max(8, height // 2)
+    top = min(need, most)
     wb._board(c, app, jobs, job, y, x, width, top)
     if height - top > 4:  # in a low window it is the end of it: Enter gives it all the room
         c.raw(y + top, x, "─" * width, "dark")
@@ -812,30 +937,52 @@ def _lines(c: wb._Canvas, hub: Hub, lines: Sequence[Line], r: Rect) -> None:
 
 def _coloured(ln: str) -> Line:
     style = {"+": "green", "-": "red", "@": "cyan"}.get(ln[:1], "bold" if ln.startswith(("diff ", "new file")) else "")
-    return [(ln.replace("\t", "    "), style)]
+    return [(ln, style)]
+
+
+@lru_cache(maxsize=4)
+def _diff_rows(lines: tuple[str, ...], width: int) -> list[Line]:
+    """The rows of a diff. A long line goes on in the next row; what cannot be seen in a file is named."""
+    out: list[Line] = []
+    for ln in lines:
+        ln = ln[:LONG] + " …" if len(ln) > LONG else ln.removesuffix("\r")
+        ln = clean(ln if ln.isprintable() else wb._reveal(ln))
+        out += [_coloured(ln)] if wid(ln) <= width else chat.wrap(_coloured(ln), width, " ")
+    return out
 
 
 def _changes(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
     """The CLI that is open for this job, else the changes in its folder, or those of the pull request."""
     y, x, height, width = r
-    if app.pane and app.pane.shown and height >= 3:
+    repo, folder = app.hub.repo, app.folder(job) if job else ""
+    if app.pane and app.pane.shown and height >= 3 and (app.focus or not repo.preview):
         wb._window(c, app, y, x, width, height)
         return
-    repo, folder = app.hub.repo, app.folder(job) if job else ""
+    if repo.shown != folder:
+        repo.shown, app.hub.scroll = folder, 0
     if repo.preview:
         head: Line = [(f"PR #{repo.preview[0]}", "goldb"), ("  all its changes", "comment")]
-        lines = repo.preview[1]
+        lines = tuple(repo.preview[1])
     elif not folder:
         c.put(y, x, [("The folder of this agent is not known, or it belongs to another user.", "comment")], x + width)
         return
     else:
-        short = folder if wid(folder) <= width // 2 else "…" + folder[-(width // 2) :]
-        head = [(short, "bold"), (f"  {repo.head.get(folder, 'reading…')}", "comment")]
-        lines = repo.changes.get(folder, [])
-    c.put(y, x, head, x + width - (30 if len(lines) > height - 1 else 0))
-    if not lines and not repo.preview and folder in repo.head:
+        busy, since = repo.reading
+        secs = time.monotonic() - since if busy == folder else 0
+        wait = f"reading… {secs:.0f} s" if secs > 1.5 else "" if folder in repo.head else "reading…"
+        head = [(f"  {repo.head.get(folder, '')}", "comment"), (f"  {wait}" if wait else "", "yel")]
+        lines = repo.changes.get(folder, ())
+    rows = _diff_rows(lines, width)
+    room = width - (32 if len(rows) > height - 1 else 0)  # where in the text one is stands on the right
+    if not repo.preview:
+        short = clean(folder)
+        while wid(short) > max(6, room - wb._width(head)):  # the end of its name says most
+            short = "…" + short[2:]
+        head.insert(0, (short, "bold"))
+    c.put(y, x, head, x + room)
+    if not rows and not repo.preview and folder in repo.changes:
         c.put(y + 2, x, [("Nothing here that is not committed. ^O opens the real CLI of a finished session.", "comment")], x + width)
-    _lines(c, app.hub, [_coloured(ln) for ln in lines], (y + 1, x, height - 1, width))
+    _lines(c, app.hub, rows, (y + 1, x, height - 1, width))
 
 
 def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) -> None:
@@ -945,12 +1092,13 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
         body = max(2, min(len(rows), height * 2 // 3 - 7))
         app.panel_scroll = max(0, min(app.panel_scroll, len(rows) - body))
         first = app.panel_scroll
-        title: Line = [("◈ PERMISSION · " + p.title, "goldb_gate"), (f"  1 of {p.waiting}" if p.waiting > 1 else "", "gold_gate")]
+        count = f" 1 of {p.waiting}" if p.waiting > 1 else ""  # before the title, which may be cut
+        title: Line = [("◈ PERMISSION", "goldb_gate"), (count, "gold_gate"), (" · " + p.title, "goldb_gate")]
         more = f"   lines {first + 1}-{first + body} of {len(rows)} · PgUp/PgDn" if len(rows) > body else ""
         keys = [(p.keys, "bold_gate"), (more, "gold_gate")]
         text: list[Line] = [[(t, "_gate")] for t in rows[first : first + body]]
         _shade(c, (y + height - body - 6, x, body + 6, width), width - 2, title, text, keys)
-        app.panel_drawn(first, min(len(rows), first + body), len(rows), width)
+        app.panel_drawn(first, min(len(rows), first + body), len(rows), width - 4)  # wrapped narrower than by `_panel`
         return body + 6
     pull = hub.repo.pull(app.folder(job)) if job else None
     if not pull or height < 12:
@@ -1022,7 +1170,7 @@ def _box_keys(app: Any) -> list[str]:
         return []
     if app.picker:
         return ["^Q quit"]
-    job = app.selected()
+    job = wb.selected(app.jobs(), app.v)
     conv = job.conv if job else None
     root = getattr(conv, "root", conv)
     here = bool(app.pane and job and job.id == app.pane_job)
@@ -1030,9 +1178,9 @@ def _box_keys(app: Any) -> list[str]:
     if app.pane:  # one at a time
         cli = here
     elif root:
-        cli = bool(root.sid) and root.state != "running"
+        cli = bool(getattr(root, "sid", "")) and root.state != "running"
     else:
-        cli = bool(job and job.row and not app.resumable(job.id)[0])
+        cli = bool(job and getattr(job, "row", None) and not app.resumable(job.id)[0])
     keys = (("^K new or change", True), ("^O real CLI", cli), ("^T chat/steps", bool(job)), ("^R team", True), ("^C stop", here or runs))
     return [*(k for k, works in keys if works), "^Q quit"]
 
@@ -1070,14 +1218,14 @@ def _hints(app: Any, w: int) -> Line:
     hub, v = app.hub, app.v
     if app.picker or hub.sure:  # they have keys of their own
         return []
-    job, ready = app.selected(), not getattr(app.m.backends.get("claude"), "why", "not installed")
+    job, ready = wb.selected(app.jobs(), v), not getattr(app.m.backends.get("claude"), "why", "not installed")
     shift = "Shift-Tab" if app.ascii else "⇧Tab"
     keys = ["[1-3] View", "[P] Auto-Bind", "[A] +Platform", "[Tab] Kanban", *(["[S] Start team"] if ready else [])]
     if hub.kanban:  # there it goes back
         keys = [k for k in keys if not k.startswith("[Tab]")]
     if hub.area == "input":
         read = []
-        if app.narrow and not (v.buf or hub.tab or hub.kanban or app.current_ask()):
+        if app.narrow and not (v.buf or hub.tab or hub.kanban or app.panel()):
             read = ["[Esc] List"] if v.chat else ["[Enter] Read"] if job else []
         if w < wb.WIDE:
             return [(k + "  ", "") for k in (*read, f"[{shift}] Platforms, Roles, Binding")]
@@ -1140,12 +1288,14 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
         return _finish(app, c)
     hits = [] if app.focus or hub.area != "input" else app.completion()
     if hits:  # nothing lies over a panel: what a request shows must be seen
-        n = max(0, min(len(hits), 6, stop - y - 8))
+        n = max(0, min(len(hits), 6, stop - y - 5))  # some rows at every size: the keys go through this list
         stop -= n
         if n:
             wb._completion(c, app, hits, stop, n)
     height = stop - y
-    x, width, rw = wb.columns(w, app.focus)
+    x, width, rw = wb.columns(w, app.focus or height < 10)  # too low for BINDING beside the rest
+    if hub.area == "binding" and height < 14 and not app.focus:  # too low for a narrow column
+        x, rw = 0, 0
     lw = x - 1 if x else w
     middle = bool(x) or app.focus or hub.area in ("input", "centre")
     if (x and (rw or hub.area != "binding")) or (not middle and hub.area != "binding"):

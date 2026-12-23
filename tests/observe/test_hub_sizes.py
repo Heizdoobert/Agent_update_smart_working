@@ -92,7 +92,7 @@ def show(a: _wintop.App, area: str, view: str) -> None:
 @pytest.mark.parametrize("many", [False, True])
 @pytest.mark.parametrize(("h", "w"), SIZES)
 def test_nothing_overlaps_or_leaves_the_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, h: int, w: int, many: bool) -> None:
-    if h < 21:  # its foot does not shrink yet
+    if h < 16:  # its foot does not shrink yet
         monkeypatch.setattr(_whub, "_binding", lambda *_: None)
     a = make(tmp_path, crowd() if many else crowd()[:2])
     for area in _whub.AREAS:

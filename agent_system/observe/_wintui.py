@@ -164,7 +164,7 @@ def child_colours(curses: Any) -> Callable[[str], int]:
         if text == "-":
             return number[default]
         rgb = int(text[1:], 16) if text[0] == "#" else None
-        if curses.COLORS > 256:
+        if curses.COLORS > 0xFFFF:
             n = int(text) if rgb is None else 0
             return rgb if rgb is not None else _rgb(n) if n > 15 else _FIRST[n]
         if curses.COLORS >= 256:
@@ -209,7 +209,7 @@ def _rgb(n: int) -> int:
 
 def _numbers(curses: Any) -> dict[str, int]:
     """A colour number for every name of the palette: defined exactly if the console allows it, else the closest one."""
-    if curses.COLORS > 256:
+    if curses.COLORS > 0xFFFF:
         return dict(PALETTE)
     if curses.COLORS >= 256:
         if sys.platform == "win32" and curses.can_change_color():  # elsewhere the terminal would keep our palette after a crash

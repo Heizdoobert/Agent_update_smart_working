@@ -228,8 +228,8 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
         for n, word, style in (
             (sum(bool(j.needs_you) for j in mine), "needs you", "orangeb"),
             (sum(j.state == "running" and not j.needs_you for j in mine), "running", "green"),
-            (sum(j.state in ("idle", "stale") for j in mine), "idle", "comment"),
-            (sum(j.state in FINISHED for j in mine), "done", "comment"),
+            (sum(j.state in ("idle", "stale") and not j.needs_you for j in mine), "idle", "comment"),
+            (sum(j.state in FINISHED and not j.needs_you for j in mine), "done", "comment"),
         ):
             if n:
                 counts.append((f"  {n} {word}", style))
@@ -550,7 +550,7 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
         for _, i in sorted(order)[: max(0, spare)]:
             sizes[i] = 2
     at = next((i for i, r in enumerate(entries) if r.id and r.id == sel), 0)
-    if height < 4:  # under a request panel: the selected job only
+    if height < 4 and sum(sizes) > height:  # under a request panel: the selected job only
         if entries[at].job and height > 0:
             _job_lines(c, y, x, width, height, entries[at], job is not None, v.tick)
         return
@@ -1007,10 +1007,11 @@ def columns(w: int, all_of_it: bool = False) -> tuple[int, int, int]:
 
 
 def pane_box(h: int, w: int) -> tuple[int, int, int, int]:
-    """Where a CLI inside the window is drawn: row, column, rows, columns; in the middle panel, below its tabs and a line."""
+    """Where a CLI with the keys is drawn: row, column, rows, columns; in the middle panel, below its tabs, if they fit, and a line."""
     x, width, _ = columns(w, True)
     air = int(h > 45)
-    return 6 + 2 * air, x + 2, max(2, h - 12 - 3 * air), max(2, width - 4)
+    tabs = 2 + air if h >= 16 else 0
+    return 4 + air + tabs, x + 2, max(2, h - 9 - 2 * air - tabs), max(2, width - 4)
 
 
 def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> None:
