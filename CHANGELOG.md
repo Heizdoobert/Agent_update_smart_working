@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 - `agent-top` in Windows Terminal: after `/open` (or a CLI of PLATFORMS) gave the screen back, the top rows kept the terminal's own background until the window was resized.
+- Windows: `agent-system`, `python -m agent_system.memory.approved` and the forwarder dry run write UTF-8 to a pipe. Before, Vietnamese text ended them with `UnicodeEncodeError`.
 - Windows: the setup wizard, `agent_plugin.json` and merged client configs are written with LF line endings; a config that already uses CRLF keeps it.
 
 ### Docs

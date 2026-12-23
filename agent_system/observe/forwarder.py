@@ -699,6 +699,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):  # inline: this file is also deployed on its own
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = parse_args(argv)
     secret = None
     if not args.dry_run:

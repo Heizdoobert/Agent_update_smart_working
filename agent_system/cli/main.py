@@ -14,6 +14,7 @@ from agent_system.cli.commands.reflection import cmd_critic, cmd_reflect
 from agent_system.cli.commands.session import cmd_session
 from agent_system.cli.commands.system import cmd_doctor, cmd_metrics
 from agent_system.sdk.wizard import OnboardingWizard
+from agent_system.utf8 import utf8_stdio
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -209,6 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     # Điểm vào CLI: không có tham số thì chạy wizard thiết lập lần đầu (nếu interactive) rồi in help
+    utf8_stdio()
     effective_args = sys.argv[1:] if argv is None else list(argv)
     if not effective_args:
         # Bare root invocation: check if interactive first-time setup is needed
