@@ -121,7 +121,7 @@ def test_driver_reads_wide_characters_and_sends_a_paste_and_page_keys(tmp_path: 
 
 
 def quit_(con: Any, tmp_path: Path) -> None:
-    con.keys("^q")
+    con.keys("^c", "^c")
     assert con.wait(60) == 0, (tmp_path / "stderr.txt").read_text(errors="replace")
 
 

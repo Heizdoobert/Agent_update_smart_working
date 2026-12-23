@@ -1,4 +1,4 @@
-"""agent-top's one window: tree order, plain words, names instead of SIDs, permission rules, targets, resume, ^O, close."""
+"""agent-top's one window: tree order, plain words, names instead of SIDs, permission rules, targets, resume, /open, close."""
 
 from __future__ import annotations
 
@@ -113,6 +113,20 @@ def seen(a: _wintop.App, at_end: bool = True, age: float = 1.0) -> None:
     a._ask_at -= age
 
 
+def allow(a: _wintop.App, h: int = 40, w: int = 140) -> None:
+    """The arrow to "Allow once", a frame, and Enter, as a person does it."""
+    a._entered = 0.0
+    a.feed(["DOWN"])
+    screen(a, h, w)
+    a.feed(["\r"])
+
+
+def deny(a: _wintop.App) -> None:
+    """Enter on what is chosen first, on a request that has been there for a moment."""
+    a._entered, a._ask_at = 0.0, 0.0
+    a.feed(["\r"])
+
+
 def event(name: str, sec: int, **more: Any) -> dict[str, Any]:
     at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=60 - sec)  # old rows would be swept as stale
     return {"ts": at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "event": name, "session_id": SESSION, "uid": SID, **more}
@@ -187,7 +201,7 @@ def test_tree_order(tmp_path: Path) -> None:
     assert not jobs(a)[4].new
     a.enter("")
     a._select(three.id)
-    a.feed(["\x0e"])
+    a.feed(["DOWN"])
     assert a.v.sel == two.id and a.v.target == "claude"
 
 
@@ -270,19 +284,31 @@ def test_allow_needs_the_end_seen_time_and_a_lone_key(tmp_path: Path) -> None:
     a = app(tmp_path)
     conv = started(a)
     got = ask(conv, body="\n".join(f"line {i}" for i in range(100)))
-    a.feed(["\x19"])  # never drawn
+    a.feed(["DOWN"])  # never drawn
+    a.feed(["\r"])
+    assert not got and a.ask_row == 0
+    screen(a)
     seen(a, at_end=False)
-    a.feed(["\x19"])
+    allow(a)
     assert "end of the request" in a.v.msg
-    a.panel_drawn(0, 9, 9, 80)
+    seen(a)
+    a.feed(["DOWN"])
+    screen(a)
     a._ask_at = time.monotonic()  # only just appeared
-    a.feed(["\x19"])
+    a._entered = 0.0
+    a.feed(["\r"])
+    assert not got and "only just appeared" in a.v.msg
     seen(a)
     a.feed(PASTE)
-    a.feed(["\x19", "x"])
-    a.feed(["y"])
-    assert not got and a.v.buf.endswith("y")
-    a.feed(["\x19"])
+    for keys in (["DOWN", "\r"], ["DOWN", "\r", "x"], ["y"]):
+        a._entered = 0.0
+        a.feed(keys)
+    assert not got and a.v.buf.endswith("y") and a.ask_row == 0  # who types takes the choice back
+    a.feed(["DOWN"])
+    screen(a)
+    seen(a)
+    a._entered = 0.0
+    a.feed(["\r"])
     assert got == [(True, "")] and not conv.asks
 
 
@@ -299,12 +325,16 @@ def test_default_is_deny_and_the_second_request_waits(tmp_path: Path) -> None:
     assert panel and "#1" in panel.title and panel.waiting == 2
     assert a.current_ask() is shown
     screen(a)
+    a._entered = 0.0
     a.feed(["\r"])
+    assert not first  # it has only just appeared
+    deny(a)
     assert first == [(False, "")] and not second and not third
-    a.feed(["\x04"])
+    a._entered = 0.0
+    a.feed(["\r"])
     assert not third  # it was not on the screen yet
     screen(a)
-    a.feed(["\x04"])
+    deny(a)
     assert third == [(False, "")] and not second  # that of the other session waits there
     a.enter(two.id)
     a.feed(["\x03"])
@@ -326,18 +356,15 @@ def test_question_takes_the_text_and_control_characters_are_shown_safely(tmp_pat
 # -- targets --
 
 
-def test_tab_relay_and_queue(tmp_path: Path) -> None:
+def test_the_platform_relay_and_queue(tmp_path: Path) -> None:
     a = app(tmp_path)
     conv = started(a)
     kid = conv.kid("k1", role="coder", desc="do it")
-    ring = []
     a.feed(["\t"])
-    assert a.v.target == conv.id  # inside a session nothing changes who gets the text
+    assert a.v.target == conv.id  # Tab only completes
     new(a)
-    for _ in range(2):
-        a.feed(["\t"])
-        ring.append(a.v.target)
-    assert ring == ["codex", "claude"]
+    a.feed(["\t"])
+    assert a.v.target == "claude"
     a.enter(kid.id)
     assert a.header().startswith("Engineer / Builder via claude #1 (relay)")
     say(a, "also this")
@@ -368,7 +395,7 @@ def test_a_message_sent_into_the_turn_is_shown_as_sent(tmp_path: Path, monkeypat
 
 def test_picker_model_and_folder(tmp_path: Path) -> None:
     a = app(tmp_path)
-    a.feed(["\x0b"])
+    a.feed([*"/start", "\r"])
     assert a.picker and a.picker.platforms[1] == ("codex", "not on PATH")
     a.feed(["RIGHT"])
     assert a.picker.platform == 0  # the unavailable one cannot be chosen
@@ -390,7 +417,7 @@ def test_newline_and_completion(tmp_path: Path) -> None:
     assert a.v.buf == "ax\nb\nc"
 
 
-# -- resume, ^O, close --
+# -- resume, /open, close --
 
 
 def elsewhere(a: _wintop.App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, live: str = "") -> str:
@@ -439,7 +466,7 @@ def test_open_releases_first_and_close_quits(tmp_path: Path, monkeypatch: pytest
     conv.sid = SESSION
     conv.turn_done()
     got = ask(conv)
-    a.feed(["\x0f"])
+    a.open_cli()
     assert got == [(False, "")] and conv.leaving and a.open is None and "exited" in a.v.msg
     say(a, "x")
     assert "opened in its own CLI" in a.v.msg
@@ -501,18 +528,18 @@ def test_a_request_must_be_drawn_without_a_gap(tmp_path: Path) -> None:
     a._ask_at = 0.0
     a.feed(["PGDN"] * 60)  # one slow frame, many keys
     screen(a)
-    a.feed(["\x19"])
+    allow(a)
     assert not got and "scroll to the end" in a.v.msg
     for _ in range(60):
         a.feed(["PGDN"])
         screen(a)
     screen(a, w=120)  # wrapped anew: what was seen no longer counts
-    a.feed(["\x19"])
+    allow(a, w=120)
     assert not got
     for k in ["PGUP"] * 60 + ["PGDN"] * 60:
         a.feed([k])
         screen(a, w=120)
-    a.feed(["\x19"])
+    allow(a, w=120)
     assert got == [(True, "")]
 
 
@@ -532,12 +559,12 @@ def test_another_wrap_of_a_request_starts_again(tmp_path: Path) -> None:
     a._ask_at = 0.0
     a.feed(["PGDN"] * 60)  # to the first row that was not shown yet, which is another one once it is wrapped anew
     look(17)
-    a.feed(["\x19"])
+    allow(a, 17, 80)
     assert not got and missing
     for _ in range(60):  # goes on where the rows were not shown in this width: at the start
         a.feed(["PGDN"])
         look(17)
-    a.feed(["\x19"])
+    allow(a, 17, 80)
     assert got == [(True, "")]
 
 
@@ -551,18 +578,23 @@ def test_a_request_out_of_sight_is_not_allowed(tmp_path: Path) -> None:
     a.feed(["LEFT"])  # in the list its row says so, and no key answers it there
     out = screen(a, 30, 80)
     assert "PERMISSION" not in out and "needs you: allow Bash?" in out
-    a.feed(["\x19"])
-    a.feed(["\x04"])
+    for key in ("DOWN", "UP", "\x19", "\x04"):
+        a.feed([key])
     assert not got and not a.v.chat
+    a._select(conv)
+    a.hub.area = "input"
     a.feed(["\r"])
     assert a.v.target == conv and a.current_ask()
-    a.feed(["\x19"])
+    a._entered = 0.0
+    a.feed(["DOWN"])
+    a.feed(["\r"])
     assert not got and "only just appeared" in a.v.msg  # seen before does not count
-    a.feed(["\x04"])
-    assert not got and "not denied" in a.v.msg
     assert "PERMISSION" in screen(a, 30, 80)
+    a._entered = 0.0
+    a.feed(["\r"])
+    assert not got and "only just appeared" in a.v.msg
     a._ask_at = 0.0
-    a.feed(["\x19"])
+    allow(a, 30, 80)
     assert got == [(True, "")]
 
 
@@ -581,7 +613,7 @@ def test_typed_text_never_allows_anything(tmp_path: Path, area: str) -> None:
     assert not got and len(a.m.roots) == 1 and a.current_ask()
 
 
-def test_only_ctrl_q_acts_while_the_window_is_too_small(tmp_path: Path) -> None:
+def test_only_ctrl_c_twice_acts_while_the_window_is_too_small(tmp_path: Path) -> None:
     a = app(tmp_path)
     conv = started(a)
     got = ask(conv)
@@ -589,26 +621,23 @@ def test_only_ctrl_q_acts_while_the_window_is_too_small(tmp_path: Path) -> None:
     screen(a)
     a._ask_at = 0.0
     assert screen(a, 13, 80).startswith("terminal too small")
-    for keys in (["\x19"], ["\x04"], ["\r"], ["\x03"], ["\x12"], ["\x0b"], ["\x0f"], ["\x15"], ["\t"], ["UP"], [*"xy"], PASTE):
+    for keys in (["\x19"], ["\x04"], ["DOWN"], ["\r"], ["\x12"], ["\x0b"], ["\x0f"], ["\x15"], ["\t"], ["UP"], [*"xy"], PASTE, ["\x03"]):
         a.feed(keys)
     assert not got and conv.asks and conv.proc and not conv.waiting and a.open is None
     assert (a.v.buf, a.team, a.picker, a.hub.area, a.quit) == ("draft", None, None, "input", False)
-    a.feed(["\x11"])
+    a.feed(["\x03"])
     assert a.quit
 
 
-def test_ctrl_q_warns_once_about_unsaved_edits(tmp_path: Path) -> None:
+def test_ctrl_c_warns_once_about_unsaved_edits(tmp_path: Path) -> None:
     a = app(tmp_path)
     a.team = _wteam.Editor(a, a.hub.cfg, "builder", "prompt")
-    a.feed(["\x11"])
-    assert a.quit  # nothing was changed
-    a.quit = False
-    a.feed(["x", "\x11"])
-    assert not a.quit and a.team and "not saved" in a.v.msg
-    a.feed(["y", "\x11"])  # the warning is for the next key only
-    assert not a.quit
-    a.feed(["\x11"])
-    assert a.quit
+    a.feed(["x", "\x03"])
+    assert a.team and "without saving" in a.v.msg
+    a.feed(["y", "\x03"])  # the warning is for the next key only
+    assert a.team
+    a.feed(["\x03"])
+    assert not a.team and not a.quit
 
 
 def test_deeply_nested_events_end_nothing(tmp_path: Path) -> None:
@@ -942,7 +971,7 @@ def test_text_after_the_picker_is_text(tmp_path: Path, tab: str) -> None:
     a = app(tmp_path)
     started(a)
     a.hub.area = "roles"
-    a.feed(["\x0b"])
+    a.feed([*"/start", "\r"])
     assert a.picker
     a.picker.tab = tab
     a.feed(["\r", *"spa1"])
@@ -968,11 +997,11 @@ def alive(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_wtrans, "_running", lambda pid, start, domain: 1.0 if pid == os.getpid() else None)
 
 
-@pytest.mark.parametrize("key", ["\r", "\x0f"])
-def test_enter_opens_a_running_background_session(tmp_path: Path, alive: None, key: str) -> None:
+@pytest.mark.parametrize("key", [["\r"], ["RIGHT"], [*"/open", "\r"]])
+def test_enter_opens_a_running_background_session(tmp_path: Path, alive: None, key: list[str]) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)
-    a.feed([key])
+    a.feed(key)
     assert a.open and a.open[:2] == (["claude", "attach", JOB], str(tmp_path)) and not a.m.roots
 
 

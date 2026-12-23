@@ -1,4 +1,4 @@
-"""PLATFORMS of the hub: Enter and ^O open the CLI itself in the pane, and what is not possible says why."""
+"""PLATFORMS of the hub: Enter opens the CLI itself in the pane, and what is not possible says why."""
 
 from __future__ import annotations
 
@@ -54,6 +54,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _wintop.App:
 
 
 def mark(a: _wintop.App, name: str) -> None:
+    a.enter("")
     a.hub.area, a.hub.platform = "platforms", NAMES.index(name)
 
 
@@ -77,14 +78,13 @@ def opened(a: _wintop.App, name: str) -> None:
     until(lambda: f"{name.upper()} SCREEN" in screen(a))
 
 
-@pytest.mark.parametrize("key", ["\r", "\x0f"])
 @pytest.mark.parametrize("name", ["claude", "codex", "opencode", "agy", "cursor-agent"])
-def test_a_platform_opens_at_once_in_the_folder_of_the_hub(app: _wintop.App, tmp_path: Path, name: str, key: str) -> None:
+def test_a_platform_opens_at_once_in_the_folder_of_the_hub(app: _wintop.App, tmp_path: Path, name: str) -> None:
     mark(app, name)
-    app.feed([key])
+    app.feed(["\r"])
     assert app.open == ([name], str(tmp_path), chat.private_env())
     assert app.open[2]["AGENT_EVENTS_DIR"] == os.devnull
-    app.feed([key])  # nothing starts twice
+    app.feed(["\r"])  # nothing starts twice
     assert len(app.m.roots) == 1 and "just being opened" in app.v.msg
 
 
@@ -94,25 +94,26 @@ def test_there_and_back_and_there_again(app: _wintop.App, name: str) -> None:
     app.hub.only = app.v.only_run = True  # its row must not be hidden
     opened(app, name)
     pane = app.pane
-    assert app.focus and "^] back to agent-top" in screen(app)
+    assert app.focus and "Ctrl+] back to agent-top" in screen(app)
     app.feed(["\x1d"])
-    assert not app.focus and not app.v.chat and app.v.sel == app.pane_job and "[1] Flow" in screen(app)
+    assert not app.focus and not app.v.chat and app.v.sel == app.pane_job and " Flow " in screen(app)
     mark(app, name)
     app.feed(["\r"])  # the same platform again
     assert app.focus and app.pane is pane and not app.open
     app.feed(["\x1d", "\r"])
     app.feed(["\r"])  # its row in the list
     assert app.focus and app.pane is pane and not app.open
-    app.feed(["\x1d", "\x0f"])
+    app.feed(["\x1d", *"/open", "\r"])
     assert app.pane is pane
-    app.feed(["\x0f"])
+    app.feed([*"/open", "\r"])
     assert app.focus
     app.feed(["\x1d"])
     other = "codex" if name != "codex" else "claude"
     mark(app, other)
     app.feed(["\r"])
     assert not app.open and not app.focus and app.v.msg == f"{name} is still open: end it first. Enter on its row goes back to it"
-    app.feed(["\x03"])
+    app.feed([*"/stop", "\r"])
+    mark(app, other)
     app.feed(["\r"])
     assert not app.open and "still closing" in app.v.msg
     until(lambda: screen(app) and app.pane is None)
@@ -181,7 +182,7 @@ def test_ollama_opens_a_model_or_says_what_is_missing(app: _wintop.App, monkeypa
 @pytest.mark.parametrize(
     ("name", "ok", "about", "said"),
     [
-        ("cursor-agent", False, "not installed", "not installed. Install its command `cursor-agent`, then [A] looks again"),
+        ("cursor-agent", False, "not installed", "not installed. Install its command `cursor-agent`, then /platforms looks again"),
         ("agy", None, "checking", "still being checked"),
         ("gh", True, "gh 2.1.0", "It has no screen to open"),
     ],
@@ -190,10 +191,9 @@ def test_what_cannot_be_opened_says_why(app: _wintop.App, name: str, ok: bool | 
     p = app.hub.scan.rows[NAMES.index(name)]
     p.ok, p.about = ok, about
     mark(app, name)
-    assert "[Enter] Open it" not in screen(app)
-    for key in ("\r", "\x0f"):
-        app.feed([key])
-        assert not app.open and said in app.v.msg
+    assert "[Enter] Open" not in screen(app)
+    app.feed(["\r"])
+    assert not app.open and said in app.v.msg
 
 
 def test_a_cli_that_does_not_run_says_why(app: _wintop.App) -> None:
@@ -223,12 +223,12 @@ def test_a_new_conversation_by_message_needs_no_other_keys(app: _wintop.App) -> 
 
 def test_open_is_never_silent(app: _wintop.App) -> None:
     app.v.target = "codex"  # nothing is there: the platform of the text box
-    app.feed(["\x0f"])
+    app.feed([*"/open", "\r"])
     assert app.open and app.open[0] == ["codex"]
     app.open, app.v.msg, app.v.sel = None, "", None
     app.v.target = "main:gone"
     app.m.roots.clear()
-    app.feed(["\x0f"])
+    app.feed([*"/open", "\r"])
     assert not app.open and "nothing is selected" in app.v.msg
 
 
@@ -236,7 +236,7 @@ def test_a_session_that_waits_without_a_row_says_why(app: _wintop.App, monkeypat
     job = _wintop.Job("main:x", "running", "x")
     monkeypatch.setattr(app, "jobs", lambda: [job])
     app.v.sel = app.v.target = job.id
-    app.feed(["\x0f"])
+    app.feed([*"/open", "\r"])
     assert not app.open and "no longer listed" in app.v.msg
 
 
@@ -253,15 +253,14 @@ def test_a_message_never_goes_to_a_cli_without_a_driver(app: _wintop.App, tmp_pa
 @pytest.mark.parametrize("right", [["RIGHT"], [*"\x1b[C"]])
 def test_the_picker_takes_the_chosen_platform(app: _wintop.App, right: list[str]) -> None:
     """An arrow key may also come as the terminal wrote it, right after a CLI had the keys."""
-    app.feed(["\x0b"])
+    app.feed([*"/start", "\r"])
     app.feed(right)
     app.feed(["\r"])
     assert app.short_target() == "new codex conversation"
 
 
 @linux
-@pytest.mark.parametrize("key", ["\r", "\x0f"])
-def test_a_platform_takes_the_place_of_an_attached_session(app: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+def test_a_platform_takes_the_place_of_an_attached_session(app: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sid = "0f8b6c1e-1111-4222-8333-944455556666"
     monkeypatch.setenv("AGENT_EVENTS_DIR", "unused")  # the CLI above prints it
     monkeypatch.setattr(app, "_look_running", lambda job_id: ("", "0f8b6c1e", str(tmp_path)))
@@ -274,7 +273,7 @@ def test_a_platform_takes_the_place_of_an_attached_session(app: _wintop.App, tmp
     app.feed(["\x1d"])
     assert app.hub.tab == 0 and app.v.sel == f"main:{sid}" and "stays open" in app.v.msg
     mark(app, "opencode")
-    app.feed([key])
+    app.feed(["\r"])
     assert "end it first" not in app.v.msg
     until(lambda: app.pump() and bool(app.open))
     assert app.open and app.open[0] == ["opencode"] and not app.attached

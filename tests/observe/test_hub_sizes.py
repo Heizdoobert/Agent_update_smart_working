@@ -6,7 +6,6 @@ import ast
 import dataclasses
 import datetime as dt
 import re
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -165,44 +164,46 @@ def test_the_note_about_the_filter_is_only_where_it_filters(tmp_path: Path) -> N
     a = make(tmp_path, crowd())
     a.hub.only = True
     for view, there in (("flow", True), ("kanban", True), ("diff", False), ("trace", False)):
-        show(a, "centre", view)
-        assert ("only Builder, [0] shows all" in drawn(a, 45, 160)) is there
+        show(a, "input", view)
+        assert ("only Builder, Esc shows all" in drawn(a, 45, 160)) is there
     show(a, "input", "flow")
-    assert "only Builder" in (out := drawn(a, 45, 160)) and "[0]" not in out
+    a.feed(["\x1b"])
+    assert "only Builder" not in drawn(a, 45, 160) and not a.hub.only
 
 
 # -- keys --
 
-SEQ = {"↑↓": "DOWN", "←": "LEFT", "Enter": "\r", "Esc": "\x1b", "Tab": "\t", "Space": " ", "⇧Tab": "BACKTAB", "^R": "\x12", "1-3": "3"}
-DOES: dict[str, Callable[[_wintop.App], Any]] = {
-    "[↑↓] Choose": lambda a: a.v.sel is not None and not a.v.chat,
-    "[←] Back to Flow": lambda a: not a.v.chat and not a.hub.tab,
-    "[↑↓] Scroll": lambda a: a.v.scroll >= 0 and a.v.chat,
-    "[Esc] Type": lambda a: a.hub.area == "input",
-    "[Esc] Close Kanban": lambda a: not a.hub.kanban,
-    "[^R] Binding": lambda a: a.hub.area == "binding",
-    "[⇧Tab] Panels": lambda a: a.hub.area == "platforms",
-    "[⇧Tab] Panels, then": lambda a: a.hub.area == "platforms",
-    "[⇧Tab] Roles": lambda a: a.hub.area == "roles",
-    "[⇧Tab] Centre": lambda a: a.hub.area == "centre",
-    "[⇧Tab] Binding": lambda a: a.hub.area == "binding",
-    "[⇧Tab] Text": lambda a: a.hub.area == "input",
-    "[Enter] Open it": lambda a: a.open and a.m.roots[0].backend.name == "claude",
-    "[Enter] Only its jobs": lambda a: a.hub.only,
-    "[Enter] All jobs": lambda a: not a.hub.only,
-    "[Enter] Open": lambda a: a.v.chat and a.hub.area == "input" and not a.hub.kanban and not a.hub.tab,
-    "[Space] On/off": lambda a: not a.hub.cfg["builder"]["active"],
-    "[1-3] View": lambda a: a.hub.tab == 2 and not a.hub.kanban,
-    "[P] Auto-Bind": lambda a: "recommended" in a.v.msg,
-    "[A] +Platform": lambda a: "looking for platforms" in a.v.msg,
-    "[Tab] Kanban": lambda a: a.hub.kanban,
-    "[S] Start team": lambda a: "with the team" in a.v.msg,
-}
+SEQ = {"↑↓": "DOWN", "↑": "UP", "↓": "DOWN", "←": "LEFT", "→": "RIGHT", "←→": "RIGHT", "Enter": "\r", "Esc": "\x1b"}
+
+
+def does(a: _wintop.App, hint: str, area: str, was: Any) -> bool:
+    """Whether it did what the line said."""
+    hub, v = a.hub, a.v
+    what = {
+        "[←] Back to Flow": lambda: not v.chat,
+        "[←] Roles": lambda: hub.area == "roles",
+        "[↑] Tabs": lambda: hub.area == "tabs",
+        "[↓] Into it": lambda: hub.area == "input",
+        "[←→] View": lambda: (3 if hub.kanban else hub.tab) == min(3, was[0] + 1),
+        "[→] Back to the list": lambda: hub.area == "input" and not v.chat,
+        "[Enter] Its model and prompt": lambda: hub.area == "binding",
+        "[Enter] Change": lambda: "claude runs every role" in v.msg,
+        "[Esc] Back": lambda: hub.area == "roles",
+        "[Esc] Close this view": lambda: not hub.kanban and not hub.tab,
+        "[←→] Column": lambda: v.sel != was[1][3],
+        "[↑↓] Scroll": lambda: v.chat or hub.tab == 1,
+    }
+    if hint in what:
+        return bool(what[hint]())
+    if hint == "[Enter] Open":
+        return bool(a.open and a.m.roots[0].backend.name == "claude") if area == "platforms" else v.chat
+    assert hint == "[↑↓] Choose", hint
+    return (hub.platform, hub.role, hub.bind, v.sel) != was[1]
 
 
 @pytest.mark.parametrize("only", [False, True])
 @pytest.mark.parametrize("view", ["flow", "chat", "kanban", "diff"])
-@pytest.mark.parametrize("area", _whub.AREAS)
+@pytest.mark.parametrize("area", [x for x in _whub.AREAS if x != "gate"])
 @pytest.mark.parametrize(("h", "w"), [(24, 80), (30, 100), (45, 160), (60, 200)])
 def test_every_key_in_the_status_line_does_what_it_says(tmp_path: Path, h: int, w: int, area: str, view: str, only: bool) -> None:
     def fresh() -> _wintop.App:
@@ -215,51 +216,82 @@ def test_every_key_in_the_status_line_does_what_it_says(tmp_path: Path, h: int, 
 
     line = drawn(fresh(), h, w).split("\n")[h - 1]
     hints = [x.strip() for x in re.findall(r"\[[^\]]+\] [^\[│]+", line)]
-    assert hints and any(x.startswith("[←]" if view == "chat" else "[⇧Tab]") for x in hints)
+    assert hints
     for hint in hints:
         a, key = fresh(), hint[1 : hint.index("]")]
-        if any(x.endswith("then") for x in hints[: hints.index(hint)]):
-            a.feed(["BACKTAB"])
-        a.feed([SEQ.get(key, key.lower())])
-        assert DOES[hint](a), hint
+        was = 3 if a.hub.kanban else a.hub.tab, (a.hub.platform, a.hub.role, a.hub.bind, a.v.sel)
+        for _ in range(20 if hint == "[↑] Tabs" else 1):  # from the first row
+            if a.hub.area != "tabs" or hint != "[↑] Tabs":
+                a.feed([SEQ[key]])
+        assert does(a, hint, area, was), hint
+
+
+def test_arrows_alone_reach_every_panel_and_tab(tmp_path: Path) -> None:
+    a = make(tmp_path, crowd())
+    seen = set()
+
+    def go(*keys: str) -> tuple[str, int]:
+        for k in keys:
+            a.feed([k])
+            a.draw(24, 80)
+            seen.add(a.hub.area)
+        return a.hub.area, 3 if a.hub.kanban else a.hub.tab
+
+    assert go("LEFT") == ("roles", 0) and go(*["UP"] * 9)[0] == "platforms"
+    assert go(*["DOWN"] * 20)[0] == "roles" and go("RIGHT")[0] == "input"
+    assert go("LEFT", "\r")[0] == "binding" and go("LEFT")[0] == "roles" and go("\r", "\x1b")[0] == "roles"
+    assert go("\x1b")[0] == "input" and go(*["UP"] * 30) == ("tabs", 0)
+    assert [go("RIGHT")[1] for _ in range(4)] == [1, 2, 3, 3] and go("DOWN") == ("input", 3)
+    assert go("\x1b") == ("input", 0)
+    assert seen == {x for x in _whub.AREAS if x != "gate"}
+
+
+@pytest.mark.parametrize("key", ["BACKTAB", "\t", "\x07", "\x11", "\x12", "\x06", "\x18", "\x1a", "\x02", "\x13", "\x16"])
+def test_shift_tab_and_the_old_keys_do_nothing(tmp_path: Path, key: str) -> None:
+    a = make(tmp_path, crowd())
+    before = drawn(a, 45, 160)
+    a.feed([key])
+    assert drawn(a, 45, 160) == before and not a.quit and not a.v.buf
 
 
 def test_no_keys_of_panels_while_something_else_has_them(tmp_path: Path) -> None:
     a = make(tmp_path, crowd())
-    a.feed(["\x0b"])
+    a.feed([*"/start", "\r"])
     out = drawn(a, 45, 160)
-    assert a.picker and "[⇧Tab]" not in out and "type a message" not in out and "^C stop" not in out
+    assert a.picker and "[↑↓]" not in out and "type a message" not in out and "? for shortcuts" not in out
 
 
 def test_kanban_arrows_enter_and_columns(tmp_path: Path) -> None:
     jobs = crowd()
     a = make(tmp_path, jobs)
-    show(a, "centre", "kanban")
+    show(a, "input", "kanban")
     a.v.sel = "main:1"
     seen = []
-    for key in ("RIGHT", "RIGHT", "RIGHT", "DOWN", "LEFT", "LEFT", "LEFT", "LEFT"):
+    for key in ("RIGHT", "RIGHT", "RIGHT", "DOWN", "LEFT", "LEFT", "LEFT"):
         a.feed([key])
         at = a.selected()
         assert at and f"task {at.id[5:]} " in drawn(a, 24, 80) or at and at.description == "short"
         seen.append([at in column for column in _whub.lanes(jobs)].index(True))
-    assert seen == [2, 3, 3, 3, 2, 1, 0, 0]
+    assert seen == [2, 3, 3, 3, 2, 1, 0]
+    a.feed(["LEFT"])  # from the first column on
+    assert a.hub.area == "roles" and a.hub.kanban
+    a.feed(["RIGHT"])
     a.feed(["RIGHT"])
     a.feed(["\r"])
     assert not a.hub.kanban and a.v.chat and a.hub.area == "input"
     b = make(tmp_path, [job(1, "running"), job(2, "done")])
-    show(b, "centre", "kanban")
+    show(b, "input", "kanban")
     head = next(ln for ln in drawn(b, 24, 80).split("\n") if "WAITING" in ln)
     cols = [len(x) for x in head.strip("│").split("│")]
     assert cols[0] < 14 and cols[2] < 14 and min(cols[1], cols[3]) >= 24
 
 
-def test_no_start_is_offered_without_claude(tmp_path: Path) -> None:
+def test_no_start_without_claude(tmp_path: Path) -> None:
     a = make(tmp_path, crowd())
-    a.hub.area = "binding"
-    assert drawn(a, 45, 160).count("[S] Start") == 2
+    a.hub.area, a.hub.bind = "binding", len(a.hub.entries()) - 1
+    assert "start a conversation" in drawn(a, 45, 160)
     a.m.backends["claude"].why = "not on PATH"
-    assert "[S] Start" not in drawn(a, 45, 160) and "[Space] on/off" in drawn(a, 45, 160)
-    a.feed(["s"])
+    a.feed(["\r"])
     assert "not on PATH" in a.v.msg and not a.choice.get("claude")
 
 
@@ -269,7 +301,7 @@ def test_only_the_names_of_the_team_are_shown(tmp_path: Path) -> None:
     for tree in (False, True):
         a.tree = tree
         for view in ("flow", "chat", "kanban", "trace"):
-            show(a, "centre", view)
+            show(a, "input", view)
             for j, name in zip(
                 jobs, ("Engineer / Builder", "Chief of Staff", "Researcher", "Independent Reviewer", "", "other"), strict=True
             ):
