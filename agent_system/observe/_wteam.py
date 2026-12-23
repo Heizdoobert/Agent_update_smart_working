@@ -457,7 +457,7 @@ class Screen:
         for field in ("prompt", "constraints"):
             lines = [ln for t in own[field].split("\n") for ln in wb._panel_rows(wb.Panel("", [clean(t)], ""), end - x - 12)]
             if len(lines) > room:
-                lines = [*lines[: room - 1], clip(lines[room - 1], end - x - 15) + "..."]
+                lines = [*lines[: room - 1], clip(lines[room - 1], end - x - 15).rstrip(" .") + "..."]
             rows += [[(f"{field if i == 0 else '':<12}", "purple"), (ln, "")] for i, ln in enumerate(lines)]
         for i, row in enumerate(rows[: stop - y]):
             c.put(y + i, x, row, end)
