@@ -49,7 +49,7 @@ def test_tui_draws_and_quits_on_ctrl_q(tmp_path: Path) -> None:
 
     cmd = [sys.executable, "-m", "agent_system.observe.top", *argv(tmp_path, spool(tmp_path))]
     with Console(cmd, cols=100, rows=30, env=environ(), pythonpath=ROOT) as con:
-        screen = con.wait_for("LEAD ", 60)
+        screen = con.wait_for("CHIEF OF STAFF ", 60)
         assert "AGENTS" in screen and "To: " in screen, screen
         con.keys("^q")
         assert con.wait(60) == 0

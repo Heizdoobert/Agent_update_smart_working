@@ -1,0 +1,232 @@
+"""The team screen: its file, what a claude session gets from it, the headings of the board, the keys and three sizes."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agent_system.observe import _winlive, _wintop, _wrole, _wteam, chat, top
+
+
+@pytest.fixture(autouse=True)
+def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    return tmp_path / "cfg" / "agent-top" / "team.json"
+
+
+class Fake(_winlive.Driver):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.why = None
+
+    def launch(self, sid: str) -> list[str]:
+        return ["x"]
+
+
+@pytest.fixture
+def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _wintop.App:
+    def start(self: _winlive.Live) -> bool:
+        self.proc = object()  # type: ignore[assignment]
+        return True
+
+    monkeypatch.setattr(_winlive.Live, "_start", start)
+    monkeypatch.setattr(Fake, "prompt", lambda self, conv, text: None)
+    m = _wintop.Model([], {}, "")
+    m.backends = {"claude": Fake("claude"), "codex": Fake("codex")}
+    m.poll()
+    return _wintop.App(m, str(tmp_path))
+
+
+def screen(a: _wintop.App, h: int = 45, w: int = 160) -> str:
+    return top.plain(a.draw(h, w), h, w)
+
+
+def args_of(cfg: _wteam.Config) -> tuple[dict[str, str], dict[str, Any]]:
+    args = _wteam.launch_args(cfg)
+    flags = dict(zip(args[::2], args[1::2], strict=True))
+    assert flags.keys() <= {"--model", "--agents", "--append-system-prompt"}  # never a flag about permissions
+    return flags, json.loads(flags.get("--agents", "{}"))
+
+
+# -- the file --
+
+
+def test_save_and_load(config: Path) -> None:
+    assert _wteam.load() == (_wteam.defaults(), "") and not config.exists()
+    cfg = _wteam.defaults()
+    cfg["builder"].update(model="haiku", active=False, prompt='Xin chào "you"\n\tdo it', constraints="")
+    _wteam.save(cfg)
+    assert _wteam.load() == (cfg, "") and json.loads(config.read_text("utf-8")) == cfg
+    assert os.listdir(config.parent) == ["team.json"]
+    if sys.platform != "win32":
+        assert stat.S_IMODE(config.stat().st_mode) == 0o600
+
+
+def _with(role: str, **change: Any) -> str:
+    cfg = _wteam.defaults()
+    cfg.setdefault(role, dict(cfg["builder"])).update(change)
+    return json.dumps(cfg)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{", "[]", "null", "[" * 100_000, "\xff", " " * (_wteam.MAX_FILE + 1), "{}",
+        _with("boss"), _with("builder", model="gpt-4o"), _with("builder", model=["opus"]), _with("builder", active=1),
+        _with("builder", prompt=5), _with("builder", prompt=" "), _with("builder", prompt="x" * (_wteam.LIMIT + 1)),
+        _with("builder", constraints="a\x00b"), _with("builder", constraints="\x1b[2J"), _with("builder", prompt="\ud800"),
+        _with("builder", more=1),
+    ],
+)  # fmt: skip
+def test_a_bad_file_gives_the_defaults_and_stays_as_it_is(config: Path, app: _wintop.App, text: str) -> None:
+    config.parent.mkdir(parents=True)
+    config.write_bytes(raw := text.encode("latin-1"))
+    cfg, why = _wteam.load()
+    assert cfg == _wteam.defaults() and why.startswith("team.json not used") and "\n" not in why
+    app.feed(["\x12"])
+    assert "team.json not used" in screen(app, 14, 60)
+    app.feed(["\x1b"])
+    assert app.team is None and config.read_bytes() == raw
+
+
+# -- what claude gets --
+
+
+def test_launch_args_follow_the_config() -> None:
+    cfg = _wteam.defaults()
+    flags, agents = args_of(cfg)
+    assert flags["--model"] == "opus" and agents.keys() == _wteam.ROLES.keys() - {"chief-of-staff"}
+    assert {k: a["model"] for k, a in agents.items() if a["model"] != "opus"} == {"researcher": "sonnet", "builder": "sonnet"}
+    assert [k for k, a in agents.items() if {"Edit", "Write"} & set(a["tools"])] == ["builder"]
+    assert not {"Bash", "PowerShell"} & {*agents["engineering-lead"]["tools"], *agents["eggbot"]["tools"]}
+    assert not any("Agent" in a["tools"] for a in agents.values())  # it could start an agent that edits files
+
+    cfg["builder"].update(model="haiku", prompt="Build it.", constraints="- No new files.")
+    cfg["chief-of-staff"]["model"] = "sonnet"
+    cfg["reviewer"]["active"] = False
+    flags, agents = args_of(cfg)
+    assert flags["--model"] == "sonnet" and agents["builder"]["model"] == "haiku"
+    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files."
+    assert "reviewer" not in " ".join(flags.values()).lower() and "Nobody checks the work" in flags["--append-system-prompt"]
+
+
+@pytest.mark.parametrize("off", _wteam.ROLES)
+def test_a_role_that_is_off_is_named_nowhere(off: str) -> None:
+    cfg = _wteam.defaults()
+    cfg[off]["active"] = False
+    flags, agents = args_of(cfg)
+    said = " ".join(flags.values())
+    assert off not in agents and off not in said and _wrole.TEAM[off][0] not in said
+    assert ("--model" in flags) == (off != "chief-of-staff")
+
+
+def test_all_off_starts_nothing(app: _wintop.App) -> None:
+    cfg = _wteam.defaults()
+    for own in cfg.values():
+        own["active"] = False
+    assert _wteam.launch_args(cfg) == []
+    _wteam.save(cfg)
+    app.feed(["\x12", "n", *"hi", "\r"])
+    assert not app.m.roots and "every role of the team is off" in app.v.msg
+
+
+# -- the board --
+
+
+def test_headings_of_the_board() -> None:
+    want = {
+        "Chief of Staff": ("lead", "orchestrator", "chief-of-staff"),
+        "Engineering Lead": ("planner", "engineering-lead"),
+        "Researcher": ("searcher", "debugger", "researcher"),
+        "Engineer / Builder": ("coder", "docs", "builder"),
+        "Independent Reviewer": ("tester", "reviewer"),
+        "Dr. Eggbot": ("eggbot",),
+        "other": ("chat", "helper", "data-wrangler", ""),
+    }
+    assert {name: tuple(r for r in roles if _wrole.group(r) == name) for name, roles in want.items()} == want
+    assert set(want) == set(_wrole.GROUPS) and _wteam.ROLES.keys() == _wrole.TEAM.keys()
+
+
+# -- the screen --
+
+
+def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
+    app.feed([*"draft"])
+    app.feed(["\x12", "DOWN", "DOWN", "DOWN", "DOWN", "RIGHT", " ", "\r"])  # the builder: haiku, off, its prompt
+    app.feed(["\x15", *"Build ok.", "\r", *"Line 2", "\t", "\x15", *"- none", "\x1b"])
+    assert app.v.buf == "draft" and app.team and app.team.dirty and not config.exists()
+    app.feed(["\x1b"])
+    assert app.team and "not saved" in app.v.msg  # one Esc loses nothing
+    app.feed(["s"])
+    got = json.loads(config.read_text())
+    assert got["builder"] == {"model": "haiku", "active": False, "prompt": "Build ok.\nLine 2", "constraints": "- none"}
+    app.feed(["r", "s", "\x1b"])
+    assert app.team is None and json.loads(config.read_text())["builder"]["model"] == "sonnet"
+
+    app.feed(["\x15", "\x12", "n", *"do it", "\r"])
+    conv = app.m.roots[0]
+    assert conv.extra == _wteam.launch_args(got | {"builder": {**got["builder"], "model": "sonnet"}})
+    kid = conv.kid("k1", role="engineering-lead", desc="cut the work")
+    conv.todos["1"] = ("pending", "a task")
+    jobs = {j.id: j for j in app.m.jobs()}
+    assert [jobs[c.id].group for c in (conv, kid)] == ["Chief of Staff", "Engineering Lead"]  # type: ignore[attr-defined]
+    assert "a task" in screen(app) and "ENGINEERING LEAD" in screen(app)
+    app.feed(["\x15"])
+    app.v.target = "claude"
+    app.feed([*"next", "\r"])
+    assert not app.m.roots[1].team and "--agents" not in app.m.roots[1].extra  # one conversation per start
+
+
+def test_paste_is_no_command_and_an_empty_prompt_is_the_built_in_one(app: _wintop.App) -> None:
+    app.feed(["\x12", "\x1b", *"[200~", *" rsn", "\x1b", *"[201~"])
+    assert app.team and not app.team.dirty
+    app.feed(["\r", "\x15", "\x1b"])
+    assert app.team and not app.team.dirty and "built-in" in app.v.msg
+    app.feed(["\r", "\x1b", *"[200~", *"x" * 5000, "\x1b", *"[201~"])
+    assert len(app.v.buf) == _wteam.LIMIT
+
+
+def test_the_picker_offers_the_team(app: _wintop.App) -> None:
+    app.feed(["\x0b", "UP", "LEFT", "\r"])
+    assert app.choice["claude"][1] == "team" and "team" in app.header()
+    app.feed(["\x0b", "\x12"])
+    assert app.team and app.picker is None
+
+
+@pytest.mark.parametrize(("h", "w"), [(45, 160), (24, 80), (14, 60)])
+def test_drawing(app: _wintop.App, h: int, w: int) -> None:
+    app.feed(["\x12"])
+    assert app.team
+    app.team.cfg["eggbot"]["prompt"] = "a\u202eb\x1b[31mred\x07"
+    for row, (kind, role) in enumerate(_wteam.ROLES.items()):
+        app.team.row = row
+        for y, x, text, _ in app.draw(h, w):
+            assert 0 <= y < h and x >= 0 and x + chat.wid(text) <= w and chat.clean(text) == text
+        text = screen(app, h, w)
+        assert role.duty in text and re.search(rf"> \[on\]  {_wrole.TEAM[kind][0]} +{role.badge} +< {role.model} +>", text)
+        for want in (
+            *(n for n, _ in _wrole.TEAM.values()),
+            "MANAGEMENT",
+            "WORKER",
+            "GATEKEEPER",
+            "next session",
+            "r recommended",
+            "Esc back",
+        ):
+            assert want in text, want
+        assert "Chief of Staff > Eng Lead > Researcher/Builder > Reviewer" in text
+        assert h < 24 or "codex: needs its own CLI, not wired yet" in text
+    app.feed([" "])
+    text = screen(app, h, w)
+    assert "! off: nobody checks the work" in text and "Researcher/Builder > Reviewer" not in text and "not saved" in text
+    app.feed(["\r"])
+    text = screen(app, h, w)
+    assert "SYSTEM PROMPT" in text and "HARD CONSTRAINTS" in text and "Tab prompt/constraints" in text and "Esc done" in text
+    assert app.v.cursor[0] < h - 1

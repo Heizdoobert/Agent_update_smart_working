@@ -426,20 +426,22 @@ def test_role_view_groups_by_role_and_session_with_the_urgent_ones_first() -> No
         return j
 
     jobs = [
-        job("old one", "coder", "s1", "done", active=1.0),
-        job("writes it", "coder", "s1", active=900.0, progress=(2, 5), step="3/5 fix"),
-        job("other work", "coder", "s2", active=300.0),
-        job("tests it", "tester", "s1", "done", active=800.0),
-        job("asks", "reviewer", "s2", needs_you="allow Bash?"),
+        job("old one", "Engineer / Builder", "s1", "done", active=1.0),
+        job("writes it", "Engineer / Builder", "s1", active=900.0, progress=(2, 5), step="3/5 fix"),
+        job("other work", "Engineer / Builder", "s2", active=300.0),
+        job("tests it", "Researcher", "s1", "done", active=800.0),
+        job("asks", "Independent Reviewer", "s2", needs_you="allow Bash?"),
     ]
     a = App(jobs)
     a.tree = False
     text = render(a, 50, 160)
-    order = ["REVIEWER", "asks", "CODER", "title s1", "writes it", "title s2", "other work", "TESTER"]
+    order = ["GATEKEEPER", "INDEPENDENT REVIEWER", "asks", "── WORKER", "ENGINEER / BUILDER", "title s1", "writes it"]
+    order += ["title s2", "other work", "RESEARCHER"]
     at = 0
     for x in [*order, "+ 1 old"]:
         at = text.index(x, at)  # each one after the last
     assert "2 running" in text and "3/5 fix" in text and "├─" in text and "└─" in text
+    assert "── WORKER" not in render(a, 18, 160)  # a heading of a tier only takes a row that is free
     ids = [r.id for r in wb.rows(cast(Any, a), cast(Any, jobs), None) if r.id]
     assert {"asks", "writes it", "other work"} <= set(ids)  # never folded
     a.v.sel = "other work"
