@@ -906,6 +906,7 @@ def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     yy += 1
     books: list[str] = getattr(p, "playbooks", [""])
     book = books[getattr(p, "playbook", 0) % len(books)] or "none"
+    book += "  (its models and roles: ^R)" if book == "team" else ""
     style = "comment" if len(books) < 2 else "cyanb"
     c.put(yy, 2, [(f"{'>' if p.field == 3 else ' '} {'playbook':<9}", "purple"), (book, style)], end)
 

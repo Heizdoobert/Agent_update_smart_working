@@ -271,6 +271,7 @@ class Screen:
         self.field = ""  # prompt | constraints, while one is edited: its text is then in v.buf
         self.kept = ("", 0)  # what stood in the input box
         self.sure = False  # Esc was pressed once with changes that are not saved
+        self.roomy = True
 
     @property
     def kind(self) -> str:
@@ -386,7 +387,7 @@ class Screen:
         c.box(1, 0, c.h - 1, c.w, "purple", title, [(text, "comment")], [(f" {corner} ", "pink")] if corner else None)
 
     def _roles(self, c: wb._Canvas) -> None:
-        wide = c.w >= 80
+        wide, self.roomy = c.w >= 80, c.w >= 100
         title: Line = [("TEAM", "purpleb"), ("  for the next session started" if wide else "  next session", "comment")]
         if self.dirty:
             title.append(("  not saved", "orangeb"))
@@ -443,11 +444,14 @@ class Screen:
             return [(self.app.v.msg or self.bad, "yel")]
         names = [label for kind, label in FLOW if self.cfg[kind]["active"]]
         text = " > ".join(names).replace("Researcher > Builder", "Researcher/Builder")
-        return [(text or "every role is off", "cyan")]
+        alone = "   Dr. Eggbot: only when you ask" if self.cfg["eggbot"]["active"] and self.roomy else ""
+        return [(text or "nobody is in the flow", "cyan"), (alone, "comment")]
 
     def _details(self, c: wb._Canvas, y: int, stop: int, x: int, end: int) -> None:
-        own, room = self.cfg[self.kind], max(1, (stop - y - 3) // 2)
-        rows: list[Line] = [[("models      ", "purple"), *self._models()], [("tools       ", "purple"), (limits(self.kind), "")]]
+        own, room = self.cfg[self.kind], max(1, (stop - y - 4) // 2)
+        usable, others = self._models()
+        rows: list[Line] = [[("models      ", "purple"), *usable], [(" " * 12, ""), *others]]
+        rows.append([("tools       ", "purple"), (limits(self.kind), "")])
         if room > 2:
             rows.append([])
         for field in ("prompt", "constraints"):
@@ -458,7 +462,8 @@ class Screen:
         for i, row in enumerate(rows[: stop - y]):
             c.put(y + i, x, row, end)
 
-    def _models(self) -> Line:
+    def _models(self) -> tuple[Line, Line]:
+        """Those that can be chosen, and those of the other CLIs."""
         backends = self.app.m.backends
         out: Line = [(f"{m}  ", "cyanb" if m == self.cfg[self.kind]["model"] else "") for m in MODELS]
         why: str | None = getattr(backends.get("claude"), "why", "not installed")
@@ -469,9 +474,7 @@ class Screen:
             if name != "claude" and not be.why:
                 fn = getattr(be, "models", None)
                 others.append(" ".join([name, *map(str, fn() if fn else ())]))
-        if others:
-            out.append((f"{', '.join(others)}: needs its own CLI, not wired yet", "comment"))
-        return out
+        return out, [(f"{', '.join(others)}: needs its own CLI, not wired yet", "comment")] if others else []
 
     def _editor(self, c: wb._Canvas) -> None:
         v = self.app.v
