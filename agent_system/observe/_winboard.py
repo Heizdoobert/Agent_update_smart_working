@@ -228,7 +228,7 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
         for n, word, style in (
             (sum(bool(j.needs_you) for j in mine), "needs you", "orangeb"),
             (sum(j.state == "running" and not j.needs_you for j in mine), "running", "green"),
-            (sum(j.state in ("idle", "stale") for j in mine), "idle", "comment"),
+            (sum(j.state in ("idle", "stale") and not j.needs_you for j in mine), "idle", "comment"),
             (sum(j.state in FINISHED for j in mine), "done", "comment"),
         ):
             if n:
