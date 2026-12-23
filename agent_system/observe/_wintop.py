@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from typing import Any, cast
 
 from agent_system.observe import _wfiles, _whub, _winboard, _wrole, _wteam, chat, redact, roster, top
@@ -36,6 +37,7 @@ QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be si
 MIN_SHOWN = 0.5  # a request is this long on the screen before ^Y counts
 TRANSCRIPTS = 8
 PANEL_STEP = 4
+LAST_WORDS = 12  # rows kept of the screen of a CLI that ended by itself
 KEY_NAMES = {
     **top.NAMES,
     "\n": "NEWLINE",
@@ -717,7 +719,7 @@ class App(top.App):
         self._opened: Live | None = None
         self.pane_job = self.pane_sid = self.pane_hint = ""  # the job it was opened from, its session, what is said about it
         self.attached = False  # the pane shows a session that runs on without it
-        self._next = ""  # the row to attach to once the pane is gone
+        self._next: Callable[[], Any] | None = None  # what to open once an attached session is left
         self._open_ids: list[str] = []
         self._polled = self._waited = 0.0
         self._resume: dict[str, tuple[float, tuple[str, str, str]]] = {}
@@ -804,7 +806,7 @@ class App(top.App):
             v.msg = why or v.msg
             return bool(why)
         if self.pane and self.attached:
-            self._next = job_id
+            self._next = lambda: self.attach(job_id)
             self._end_pane()
             return True
         if self._in_pane(main):
@@ -819,6 +821,7 @@ class App(top.App):
             job_id = main
         self.open = (["claude", "attach", job], cwd, dict(os.environ))
         self.pane_job, self.pane_sid, self.attached = job_id, sid, True
+        self._opened = None  # it is no conversation of this window
         return True
 
     def _check(self, job_id: str) -> tuple[str, str, str]:
@@ -861,6 +864,9 @@ class App(top.App):
             if rest is None:
                 return
             self.focus = False
+            if self.attached:
+                self._to_list()
+                self.v.msg = "the session stays open: Enter goes back to it, Ctrl+C leaves it running"
             keys = list(rest.replace("\x19", ""))  # ^Y counts only alone, on a request that is on the screen
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
             self.m.looked[self._seen.id] = self._seen.token
@@ -877,7 +883,8 @@ class App(top.App):
             if seq:
                 i += seq.end()
                 self.paste = {"[200~": True, "[201~": False}.get(seq.group()[1:], self.paste)
-                self._key({"H": "HOME", "F": "END", "Z": "BACKTAB"}.get(seq.group()[-1], "NONE"))
+                name = {"[A": "UP", "[B": "DOWN", "[C": "RIGHT", "[D": "LEFT"}.get(seq.group()[1:])  # as typed while a CLI had the keys
+                self._key(name or {"H": "HOME", "F": "END", "Z": "BACKTAB"}.get(seq.group()[-1], "NONE"))
                 continue
             i += 1
             if k == "\x19":
@@ -977,7 +984,7 @@ class App(top.App):
                 self.toggle_fold()
             else:
                 v.chat = True
-                if job := self.selected():
+                if (job := self.selected()) and not self.aimed():
                     self.attach(job.id)
         elif ask and ask.question:
             if not self._ask_visible or self._ask_at is None or time.monotonic() - self._ask_at < MIN_SHOWN:
@@ -1207,14 +1214,15 @@ class App(top.App):
         return {**opens, **known, "cd": "folder of new conversations"}
 
     def _agents(self, typed: str) -> list[tuple[str, str]]:
-        """(`role: title`, id) of the open conversations and their sub-agents, newest first."""
+        """(`role: title`, id) of the open conversations and their sub-agents, newest first; then a new one of each platform."""
         clock, out = time.monotonic(), []
         for c in reversed(self.m.convs):
             job = self.m._conv_job(c, clock)
             name = chat.clip(self.m.scrub(f"{_winboard.team(job, True)}: {job.description or job.platform}"), 60)
             if typed.lower() in name.lower():
                 out.append((name, c.id))
-        return out[:5]
+        new = [(f"{n}: new conversation", n) for n, be in self.m.backends.items() if not be.why and n.startswith(typed.lower())]
+        return out[:5] + new
 
     def _names(self, typed: str) -> list[str]:
         c = self._target()
@@ -1240,6 +1248,8 @@ class App(top.App):
         else:
             v.buf, v.pos = v.buf[: at[0]] + v.buf[at[1] :].removeprefix(" "), at[0]
             self._select(agents[row][1])
+            if v.target in self.m.backends:
+                v.sel = None
 
     def completion(self) -> list[tuple[str, str]]:
         """The rows of the list: commands without their "/", agents and files with their "@"."""
@@ -1424,20 +1434,33 @@ class App(top.App):
         self.focus = False
 
     def _pane_gone(self) -> None:
-        pane, self.pane, self.focus = self.pane, None, False
+        pane, self.pane, conv = self.pane, None, self._opened
+        name, failed = self.pane_hint.split(" ")[0], bool(pane.proc.returncode and not pane.stop_at)
+        if self.focus and self.attached:
+            self._to_list()
+        elif self.focus:  # tab 2 showed it; what is left of it is in the conversation
+            self.focus, self.hub.tab, self.v.chat = False, 0, True
         self.returned([])
-        if pane.proc.returncode and not pane.stop_at:  # its last words were on a screen that is gone now
-            self.v.msg = f"{self.pane_hint.split(' ')[0]} ended with an error: {chat.clean(pane.screen.said())}"
-        elif self.attached:
-            self.v.msg = "you left the session: it keeps running, Enter opens it again" if pane.stop_at else ""
-        elif pane.stop_at:
-            self.v.msg = f"{self.pane_hint.split(' ')[0]} in the pane has ended"
-        if self.attached and self.hub.tab == 1:  # where the pane was: back to the list
-            self.hub.tab = 0
-        self.attached = False
-        job_id, self._next = self._next, ""
-        if job_id:
-            self.attach(job_id)
+        self.v.msg = f"{name} in the pane has ended"
+        if failed:
+            self.v.msg = f"{name} ended with an error: {_whub._line(pane.screen.said())}"
+        if conv and not pane.stop_at and (failed or _whub.blank(conv)):  # its last words were on a screen that is gone now
+            rows = ("".join(t for t, _ in pane.screen.runs(y)).rstrip() for y in range(pane.screen.rows))
+            for ln in _whub.mask_lines("\n".join(filter(None, rows)))[-LAST_WORDS:]:
+                conv.add(chat.Item("note", ln, status="fail" if failed else ""))
+        if conv and failed:
+            conv.state, conv.error = "failed", self.v.msg
+        if self.attached and not failed:
+            runs = self._look_running(self.pane_job)[1]
+            self.v.msg = "you left the session: it keeps running, Enter opens it again" if runs else "the session has ended"
+        then, self._next, self.attached = self._next, None, False
+        if then:
+            then()
+
+    def _to_list(self) -> None:
+        """From an attached session back to its row in Flow."""
+        self.focus, self.hub.tab, self.v.chat = False, 0, False
+        self._select(self.pane_job)
 
     def _in_pane(self, job_id: str) -> bool:
         """A CLI is open in the pane: go to it if it is this one's, else say so."""
@@ -1449,26 +1472,69 @@ class App(top.App):
 
     def open_cli(self) -> None:
         v, job = self.v, self.selected()
-        if job and (self._in_pane(job.id) or (job.row and self.attach(job.id))):
+        if job and not (self.attached and self.pane_job != job.id) and self._in_pane(job.id):
             return
         if self._pending or self.open:
             v.msg = "another CLI is just being opened: try again in a moment"
             return
         root = self._conv()
-        if root:
+        if self.aimed():
+            self.hub.open(self.aimed())
+        elif root:
             if root.state == "running":
                 v.msg = "still running: stop it with ^C before opening it in the real CLI"
-            elif not root.sid:
-                v.msg = "this conversation has no session id yet"
+            elif not root.sid and not _whub.blank(root):
+                v.msg = "this conversation has no session id: Enter in PLATFORMS opens a new one"
             else:
                 self._open_window(root, "")
-        elif job and job.row:
+        elif not job:
+            v.msg = "nothing is selected. Enter in PLATFORMS opens a platform"
+        elif not self.attach(job.id) and not self._in_pane(job.id):
             why, sid, cwd = self.resumable(job.id)
             if why:
                 v.msg = why
             else:
                 self.open = (cast(Driver, self.m.backends["claude"]).interactive(sid), cwd, dict(os.environ))
                 self.pane_job, self.pane_sid = job.id, sid
+
+    def aimed(self) -> str:
+        """The platform that ^O opens: the marked one, or without a selection that of the text box. "" = it is for the agent on show."""
+        if self.hub.area == "platforms":
+            return self.hub.scan.rows[self.hub.platform].name
+        t, job = self.v.target, self.selected()
+        if self.v.sel is not None or t not in self.m.backends:
+            return ""
+        # claude is the target when nobody chose one: then the agent on show goes first, if it can be opened
+        return "" if t == "claude" and job and (job.conv or self.running(job.id)[1] or not self.resumable(job.id)[0]) else t
+
+    def open_new(self, be: Driver) -> None:
+        """The screen of a CLI on a new conversation, in the folder of the hub. One in which nothing was said is used again."""
+        v = self.v
+        if self.pane and self.attached:  # leaving it stops nothing
+            self._next = lambda: self.open_new(be)
+            self._end_pane()
+            return
+        if self.pane:
+            there = next((r for r in self.m.roots if r.id == self.pane_job), None)
+            self._select(self.pane_job)  # so that ^C means it
+            if self.pane.stop_at:
+                v.msg = f"{self.pane_hint.split(' ')[0]} in the pane is still closing: try again in a moment"
+            elif there and there.backend.name == be.name:
+                self.focus = True
+            else:
+                v.msg = f"{self.pane_hint.split(' ')[0]} is still open: end it first. Enter on its row goes back to it"
+            return
+        if self._pending or self.open:
+            v.msg = "another CLI is just being opened: try again in a moment"
+            return
+        old = (r for r in self.m.roots if r.backend.name == be.name and r.cwd == v.cwd and _whub.blank(r) and not (r.sid or r.proc))
+        root = next(old, None)
+        if not root:
+            model = self.choice.get(be.name, ("", ""))[0]
+            extra = ["--model", model] if model else list(self.extra.get(be.name, []))
+            root = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
+        root.backend = be  # of ollama it may be another model now
+        self._open_window(root, "")
 
     def _open_window(self, root: Live, command: str) -> None:
         """The CLI itself on that conversation, in the pane (Windows: in this terminal). Its process must be gone: never two at once."""
@@ -1481,6 +1547,7 @@ class App(top.App):
         if root not in self.m.roots:
             self.m.roots.append(root)
         v.target = v.sel = root.id
+        v.only_run = self.hub.only = False  # else its row, and with it the way back, may be hidden
         v.buf, v.pos, v.chat, v.scroll = ("", 0, True, 0) if command else (v.buf, v.pos, v.chat, v.scroll)
         root.release()
         self._pending, self._command = root, command
@@ -1510,9 +1577,9 @@ class App(top.App):
         if c:
             name = c.backend.name
             read = c.backend.reread(c)
-            if not read and not c.items:  # nothing was said there
+            if not read and _whub.blank(c):  # nothing was said there
                 c.sid = ""
-            c.state = "done" if c.items else "new"
+            c.state = "new" if _whub.blank(c) else "done"
             c.add(chat.Item("note", f"── back from {name}" + ("" if read else ": what was said there is not shown here")))
         self.why = ""
 

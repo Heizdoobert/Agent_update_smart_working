@@ -126,7 +126,7 @@ On Linux and on Windows it opens one window, the AGENT HUB. It needs at least 60
 | type, Enter | send to the target in `To:`; Ctrl-J (Linux) or Ctrl-Enter (Windows) new line; Up/Down history; Esc or ^U clear; ^W delete word; `/cd DIR` sets the folder of new conversations |
 | Shift-Tab, Esc | move the keys to the next panel, back to the text box |
 | 1 2 3, Tab, 0 | in a panel: the tabs, Kanban, all roles again |
-| arrows, Enter | in a panel: select, use |
+| arrows, Enter | in a panel: select, use. On a platform, Enter opens its own CLI in tab 2 |
 | P, A, S, Space | in a panel: save the recommended models, look for platforms again, start a session with the team, switch the role on or off |
 | V, N, Y then M | in a panel: the pull request in the gate box |
 | Tab | in the text box: next target: a new conversation of each platform, then each conversation started here |
@@ -137,13 +137,14 @@ On Linux and on Windows it opens one window, the AGENT HUB. It needs at least 60
 | ^T | steps view (wide); board, chat, steps in turn (narrow) |
 | PgUp, PgDn, Home, End, wheel | scroll; End follows the newest text |
 | ^E | expand or fold tool input and output |
-| ^O | open the real CLI in tab 2; only when the conversation is not running. The board stays; the keys go to the CLI |
+| Ctrl+O | open the real CLI in tab 2; only when the conversation is not running. The board stays; the keys go to the CLI. In PLATFORMS, or with no agent to open, it opens the platform |
 | ^] | from the CLI in the pane back to agent-top; the CLI stays open: ^O goes back to it, ^C ends it. A message for that conversation is not sent before that |
 | Enter on a running agent | opens its session (`claude attach`) in tab 2, that of its lead for a sub-agent; only for a session that runs in the background: type /bg in the terminal of any other. Ctrl+] and Enter go out and in, Ctrl+C on the row or quitting leaves it, and the session keeps running. Inside, Ctrl+C belongs to claude: it interrupts the turn, twice in an idle session leaves it |
 | ^C | stop the selected conversation or sub-agent |
 | ^Y, ^D | allow once, deny the pending permission request |
 | ^F, ^L, ^Q | running only, redraw, quit (quit stops the conversations started here) |
 
+- **Platforms.** Enter on Claude Code, Codex, OpenCode, Antigravity or Cursor Agent runs that CLI itself in tab 2, in the folder of new conversations, with no flags that change permissions. Questions it asks at the start (login, folder trust, updates) are yours to answer there. One CLI is open at a time: Ctrl+] goes back, Ctrl+C ends it. If it fails, its last lines stay in the conversation. To write to a new conversation instead, type `@codex` (or claude, opencode) in the text box and take it with Right. Antigravity, Cursor Agent and Ollama take no messages from the text box. Ollama opens `ollama run` with the newest model (`/load NAME` there takes another) when its server on 127.0.0.1:11434 answers; agent-top never starts that server. On Windows the CLI takes the whole terminal until it ends.
 - **^K picker.** The *new conversation* tab asks for platform, model, folder and playbook. A platform that cannot run is listed with its reason (`unavailable: ...`, or `checking` while it is probed). Model empty means the CLI default; Left/Right pick from the list or type a name. Folder defaults to the current one. Playbook (claude only) is picked with Left/Right. Enter chooses; the next message opens the conversation, and the choice is kept for that platform. The *switch to* tab lists the open conversations.
 - **Conversations started here** run as one persistent CLI process each (`claude -p` with stream-json, `codex app-server`, opencode over JSON-RPC). A message sent while Claude works goes out at once: Claude reads it when the running tool ends, or right after the text it is writing. Until then the last line says `sent`; ^C takes it back. Slash commands, and all messages for Codex and OpenCode, wait for the end of the turn (`queued`). Sub-agents are nested and shown with their full text. The process gets `AGENT_EVENTS_DIR` set to the null device, so the observe hook does not spool it.
 - **Permission requests** show the whole input in the gate box, wrapped and scrolled with PgUp/PgDn, with the CLI's reason when one is given. ^Y allows once, but only after every line of the request was on screen, for at least 0.5 s; a ^Y that comes with other keys is ignored. ^D or an empty Enter denies. No bypass or permission-mode flag is ever passed, and the allow reply carries no rule, so no rule is saved. A question from the CLI takes a number or your own text, then Enter.
