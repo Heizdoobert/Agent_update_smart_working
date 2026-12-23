@@ -917,3 +917,70 @@ def test_text_after_the_picker_is_text(tmp_path: Path, tab: str) -> None:
     a.picker.tab = tab
     a.feed(["\r", *"spa1"])
     assert a.picker is None and a.v.buf == "spa1" and a.hub.area == "input"
+
+
+JOB = "0123abcd"
+
+
+def in_background(a: _wintop.App, tmp_path: Path, **more: Any) -> None:
+    """The session of `event` runs in a process elsewhere, with one sub-agent."""
+    a.m.ingest(event("UserPromptSubmit", 0, cwd=str(tmp_path), input="go"))
+    a.m.ingest(event("SubagentStart", 1, agent_id="a1", agent_type="Explore"))
+    entry = {"pid": os.getpid(), "sessionId": SESSION, "kind": "bg", "jobId": JOB, "cwd": str(tmp_path), **more}
+    folder = tmp_path / "sessions"
+    folder.mkdir(exist_ok=True)
+    (folder / "1.json").write_text(json.dumps(entry))
+    a._select(f"main:{SESSION}")
+
+
+@pytest.fixture
+def alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_wtrans, "_running", lambda pid, start, domain: 1.0 if pid == os.getpid() else None)
+
+
+@pytest.mark.parametrize("key", ["\r", "\x0f"])
+def test_enter_opens_a_running_background_session(tmp_path: Path, alive: None, key: str) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    assert a.short_target() == "@claude (running: Enter opens it)" and "nobody" not in screen(a)
+    a.feed([key])
+    assert a.open and a.open[:2] == (["claude", "attach", JOB], str(tmp_path)) and not a.m.roots
+
+
+def test_text_for_a_running_background_session_is_kept(tmp_path: Path, alive: None) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    say(a, "go on")
+    assert a.open and a.v.buf == "go on" and "your text is kept" in a.why and not a.m.roots
+
+
+def test_a_sub_agent_opens_its_running_lead(tmp_path: Path, alive: None) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    kid = next(j.id for j in jobs(a) if not j.id.startswith("main:"))
+    a._select(kid)
+    assert "its lead runs" in a.short_target() and a.note(next(j for j in jobs(a) if j.id == kid)).endswith("of its lead")
+    a.feed(["\r"])
+    assert a.open and a.open[0][2] == JOB and "of this sub-agent" in a.why and a.v.sel == a.pane_job == f"main:{SESSION}"
+
+
+@pytest.mark.parametrize(
+    "more",
+    [{"kind": "interactive"}, {"jobId": "--help"}, {"jobId": "0123abcd\n"}, {"jobId": "../../ab"}, {"jobId": 7}, {"jobId": None}],
+)
+def test_a_running_session_without_a_valid_id_is_not_opened(tmp_path: Path, alive: None, more: dict[str, Any]) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path, **more)
+    a.feed(["\r"])
+    assert not a.open and ("type /bg there" in a.v.msg) == ("kind" in more)
+    say(a, "go on")
+    assert not a.open and not a.m.roots and a.v.buf == "go on"
+
+
+def test_a_row_of_another_user_or_a_dead_process_is_not_opened(tmp_path: Path, alive: None) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path, pid=1)
+    assert not a.attach(f"main:{SESSION}") and not a.open
+    in_background(a, tmp_path)
+    a.m.rows[f"main:{SESSION}"]["uid"] = OTHER
+    assert not a.attach(f"main:{SESSION}") and not a.open

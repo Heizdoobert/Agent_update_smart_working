@@ -30,6 +30,7 @@ SMALL = 1 << 20  # largest .meta.json or registry file
 DEPTH = 4  # folders searched below subagents/
 LIVE_SECS = 2.0
 
+_JOB = re.compile(r"[0-9a-f]{8}")  # of a background session: goes into the arguments of `claude attach`
 _SID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -393,6 +394,33 @@ def waiting() -> dict[str, dict[str, Any]]:
                 "cwd": _short(d.get("cwd"), 300),
                 "started": began / 1000 if type(began) is int and 0 < began < 1 << 42 else 0.0,
             }
+    return out
+
+
+def running(sid: str) -> tuple[str, str] | None:
+    """(id for `claude attach`, folder) of the live process of ours that runs that session; the id is "" if it runs in a terminal."""
+    out = None
+    try:
+        _folder(SESSIONS)
+        names = os.listdir(SESSIONS)
+    except (_No, OSError):
+        return None
+    for name in names:
+        if not name.lower().endswith(".json"):  # never the *.key files
+            continue
+        try:
+            d = json.loads(_small(SESSIONS, os.path.join(SESSIONS, name)))
+        except (_No, OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(d, dict) or not isinstance(d.get("sessionId"), str) or d["sessionId"].lower() != sid.lower():
+            continue
+        pid, job, cwd = d.get("pid"), d.get("jobId"), d.get("cwd")
+        if type(pid) is not int or not 0 < pid < 1 << 32 or not _running(pid, d.get("procStart"), d.get("pidDomain")):
+            continue
+        if d.get("kind") == "bg" and isinstance(job, str) and _JOB.fullmatch(job):
+            return job, cwd if isinstance(cwd, str) else ""
+        if d.get("kind") == "interactive":
+            out = "", ""
     return out
 
 
