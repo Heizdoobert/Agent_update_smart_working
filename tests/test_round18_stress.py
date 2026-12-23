@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import sys
 import threading
 import time
 
@@ -103,7 +104,8 @@ def test_semantic_memory_2k_items(tmp_path):
 
     assert len(results) >= 1, f"expected results, got {len(results)}"
     # ~20ms/item => 2000 items ≈ 40s; allow 120s headroom (no OOM/hang)
-    assert index_elapsed < 120, f"indexing 2000 items too slow: {index_elapsed:.1f}s"
+    # GitHub's Windows runner needs 135-180s for this; the limit only catches a hang
+    assert index_elapsed < (300 if sys.platform == "win32" else 120), f"indexing 2000 items too slow: {index_elapsed:.1f}s"
     assert search_elapsed < 5, f"search too slow: {search_elapsed:.2f}s"
 
 
