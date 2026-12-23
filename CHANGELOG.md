@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **One-window `agent-top` on Linux and Windows:** agent board, conversation pane, input box, a picker for Claude, Codex or OpenCode, playbooks (Claude only) and inline permission prompts. No bypass flags are passed to the agents. On Linux it replaces the two-pane layout; `--once` is unchanged.
     - The board groups agents by role and session title; `^G` shows them by parent. The headings are the six roles of the team, in the order of their tiers.
     - Team screen (`^R`): six roles with model, on/off, system prompt and hard constraints, saved in `~/.config/agent-top/team.json`. A new claude session started with the team gets the active roles as sub-agents with fixed tools. Codex and OpenCode models cannot be chosen for a role yet.
+    - The board fits its height with one line per job, folds helpers' results after 10 minutes, keeps sessions in place, says `now:` in plain words, and shows Claude sessions in other terminals that wait for you or ended their turn.
     - Progress bars and a PROGRESS block from playbook steps and the agents' own task lists. Codex is started with its plan tool on, for that process only.
     - Slash commands that only claude's own window has open the real `claude` on that session and come back. `@` completes files and picks an agent.
     - Linux reads transcripts of the own account only, and refuses links, foreign owners and files with a second hard link.

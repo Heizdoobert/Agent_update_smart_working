@@ -431,3 +431,17 @@ def test_unclosed_tags_take_no_time() -> None:
     assert time.monotonic() - began < 1
     assert _wtrans._no_reminders("a<system-reminder>x</system-reminder>b<system-reminder>c") == "ab<system-reminder>c"
     assert _wtrans._tagged("<command-name>/x</command-name>", "command-name") == "/x"
+
+
+def test_who_waits_for_a_person(root: Path) -> None:
+    register(os.getpid(), status="waiting", waitingFor="permission prompt\x1b[2J", kind="interactive")
+    got = _wtrans.waiting()
+    assert list(got) == [SID.lower()] and got[SID.lower()]["for"].startswith("permission prompt") and "\x1b" not in str(got)
+    for kw in ({"status": "busy"}, {"status": 5}, {"status": "something new"}, {"status": "waiting", "start": "1"}):
+        register(os.getpid(), **kw)  # type: ignore[arg-type]
+        assert not _wtrans.waiting(), kw  # an unknown word, or a process that only has the number of the one that waited
+    register(os.getpid(), status="waiting", startedAt=1 << 80)
+    assert _wtrans.waiting()[SID.lower()] == {"for": "", "kind": "interactive", "cwd": "", "started": 0.0}
+    (Path(_wtrans.SESSIONS) / "7.json").write_text("[" * 5000)
+    (Path(_wtrans.SESSIONS) / "8.json").write_text("[]")
+    assert len(_wtrans.waiting()) == 1

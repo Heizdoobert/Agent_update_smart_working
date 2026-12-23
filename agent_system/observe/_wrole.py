@@ -121,6 +121,8 @@ def _program(command: str) -> str:
     words = _TOKEN.findall(_SEPARATOR.split(_PREFIX.sub("", rest), maxsplit=1)[0])
     if not words:
         return "waiting" if re.search(r"\bsleep\b", command) else "running a command"
+    if words[0] in ("for", "while", "until", "if", "case", "{", "(", "[", "[["):
+        return "running a script"
     first = next((w for w in words[1:] if w[0] not in "-<>&012"), "")
     return f"running {_base(words[0])} {first[:40]}".rstrip()
 
