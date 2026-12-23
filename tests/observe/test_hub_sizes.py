@@ -243,6 +243,16 @@ def test_kanban_arrows_enter_and_columns(tmp_path: Path) -> None:
     assert cols[0] < 14 and cols[2] < 14 and min(cols[1], cols[3]) >= 24
 
 
+def test_no_start_is_offered_without_claude(tmp_path: Path) -> None:
+    a = make(tmp_path, crowd())
+    a.hub.area = "binding"
+    assert drawn(a, 45, 160).count("[S] Start") == 2
+    a.m.backends["claude"].why = "not on PATH"
+    assert "[S] Start" not in drawn(a, 45, 160) and "[Space] on/off" in drawn(a, 45, 160)
+    a.feed(["s"])
+    assert "not on PATH" in a.v.msg and not a.choice.get("claude")
+
+
 def test_only_the_names_of_the_team_are_shown(tmp_path: Path) -> None:
     jobs = [*crowd()[:5], dataclasses.replace(job(6, "running", description="mix"), role="data-wrangler", group="other")]
     a = make(tmp_path, jobs)

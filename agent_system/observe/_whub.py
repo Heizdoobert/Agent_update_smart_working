@@ -505,6 +505,11 @@ class Hub:
     def kind(self) -> str:
         return KINDS[self.role]
 
+    @property
+    def no_claude(self) -> str:
+        """Why no session can be started with claude, "" if one can."""
+        return str(getattr(self.app.m.backends.get("claude"), "why", "not installed") or "")
+
     def start(self) -> None:
         self.scan.start()
         self.repo.start()
@@ -548,8 +553,8 @@ class Hub:
 
     def start_team(self) -> None:
         app, v = self.app, self.app.v
-        if "claude" not in app.m.backends:
-            v.msg = "claude is not available"
+        if self.no_claude:
+            v.msg = f"claude is not available: {self.no_claude}"
             return
         if self.bad or _wteam.read()[2] != self.seen:
             v.msg = f"{self.bad}; [P] saves them" if self.bad else "team.json changed on disk: ^R reads it again, then [S]"
@@ -915,7 +920,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         *([("  " + tools[a:b], "")] for a, b in wb._layout(tools, width - 4)),
     ]
     if mine and not tight:
-        foot.append([("[Space] on/off  [S] Start", "cyan")])
+        foot.append([("[Space] on/off" + ("" if hub.no_claude else "  [S] Start"), "cyan")])
     stop -= len(foot)
     if stop <= y:  # what it can do stays whole, without its heading
         del foot[0]
@@ -1336,7 +1341,7 @@ def _status(c: wb._Canvas, app: Any) -> None:
         c.put(y, 1, [(wb._cut(v.msg, room), "yel"), ("   " if v.msg and queued else "", ""), (queued, "cyan")], c.w - 1)
         return
     bar = ("  │  ", "dark")
-    why = getattr(app.m.backends.get("claude"), "why", "not installed")
+    why = app.hub.no_claude
     ready = "checking" if why == "checking" else "off" if why else "Ready"
     left: list[Line] = [[("● " if not why else "○ ", "green" if not why else "comment"), (f"Claude: {ready}", "")]]
     if scan.ollama.about != "not installed":
@@ -1359,7 +1364,7 @@ def _hints(app: Any, w: int) -> Line:
     hub, v = app.hub, app.v
     if app.picker or hub.sure:  # they have keys of their own
         return []
-    job, ready = wb.selected(app.jobs(), v), not getattr(app.m.backends.get("claude"), "why", "not installed")
+    job, ready = wb.selected(app.jobs(), v), not hub.no_claude
     shift = "Shift-Tab" if app.ascii else "⇧Tab"
     keys = ["[1-3] View", "[P] Auto-Bind", "[A] +Platform", "[Tab] Kanban", *(["[S] Start team"] if ready else [])]
     if hub.kanban:  # there it goes back
