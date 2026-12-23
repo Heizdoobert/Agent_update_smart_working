@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ def _args(**kw: Any) -> argparse.Namespace:
     return argparse.Namespace(**{"show": None, "approve": None, "approve_all": False, "inbox": None, "approved": None, **kw})
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="memory review is refused on Windows")
 def test_poisoned_row_never_reaches_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(learn_gate, "human_tty", lambda: True)
     inbox, appr = tmp_path / "inbox.db", tmp_path / "approved.db"

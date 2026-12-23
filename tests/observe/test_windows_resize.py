@@ -61,6 +61,12 @@ def start(tmp_path: Path, cols: int, rows: int, mode: str = "plain") -> Any:
     return Console(argv, cols=cols, rows=rows, pythonpath=ROOT, cwd=tmp_path)
 
 
+def room(got: dict[str, Any], cols: int, rows: int) -> None:
+    """Skip when the desktop gave less than asked: the hidden desktop of a CI runner stops at 128x43."""
+    if got["cols"] < cols or got["rows"] < rows:
+        pytest.skip(f"this desktop allows {got['cols']}x{got['rows']} console cells, the test needs {cols}x{rows}")
+
+
 def fills(screen: dict[str, Any]) -> bool:
     """The status bar is the last row, its clock ends one cell before the right edge, a rule spans the full width."""
     text, cols = screen["text"], screen["cols"]
@@ -94,9 +100,10 @@ def test_the_real_app_fills_the_window(tmp_path: Path, cols: int, rows: int) -> 
     argv = [sys.executable, "-c", boot, str(tmp_path / "stderr.txt"), "--spool", str(tmp_path / "spool")]
     argv += ["--flow-log", "x=none", "--bridge", "", "--cwd", str(tmp_path)]
     with Console(argv, cols=cols, rows=rows, pythonpath=ROOT, cwd=tmp_path) as con:
+        room(con.info(), cols, rows)
         settled(con, cols, rows, check=board_fills)
         for w, h in ((cols + 30, rows + 3), (cols - 10, rows - 4)):
-            con.resize(w, h)
+            room(con.resize(w, h), w, h)
             settled(con, w, h, check=board_fills)
         big = con.maximize()
         settled(con, big["cols"], big["rows"], check=board_fills)
@@ -131,9 +138,11 @@ def quit_(con: Any, tmp_path: Path, *keys: str) -> None:
 @pytest.mark.parametrize(("cols", "rows"), [(80, 24), (120, 30), (200, 60)])
 def test_fills_the_window_at_start_and_after_resizing(tmp_path: Path, cols: int, rows: int) -> None:
     with start(tmp_path, cols, rows) as con:
+        room(con.info(), cols, rows)
         settled(con, cols, rows)
         for w, h in ((cols + 30, rows + 3), (cols - 10, rows - 4)):
             got = con.resize(w, h)
+            room(got, w, h)
             assert (got["cols"], got["rows"]) == (w, h), got
             settled(con, w, h)
         big = con.maximize()
@@ -152,7 +161,7 @@ def test_follows_the_window_when_the_resize_event_is_lost(tmp_path: Path) -> Non
             while not (tmp_path / "held").exists():
                 assert time.monotonic() < end
                 time.sleep(0.1)
-            con.resize(w, h)
+            room(con.resize(w, h), w, h)
             (tmp_path / "hold").unlink()
             settled(con, w, h)
         quit_(con, tmp_path, "^q")
