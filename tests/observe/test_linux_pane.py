@@ -497,8 +497,10 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
 
     def read() -> bytes:
         nonlocal out
-        while select.select([master], [], [], 0.02)[0]:
-            out += os.read(master, 1 << 16)
+        for _ in range(50):
+            if not select.select([master], [], [], 0.02)[0] or not (data := os.read(master, 1 << 16)):
+                break  # macOS takes the terminal away from all when its session ends: always readable, and empty
+            out += data
         return out
 
     def ended() -> bool:
