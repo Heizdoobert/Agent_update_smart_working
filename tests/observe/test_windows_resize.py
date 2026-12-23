@@ -22,7 +22,7 @@ if sys.platform == "win32":
 
 ROOT = Path(__file__).parents[2]
 # The base App, without the Windows one-window app. "lose" makes it lose resize events: while the file "hold" exists it
-# reads no input, and then throws away what queued up, as after another program (the CLI of ^O) has read the console.
+# reads no input, and then throws away what queued up, as after another program (the CLI of /open) has read the console.
 STARTER = """
 import curses, os, sys, time
 sys.stderr = open(sys.argv[1], "w")
@@ -76,9 +76,9 @@ def settled(con: Any, cols: int, rows: int, timeout: float = 90, check: Callable
 
 
 def board_fills(screen: dict[str, Any]) -> bool:
-    """The hub: its name in the first row, the whole bottom border of the text box above the state line in the last one."""
+    """The hub: its name in the first row, the whole bottom border of the text box above the status bar, if there is one, and the state line."""
     text, cols = screen["text"], screen["cols"]
-    box = text[-2].rstrip()
+    box = text[-3 if screen["rows"] >= 20 else -2].rstrip()
     whole = box.startswith("╰") and box.endswith("╯") and len(box) == cols
     return "AGENT HUB" in text[0] and whole and "Claude: " in text[-1]
 

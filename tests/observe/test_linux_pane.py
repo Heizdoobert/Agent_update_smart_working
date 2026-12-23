@@ -359,7 +359,8 @@ def row_opened(a: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     job = _wintop.Job(f"main:{SID}", "done", "x", row={"uid": os.getuid(), "session_id": SID})
     with monkeypatch.context() as mp:
         mp.setattr(a, "selected", lambda: job)
-        mp.setattr(a, "resumable", lambda _: ("", SID, str(tmp_path)))
+        mp.setattr(a, "_check", lambda _: ("", SID, str(tmp_path)))
+        mp.setattr(a, "_look_ended", lambda _: ("", "", ""))
         a.feed([*"/open", "\r"])
 
 
@@ -516,7 +517,7 @@ def test_what_is_typed_after_the_way_back_is_kept(tmp_path: Path) -> None:
     a = window(tmp_path)
     a.feed([*"/hooks", "\r"])
     a.start_pane(30, 120)
-    a.feed([*"\x1b[200~a\x1db\x1b[201~\x1dhi\x19 there\x1b[D"])  # the first ^] is pasted text
+    a.feed([*"\x1b[200~a\x1db\x1b[201~\x1dhi\x19 there\x1b[D"])  # the first Ctrl+] is pasted text
     assert not a.focus and a.v.buf == "hi there"
     a.close()
 
@@ -611,7 +612,7 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
 def test_no_key_suspends_the_cli(tmp_path: Path) -> None:
     p = pane(tmp_path, "print('ready', flush=True); print(repr(input()), flush=True); input()")
     wait(lambda: "ready" in text(p))
-    p.keys("a\x19b\x1ac\x1b[200~\x1a\x1b[201~\r")  # ^Y suspends on macOS, ^Z everywhere, in line mode; claude acts on ^Z itself
+    p.keys("a\x19b\x1ac\x1b[200~\x1a\x1b[201~\r")  # Ctrl+Y suspends on macOS, Ctrl+Z everywhere, in line mode; claude acts on Ctrl+Z itself
     wait(lambda: r"'a\x19bc\x1a'" in text(p))
     end_now(p)
 

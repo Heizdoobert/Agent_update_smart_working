@@ -35,6 +35,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _wintop.App:
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     monkeypatch.setattr(_wtrans, "SESSIONS", str(tmp_path / "sessions"))
+    monkeypatch.setattr(_wtrans, "JOBS", str(tmp_path / "jobs"))
     monkeypatch.setattr(_wtrans, "ROOT", str(tmp_path / "projects"))
     monkeypatch.setattr(_wtrans, "live_elsewhere", lambda sid, own=(): "")
     monkeypatch.setattr(Live, "_start", start)
@@ -191,13 +192,13 @@ def test_esc_interrupts_but_closes_a_list_first(app: _wintop.App) -> None:
 @pytest.mark.parametrize(
     ("what", "live", "want"),
     [
-        ("runs", "", "open in another terminal"),
+        ("runs", "", "may still run in another terminal"),
         ("ended", "the session is running in another process (pid 7)", "open in another terminal"),
         ("ended", "cannot tell whether the session runs elsewhere: x", "may still run"),
         ("other user", "", "another user"),
         ("codex", "", "only sessions of claude"),
         ("gone", "", "no longer listed"),
-        ("helper", "", "only its own session"),
+        ("helper", "the session is running in another process (pid 7)", "only its own session"),
     ],
 )
 def test_who_takes_no_text_says_why_and_nobody_else_gets_it(

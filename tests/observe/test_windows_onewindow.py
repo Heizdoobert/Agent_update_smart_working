@@ -56,6 +56,7 @@ class Proc:
 def no_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))  # not the team of whoever runs the tests
     monkeypatch.setattr(_wtrans, "SESSIONS", str(tmp_path / "sessions"))  # nor the sessions: this path is fixed before HOME is
+    monkeypatch.setattr(_wtrans, "JOBS", str(tmp_path / "jobs"))
     monkeypatch.setattr(_wtrans, "ROOT", str(tmp_path / "projects"))
 
     def start(self: Live) -> bool:
@@ -274,7 +275,7 @@ def test_rows_from_elsewhere_and_no_sid_drawn(tmp_path: Path, monkeypatch: pytes
         assert "S-1-5" not in drawn
     assert dict(a.meta(sub))["account"] == "user-1001"
     say(a, "hello")
-    assert "not sent: only its own session" in a.v.msg and len(a.m.roots) == 1
+    assert "folder is not known" in a.v.msg and len(a.m.roots) == 1
 
 
 # -- permissions --
@@ -1063,3 +1064,96 @@ def test_a_row_of_another_user_or_a_dead_process_is_not_opened(tmp_path: Path, a
     in_background(a, tmp_path)
     a.m.rows[f"main:{SESSION}"]["uid"] = OTHER
     assert not a.attach(f"main:{SESSION}") and not a.open
+
+
+def ended(a: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str = "", ago: int = 600, **state: Any) -> str:
+    """A session that never said it ended, with one sub-agent, and no process. `job`: it was in the background."""
+    (tmp_path / "sessions").mkdir()
+    monkeypatch.setattr(_wtrans, "find", lambda sid, agent="": str(tmp_path / "t.jsonl"))
+    a.m.ingest(own_event("UserPromptSubmit", ago + 9, cwd=str(tmp_path), input="go"))
+    a.m.ingest(own_event("SubagentStart", ago + 8, agent_id="a1", agent_type="Explore"))
+    a.m.ingest(own_event("Stop", ago))
+    if job:
+        folder = tmp_path / "jobs" / job
+        folder.mkdir(parents=True)
+        (folder / "state.json").write_text(json.dumps({"resumeSessionId": SESSION, "cwd": str(tmp_path), **state}))
+    a._select(f"main:{SESSION}")
+    return next(j.id for j in jobs(a) if not j.id.startswith("main:"))
+
+
+def test_a_stopped_background_session_is_attached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for n, on_kid in enumerate((False, True)):
+        a, folder = app(tmp_path), tmp_path / str(n)
+        folder.mkdir()
+        monkeypatch.setattr(_wtrans, "SESSIONS", str(folder / "sessions"))
+        monkeypatch.setattr(_wtrans, "JOBS", str(folder / "jobs"))
+        kid = ended(a, folder, monkeypatch, JOB, ago=5)  # claude itself starts it: it need not have been quiet
+        if on_kid:
+            a._select(kid)
+        assert "Enter opens the stopped session" in a.note(a.selected()) and "it is stopped" in a.refusal(a.v.sel)
+        a.feed(["\r"])
+        assert a.open and a.open[0] == ["claude", "attach", JOB] and a.pane_job == f"main:{SESSION}" and not a.m.roots
+
+
+def test_text_for_a_session_that_was_stopped_since_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    ended(a, tmp_path, monkeypatch)
+    a.enter(f"main:{SESSION}")
+    monkeypatch.setattr(_wtrans, "ended_job", lambda sid: (JOB, str(tmp_path)))
+    say(a, "go on")
+    assert a.open and a.open[0] == ["claude", "attach", JOB] and a.v.buf == "go on" and not a.m.roots
+
+
+@pytest.mark.parametrize(
+    ("job", "state"), [("--help", {}), ("0123abcd", {"resumeSessionId": "x"}), ("0123abcd", {"resumeSessionId": None})]
+)
+def test_a_job_record_that_does_not_fit_is_not_attached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str, state: dict[str, Any]
+) -> None:
+    a = app(tmp_path)
+    ended(a, tmp_path, monkeypatch, job, **state)
+    a.feed(["\r"])
+    assert not a.open and a.short_target() == "@claude (resume)"
+
+
+@pytest.mark.parametrize("on_kid", [False, True])
+def test_a_session_that_never_said_it_ended_is_resumed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_kid: bool) -> None:
+    a = app(tmp_path)
+    kid = ended(a, tmp_path, monkeypatch)
+    if on_kid:
+        a._select(kid)
+    a.feed(["\r"])
+    for h, w in ((24, 80), (45, 160)):
+        assert "@claude (resume)  type a message: it resumes this session" in screen(a, h, w)
+    assert a.v.chat and a.v.target == f"main:{SESSION}" and ("lead of that sub-agent" in a.v.msg) == on_kid and not a.m.roots
+    say(a, "go on")
+    assert [r.sid for r in a.m.roots] == [SESSION]
+
+
+def test_a_session_that_may_be_live_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    ended(a, tmp_path, monkeypatch, ago=5)
+    a.enter(f"main:{SESSION}")
+    say(a, "go on")
+    assert "a moment ago" in a.v.msg and not a.m.roots and a.v.buf == "go on"
+    a.m.rows[f"main:{SESSION}"]["updated_at"] = "2020-01-01T00:00:00.000000Z"
+    monkeypatch.setattr(_wtrans, "find", lambda sid, agent="": None)
+    a._resume.clear()
+    a.feed(["\r"])
+    assert "transcript is not here" in a.v.msg and not a.m.roots
+    monkeypatch.setattr(_wtrans, "find", lambda sid, agent="": "t")
+    a._resume.clear()
+    assert a.refusal(a.v.target) == ""
+    monkeypatch.setattr(_wtrans, "live_elsewhere", lambda sid, own=(): "it runs in process 7")  # started since the label was drawn
+    a.feed(["\r"])
+    assert "in another terminal" in a.v.msg and not a.m.roots and not a.open and a.v.buf == "go on"
+
+
+def test_a_session_whose_folder_is_gone_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    ended(a, tmp_path, monkeypatch)
+    a.m.info[f"main:{SESSION}"]["cwd"] = str(tmp_path / "gone")
+    a.feed(["\r"])
+    assert a.v.chat and "its folder is gone" in screen(a)
+    say(a, "go on")
+    assert "its folder is gone" in a.v.msg and not a.m.roots
