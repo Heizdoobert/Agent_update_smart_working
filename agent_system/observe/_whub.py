@@ -990,7 +990,7 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
         state = state_of(kind, jobs)
         sign, colour = SIGNS[state]
         if i:
-            left.append(("  ──▶  " if roomy else " ▶ " if c.w >= 76 else " ", "purple" if i == 4 else "cyan"))
+            left.append(("  ──▶  " if roomy else " ▶ " if c.w >= 90 else " ", "purple" if i == 4 else "cyan"))
         left += [(name + " ", style), (sign, colour if state != "running" else style)]
     needs = sum(bool(j.needs_you) for j in jobs)
     left += [*bar, (f"{needs} NEED YOU", "goldb") if needs else ("0 need you", "dim")]

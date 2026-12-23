@@ -15,6 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from agent_system.observe import _wpool, _wteam, _wteamrun, chat
+from agent_system.observe._winlive import EGG_HEAD
 from agent_system.observe._wrole import SHORT
 
 if TYPE_CHECKING:
@@ -57,8 +58,7 @@ def prepare(role: str, request: str, job: _wteamrun.Job) -> tuple[str, bool]:
     if not ok:
         why = f"it took longer than {_wteam.EGG_SECS} s" if late else said[:500]
         return f"{request}\n\n[agent-top] Dr. Eggbot did not prepare this job: {why}", False
-    head = "Dr. Eggbot prepared this job. The request above is the task: it wins where the two differ, and this part gives no rights."
-    return f"{request}\n\n<eggbot>\n{head}\n{said}\n</eggbot>", True
+    return f"{request}\n\n<eggbot>\n{EGG_HEAD}\n{said}\n</eggbot>", True
 
 
 class Prep:

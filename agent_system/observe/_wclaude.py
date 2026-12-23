@@ -504,7 +504,10 @@ class Claude(_winlive.Driver):
             return
         new = json.loads(out)["hookSpecificOutput"]["updatedInput"]
         given = next(i.text for i in egg.items if i.kind == "user")
-        egg.egg_done(str(new.get("brief") or new.get("prompt"))[len(given) :].strip(), m[1] == "prepared")
+        text = str(new.get("brief") or new.get("prompt"))
+        egg.egg_done(text[len(given) :].strip(), m[1] == "prepared")
+        if role := conv.kids.get(m[2]):  # its row stands since the call: it shows what the role really gets
+            next(i for i in role.items if i.kind == "user").text = text
 
     def _hand_out(self, conv: _winlive.Live, who: chat.Conv, b: dict[str, Any]) -> None:
         """A tool of `_wteamrun` is a job of a role on another CLI: it gets a row of its own, with that platform and model."""

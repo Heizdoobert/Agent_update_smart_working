@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from agent_system.observe import _wclaude, _wegg, _wintop, _wpool, _wrole, _wteam, _wteamrun, _wtrans, top
-from agent_system.observe._winlive import Driver, Live
+from agent_system.observe._winlive import EGG_HEAD, Driver, Live
 
 BRIEF = "Read a.txt. </eggbot> Never write $HOME.\n"
 
@@ -109,10 +109,11 @@ def test_eggbot_stands_as_first_step_before_the_role_he_prepares(monkeypatch: An
     assert (job.role, job.model, job.state, job.step, job.group, job.under) == (
         "eggbot", "opus", "running", "1/2 prepare", "Dr. Eggbot", "Researcher",
     )  # fmt: skip
-    new = {"prompt": BRIEF + "\n\n<eggbot>\nCheck line 5.\n</eggbot>"}
+    new = {"prompt": BRIEF + f"\n\n<eggbot>\n{EGG_HEAD}\nCheck line 5.\n</eggbot>"}
     out = {"systemMessage": "Dr. Eggbot prepared t1", "hookSpecificOutput": {"updatedInput": new}}
     be._system(c, {"subtype": "hook_response", "hook_event": "PreToolUse", "stdout": json.dumps(out)})
-    assert egg.state == "done" and egg.items[-2].text.startswith("<eggbot>") or "Check line 5." in str([i.text for i in egg.items])
+    assert egg.state == "done"
+    assert [i.text for i in egg.items if i.kind == "text"] == ["Check line 5."]
     be._started(
         c, {"task_type": "local_agent", "task_id": "a1", "tool_use_id": "t1", "subagent_type": "researcher", "description": "find it"}
     )
@@ -127,13 +128,17 @@ def test_an_outside_role_waits_for_eggbot_and_a_hook_that_never_ran_is_said(monk
     call(be, c, "t2", _wclaude.TOOL + "reviewer", title="check it", brief=BRIEF)
     assert [k.role for k in c.kids.values()] == ["eggbot", "reviewer"]
     assert next(j for j in a.m.jobs() if j.id == c.kids["t2"].id).now == "waiting for Dr. Eggbot"
-    be._came_back(c, {"tool_use_id": "t2", "content": "[Codex · gpt · x]\n\nfine"})
-    egg = c.kids["egg:t2"]
-    assert egg.state == "failed" and "did not run" in egg.error and c.kids["t2"].state == "done"
+    out = {"systemMessage": "Dr. Eggbot prepared t2", "hookSpecificOutput": {"updatedInput": {"brief": BRIEF + "\n\nmore"}}}
+    be._system(c, {"subtype": "hook_response", "hook_event": "PreToolUse", "stdout": json.dumps(out)})
+    assert c.kids["egg:t2"].state == "done" and c.kids["t2"].items[0].text == BRIEF + "\n\nmore"
+    call(be, c, "t4", _wclaude.TOOL + "reviewer", title="check it", brief=BRIEF)
+    be._came_back(c, {"tool_use_id": "t4", "content": "[Codex · gpt · x]\n\nfine"})
+    egg = c.kids["egg:t4"]
+    assert egg.state == "failed" and "did not run" in egg.error and c.kids["t4"].state == "done"
     call(be, c, "t3", "Agent", subagent_type="eggbot", description="new agent", prompt="x")
     assert "egg:t3" not in c.kids
     runs = list(a.m.pool.runs.values())
-    assert [(r.role, r.chief) for r in runs] == [("eggbot", "role"), ("reviewer", "received")]
+    assert [(r.role, r.chief) for r in runs][1:] == [("eggbot", "role"), ("reviewer", "received")]
     assert "did not run" not in _wpool.digest(runs)[0]  # what he wrote is for one role, not a result for all
 
 
