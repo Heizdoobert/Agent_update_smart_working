@@ -1409,6 +1409,20 @@ def test_esc_twice_clears_and_keeps_the_text_in_the_history(tmp_path: Path) -> N
     assert a.v.buf == "some words"
 
 
+@pytest.mark.parametrize("keys", [["\x1b", "\x1b"], ["\x03"]])
+def test_up_brings_a_cleared_text_back_in_flow(tmp_path: Path, keys: list[str]) -> None:
+    a = app(tmp_path)
+    a.feed([*"some words"])
+    for k in keys:
+        a.feed([k])
+    assert not a.v.buf
+    a.feed(["UP"])
+    assert a.v.buf == "some words" and a.hub.area == "input"
+    for k in (*keys, "DOWN", "UP"):  # only right after it: else the arrows are for the list
+        a.feed([k])
+    assert not a.v.buf
+
+
 def test_esc_with_nothing_to_close_keeps_the_place(tmp_path: Path) -> None:
     a = app(tmp_path)
     first = started(a, "one")

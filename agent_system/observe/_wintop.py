@@ -719,6 +719,7 @@ class App(top.App):
         self.armed: tuple[Any, float] | None = None  # what a second press does: (key, screen), and when it was announced
         self.begun = ""  # the row that was marked when the text in Flow was begun
         self.killed = ""  # what Ctrl+K, U or W took last
+        self.cleared = False  # the last key cleared the text
         self.help = False  # the shortcuts are on the screen
         self.confirm: _whub.Confirm | None = None
         self._entered = 0.0  # the last Enter of any kind, and whether it came alone and not from a held key
@@ -1027,7 +1028,7 @@ class App(top.App):
                 self._insert(k)
 
     def _insert(self, k: str) -> None:
-        p, self.armed = self.picker, None
+        p, self.armed, self.cleared = self.picker, None, False
         self.bar.state = ""
         if self.confirm:
             self._refuse()
@@ -1064,6 +1065,7 @@ class App(top.App):
         if k in ("REDRAW", "NONE", "BACKTAB"):
             super()._key("NONE" if k == "BACKTAB" else k)
             return
+        cleared, self.cleared = self.cleared, False
         if self.confirm:
             self._confirm_key(k)
             return
@@ -1092,6 +1094,8 @@ class App(top.App):
                 self.ask_row, self._ask_moved, self._ask_shown = int(k == "DOWN"), True, False
         elif self.hub.area == "input" and self.completion() and self._complete_key(k):
             pass
+        elif k == "UP" and cleared:  # in Flow too, where an arrow on an empty line moves in the list
+            self._recall(k)
         elif self._edit(k):
             self.hub.area, self.ask_row, self._ask_moved, self._ask_shown = "input", 0, False, False
         elif not (k in ("PGUP", "PGDN") and ask) and self.hub.key(k):
@@ -1119,6 +1123,7 @@ class App(top.App):
         elif k == "ESC" and v.buf:
             if self._again(k):
                 self._drop_text()
+                self.cleared = True
             else:
                 v.msg = "Press Esc again to clear the text"
         elif k == "ESC":  # nothing to close: the marked row stays
@@ -1162,6 +1167,7 @@ class App(top.App):
                 did = f"{v.msg} "
             elif v.buf:
                 self._drop_text()
+                self.cleared = True
         v.msg = f"{did}Press {name} again to {then}"
 
     def _edit(self, k: str) -> bool:
