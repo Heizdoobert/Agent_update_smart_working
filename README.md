@@ -138,7 +138,7 @@ On Linux and on Windows it opens one window, the AGENT HUB. It needs at least 60
 | PgUp, PgDn, Home, End, wheel | scroll; End follows the newest text |
 | ^E | expand or fold tool input and output |
 | ^O | open the real CLI in tab 2; only when the conversation is not running. The board stays; the keys go to the CLI |
-| ^] | from the CLI in the pane back to agent-top; the CLI stays open: ^O goes back to it, ^C ends it |
+| ^] | from the CLI in the pane back to agent-top; the CLI stays open: ^O goes back to it, ^C ends it. A message for that conversation is not sent before that |
 | ^C | stop the selected conversation or sub-agent |
 | ^Y, ^D | allow once, deny the pending permission request |
 | ^F, ^L, ^Q | running only, redraw, quit (quit stops the conversations started here) |

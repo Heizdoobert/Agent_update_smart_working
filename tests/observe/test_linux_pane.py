@@ -161,6 +161,11 @@ def text(p: _wpane.Pane) -> str:
     return "\n".join("".join(t for t, _ in row).rstrip() for row in p.screen.grid)
 
 
+def end_now(p: _wpane.Pane) -> None:
+    p.stop(0)
+    wait(lambda: (p.pump(), p.ended())[1])  # on macOS a process cannot exit before its output was read
+
+
 def test_it_has_a_terminal_of_its_own_and_learns_its_size(tmp_path: Path) -> None:
     code = (
         "import os, signal, sys, time\n"
@@ -174,7 +179,7 @@ def test_it_has_a_terminal_of_its_own_and_learns_its_size(tmp_path: Path) -> Non
     p.resize(8, 50)
     wait(lambda: "50 8 True" in text(p))
     p.stop(5)
-    wait(p.ended)
+    wait(lambda: (p.pump(), p.ended())[1])
     assert p.fd == -1 and p.ended()
 
 
@@ -212,8 +217,7 @@ def test_keys_paste_and_mouse(tmp_path: Path) -> None:
     p.screen.feed(b"\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h")
     p.keys("\x1b[A\x1b[200~q\x1b[201~\x1b[<64;15;5M\x1b[<64;5;5M")
     assert sent[-1] == b"\x1bOA\x1b[200~q\x1b[201~\x1b[<64;5;3M"
-    p.stop(0)
-    wait(p.ended)
+    end_now(p)
 
 
 class Fake(Driver):
@@ -273,14 +277,19 @@ def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     a.feed(["\x0f"])
     assert a.focus
     a.feed(["\x1d"])
-    # a message ends it first: never two processes on one session
+    # a message never ends it, however long it has been silent: a tool of it may be at work
+    time.sleep(0.1)
+    a.pane.heard = time.monotonic() - 3600
     a.feed([*"next", "\r"])
-    assert "at work" in a.v.msg and not be.sent
-    monkeypatch.setattr(_wpane, "QUIET", 0.0)
+    assert not a.pane.stop_at and a.v.buf == "next" and "^C ends it" in a.v.msg and not be.sent
+    a.feed(["\x03"])
+    assert a.pane.stop_at and a.v.buf == "next"
     a.feed(["\r"])
-    assert a.pane and a.pane.stop_at and not be.sent and not conv.proc
+    assert not be.sent and not conv.proc
     wait(lambda: screen() and a.pane is None)
-    assert be.sent == ["next"] and conv.proc and "back from claude" in "".join(i.text for i in conv.items)
+    assert not be.sent and a.v.buf == "next" and "back from claude" in "".join(i.text for i in conv.items)
+    a.feed(["\r"])
+    assert be.sent == ["next"] and conv.proc
     a.close()
 
 
@@ -327,3 +336,224 @@ def test_quit_ends_the_cli_in_the_pane(tmp_path: Path) -> None:
     assert a.pane is None
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+SID = "0f8b6c1e-1111-4222-8333-944455556666"
+
+
+def window(tmp_path: Path) -> _wintop.App:
+    m = _wintop.Model([], {}, "")
+    m.backends = {"claude": Fake()}
+    a = _wintop.App(m, str(tmp_path))
+    a.v.target = "claude"
+    return a
+
+
+def row_opened(a: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """^O on a finished session from elsewhere."""
+    job = _wintop.Job(f"main:{SID}", "done", "x", row={"uid": os.getuid(), "session_id": SID})
+    with monkeypatch.context() as mp:
+        mp.setattr(a, "selected", lambda: job)
+        mp.setattr(a, "resumable", lambda _: ("", SID, str(tmp_path)))
+        a.feed(["\x0f"])
+
+
+def test_enter_before_the_pane_starts_does_not_start_a_second_process(tmp_path: Path) -> None:
+    a = window(tmp_path)
+    a.feed([*"/hooks", "\r", *"next", "\r"])  # all in one read: the loop had no chance to start the pane
+    conv = a.m.roots[0]
+    assert a.open and not conv.proc and conv.state == "new" and a.v.buf == "next" and "being opened" in a.v.msg
+
+
+def test_a_session_opened_from_its_row_takes_no_message_meanwhile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = window(tmp_path)
+    row_opened(a, tmp_path, monkeypatch)
+    a.start_pane(30, 120)
+    assert a.pane and a.pane_job == f"main:{SID}"
+    a.feed(["\x1d"])
+    conv = Live(1, a.m.backends["claude"], str(tmp_path), [], a.m.conv_event, sid=SID)
+    a.m.roots.append(conv)
+    a.v.target = conv.id
+    a.feed([*"next", "\r"])
+    assert not conv.proc and conv.state == "new" and a.v.buf == "next"
+    a.close()
+
+
+def test_a_second_cli_is_refused_while_one_waits_to_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = window(tmp_path)
+    conv = Live(1, a.m.backends["claude"], str(tmp_path), [], a.m.conv_event, sid=SID)
+    a.m.roots.append(conv)
+    conv.state, a.v.sel = "done", conv.id
+    with monkeypatch.context() as mp:
+        mp.setattr(conv, "release", lambda: None)
+        mp.setattr(conv, "proc", object())  # it takes a while to exit
+        a.feed(["\x0f"])
+        assert not a.open
+        row_opened(a, tmp_path, monkeypatch)
+        assert not a.open and "another CLI" in a.v.msg
+    a.pump()
+    assert a.open
+    a.start_pane(30, 120)
+    assert a.pane_job == conv.id
+    a._pending = conv  # however it came to this: one pane at a time
+    a.pump()
+    assert not a.open
+    a._pending = None
+    a.close()
+
+
+def test_a_flood_does_not_hold_up_the_keys(tmp_path: Path) -> None:
+    s = _wpane.Screen(45, 85)
+    start = time.monotonic()
+    s.feed(b"a" + b"\x1b[9999b" * 1000)
+    assert time.monotonic() - start < 1
+    assert show("a\x1b[9999b", s=_wpane.Screen(5, 10)) == ["a" * 10, "a", "", "", ""]  # no more than a line
+    p = pane(tmp_path, "import sys\nwhile True: sys.stdout.write('a' + '\\x1b[9999b' * 500)")
+    wait(lambda: "aaa" in text(p))
+    for _ in range(5):
+        start = time.monotonic()
+        p.pump()
+        assert time.monotonic() - start < 0.5
+    end_now(p)
+
+
+def test_answers_do_not_pile_up_for_a_process_that_never_reads(tmp_path: Path) -> None:
+    p = pane(tmp_path, "import time; time.sleep(60)")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(p, "_write", lambda: None)
+        for _ in range(100):
+            p.screen.feed(b"\x1b[c" * 1000)
+            p.pump()
+    assert 0 < len(p._out) < 80_000 and not p.screen.reply
+    end_now(p)
+
+
+def test_a_process_that_closed_its_terminal_is_not_waited_for(tmp_path: Path) -> None:
+    p = pane(tmp_path, "import os, time\nfor n in (0, 1, 2): os.close(n)\ntime.sleep(60)")
+    wait(lambda: (p.pump(), p.closed)[1])
+    assert not p.ended()
+    end_now(p)
+
+
+def test_a_paste_marker_cut_between_two_reads(tmp_path: Path) -> None:
+    p = pane(tmp_path, "import time; time.sleep(60)")
+    sent: list[bytes] = []
+    p._write = lambda: (sent.append(p._out), setattr(p, "_out", b""))  # type: ignore[method-assign, assignment, func-returns-value]
+    p.screen.feed(b"\x1b[?2004h")
+    for cut in range(1, 6):
+        sent.clear()
+        end = "\x1b[201~"
+        assert p.keys("\x1b[200~a\x1db" + end[:cut]) is None
+        assert p.keys(end[cut:]) is None and not p.paste
+        assert b"".join(sent) == b"\x1b[200~a\x1db\x1b[201~"
+        assert p.keys("\x1d") == ""  # the way back works
+    sent.clear()
+    assert p.keys("\x1b") is None and sent == [b"\x1b"]  # Esc itself is not held back
+    p.keys("\x1b[20")
+    p.keys("0~x")
+    assert p.paste
+    end_now(p)
+
+
+def test_what_is_typed_after_the_way_back_is_kept(tmp_path: Path) -> None:
+    a = window(tmp_path)
+    a.feed([*"/hooks", "\r"])
+    a.start_pane(30, 120)
+    a.feed([*"\x1b[200~a\x1db\x1b[201~\x1dhi\x19 there\x1b[A"])  # the first ^] is pasted text
+    assert not a.focus and a.v.buf == "hi there"
+    a.close()
+
+
+@pytest.mark.parametrize("end", ["^Q", "TERM", "HUP", "TERM and HUP", "error"])
+@pytest.mark.parametrize("focus", [True, False])
+def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus: bool) -> None:
+    """The real app with a CLI in the pane that asked for the mouse, closed its terminal and goes on."""
+    import re
+    import select
+    import signal
+    import termios
+
+    cli = tmp_path / "claude"
+    code = (
+        "import os,sys,time\nif '--version' in sys.argv: sys.exit()\nprint('\\x1b[?1000h\\x1b[?1003hINSIDE', flush=True); time.sleep(0.5)\n"
+    )
+    cli.write_text(f"#!{sys.executable}\n{code}for n in (0, 1, 2): os.close(n)\ntime.sleep(60)\n")
+    cli.chmod(0o755)
+    run = "import sys; from agent_system.observe import _wintop, top; "
+    if end == "error":  # raised in the loop on ^L
+        run += "_wintop.App.redraw = property(lambda s: s.__dict__.get('r'), lambda s, x: 1 / 0 if x else None); "
+    argv = [sys.executable, "-c", run + "sys.exit(top.main())", "--spool", str(tmp_path), "--flow-log", "x=/nonexistent", "--bridge", ""]
+    env = {**os.environ, "TERM": "xterm-256color", "PATH": f"{tmp_path}:{os.environ['PATH']}", "PYTHONPATH": str(Path(__file__).parents[2])}
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "cfg")
+    master, slave = os.openpty()
+    termios.tcsetwinsize(slave, (30, 100))
+    pid = os.fork()
+    if not pid:
+        try:
+            os.login_tty(slave)
+            os.chdir(tmp_path)
+            os.execve(sys.executable, argv, env)
+        finally:
+            os._exit(99)
+    out, status = b"", []
+
+    def read() -> bytes:
+        nonlocal out
+        for _ in range(50):
+            if not select.select([master], [], [], 0.02)[0] or not (data := os.read(master, 1 << 16)):
+                break  # macOS takes the terminal away from all when its session ends: always readable, and empty
+            out += data
+        return out
+
+    def ended() -> bool:
+        read()
+        p, s = os.waitpid(pid, os.WNOHANG)
+        status.extend([s] if p else [])
+        return bool(p)
+
+    def cpu() -> int:
+        if sys.platform != "linux":
+            return 0
+        return sum(map(int, Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[11:13]))
+
+    try:
+        wait(lambda: b"type a message" in read())
+        time.sleep(0.5)  # the probe of the CLI
+        os.write(master, b"/hooks\r")
+        wait(lambda: b"INSIDE" in read())
+        if end == "^Q" or not focus:
+            os.write(master, b"\x1d")
+            wait(lambda: b"goes back to it" in read())
+        assert not termios.tcgetattr(slave)[3] & (termios.ISIG | termios.IEXTEN)  # ^Y, ^Z and ^C are keys, on macOS too
+        time.sleep(0.8)
+        before = cpu()
+        time.sleep(1)
+        assert cpu() - before < 30, "it spins"
+        if end == "error":
+            os.write(master, b"\x0c" if not focus else b"\x1d\x0c")
+        elif end == "^Q":
+            os.write(master, b"\x11")
+        for name in re.findall("TERM|HUP", end):
+            os.kill(pid, signal.Signals[f"SIG{name}"])
+        wait(ended, 25)
+    finally:
+        if not status:  # it failed: say what was on the screen
+            os.kill(pid, signal.SIGKILL)
+            print(out[-3000:])
+            wait(ended)  # reads on: on macOS a process cannot exit while its output is unread
+        os.close(master)
+        os.close(slave)
+    on: set[bytes] = set()
+    for modes, how in re.findall(rb"\x1b\[\?([0-9;]+)([hl])", out):
+        on = on | set(modes.split(b";")) if how == b"h" else on - set(modes.split(b";"))
+    assert b"?1000" in out or b";1000" in out
+    assert not on & {b"9", b"1000", b"1002", b"1003", b"1005", b"1006", b"1015", b"1049", b"2004"}
+    assert os.waitstatus_to_exitcode(status[0]) == (1 if end == "error" else 0)
+
+
+def test_no_key_suspends_the_cli(tmp_path: Path) -> None:
+    p = pane(tmp_path, "print('ready', flush=True); print(repr(input()), flush=True); input()")
+    wait(lambda: "ready" in text(p))
+    p.keys("a\x19b\x1ac\x1b[200~\x1a\x1b[201~\r")  # ^Y suspends on macOS, ^Z everywhere, in line mode; claude acts on ^Z itself
+    wait(lambda: r"'a\x19bc\x1a'" in text(p))
+    end_now(p)
