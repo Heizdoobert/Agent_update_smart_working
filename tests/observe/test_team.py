@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -220,6 +221,19 @@ def test_the_screen_claims_no_more_than_the_tools_enforce(app: _wintop.App) -> N
         assert caveat in text and role.duty in text and len(role.duty) <= 56
         assert not writes or not re.search("nothing|never|none|stays", role.duty.lower())
     assert "through the shell; no Edit/Write" in _wteam.limits("reviewer") and "shell" in _wteam.limits("researcher")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="its limit is lower")
+@pytest.mark.parametrize("char", ["ế", "漢", '"', "\n", "😀"])
+def test_a_valid_team_always_starts(char: str) -> None:
+    """The longest texts of every kind: refused by `problem`, or the system takes the command."""
+    cfg = _wteam.defaults()
+    for own in cfg.values():
+        own["prompt"] = own["constraints"] = "x" + char * (_wteam.LIMIT - 2) + "x"
+    why = _wteam.problem(cfg)
+    assert ("too long" in why) == (char == "😀")
+    if not why:
+        subprocess.run([sys.executable, "-c", "", *_wteam.launch_args(cfg)], check=True)
 
 
 def test_all_off_starts_nothing(app: _wintop.App) -> None:

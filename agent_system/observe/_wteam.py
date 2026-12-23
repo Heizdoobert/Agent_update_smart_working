@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -28,6 +29,8 @@ CHIEF = "chief-of-staff"
 MODELS = ("opus", "sonnet", "haiku")  # aliases: claude picks the newest version the account may use
 LIMIT = 4000  # characters of one text
 MAX_FILE = 256 * 1024
+MAX_ARG = 130_000  # bytes: Linux takes 131072 for one argument
+MAX_LINE = 30_000  # UTF-16 units: Windows takes 32767 for the whole command
 FLOW = ((CHIEF, "Chief of Staff"), ("engineering-lead", "Eng Lead"), ("researcher", "Researcher"), ("builder", "Builder"),
         ("reviewer", "Reviewer"))  # fmt: skip
 
@@ -167,6 +170,11 @@ def problem(d: Any) -> str:
                 return f"{field} of {k} is no plain text of at most {LIMIT} characters"
         if not own["prompt"].strip():
             return f"prompt of {k} is empty"
+    args = launch_args({k: {**own, "active": True} for k, own in d.items()})  # so that switching a role on cannot break it
+    if max(len(a.encode()) for a in args) > MAX_ARG:
+        return "the texts together are too long for a command"
+    if sys.platform == "win32" and len(subprocess.list2cmdline(args).encode("utf-16-le")) // 2 > MAX_LINE:
+        return "the texts together are too long for a Windows command"
     return ""
 
 
@@ -257,7 +265,7 @@ def agents_json(cfg: Config) -> str:
     for k in _members(cfg):
         r = ROLES[k]
         out[k] = {"description": f"{TEAM[k][0]}. {r.duty}", "prompt": _text(cfg[k]), "tools": r.tools, "model": cfg[k]["model"]}
-    return json.dumps(out)
+    return json.dumps(out, ensure_ascii=False)
 
 
 def brief(cfg: Config) -> str:
