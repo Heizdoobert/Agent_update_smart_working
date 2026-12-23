@@ -29,6 +29,7 @@ from agent_system.core.retrieval import RRF_K
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
 from agent_system.memory.bm25 import PurePythonBM25
+from agent_system.memory.episodic import lookup_recipe_row, trace_rows
 from agent_system.memory.polarity import _has_polarity_conflict
 from agent_system.memory.polarity import _normalize_ascii as _normalize_ascii  # re-export for callers
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
@@ -426,7 +427,7 @@ class SemanticMemory:
             base = kw_scores.get(rid)
             if base is None:
                 base = vec_scores[rid]  # guaranteed present: rrf keys come from one of the two lists
-            item, parent_bytes = self._finalize_item(base, idx, rrf[rid], expand_parents)
+            item, parent_bytes = self._finalize_item(base, idx, rrf[rid], expand_parents, scope.get("checkout", ""))
             results.append(item)
             parent_expansion_bytes += parent_bytes
 
@@ -442,7 +443,7 @@ class SemanticMemory:
         return self._truncate_results(results, max_bytes)
 
     def _finalize_item(
-        self, base: MemoryItem, rank: int, rrf_score: float, expand_parents: bool
+        self, base: MemoryItem, rank: int, rrf_score: float, expand_parents: bool, searched: str = ""
     ) -> tuple[MemoryItem, int]:
         """Attach parent-child context (top 3) or clamp to insight size (rank 4+).
 
@@ -471,12 +472,15 @@ class SemanticMemory:
             )
 
         parent = ""
+        # Parents follow the hit's own checkout, so an all-checkouts search stays correct;
+        # an untagged hit takes them from the checkout being searched.
+        checkout = str(base.metadata.get("checkout") or searched)
         if base.source_issue_key:
-            recipe = self._lookup_recipe(base.source_issue_key)
+            recipe = self._lookup_recipe(base.source_issue_key, checkout)
             if recipe:
                 parent = f"[RECOVERY RECIPE {base.source_issue_key}]\n{recipe}"
         if base.source_task_id:
-            trace_text = self._fetch_trace_text(base.source_task_id)
+            trace_text = self._fetch_trace_text(base.source_task_id, checkout)
             if trace_text:
                 trace_text = StructuralTruncator.truncate_text(
                     trace_text, max_bytes=ContextBudget.EPISODIC_PARENT_BYTES
@@ -503,11 +507,9 @@ class SemanticMemory:
             len(parent.encode("utf-8")) if parent else 0,
         )
 
-    def _lookup_recipe(self, issue_key: str) -> str | None:
+    def _lookup_recipe(self, issue_key: str, checkout: str = "") -> str | None:
         def _get(cur: sqlite3.Cursor) -> str | None:
-            row = cur.execute(
-                "SELECT recipe FROM recovery_recipes WHERE issue_key = ?;", (issue_key,)
-            ).fetchone()
+            row = lookup_recipe_row(cur, issue_key, checkout)
             return row["recipe"] if row else None
 
         try:
@@ -515,15 +517,9 @@ class SemanticMemory:
         except sqlite3.OperationalError:
             return None  # table absent (pre-migration DB)
 
-    def _fetch_trace_text(self, task_id: str) -> str | None:
+    def _fetch_trace_text(self, task_id: str, checkout: str = "") -> str | None:
         def _get(cur: sqlite3.Cursor) -> str | None:
-            rows = cur.execute(
-                """
-                SELECT action, observation FROM traces
-                WHERE task_id = ? ORDER BY step_index ASC;
-                """,
-                (task_id,),
-            ).fetchall()
+            rows = trace_rows(cur, task_id, checkout)
             if not rows:
                 return None
             lines = [f"step {i}: {r['action']} -> {r['observation']}" for i, r in enumerate(rows)]

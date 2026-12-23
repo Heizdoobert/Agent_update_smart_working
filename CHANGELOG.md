@@ -8,7 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Docs
+- README: install, recorded data and disable steps for the observe hook; Windows notes; `python3.14` in the `agent-top` commands. `graphify-out/` is ignored by git.
+
 ### Added
+- **Windows support:** the observe hook, forwarder (`--dry-run` only), chat, `agent-top` and the grephook run natively, and the spend ledger lock works there. `windows-curses>=2.4.2` is a new dependency on Windows only.
+- **One-window `agent-top` on Windows:** agent tree with role, model and state, conversation pane, input box, a picker for Claude, Codex or OpenCode, playbooks (Claude only) and inline permission prompts. No bypass flags are passed to the agents. The Linux `agent-top` keeps its layout.
 - **Memory screen gate and agent-writable inbox (F-7, GAP-10):** agents can now propose memory without writing to `agent_system.db`.
     - `agent_system/memory/learn_gate.py`: `screen(s, what)` refuses empty text, text over 4096 UTF-8 bytes, invisible or control characters (TAB, LF and CR are allowed; the hidden ranges and the categories Cc, Cf, Cs, Co, Cn, Zl, Zp are checked by `invisible(c)`) and instruction-like or delimiter patterns. It raises `LearnRejected` (a `ValueError`) as `"<what>: <reason>"` and never quotes the input (r8 6.1a1, E-1, D-17).
     - `human_tty()` is a convenience check only, not a control against a uid-1000 model: a pty plus `env -u CLAUDECODE` passes it (R-B2W, closed by H-17). `read_tty(prompt)` reads one line (max 256 bytes) from `/dev/tty`, never stdin, and opens it binary and unbuffered because text mode `r+` fails on a tty (E-B3-1).
@@ -43,10 +48,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     - Where to read how the two repos connect: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 8.4.
 
 ### Changed
+- **Also on Linux: more secrets are masked and secret files are not recorded.** The observe hook keeps the event of a tool call that touches a secrets file but records no input or output. A command that only contains a token such as `x.key` or `id_foo` loses them too.
+- **Also on Linux: grephook latency is lower** (lazy `__version__` and imports, cheap grep prefilter), and files without a symbol backend no longer count against the deadline or file limit, so it can report symbols that were cut off before.
+- **Recovery recipes and parent traces are per checkout.** A new table `checkout_recipes` sits next to `recovery_recipes`, which stays as the untagged fallback: a lookup reads the checkout's own recipe first, then the untagged one. Parent traces follow the same rule and never come from another checkout. Older installs keep working on the same database, but they do not see rows in `checkout_recipes`.
+- `memory recipe-record` and `memory recipe-get` gained `--root` (default: the current directory) to pick the checkout.
 - **`agent_spawn_guard` allows `run_in_background` (#16, DEC-4):** background spawns of the lookup agents (`lookup-haiku`, `lookup-sonnet`) are no longer denied. Other subagent types and `isolation` are still refused.
 - **Probe P13 covers the full B1 fence (#16):** it now also checks local UDP and IPv6 `::1` rejects for both uids, that the `127.0.0.53` DNS stub still answers, and, as `flowexec`, that an unlisted local TCP port is rejected while `127.0.0.53:53` stays reachable.
 
 ### Fixed
+- Windows: the spend ledger lock uses `msvcrt` instead of an unconditional `fcntl` import, and `memory review` says it is unsupported instead of raising `AttributeError`.
+- **A crashing critic no longer fails `CriticEngine`:** it adds a `CRITIC_CRASHED` error diagnostic, scores 0 for that critic, and the aggregate result is REJECT. The other critics still run.
 - **Probe P13 accepts EPERM for rejected local UDP (#16):** when nft rejects locally generated UDP in the output hook, the kernel fails the send with EPERM (Python `PermissionError`), not `ECONNREFUSED`. P13 now accepts both for UDP. TCP still requires a refused connection, and a silently dropped packet still fails.
 - **Probe P8 (#16):** accepts a backgrounded `lookup-haiku` spawn in the positive case, checks denied calls against the guard policy, retries once when the model made no policy-breaking call, and keeps the output stream when it fails.
 - **Two bugs found only on the real host, fixed in Close_workflow (#28, #29):** the unit tests were green and did not catch either. `agent-bridge approve` crashed because `/dev/tty` was opened in text read-write mode, which an unseekable tty refuses (#28, now binary mode). Pushing to the root-owned staging repo failed with "dubious ownership" because the receive-pack child had no `safe.directory` (#29). The host copies were patched by hand with the same two one-file changes before the PRs merged.
@@ -56,7 +67,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **grephook stdlib system install** is verified for both uids, `alexheiz` and `agent`.
 - **grephook tree-sitter add-on** is installed and works for `alexheiz` (latency median 29.9 ms with no grep, 43.6 ms on a tree-sitter hit). The `agent` uid is pending the bwrap fix below.
 
+### Security
+- **Secret masking** in the observe hook covers more formats. Masking and secret-file detection are pattern based, so best effort only.
+- On Windows, newly created spool folders are private to the current user and SYSTEM; existing folders keep their permissions. File ownership is checked by SID and reparse points are refused. **DACLs are not checked.**
+
 ### Known issues
+- Windows: POSTing to n8n, `memory review` and direct `ctypes` grammar loading are not supported, and the spend ledger lock waits with no timeout.
+- Windows `agent-top`: many Claude slash commands do not work (for example `/resume`, `/hooks`, `/permissions`), playbooks are Claude only, Codex and OpenCode have limits on stopping sub-agents, and some prompts are tested only against a fake server.
+- Windows: parts of the test suite still fail, and the Windows CI job still stops at test collection. Compared file by file with `main`, no test that passed there fails now. Some files that `main` cannot even load on Windows now load and still report failures (POSIX-only fixtures and paths, and `memory review`), and the slow fuzz tests need several minutes.
 - CI is red on `main` for reasons that predate #16 and #18: Windows cannot import `fcntl` or use `os.geteuid`, and one llm-patcher test on Linux and macOS expects an older error message. Tracked in #17, which is still open. Latest counts: 9 failing tests on macOS and 43 on Windows. Not fixed.
 - Four `deploy/trust_boundary/tests/test_b1_setup.py` checks fail on a host where the B1 fence is already applied, because the dry run then prints `ok:` instead of `would:`.
 - **Observability debt** (IDs are from the n8n observability live runbook, `Agent_system_reports/n8n_observability/LIVE_RUNBOOK.md`):

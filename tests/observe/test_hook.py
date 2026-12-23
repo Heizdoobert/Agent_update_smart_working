@@ -250,7 +250,7 @@ INTERPRETERS = [i for i in (PY311, sys.executable) if os.path.exists(i)]
 def installed(tmp_path: Path) -> Path:
     d = tmp_path / "lib"
     d.mkdir()
-    for n in ("hook.py", "redact.py", "roster.py"):
+    for n in ("hook.py", "redact.py", "roster.py", "_win.py"):
         if (OBS / n).exists():
             shutil.copy(OBS / n, d / n)
     return d

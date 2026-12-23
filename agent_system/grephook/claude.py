@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from typing import TYPE_CHECKING, Any
@@ -22,6 +23,13 @@ MAX_FILES = 20
 DEADLINE_S = 0.25
 _MAX_HITS_SHOWN = 12
 _MORE_RESERVE = 12  # room for the "+N more" line
+# cheap superset of parse._TOOLS: lets most commands return without importing the parser
+_MAYBE_GREP = re.compile(r"(?<![a-z])(?:[ef]?grep|rg|ag|ack)(?![a-z])", re.IGNORECASE)
+
+
+def _may_grep(cmd: str) -> bool:
+    bare = cmd.replace('"', "").replace("'", "")  # the shell joins `r""g` into rg
+    return bool(_MAYBE_GREP.search(bare) or _MAYBE_GREP.search(bare.replace("\\", "")))
 
 
 def _hits(hits: tuple[int, ...]) -> str:
@@ -51,14 +59,17 @@ def _grep_text(data: dict[str, Any], cwd: str) -> tuple[str, str | None] | None:
     tool, ti, resp = data.get("tool_name"), data.get("tool_input"), data.get("tool_response")
     if not isinstance(ti, dict):
         return None
-    if tool == "Bash":
+    powershell = tool == "PowerShell" and sys.platform == "win32"
+    if tool == "Bash" or powershell:
+        cmd = ti.get("command")
+        if not isinstance(cmd, str) or not _may_grep(cmd):
+            return None
         from agent_system.grephook.parse import default_path_from_command, is_grep_command  # lazy: keep the non-grep path cheap
 
-        cmd = ti.get("command")
-        if not isinstance(cmd, str) or not is_grep_command(cmd):
+        if not is_grep_command(cmd, powershell):
             return None
         text = resp.get("stdout") if isinstance(resp, dict) else resp
-        return (text, default_path_from_command(cmd, cwd)) if isinstance(text, str) else None
+        return (text, default_path_from_command(cmd, cwd, powershell)) if isinstance(text, str) else None
     if tool == "Grep" and ti.get("output_mode") == "content":
         text = resp.get("content") if isinstance(resp, dict) else resp
         path = ti.get("path")
@@ -73,12 +84,12 @@ def build_context(data: dict[str, Any]) -> str:
     got = _grep_text(data, cwd)
     if got is None:
         return ""
-    from agent_system.grephook.enclose import enclose
+    from agent_system.grephook.enclose import enclose, supported
     from agent_system.grephook.parse import parse_hits
 
     deadline = time.monotonic() + DEADLINE_S
     symbols: list[Symbol] = []
-    for n, (path, lines) in enumerate(parse_hits(got[0], cwd, got[1], deadline).items()):
+    for n, (path, lines) in enumerate(parse_hits(got[0], cwd, got[1], deadline, supported).items()):
         if n >= MAX_FILES or time.monotonic() > deadline:
             break
         symbols += enclose(path, lines, cwd)
@@ -87,7 +98,10 @@ def build_context(data: dict[str, Any]) -> str:
 
 def main() -> int:
     try:
-        data = json.load(sys.stdin)
+        if sys.platform == "win32":  # stdin defaults to the ANSI code page there; hook JSON is UTF-8
+            data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+        else:
+            data = json.load(sys.stdin)
         ctx = build_context(data) if isinstance(data, dict) else ""
         if ctx:
             out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": ctx}}

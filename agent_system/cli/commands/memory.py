@@ -97,14 +97,14 @@ def cmd_memory(args: argparse.Namespace) -> int:
 
     elif args.memory_action == "recipe-record":
         # Lưu recipe khắc phục lỗi (key -> cách sửa) vào bộ nhớ tình huống
-        episodic = EpisodicMemory()
+        episodic = EpisodicMemory(checkout=checkout_of(args.root))
         episodic.record_recipe(args.key, args.recipe)
         sys.stdout.write(f"Recorded recovery recipe for '{args.key}'.\n")
         return 0
 
     elif args.memory_action == "recipe-get":
         # Tra recipe đã lưu theo key; trả lỗi nếu chưa có
-        episodic = EpisodicMemory()
+        episodic = EpisodicMemory(checkout=checkout_of(args.root), any_checkout=git_toplevel(args.root) is None)
         rec = episodic.lookup_recipe(args.key)
         if not rec:
             sys.stderr.write(f"No recipe found for '{args.key}'.\n")

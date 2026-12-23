@@ -212,3 +212,17 @@ def test_default_read_tty(dbs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(learn_gate, "read_tty", lambda p: "1")
     assert main(["memory", "review", "--approve-all", "--inbox", str(inbox), "--approved", str(appr)]) == 0
     assert appr.exists()
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows only")
+def test_review_is_refused_on_windows(tmp_path, capsys) -> None:
+    import argparse
+
+    from agent_system.memory import review
+
+    args = argparse.Namespace(show=None, approve=None, approve_all=False, inbox=None, approved=None)
+    assert review.cmd_review(args) == 3
+    assert "unsupported on Windows" in capsys.readouterr().err
+    for call in (lambda: review.snapshot_inbox(tmp_path / "x", tmp_path), lambda: review.review_publish([], tmp_path / "a.db")):
+        with pytest.raises(OSError, match="unsupported on Windows"):
+            call()

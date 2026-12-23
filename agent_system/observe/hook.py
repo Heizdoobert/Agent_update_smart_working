@@ -2,6 +2,7 @@
 
 Fail-open by contract: never writes stdout/stderr, always exits 0.
 Standalone copy install: hook.py + redact.py side by side, run with `python -s -P`.
+On Windows _win.py must sit beside them too.
 """
 
 from __future__ import annotations
@@ -25,6 +26,11 @@ try:
         else:
             sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # append: never shadow stdlib
             redact = importlib.import_module("redact")
+    if sys.platform == "win32":
+        if TYPE_CHECKING:
+            from agent_system.observe import _win
+        else:
+            _win = importlib.import_module(f"{__package__}._win" if __package__ else "_win")
 except BaseException:  # a broken install must still never break Claude Code
     raise SystemExit(0) from None
 
@@ -72,12 +78,20 @@ def _meta(p: dict[str, Any]) -> dict[str, Any]:
 
 
 def _user() -> str:
+    if sys.platform == "win32":
+        return _win.user_name()
     try:
         import pwd
 
         return pwd.getpwuid(os.getuid()).pw_name
     except Exception:
         return os.environ.get("USER") or str(os.getuid())
+
+
+def _uid() -> int | str:
+    if sys.platform == "win32":
+        return _win.user_sid()
+    return os.getuid()
 
 
 def build_event(p: dict[str, Any], now: dt.datetime | None = None, source_tool: str | None = None) -> dict[str, Any]:
@@ -92,12 +106,14 @@ def build_event(p: dict[str, Any], now: dt.datetime | None = None, source_tool: 
         out = p.get("error")
     elif name in _LAST_MSG_EVENTS:
         out = p.get("last_assistant_message")
+    if p.get("tool_name") and redact.sensitive_input(p.get("tool_name"), p.get("tool_input")):
+        inp = out = None  # secrets file: keep the event, never its content
     ev: dict[str, Any] = {
         "v": 1,
         "event_id": uuid.uuid4().hex,
         "ts": now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z",
         "host": socket.gethostname(),
-        "uid": os.getuid(),
+        "uid": _uid(),
         "user": _user(),
         "pool": "claude",
         "source_tool": redact.source_tool(source_tool),
@@ -142,6 +158,8 @@ def parse(raw: bytes) -> dict[str, Any] | None:
 def spool_dir(env: Any, user: str, home: str) -> str:
     if env.get("AGENT_EVENTS_DIR"):
         return str(env["AGENT_EVENTS_DIR"])
+    if sys.platform == "win32":
+        return _win.events_dir()
     var = os.path.join(VAR_BASE, user)
     if os.path.isdir(var) and os.access(var, os.W_OK | os.X_OK):
         return var
@@ -149,6 +167,8 @@ def spool_dir(env: Any, user: str, home: str) -> str:
 
 
 def _rotate(d: str, today: dt.date) -> None:
+    if sys.platform == "win32":
+        return _win.rotate(d, today, KEEP_DAYS, MAX_DIR_BYTES)
     uid, files = os.getuid(), []
     for n in sorted(os.listdir(d)):
         if not (n.startswith("events-") and n.endswith(".jsonl")):
@@ -173,6 +193,10 @@ def _rotate(d: str, today: dt.date) -> None:
 
 
 def append(d: str, line: bytes, now: dt.datetime) -> bool:
+    if sys.platform == "win32":
+        if _win.is_devnull(d):
+            return False
+        _win.check_dir(d)  # before rotation: never delete through a junction
     os.makedirs(d, mode=0o700, exist_ok=True)
     path = os.path.join(d, f"events-{now:%Y%m%d}.jsonl")
     try:
@@ -180,6 +204,8 @@ def append(d: str, line: bytes, now: dt.datetime) -> bool:
             return False
     except FileNotFoundError:
         _rotate(d, now.date())
+    if sys.platform == "win32":
+        return _win.append(d, line, now)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
     try:
         try:

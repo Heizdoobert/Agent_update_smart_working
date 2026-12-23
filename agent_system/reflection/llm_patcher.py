@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import fcntl
 import json
 import math
 import os
@@ -56,6 +55,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -311,6 +311,32 @@ def _ledger_path() -> Path:
     return Path(os.environ.get("AGENT_SYSTEM_DB_DIR") or Path.home() / ".agent_system") / _LEDGER_FILE
 
 
+if sys.platform == "win32":
+    import msvcrt
+
+    def _lock(fd: int) -> None:
+        # Lock byte 0 and wait with no timeout, like flock(LOCK_EX); LK_LOCK gives up after ~10 s.
+        os.lseek(fd, 0, os.SEEK_SET)
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+
+    def _unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
 @contextlib.contextmanager
 def _ledger_lock(path: Path) -> Iterator[None]:
     """Exclusive advisory lock across processes; the lock file sits next to the ledger."""
@@ -320,11 +346,11 @@ def _ledger_lock(path: Path) -> Iterator[None]:
     except OSError as exc:
         raise SpendLedgerError(f"cannot open spend ledger lock for {path} ({type(exc).__name__})") from exc
     with lock_fh:
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        _lock(lock_fh.fileno())
         try:
             yield
         finally:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            _unlock(lock_fh.fileno())
 
 
 def _read_spent(path: Path) -> float:

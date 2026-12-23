@@ -137,9 +137,11 @@ def build_parser() -> argparse.ArgumentParser:
     m_rec_set = mem_sub.add_parser("recipe-record", help="Record recovery recipe")
     m_rec_set.add_argument("--key", required=True, help="Error or issue key")
     m_rec_set.add_argument("--recipe", required=True, help="Recovery recipe description")
+    m_rec_set.add_argument("--root", default=".", help="Checkout the recipe belongs to (default: cwd; its git root is stored)")
 
     m_rec_get = mem_sub.add_parser("recipe-get", help="Lookup recovery recipe")
     m_rec_get.add_argument("--key", required=True, help="Error or issue key")
+    m_rec_get.add_argument("--root", default=".", help="Checkout to read (default: cwd)")
 
     # Inbox (F-7, GAP-10): screened agent proposals, written only to inbox.db, never to agent_system.db
     m_inbox_add = mem_sub.add_parser("inbox-add", help="Screen one memory proposal and add it to the inbox")

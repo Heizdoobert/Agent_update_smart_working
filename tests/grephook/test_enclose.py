@@ -121,3 +121,8 @@ def test_ctypes_fallback_when_pack_refuses_cache(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(enc, "_pack", refuse)
     assert sig(enclose("sample.ts", [7], cwd=FX)) == [(7, 9, "Outer.method", (7,))]
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows only")
+def test_direct_grammar_load_fails_closed_on_windows() -> None:
+    assert enc._ctypes_language("typescript") is None

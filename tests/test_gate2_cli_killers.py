@@ -212,18 +212,22 @@ options:
 """,
     "memory recipe-record": """\
 usage: agent-system memory recipe-record [-h] --key KEY --recipe RECIPE
+                                         [--root ROOT]
 
 options:
   -h, --help       show this help message and exit
   --key KEY        Error or issue key
   --recipe RECIPE  Recovery recipe description
+  --root ROOT      Checkout the recipe belongs to (default: cwd; its git root
+                   is stored)
 """,
     "memory recipe-get": """\
-usage: agent-system memory recipe-get [-h] --key KEY
+usage: agent-system memory recipe-get [-h] --key KEY [--root ROOT]
 
 options:
-  -h, --help  show this help message and exit
-  --key KEY   Error or issue key
+  -h, --help   show this help message and exit
+  --key KEY    Error or issue key
+  --root ROOT  Checkout to read (default: cwd)
 """,
     "skill": """\
 usage: agent-system skill [-h] {list,get,inject} ...
@@ -410,10 +414,10 @@ DEFAULT_CASES = [
     ),
     (
         ["memory", "recipe-record", "--key", "k", "--recipe", "r"],
-        {"command": "memory", "memory_action": "recipe-record", "key": "k", "recipe": "r"},
+        {"command": "memory", "memory_action": "recipe-record", "key": "k", "recipe": "r", "root": "."},
         cli.cmd_memory,
     ),
-    (["memory", "recipe-get", "--key", "k"], {"command": "memory", "memory_action": "recipe-get", "key": "k"}, cli.cmd_memory),
+    (["memory", "recipe-get", "--key", "k"], {"command": "memory", "memory_action": "recipe-get", "key": "k", "root": "."}, cli.cmd_memory),
     (["skill", "list"], {"command": "skill", "skill_action": "list", "root_dir": None}, cli.cmd_skill),
     (["skill", "get", "--name", "n"], {"command": "skill", "skill_action": "get", "name": "n", "root_dir": None}, cli.cmd_skill),
     (

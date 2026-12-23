@@ -1,0 +1,425 @@
+"""agent-top's one window: tree order, plain words, names instead of SIDs, permission rules, targets, resume, ^O, close."""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+if sys.platform != "win32":
+    pytest.skip("Windows only", allow_module_level=True)
+
+from agent_system.observe import _wintop, _wrole, _wtrans, chat, top  # noqa: E402
+from agent_system.observe._winlive import Ask, Driver, Kid, Live  # noqa: E402
+
+SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
+SESSION = "12345678-1234-1234-1234-123456789abc"
+PASTE = ["\x1b", *"[200~", "\x19", "\r", "\x1b", *"[201~"]
+
+
+class Fake(Driver):
+    def __init__(self, name: str = "claude", why: str | None = None) -> None:
+        super().__init__(name)
+        self.why = why
+        self.prompts: list[tuple[Live, str]] = []
+
+    def launch(self, sid: str) -> list[str]:
+        return ["x"]
+
+    def interactive(self, sid: str) -> list[str]:
+        return [self.name, "--resume", sid]
+
+    def prompt(self, conv: Live, text: str) -> None:
+        self.prompts.append((conv, text))
+
+    def read(self, conv: Any, d: dict[str, Any]) -> None:
+        pass
+
+    def interrupt(self, conv: Live) -> None:
+        pass
+
+    def stop_kid(self, conv: Live, kid: Kid) -> bool:
+        kid.end("stopped")
+        return True
+
+
+class Proc:
+    pass
+
+
+@pytest.fixture(autouse=True)
+def no_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    def start(self: Live) -> bool:
+        self.proc = Proc()  # type: ignore[assignment]
+        return True
+
+    monkeypatch.setattr(Live, "_start", start)
+    monkeypatch.setattr(Live, "pump", lambda self: False)
+    monkeypatch.setattr(top, "_uid", lambda: SID)
+
+
+def app(tmp_path: Path) -> _wintop.App:
+    m = _wintop.Model([], {}, "")
+    m.backends = {"claude": Fake(), "codex": Fake("codex", "not on PATH")}
+    m.poll()
+    return _wintop.App(m, str(tmp_path))
+
+
+def jobs(a: _wintop.App) -> list[_wintop.Job]:
+    return cast("list[_wintop.Job]", a.m.jobs())
+
+
+def say(a: _wintop.App, text: str) -> None:
+    a.feed([*text, "\r"])
+
+
+def started(a: _wintop.App, text: str = "fix the parser") -> Live:
+    a.v.target = "claude"
+    say(a, text)
+    return a.m.roots[-1]
+
+
+def screen(a: _wintop.App, h: int = 40, w: int = 140) -> str:
+    return top.plain(a.draw(h, w), h, w)
+
+
+def ask(conv: Live, who: chat.Conv | None = None, body: str = "echo hi", question: bool = False) -> list[tuple[bool, str]]:
+    got: list[tuple[bool, str]] = []
+    conv.ask(Ask(str(len(conv.asks)), who or conv, "Bash", body, lambda allow, text: got.append((allow, text)), "why", question))
+    return got
+
+
+def seen(a: _wintop.App, at_end: bool = True, age: float = 1.0) -> None:
+    """As after the board drew the request `age` seconds ago."""
+    a.current_ask()
+    a.panel_drawn(at_end)
+    assert a._ask_at is not None
+    a._ask_at -= age
+
+
+def event(name: str, sec: int, **more: Any) -> dict[str, Any]:
+    at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=60 - sec)  # old rows would be swept as stale
+    return {"ts": at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "event": name, "session_id": SESSION, "uid": SID, **more}
+
+
+# -- words --
+
+
+@pytest.mark.parametrize(
+    ("kind", "desc", "tools", "want"),
+    [
+        ("Explore", "fix it", [], "searcher"),
+        ("Plan", "", [], "planner"),
+        ("code-reviewer", "", [], "reviewer"),
+        ("data-wrangler", "fix it", [], "data-wrangler"),
+        ("general-purpose", "fix the failing test", [], "coder"),
+        ("general-purpose", "Run tests", [], "tester"),
+        ("general-purpose", "", [("Grep", "x"), ("Read", "a.py")], "searcher"),
+        ("general-purpose", "", [("Read", "a.py"), ("Edit", "a.py")], "coder"),
+        ("main", "", [("Bash", "npm test")], "tester"),
+        ("main", "", [("Edit", "docs/a.md")], "docs"),
+        ("main", "", [("Agent", "x")], "orchestrator"),
+        ("general-purpose", "", [], "helper"),
+    ],
+)
+def test_role(kind: str, desc: str, tools: list[tuple[str, str]], want: str) -> None:
+    assert _wrole.role(kind, desc, tools) == want
+
+
+@pytest.mark.parametrize(
+    ("tool", "detail", "want"),
+    [
+        ("Edit", r"D:\x\chat.py", "editing chat.py"),
+        ("Bash", "pytest -q", "running tests"),
+        ("Bash", "git log --oneline -3", "running git log --oneline"),
+        ("Grep", "x", "searching for 'x'"),
+        ("↳ Read", "/a/top.py", "reading top.py"),
+    ],
+)
+def test_now(tool: str, detail: str, want: str) -> None:
+    assert _wrole.now(tool, detail) == want
+
+
+# -- jobs --
+
+
+def test_tree_order(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    one, two, three = started(a, "one"), started(a, "two"), started(a, "three")
+    one.turn_done()
+    kid = two.kid("k1", role="general-purpose", desc="search the code")
+    inner = two.kid("k2", kid, desc="read a file")
+    two.tool("t", "Agent", inp={"description": "search the code"})
+    ask(three)
+    got = jobs(a)
+    assert [(j.id, j.depth) for j in got] == [(three.id, 0), (two.id, 0), (kid.id, 1), (inner.id, 2), (one.id, 0)]
+    assert [c.id for c in a.m.convs] == [one.id, two.id, kid.id, inner.id, three.id]
+    assert got[0].needs_you == "allow Bash?" and got[1].now == "waiting for 1 helper"
+    assert got[2].role == "searcher" and got[4].new and got[4].state == "done"
+    a._select(one.id)
+    screen(a)
+    assert not jobs(a)[4].new
+    a._select(three.id)
+    a.feed(["\x0e"])
+    assert a.v.sel == a.v.target == two.id
+
+
+def test_main_roles_plan_progress_and_stop_message(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a, "hello")
+    conv.tool("t", "Edit", inp={"file_path": "a.py"})
+    assert jobs(a)[0].role == "chat"
+    kid = conv.kid("k1", role="coder", desc="do it")
+    assert jobs(a)[0].role == "lead"
+    conv.playbook = "bug-fix"
+    assert jobs(a)[0].role == "bug-fix"
+    conv.backend.name = "codex"
+    a._select(kid.id)
+    a.feed(["\x03"])
+    assert "if codex #1 stays running" in a.v.msg
+    for name, more in (("plan", {"step_count": 3}), ("plan_step", {"step": "s1", "status": "done"})):
+        meta = {"plan": "p", "status": "running", **more}
+        a.m.ingest({"ts": event("x", 1)["ts"], "pool": "flowexec", "event": name, "meta": meta})
+    plan = next(j for j in jobs(a) if j.row)
+    assert (plan.role, plan.description, plan.progress) == ("plan", "plan p", (1, 3))
+
+
+def test_quiet_waits_longer_for_a_command(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    one = started(a)
+    a.pump()
+    a.m.active[one.id] = (a.m.active[one.id][0], time.monotonic() - 400)
+    assert jobs(a)[0].quiet
+    one.tool("t", "Bash", inp={"command": "make"})
+    a.pump()
+    a.m.active[one.id] = (a.m.active[one.id][0], time.monotonic() - 400)
+    assert jobs(a)[0].quiet is None
+
+
+def test_rows_from_elsewhere_and_no_sid_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_wtrans, "find", lambda sid, agent="": None)
+    a = app(tmp_path)
+    kid = {"agent_id": "a1adcbd3", "agent_type": "general-purpose"}
+    a.m.ingest(event("SessionStart", 0, model="sonnet", meta={"source": "startup"}))
+    a.m.ingest(event("UserPromptSubmit", 1))
+    a.m.ingest(event("SubagentStart", 2, model="sonnet", **kid))
+    a.m.ingest(event("PreToolUse", 3, tool_name="Bash", input='{"command": "pytest"}', **kid))
+    conv = started(a)
+    conv.emit(conv, "PreToolUse", "Read")
+    a.m.poll()
+    main, sub = (j for j in jobs(a) if j.row)
+    assert (sub.depth, sub.now, sub.role) == (1, "running tests", "tester") and main.depth == 0
+    lines = ["".join(t for t, _ in e.segs) for e in a.m.stream]
+    assert any(x.startswith("tester·sonnet") and x.endswith("$ Bash") for x in lines)
+    for job in (main, sub):
+        a._select(job.id)
+        drawn = screen(a) + str(a.meta(job)) + a.header() + "".join(lines)
+        assert "S-1-5" not in drawn
+    assert dict(a.meta(sub))["account"] == "user-1001"
+    say(a, "hello")
+    assert "takes no input here" in a.v.msg and len(a.m.roots) == 1
+
+
+# -- permissions --
+
+
+def test_allow_needs_the_end_seen_time_and_a_lone_key(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    got = ask(conv, body="\n".join(f"line {i}" for i in range(100)))
+    a.feed(["\x19"])  # never drawn
+    seen(a, at_end=False)
+    a.feed(["\x19"])
+    assert "end of the request" in a.v.msg
+    a.panel_drawn(True)
+    a._ask_at = time.monotonic()  # only just appeared
+    a.feed(["\x19"])
+    seen(a)
+    a.feed(PASTE)
+    a.feed(["\x19", "x"])
+    a.feed(["y"])
+    assert not got and a.v.buf.endswith("y")
+    a.feed(["\x19"])
+    assert got == [(True, "")] and not conv.asks
+
+
+def test_default_is_deny_and_the_second_request_waits(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    one, two = started(a, "one"), started(a, "two")
+    first, second = ask(one), ask(two)
+    shown = a.current_ask()
+    panel = a.panel()
+    assert panel and "#1" in panel.title and panel.waiting == 2
+    third = ask(one)
+    assert a.current_ask() is shown
+    a.feed(["\r"])
+    assert first == [(False, "")] and not second and not third
+    a.feed(["\x04"])
+    assert second == [(False, "")]
+    a._select(one.id)
+    a.feed(["\x03"])
+    assert third == [(False, "")]
+
+
+def test_question_takes_the_text_and_control_characters_are_shown_safely(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    got = ask(conv, body="a\x1b]0;hidden\x07b\r\u202ec", question=True)
+    panel = a.panel()
+    assert panel and any("␛]0;hidden" in x for x in panel.lines)
+    assert all(t.isprintable() for _, _, t, _ in a.draw(40, 140))
+    seen(a)
+    say(a, "blue")
+    assert got == [(True, "blue")]
+
+
+# -- targets --
+
+
+def test_tab_relay_and_queue(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    kid = conv.kid("k1", role="coder", desc="do it")
+    ring = []
+    a.v.target = "claude"
+    for _ in range(4):
+        a.feed(["\t"])
+        ring.append(a.v.target)
+    assert ring == ["codex", conv.id, kid.id, "claude"]
+    a._select(kid.id)
+    assert a.header().startswith("coder via claude #1 (relay)")
+    say(a, "also this")
+    assert a.queued() == "queued: 1 message" and "queued" in a.v.msg
+    a.v.target = "codex"
+    say(a, "hi")
+    assert "not on PATH" in a.v.msg and len(a.m.roots) == 1
+
+
+def test_picker_model_and_folder(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.feed(["\x0b"])
+    assert a.picker and a.picker.platforms[1] == ("codex", "not on PATH")
+    a.feed(["RIGHT"])
+    assert a.picker.platform == 0  # the unavailable one cannot be chosen
+    a.feed(["DOWN", "RIGHT", "\r"])
+    assert a.picker is None
+    say(a, "go")
+    assert a.m.roots[0].extra == ["--model", "opus"]
+
+
+def test_newline_and_completion(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    conv.commands = {"compact": "shorter", "clear": "forget"}
+    a.feed([*"/com", "\t"])
+    assert a.v.buf == "/compact "
+    a.feed(["\x15", "a", "\n", "b", "\\", "\r", "c"])
+    assert a.v.buf == "a\nb\nc"
+    a.feed(["UP", "UP", "x"])
+    assert a.v.buf == "ax\nb\nc"
+
+
+# -- resume, ^O, close --
+
+
+def elsewhere(a: _wintop.App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, live: str = "") -> str:
+    class Seen(chat.Conv):
+        def __init__(self, path: str) -> None:
+            super().__init__(0, chat.backends()["claude"], str(tmp_path), [], lambda *_: None)
+            self.items = [chat.Item("user", "old words")]
+
+        def poll(self) -> bool:
+            return False
+
+    monkeypatch.setattr(_wtrans, "find", lambda sid, agent="": "t")
+    monkeypatch.setattr(_wtrans, "Transcript", Seen)
+    monkeypatch.setattr(_wtrans, "live_elsewhere", lambda sid, own=(): live)
+    a.m.ingest(event("SessionStart", 0, cwd=str(tmp_path), meta={"source": "startup"}))
+    a.m.ingest(event("SessionEnd", 1, cwd=str(tmp_path)))
+    a._select(f"main:{SESSION}")
+    return f"main:{SESSION}"
+
+
+def test_resume_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    row = elsewhere(a, monkeypatch, tmp_path)
+    assert a.header().startswith("resume claude session 12345678")
+    say(a, "go on")
+    conv = a.m.roots[0]
+    assert conv.sid == SESSION and [i.text for i in conv.items][:2] == ["old words", "go on"]
+    assert [j.id for j in a.m.jobs()] == [conv.id]
+    a.v.target = row
+    say(a, "more")
+    assert len(a.m.roots) == 1 and conv.waiting
+
+
+def test_resume_refused_while_it_runs_elsewhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    elsewhere(a, monkeypatch, tmp_path, live="it runs in process 7")
+    say(a, "go on")
+    assert "process 7" in a.v.msg and not a.m.roots
+
+
+def test_open_releases_first_and_close_quits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    conv.sid = SESSION
+    conv.turn_done()
+    got = ask(conv)
+    a.feed(["\x0f"])
+    assert got == [(False, "")] and conv.leaving and a.open is None and "exited" in a.v.msg
+    say(a, "x")
+    assert "opened in its own CLI" in a.v.msg
+    conv.proc, conv.leaving = None, False
+    a.pump()
+    assert a.open and a.open[0] == ["claude", "--resume", SESSION]
+
+    def quit(self: Live) -> None:
+        self.closing, self.proc = True, None
+
+    monkeypatch.setattr(Live, "quit", quit)
+    conv.proc = cast(Any, Proc())
+    a.close()
+    assert conv.closing and not conv.proc
+
+
+def test_close_waits_and_a_second_interrupt_ends_the_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    signalled: list[int] = []
+
+    def pump(self: Live) -> bool:
+        if not signalled:
+            raise KeyboardInterrupt
+        self.proc = None
+        return True
+
+    monkeypatch.setattr(Live, "pump", pump)
+    monkeypatch.setattr(Live, "_signal", lambda self: signalled.append(self.kills))
+    a.close()
+    assert signalled == [2] and not conv.proc
+    assert "closing 1 conversation" in capsys.readouterr().out
+
+
+def test_two_hundred_agents_are_quick(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    for i in range(200):
+        a.m.ingest(event("SubagentStart", i % 60, agent_id=f"agent{i:03d}", agent_type="general-purpose"))
+    a.m.jobs()
+    took = []
+    for _ in range(30):
+        t = time.perf_counter()
+        assert len(a.m.jobs()) == 201
+        took.append(time.perf_counter() - t)
+    assert min(took) < 0.01  # the best run: a loaded machine must not fail this
+
+
+def test_importable_without_windows_names() -> None:
+    assert os.sep and _wintop.account("1000") == "1000"

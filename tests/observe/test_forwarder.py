@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -472,7 +473,7 @@ def test_standalone_install_under_system_python(env: dict[str, Path], rx: Receiv
         pytest.skip("no system python3.11")
     lib = tmp_path / "lib"
     lib.mkdir()
-    for n in ("forwarder.py", "redact.py", "roster.py"):
+    for n in ("forwarder.py", "redact.py", "roster.py", "_win.py"):
         shutil.copy(Path(forwarder.__file__).parent / n, lib / n)
     (env["spool"] / "events-20261221.jsonl").write_bytes(b"".join(spool_lines()))
     base = [py, "-s", "-P", str(lib / "forwarder.py"), *argv(env, rx)]
@@ -800,6 +801,6 @@ def test_ledger_symlink_refused(env: dict[str, Path], rx: Receiver, bridge: Path
 
 def test_default_bridge_arg_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENT_BRIDGE_DIR", raising=False)
-    assert forwarder.parse_args([]).bridge == "/var/lib/agent-bridge"
+    assert forwarder.parse_args([]).bridge == (forwarder.VAR_BRIDGE if sys.platform == "win32" else "/var/lib/agent-bridge")
     monkeypatch.setenv("AGENT_BRIDGE_DIR", "/x")
     assert forwarder.parse_args([]).bridge == "/x"

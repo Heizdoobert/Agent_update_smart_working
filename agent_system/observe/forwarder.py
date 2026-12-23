@@ -2,6 +2,7 @@
 
 systemd --user service. Standalone install: forwarder.py + redact.py + roster.py side by side.
 At-least-once: offsets and roster state are saved (one atomic file) only after a 2xx POST.
+On Windows _win.py must sit beside them too.
 """
 
 from __future__ import annotations
@@ -38,12 +39,24 @@ else:
         redact = importlib.import_module("redact")
         roster = importlib.import_module("roster")
 
+if sys.platform == "win32":
+    if TYPE_CHECKING:
+        from agent_system.observe import _win
+    else:
+        _win = importlib.import_module(f"{__package__}._win" if __package__ else "_win")
+    _pread = _win.pread
+else:
+    _pread = os.pread
+
 VAR_EVENTS = "/var/lib/agent-bridge/events"
 DEFAULT_FLOW_LOGS = {
     "flow_skill": "/mnt/second_drive/FLOW_SKILL/logs/flow_engine.log",
     "close_workflow": "/home/alexheiz/Pixi Projects/Close_workflow/logs/flow_engine.log",
 }
 VAR_BRIDGE = "/var/lib/agent-bridge"  # reports/<plan_id>/ledger.jsonl (flowexec), plans/<sha256>, grants/<sha256> (names only)
+if sys.platform == "win32":
+    DEFAULT_FLOW_LOGS = {}
+    VAR_BRIDGE = _win.bridge_dir()
 LEDGER_POOL = "flowexec"
 MAX_EVENTS = 200
 MAX_BYTES = 512 * 1024
@@ -73,6 +86,8 @@ class SecretError(Exception):
 
 
 def read_secret(path: str) -> str:
+    if sys.platform == "win32":
+        raise SecretError("reading the webhook secret is unsupported on Windows: POSTing is off, use --dry-run")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as e:
@@ -108,6 +123,8 @@ def save_state(path: str, state: dict[str, Any]) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        if sys.platform == "win32":
+            return  # no directory fsync on Windows
         dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(dfd)
@@ -134,6 +151,16 @@ def _skip(path: str, why: str) -> None:
 def _open_regular(path: str, owner: int | None) -> tuple[int, os.stat_result] | None:
     """Open without following symlinks or blocking. With `owner` (spool files written by less-trusted uids):
     only a regular, unlinked-elsewhere file owned by that uid is accepted."""
+    if sys.platform == "win32":
+        try:
+            return _win.open_regular(path, owner)  # type: ignore[return-value,arg-type]
+        except _win.Refused as e:
+            _skip(path, str(e))
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as e:
+            _skip(path, str(e.strerror))
+        return None
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | (os.O_NOFOLLOW if owner is not None else 0)
     try:
         fd = os.open(path, flags)
@@ -179,10 +206,10 @@ def tail(path: str, fstate: dict[str, Any] | None, max_lines: int, max_bytes: in
         off = 0
         if fstate and fstate.get("inode") == st.st_ino and st.st_size >= fstate["offset"]:
             n = int(fstate.get("fpn") or 0)
-            if "fp" not in fstate or _fp(os.pread(fd, n, 0)) == fstate["fp"]:
+            if "fp" not in fstate or _fp(_pread(fd, n, 0)) == fstate["fp"]:
                 off = fstate["offset"]
-        head = os.pread(fd, FP_LEN, 0)
-        chunk = os.pread(fd, READ_CAP, off)
+        head = _pread(fd, FP_LEN, 0)
+        chunk = _pread(fd, READ_CAP, off)
     except OSError:
         return None
     finally:
@@ -217,6 +244,8 @@ def read_new(
 
 
 def _user() -> str:
+    if sys.platform == "win32":
+        return _win.user_name()
     try:
         import pwd
 
@@ -226,6 +255,8 @@ def _user() -> str:
 
 
 def ident() -> dict[str, Any]:
+    if sys.platform == "win32":
+        return {"host": socket.gethostname(), "uid": _win.user_sid(), "user": _user()}
     return {"host": socket.gethostname(), "uid": os.getuid(), "user": _user()}
 
 
@@ -306,6 +337,12 @@ def flow_event(
 # ---- agent-bridge: plans, grants, flowexec ledgers -------------------------
 
 
+def _owner(d: str) -> int:
+    if sys.platform == "win32":
+        return _win.dir_owner(d)  # type: ignore[return-value]  # SID; rejects junctions
+    return os.stat(d).st_uid
+
+
 def _read_plan(path: str, owner: int | None) -> dict[str, Any] | None:
     """plan_id, title and step briefs of a submitted plan (the file is written by a less-trusted uid)."""
     opened = _open_regular(path, owner)
@@ -339,10 +376,10 @@ def _plan_of_ledger(bridge: str, path: str, cache: dict[str, dict[str, Any]]) ->
         if opened is not None:
             fd, _ = opened
             try:
-                sha = json.loads(os.pread(fd, 4096, 0).split(b"\n")[0]).get("prev_sha256")
+                sha = json.loads(_pread(fd, 4096, 0).split(b"\n")[0]).get("prev_sha256")
                 plans = os.path.join(bridge, "plans")
                 if isinstance(sha, str) and _SHA.fullmatch(sha):
-                    info = _read_plan(os.path.join(plans, sha), os.stat(plans).st_uid) or {}
+                    info = _read_plan(os.path.join(plans, sha), _owner(plans)) or {}
             except (OSError, ValueError, AttributeError):
                 info = {}
             finally:
@@ -363,7 +400,7 @@ def bridge_events(
     out: list[dict[str, Any]] = []
     plans = os.path.join(bridge, "plans")
     try:
-        owner = os.stat(plans).st_uid
+        owner = _owner(plans)
     except OSError:
         return out
     for kind, status in (("plans", "submitted"), ("grants", "granted")):
@@ -443,6 +480,8 @@ _SPOOL_STR = ("event_id", "session_id", "agent_id", "agent_type", "event", "tool
 
 
 def _user_of(uid: int) -> str:
+    if sys.platform == "win32":
+        return _win.name_of_sid(uid)  # type: ignore[arg-type]
     try:
         import pwd
 
@@ -466,6 +505,8 @@ def spool_event(line: bytes, uid: int | None = None) -> dict[str, Any] | None:
         return None
     if not isinstance(raw, dict) or not all(isinstance(raw.get(k), str) for k in ("event_id", "ts", "event")):
         return None
+    if sys.platform == "win32" and uid is None:
+        uid = _win.user_sid()  # type: ignore[assignment]
     owner = os.getuid() if uid is None else uid
     ev: dict[str, Any] = {
         "v": 1, "event_id": raw["event_id"][:64], "ts": iso(raw["ts"]), "host": _cap(raw.get("host"), HOST_CAP), "uid": owner,
@@ -493,6 +534,8 @@ def spool_event(line: bytes, uid: int | None = None) -> dict[str, Any] | None:
 
 
 def default_spools(home: str, var_events: str = VAR_EVENTS) -> list[str]:
+    if sys.platform == "win32":
+        return [_win.events_dir()]
     dirs = [os.path.join(home, ".local", "state", "agent-events")]
     dirs += [d for d in sorted(glob.glob(os.path.join(var_events, "*"))) if os.path.isdir(d) and os.access(d, os.R_OK | os.X_OK)]
     return dirs
@@ -507,12 +550,12 @@ def collect(args: argparse.Namespace, state: dict[str, Any]) -> tuple[list[dict[
     sources: list[tuple[str, str | None, int | None]] = []
     for d in args.spool:
         try:
-            dir_uid = os.stat(d).st_uid
+            dir_uid = _owner(d)
         except OSError:
             continue
         for p in sorted(glob.glob(os.path.join(d, "events-*.jsonl"))):
             try:
-                if not stat.S_ISLNK(os.lstat(p).st_mode):
+                if not (stat.S_ISLNK(os.lstat(p).st_mode) or (sys.platform == "win32" and _win.is_reparse(p))):
                     sources.append((p, None, dir_uid))
                 else:
                     _skip(p, "symlink")
@@ -526,7 +569,7 @@ def collect(args: argparse.Namespace, state: dict[str, Any]) -> tuple[list[dict[
         events += bridge_events(args.bridge, state["files"], new, who, MAX_EVENTS)
     if reports and os.access(reports, os.R_OK | os.X_OK):
         try:
-            led_uid = os.stat(reports).st_uid
+            led_uid = _owner(reports)
         except OSError:
             led_uid = None
         if led_uid is not None:
@@ -617,6 +660,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--interval", type=float, default=2.0)
     ap.add_argument("--once", action="store_true", help="one cycle, then exit (non-zero if the POST failed)")
     ap.add_argument("--dry-run", action="store_true", help="print the batch JSON, no POST, no state save (implies --once)")
+    if sys.platform == "win32":
+        ap.set_defaults(
+            secret_file=e("AGENT_EVENTS_SECRET_FILE", os.path.join(_win.state_dir(), "webhook_secret")),
+            state=e("AGENT_EVENTS_STATE", os.path.join(_win.state_dir(), "forwarder-state.json")),
+        )
     args = ap.parse_args(argv)
     args.spool = args.spool or default_spools(home)
     args.flow_logs = {n: p for n, _, p in (s.partition("=") for s in args.flow_log)} if args.flow_log else dict(DEFAULT_FLOW_LOGS)

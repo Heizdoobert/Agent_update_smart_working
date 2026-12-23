@@ -53,14 +53,16 @@ class DistillationEngine:
     # ── Store bridges (SQLite-backed) ─────────────────────────────────────
 
     def load_traces_from_store(
-        self, store: SQLiteStore, min_reward: float = 0.5, limit: int = 50
+        self, store: SQLiteStore, min_reward: float = 0.5, limit: int = 50, checkout: str | None = None
     ) -> int:
         """Hydrate ``self.traces`` with successful traces from the ``traces`` table.
 
         Reads ``reward >= min_reward`` rows (ordered by timestamp, newest last),
         capped at ``limit``, and appends them to the in-memory store so the
         existing in-memory optimizer (``extract_distilled_examples`` etc.) can
-        operate on persisted data without re-recording.
+        operate on persisted data without re-recording. With ``checkout``, only
+        that checkout's own rows are read (pass the same one to
+        ``persist_distilled_to_semantic``).
 
         Returns the number of traces loaded.
         """
@@ -72,10 +74,11 @@ class DistillationEngine:
                        timestamp, metadata_json
                 FROM traces
                 WHERE reward >= ?
+                  AND (? IS NULL OR json_extract(metadata_json, '$.checkout') = ?)
                 ORDER BY timestamp ASC, step_index ASC
                 LIMIT ?;
                 """,
-                (min_reward, limit),
+                (min_reward, checkout, checkout, limit),
             )
             return cur.fetchall()
 

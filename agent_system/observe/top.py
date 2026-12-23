@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import importlib
 import os
 import re
 import shutil
@@ -26,6 +27,9 @@ from typing import Any
 
 from agent_system.observe import chat, forwarder, roster
 from agent_system.observe.chat import Line, clean, clip, wid
+
+if sys.platform == "win32":
+    from agent_system.observe import _wintui
 
 ALT_EVENTS = "/var/lib/agent-events"  # per-uid spools as installed on this host (e.g. agent/)
 STREAM_CAP = 3000  # shell lines kept, all agents together
@@ -200,7 +204,7 @@ class Model:
         self._add(
             ts,
             conv.id,
-            event_segs(name, tool[:60], {}, f"{conv.backend.name}@{os.getuid()}", f"#{conv.n}", f"{conv.backend.name} #{conv.n}"),
+            event_segs(name, tool[:60], {}, f"{conv.backend.name}@{_uid()}", f"#{conv.n}", f"{conv.backend.name} #{conv.n}"),
         )
 
     def label(self, r: dict[str, Any]) -> str:
@@ -616,6 +620,15 @@ NAMES = {"\x03": "STOP", "\x05": "EXPAND", "\x06": "RUNNING", "\x0c": "REDRAW", 
 _SEQ = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|O[@-~])")
 
 
+def _uid() -> int | str:
+    """The id events carry: the numeric uid, or on Windows the user's SID string."""
+    if sys.platform == "win32":
+        from agent_system.observe import _win
+
+        return _win.user_sid()
+    return os.getuid()
+
+
 class App:
     """Keys and conversations; no curses in here. Keys are single characters or the names used in `feed`."""
 
@@ -763,7 +776,7 @@ class App:
                 v.msg = "this conversation has no session id yet"
             else:
                 self.open = (c.backend.open(c.sid), c.cwd, chat.private_env())
-        elif job and job.row and job.id.startswith("main:") and job.state == "DONE" and job.row.get("uid") == os.getuid():
+        elif job and job.row and job.id.startswith("main:") and job.state == "DONE" and job.row.get("uid") == _uid():
             sid, cwd = job.id[5:], self.m.info.get(job.id, {}).get("cwd", "")
             if len(sid) == 36 and sid.replace("-", "").isalnum() and sid[0] != "-" and os.path.isdir(cwd):
                 self.open = (self.m.backends["claude"].open(sid), cwd, dict(os.environ))
@@ -801,7 +814,9 @@ def run_tui(app: App) -> None:
     import signal
 
     locale.setlocale(locale.LC_ALL, "")
-    if locale.nl_langinfo(locale.CODESET).upper() != "UTF-8":
+    if sys.platform == "win32":  # no nl_langinfo there
+        locale.setlocale(locale.LC_CTYPE, ".UTF-8")
+    elif locale.nl_langinfo(locale.CODESET).upper() != "UTF-8":
         locale.setlocale(locale.LC_CTYPE, "C.UTF-8")
     m, v = app.m, app.v
     forwarder.log = lambda msg: None  # its warnings must not hit stderr under curses
@@ -810,13 +825,15 @@ def run_tui(app: App) -> None:
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, hang_up)
-    signal.signal(signal.SIGHUP, hang_up)
+    signal.signal(getattr(signal, "SIGHUP", signal.SIGTERM), hang_up)  # Windows has no SIGHUP
     keymap = {
         curses.KEY_UP: "UP", curses.KEY_DOWN: "DOWN", curses.KEY_LEFT: "LEFT", curses.KEY_RIGHT: "RIGHT", curses.KEY_PPAGE: "PGUP",
         curses.KEY_NPAGE: "PGDN", curses.KEY_HOME: "HOME", curses.KEY_END: "END", curses.KEY_DC: "DELETE",
         curses.KEY_BACKSPACE: "BACKSPACE", curses.KEY_ENTER: "ENTER",
     }  # fmt: skip
     wheel_down = getattr(curses, "BUTTON5_PRESSED", 0x200000)
+    if sys.platform == "win32":
+        keymap.update(_wintui.keypad(curses))
 
     def palette() -> dict[str, int]:
         bold, dim, rev = curses.A_BOLD, curses.A_DIM, curses.A_REVERSE
@@ -864,8 +881,9 @@ def run_tui(app: App) -> None:
         curses.raw()  # ^C, ^Q, ^S, ^Z are keys
         curses.mousemask(curses.BUTTON4_PRESSED | wheel_down)  # Shift-drag still selects text
         curses.mouseinterval(0)
-        sys.stdout.write("\x1b[?2004h")
-        sys.stdout.flush()
+        if sys.platform != "win32":  # PDCurses reads no escape sequences: see _wintui.mark_paste
+            sys.stdout.write("\x1b[?2004h")
+            sys.stdout.flush()
 
     def keys(scr: Any, wait: int) -> list[str]:
         out: list[str] = []
@@ -887,15 +905,20 @@ def run_tui(app: App) -> None:
                     continue
                 out.append("WHEELUP" if b & curses.BUTTON4_PRESSED else "WHEELDOWN" if b & wheel_down else "")
             else:
+                if sys.platform == "win32" and k == curses.KEY_RESIZE:
+                    curses.resize_term(0, 0)  # PDCurses keeps the old size until told
                 out.append(keymap.get(k, "REDRAW" if k == curses.KEY_RESIZE else "NONE"))
+        if sys.platform == "win32":
+            return _wintui.mark_paste([k for k in out if k])
         return [k for k in out if k]
 
     def real_cli(scr: Any) -> None:
         assert app.open
         argv, cwd, env = app.open
         app.open = None
-        sys.stdout.write("\x1b[?2004l")
-        sys.stdout.flush()
+        if sys.platform != "win32":
+            sys.stdout.write("\x1b[?2004l")
+            sys.stdout.flush()
         curses.endwin()
         old = signal.signal(signal.SIGINT, lambda *_: None)  # ^C belongs to the CLI; a handler, unlike SIG_IGN, is not inherited
         try:
@@ -912,8 +935,11 @@ def run_tui(app: App) -> None:
             setup()
 
     def loop(scr: Any) -> None:
-        curses.set_escdelay(25)
+        if hasattr(curses, "set_escdelay"):  # windows-curses has none
+            curses.set_escdelay(25)
         st = palette()
+        if sys.platform == "win32":
+            st = _wintui.theme(curses)  # Dracula
         scr.bkgd(" ", st[""])
         setup()
         start, polled, dirty = time.monotonic(), 0.0, True
@@ -926,12 +952,16 @@ def run_tui(app: App) -> None:
                 v.hide, m.untyped = v.hide + m.untyped, 0
             v.hide = 0 if v.scroll or v.chat else max(0, v.hide - max(24, v.hide // 4))
             dirty |= app.pump()
+            if sys.platform == "win32" and _wintui.resized(curses, scr):  # KEY_RESIZE can be missed
+                scr.clear()
+                dirty = True
             moving = v.hide > 0 or not m.loaded or any(j.state == "RUN" for j in m.jobs(True))
             if dirty or (moving and v.tick != old) or v.tick // 5 != old // 5:
                 h, w = scr.getmaxyx()
                 app.page = max(3, h // 3)
                 scr.erase()
-                for y, x, text, s in frame(m, h, w, v):
+                draw = getattr(app, "draw", None) if sys.platform == "win32" else None  # the all-in-one-window app
+                for y, x, text, s in draw(h, w) if draw else frame(m, h, w, v):
                     try:
                         scr.addstr(y, x, text, st.get(s, st[""]))
                     except curses.error:
@@ -953,8 +983,9 @@ def run_tui(app: App) -> None:
     try:
         curses.wrapper(loop)
     finally:
-        sys.stdout.write("\x1b[?2004l")
-        sys.stdout.flush()
+        if sys.platform != "win32":
+            sys.stdout.write("\x1b[?2004l")
+            sys.stdout.flush()
         app.close()
 
 
@@ -979,11 +1010,17 @@ def main(argv: list[str] | None = None) -> int:
         "--model", action="append", default=[], metavar="CLI=MODEL", help="model for new conversations, e.g. claude=haiku (repeatable)"
     )
     args = ap.parse_args(argv)
+    if sys.platform == "win32" and not args.once:
+        # everything in one window. Imported by name: _wintop imports this module, and a plain import is a cycle
+        wintop = importlib.import_module("agent_system.observe._wintop")
+        return int(wintop.run(args))
     m = build_model(args)
     m.backends = chat.backends()
     if args.once:
         m.poll(max_batches=10**6)
         size = shutil.get_terminal_size((120, 40))
+        if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):  # a pipe there is cp1252 with CRLF
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
         sys.stdout.write(plain(frame(m, size.lines, size.columns, View(only_run=args.running, cwd=args.cwd)), size.lines, size.columns))
         return 0
     for b in m.backends.values():
