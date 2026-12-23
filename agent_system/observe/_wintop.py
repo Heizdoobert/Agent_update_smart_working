@@ -1080,7 +1080,10 @@ class App(top.App):
             self.team.key(k)
         elif self.picker:
             self._pick_key(k)
-        elif ask and not ask.question and k in ("UP", "DOWN"):
+        elif ask and not ask.question and k == "CLEAR" and v.buf.strip():  # as a whole: it has to go before the request is answered
+            self._drop_text()
+            v.msg = "the text is kept: Up brings it back after the request"
+        elif ask and not ask.question and k in ("UP", "DOWN") and not v.buf.strip():  # else they are for the text
             if self.hub.alone and self._ask_at is not None and time.monotonic() - self._ask_at >= MIN_SHOWN:  # not one meant for the text
                 self.ask_row, self._ask_moved, self._ask_shown = int(k == "DOWN"), True, False
         elif self.hub.area == "input" and self.completion() and self._complete_key(k):
@@ -1213,8 +1216,8 @@ class App(top.App):
     def _enter(self) -> None:
         v, ask = self.v, self.current_ask()
         if ask and not ask.question:
-            if v.buf.strip() and not self._ask_moved:
-                v.msg = "a request waits: choose with the arrows, then Enter. Your text is kept"
+            if v.buf.strip():
+                v.msg = "a request waits: Ctrl+U takes your text away first, it is kept"
             elif not self._single or not self._ask_shown:
                 v.msg = "not answered: the choice has only just appeared. Press Enter again"
             elif self.ask_row:

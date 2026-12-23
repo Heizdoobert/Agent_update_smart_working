@@ -305,6 +305,7 @@ def test_allow_needs_the_end_seen_time_and_a_lone_key(tmp_path: Path) -> None:
         a._entered = 0.0
         a.feed(keys)
     assert not got and a.v.buf.endswith("y") and a.ask_row == 0  # who types takes the choice back
+    a.feed(["\x15"])  # and with a text in the box nothing is chosen
     a.feed(["DOWN"])
     screen(a)
     seen(a)

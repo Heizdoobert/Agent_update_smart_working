@@ -543,9 +543,28 @@ def test_an_arrow_and_an_enter_meant_for_the_text_do_not_answer(app: _wintop.App
     assert app.ask_row == 0 and app._ask_at
     app._ask_at -= 1
     press(app, "\r")
-    assert not got and app.v.buf == "some text" and "Your text is kept" in app.v.msg
-    press(app, "DOWN", "\r")  # now it is meant
-    assert got == [True] and app.v.buf == "some text"
+    assert not got and app.v.buf == "some text" and "it is kept" in app.v.msg
+    press(app, "DOWN", "\r")  # still for the text, however long the request is there
+    assert not got and app.v.buf == "some text" and app.ask_row == 0
+    press(app, "\x15", "DOWN", "\r")  # now it is meant
+    assert got == [True] and not app.v.buf
+    press(app, "UP")
+    assert app.v.buf == "some text"
+
+
+def test_arrows_move_in_a_draft_while_a_request_waits(app: _wintop.App) -> None:
+    app.enter(app.m.roots[0].id)
+    app.feed(["o", "n", "e", "\n", "t", "w", "o"])
+    app.feed(["UP"])
+    got = ask(app, "echo hi")
+    screen(app)
+    assert app._ask_at
+    app._ask_at -= 1
+    at = app.v.pos
+    press(app, "DOWN")
+    assert app.v.pos > at and app.ask_row == 0
+    press(app, "\r")
+    assert not got and app.v.buf == "one\ntwo"
 
 
 def test_a_held_enter_never_answers(app: _wintop.App) -> None:
