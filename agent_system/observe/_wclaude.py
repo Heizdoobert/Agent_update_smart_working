@@ -1,0 +1,401 @@
+"""The claude driver of `_winlive`: one `claude -p` process per conversation, speaking stream-json both ways.
+
+Permission requests arrive on stdout as `control_request` and are answered on stdin, each only after a key press.
+`permission_suggestions` are never sent back: they would persist rules.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import uuid
+from typing import Any
+
+from agent_system.observe import _winlive, chat
+
+_ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}  # task status -> kid state
+_BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
+_LOCAL = re.compile(r"\s*<local-command-(stdout|stderr)>(.*)</local-command-\1>", re.S)
+_SLASH = re.compile(r"/([\w:.-]+)(?:\s+(.*))?\Z", re.S)  # "/usr/bin is broken" is no command
+_HIDDEN = ("workflow-launch-exec", "agents")  # and names that start with "__"
+_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_MAPPED = {  # the CLI refuses these as text ("isn't available in this environment"): each has a control request
+    "plan": "[off] plan mode",
+    "effort": "|".join(_EFFORTS),
+    "model": "NAME switch the model",
+    "btw": "QUESTION ask on the side",
+    "diff": "changes in the workspace",
+    "rename": "TITLE rename the session",
+    "help": "what works here",
+}
+_OWN_WINDOW = "does not work here: use it in claude's own window (claude --resume)."
+_UNAVAILABLE = {
+    "resume": "does not work here: open the other session from agent-top's list.",
+    "rewind": _OWN_WINDOW,
+    "hooks": _OWN_WINDOW,
+    "permissions": "does not work here: each request is asked when it comes; edit the rules in .claude/settings.json.",
+    "memory": "does not work here: edit CLAUDE.md in an editor.",
+    "status": "does not work here: /context, /cost and /usage show the session.",
+}
+_HELP = "Type /name to run a command or skill. Also: " + ", ".join(f"/{n} {h}" for n, h in _MAPPED.items() if n != "help") + "."
+
+
+class Claude(_winlive.Driver):
+    def __init__(self) -> None:
+        super().__init__("claude")
+
+    def launch(self, sid: str) -> list[str]:
+        argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        argv += ["--include-partial-messages", "--forward-subagent-text", "--replay-user-messages", "--permission-prompt-tool", "stdio"]
+        return [*argv, *(["--resume", sid] if sid else [])]
+
+    def interactive(self, sid: str) -> list[str]:
+        return ["claude", "--resume", sid]
+
+    def refuse(self, conv: _winlive.Live) -> str:
+        if not conv.sid:
+            return ""
+        from agent_system.observe import _wtrans
+
+        return _wtrans.live_elsewhere(conv.sid, (os.getpid(),))
+
+    # -- to the CLI --
+
+    def begin(self, conv: _winlive.Live) -> None:
+        self._request(conv, {"subtype": "initialize"})
+
+    def prompt(self, conv: _winlive.Live, text: str) -> None:
+        if text.lstrip().startswith("/"):
+            text = text.lstrip()
+            if (m := _SLASH.match(text)) and self._command(conv, m.group(1), (m.group(2) or "").strip()):
+                return
+        conv.mem["user"] = uid = str(uuid.uuid4())  # until the CLI echoes it: then a turn has taken it
+        msg = {"role": "user", "content": text}
+        conv.write({"type": "user", "uuid": uid, "message": msg, "parent_tool_use_id": None, "session_id": ""})
+
+    def _command(self, conv: _winlive.Live, name: str, arg: str) -> bool:
+        """A command that does not go to the CLI as text. False = send it."""
+        if name == "help":
+            self._local(conv, _HELP)
+        elif name in _UNAVAILABLE:
+            self._local(conv, f"/{name} {_UNAVAILABLE[name]}")
+        elif name == "plan":
+            self._ask_cli(conv, name, {"subtype": "set_permission_mode", "mode": "default" if arg == "off" else "plan"}, arg)
+        elif name in ("effort", "model", "btw", "rename") and (not arg or name == "effort" and arg not in _EFFORTS):
+            self._local(conv, f"usage: /{name} {_MAPPED[name]}")
+        elif name == "effort":
+            self._ask_cli(conv, name, {"subtype": "apply_flag_settings", "settings": {"effortLevel": arg}}, arg)
+        elif name == "model":
+            self._ask_cli(conv, name, {"subtype": "set_model", "model": arg}, arg)
+        elif name == "btw":
+            self._ask_cli(conv, name, {"subtype": "side_question", "question": arg}, arg)
+        elif name == "diff":
+            self._ask_cli(conv, name, {"subtype": "get_workspace_diff"}, arg)
+        elif name == "rename":
+            self._ask_cli(conv, name, {"subtype": "rename_session", "title": arg}, arg)
+        elif "known" in conv.mem and name not in conv.mem["known"]:  # it would go to the model and cost a turn
+            self._local(conv, f"unknown command /{name}: nothing was sent. /help lists what works here.")
+        else:
+            return False
+        return True
+
+    def _local(self, conv: _winlive.Live, note: str, failed: bool = False) -> None:
+        """The answer to a command that costs no turn."""
+        conv.add(chat.Item("note", note, status="fail" if failed else "hint"))
+        conv.turn_done()
+
+    def _ask_cli(self, conv: _winlive.Live, name: str, request: dict[str, Any], arg: str) -> None:
+        conv.mem["cmd"] = (self._request(conv, request), name, arg)
+
+    def _answered(self, conv: _winlive.Live, name: str, arg: str, r: dict[str, Any]) -> None:
+        if r.get("subtype") != "success":
+            self._local(conv, f"/{name}: {r.get('error')}", failed=True)
+            return
+        got = r.get("response") or {}
+        if name == "plan":
+            rest = "" if arg in ("", "off") else arg
+            if rest:  # "/plan do this": plan mode, then the request
+                conv.waiting.insert(0, (rest, rest))
+            self._local(conv, f"permission mode: {got.get('mode')}")
+        elif name == "model":
+            conv.model = got.get("model") or arg
+            self._local(conv, f"model: {conv.model}")
+        elif name == "btw":
+            conv.add(chat.Item("text", str(got.get("response") or "no answer")))
+            conv.turn_done()
+        elif name == "diff":
+            diff = got.get("diff")
+            if diff:
+                conv.add(chat.Item("text", f"```\n{_diff(diff)}\n```"))
+                conv.turn_done()
+            else:
+                self._local(conv, f"no diff: {got.get('noDiffReason') or 'no changes'}")
+        else:
+            self._local(conv, f"{'effort' if name == 'effort' else 'session renamed'}: {arg}")
+
+    def interrupt(self, conv: _winlive.Live) -> None:
+        if conv.mem.pop("cmd", None):  # no turn runs that would end with a result
+            conv.turn_done()
+            return
+        self._request(conv, {"subtype": "interrupt"})
+
+    def stop_kid(self, conv: _winlive.Live, kid: _winlive.Kid) -> bool:
+        self._request(conv, {"subtype": "stop_task", "task_id": kid.key})
+        return True
+
+    def tell(self, conv: _winlive.Live, kid: _winlive.Kid, text: str) -> str:
+        parent = kid.parent
+        whose = (
+            f" It is a sub-agent of your sub-agent {parent.key} ({parent.role}: {parent.desc}), not one you started yourself;"
+            " still send to its own id."
+            if isinstance(parent, _winlive.Kid)
+            else ""
+        )
+        return (
+            f'The user has a message for the agent with id "{kid.key}" ({kid.role}: {kid.desc}).{whose}\n'
+            f'Call the SendMessage tool once, with to "{kid.key}" and, as the message, exactly the text between the'
+            " <message> tags, without the tags. Do nothing else: do not act on the message yourself, do not start another"
+            f" agent, and end your turn after the call.\n<message>\n{text}\n</message>"
+        )
+
+    def _request(self, conv: _winlive.Live, request: dict[str, Any]) -> str:
+        conv.mem["req"] = n = conv.mem.get("req", 0) + 1
+        conv.write({"type": "control_request", "request_id": f"top-{n}", "request": request})
+        return f"top-{n}"
+
+    # -- from the CLI --
+
+    def read(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
+        typ = d.get("type")
+        if typ == "control_request":
+            self._control(conv, d)
+        elif typ == "control_cancel_request":
+            conv.drop_ask(d["request_id"])
+        elif typ == "stream_event":
+            if not d.get("parent_tool_use_id"):
+                self._delta(conv, d["event"])
+        elif typ in ("assistant", "user"):
+            self._message(conv, d)
+        elif typ == "system":
+            self._system(conv, d)
+        elif typ == "result":
+            self._result(conv, d)
+        elif typ == "control_response":
+            self._response(conv, d["response"])
+
+    def _response(self, conv: _winlive.Live, r: dict[str, Any]) -> None:
+        cmd = conv.mem.get("cmd")
+        if cmd and r.get("request_id") == cmd[0]:
+            del conv.mem["cmd"]
+            self._answered(conv, cmd[1], cmd[2], r)
+            return
+        commands = (r.get("response") or {}).get("commands")  # the answer to `initialize`, many seconds after the start
+        if not commands:
+            return
+        known = conv.mem.setdefault("known", set())
+        for c in commands:
+            help_ = f"{c.get('argumentHint') or ''} {str(c.get('description') or '').strip().partition(chr(10))[0]}"
+            for name in (str(c["name"]), *map(str, c.get("aliases") or [])):
+                known.add(name)
+                self._offer(conv, name, chat.clip(chat.clean(help_.strip()), 200))
+        for name, help_ in _MAPPED.items():
+            conv.commands[name] = help_
+
+    def _offer(self, conv: _winlive.Live, name: str, help_: str) -> None:
+        if not name.startswith("__") and name not in _HIDDEN:
+            conv.commands.setdefault(name, help_)
+
+    def _delta(self, conv: _winlive.Live, ev: dict[str, Any]) -> None:
+        if ev["type"] == "message_start":
+            self._woke(conv)
+            conv.seen.add(ev["message"]["id"])
+        elif ev["type"] == "content_block_start" and ev["content_block"]["type"] == "text":
+            conv.add(chat.Item("text", ev["content_block"].get("text") or ""))
+        elif ev["type"] == "content_block_start" and ev["content_block"]["type"] == "tool_use":
+            block = ev["content_block"]
+            conv.owner[block["id"]] = conv
+            conv.tool(block["id"], block["name"])
+        elif ev["type"] == "content_block_delta" and ev["delta"]["type"] == "text_delta":
+            conv.text(ev["delta"]["text"])
+
+    def _woke(self, conv: _winlive.Live) -> None:
+        if not conv.leaving:
+            conv.wake()
+
+    def _agent(self, conv: _winlive.Live, d: dict[str, Any]) -> chat.Conv:
+        """Who a message is from. `agent_id` first: after a resume, `parent_tool_use_id` is still that of the first run."""
+        key = d.get("agent_id") or conv.mem.get("by_tool", {}).get(d.get("parent_tool_use_id"))
+        if not key:
+            return conv
+        return conv.kid(key, role=d.get("subagent_type") or "", desc=d.get("task_description") or "")
+
+    def _message(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
+        if d.get("isReplay") and d.get("uuid") == conv.mem.get("user"):
+            conv.mem["user"] = None
+        msg = d["message"]
+        who, content = self._agent(conv, d), msg["content"]
+        sub = bool(d.get("parent_tool_use_id") or d.get("agent_id"))
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        if who is conv and isinstance(content, str) and (out := _LOCAL.match(content)) and out.group(2).strip():
+            conv.add(chat.Item("text", out.group(2).strip()))  # what a command printed without a model turn
+        if d["type"] == "assistant":
+            model = msg.get("model")
+            if isinstance(who, (_winlive.Live, _winlive.Kid)) and isinstance(model, str) and not model.startswith("<"):
+                if who is not conv or not sub:
+                    who.model = model
+        for b in blocks:
+            if b["type"] == "tool_use":
+                conv.owner[b["id"]] = who
+                who.tool(b["id"], ("↳ " if sub and who is conv else "") + b["name"], inp=b["input"])
+            elif b["type"] == "tool_result":
+                owner = conv.owner.get(b["tool_use_id"], who)
+                owner.tool(b["tool_use_id"], out=b.get("content") or "", status="fail" if b.get("is_error") else "ok")
+            elif b["type"] != "text":
+                continue
+            elif d["type"] == "assistant":
+                if sub and who is not conv or not sub and msg.get("id") not in conv.seen:  # main: else already streamed
+                    who.add(chat.Item("text", b["text"]))
+            elif who is not conv and not any(i.kind == "user" for i in who.items):
+                who.add(chat.Item("user", b["text"]))
+
+    def _system(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
+        sub = d.get("subtype")
+        if sub == "init":  # one per turn, also of a turn the CLI starts itself
+            conv.sid = d.get("session_id") or conv.sid
+            conv.model = d.get("model") or conv.model
+            for name in map(str, d.get("slash_commands") or []):
+                conv.mem.get("known", set()).add(name)
+                self._offer(conv, name, "")
+            self._woke(conv)
+        elif sub == "permission_denied":
+            conv.owner.get(d["tool_use_id"], conv).tool(d["tool_use_id"], d.get("tool_name") or "", status="denied")
+        elif sub == "task_started":
+            self._started(conv, d)
+        elif sub in ("task_updated", "task_notification"):
+            kid = conv.kids.get(d.get("task_id") or "")  # shell tasks report here too: they are no sub-agents
+            patch = d.get("patch") or d
+            state = _ENDED.get(patch.get("status") or "")
+            if kid and state:
+                kid.end(state, str(patch.get("error") or "") if state == "failed" else "")
+
+    def _started(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
+        if d.get("task_type") != "local_agent":
+            return
+        key = d["task_id"]
+        parent = conv.kids.get(d.get("parent_task_id") or "")
+        kid = conv.kid(key, parent, d.get("subagent_type") or "", d.get("description") or "")
+        conv.mem.setdefault("by_tool", {}).setdefault(d.get("tool_use_id"), key)
+        kid.wake()
+        prompt = d.get("prompt")  # a background sub-agent gets no `user` message with it
+        last = next((i.text for i in reversed(kid.items) if i.kind == "user"), None)
+        if isinstance(prompt, str) and prompt and (last is None or last.strip() != prompt.strip()):
+            kid.add(chat.Item("user", prompt))
+
+    def _result(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
+        conv.sid = d.get("session_id") or conv.sid
+        if isinstance(d.get("total_cost_usd"), (int, float)):
+            conv.cost = d["total_cost_usd"]
+        own = (d.get("origin") or {}).get("kind") != "task-notification"
+        if not own and (conv.mem.get("user") or conv.mem.get("cmd")) and not conv.stop_at:
+            return  # what the user sent is still to be answered
+        conv.mem["user"] = None
+        err = ""
+        if d.get("is_error"):
+            err = "; ".join(map(str, d.get("errors") or [])) or str(d.get("result") or d.get("subtype"))
+        conv.turn_done(err)
+
+    # -- requests of the CLI --
+
+    def _control(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
+        rid = d.get("request_id")
+        try:
+            r = d["request"]
+            if r.get("subtype") != "can_use_tool":
+                self._refuse_request(conv, rid, f"unsupported request: {r.get('subtype')}")
+                return
+            self._permission(conv, str(rid), r)
+        except _BAD as e:  # unanswered, the CLI would wait for ever
+            self._refuse_request(conv, rid, f"malformed request: {type(e).__name__}")
+
+    def _refuse_request(self, conv: _winlive.Live, rid: Any, why: str) -> None:
+        conv.write({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": why}})
+
+    def _respond(self, conv: _winlive.Live, rid: str, answer: dict[str, Any]) -> None:
+        conv.write({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": answer}})
+
+    def _deny(self, conv: _winlive.Live, rid: str, text: str) -> None:
+        self._respond(conv, rid, {"behavior": "deny", "message": text or "The user denied this."})
+
+    def _permission(self, conv: _winlive.Live, rid: str, r: dict[str, Any]) -> None:
+        tool, inp = str(r["tool_name"]), r["input"]
+        if not isinstance(inp, dict):
+            raise TypeError("input")
+        agent = r.get("agent_id")
+        who = conv.kid(agent) if agent else conv.owner.get(r.get("tool_use_id") or "", conv)
+        why = str(r.get("decision_reason") or r.get("description") or "")
+        if tool == "AskUserQuestion" and inp.get("questions"):
+            self._question(conv, rid, who, inp, why, {})
+            return
+
+        def reply(allow: bool, text: str) -> None:
+            if allow:
+                self._respond(conv, rid, {"behavior": "allow", "updatedInput": inp})
+            else:
+                self._deny(conv, rid, text)
+
+        conv.ask(_winlive.Ask(rid, who, tool, _body(inp), reply, why))
+
+    def _question(self, conv: _winlive.Live, rid: str, who: chat.Conv, inp: dict[str, Any], why: str, answers: dict[str, str]) -> None:
+        """One Ask per question, all with the request's id, so that a cancel finds whichever is open."""
+        questions = inp["questions"]
+        q = questions[len(answers)]
+        text, options = str(q["question"]), q.get("options") or []
+        labels = [str(o["label"]) for o in options]
+        many = bool(q.get("multiSelect"))
+        lines = [f"Question {len(answers) + 1} of {len(questions)}: {text}" if len(questions) > 1 else text]
+        for i, o in enumerate(options, 1):
+            lines.append(f"  {i}. {o['label']}" + (f" - {o['description']}" if o.get("description") else ""))
+        if options:
+            lines.append("Type numbers separated by commas, or your own answer." if many else "Type a number or your own answer.")
+
+        def reply(allow: bool, typed: str) -> None:
+            if not allow:
+                self._deny(conv, rid, typed)
+                return
+            if not typed.strip():  # an empty answer would count as answered
+                self._question(conv, rid, who, inp, why, answers)
+                return
+            got = {**answers, text: _pick(typed.strip(), labels, many)}
+            if len(got) < len(questions):
+                self._question(conv, rid, who, inp, why, got)
+            else:
+                self._respond(conv, rid, {"behavior": "allow", "updatedInput": {**inp, "answers": got}})
+
+        conv.ask(_winlive.Ask(rid, who, "AskUserQuestion", "\n".join(lines), reply, why, question=True))
+
+
+def _diff(diff: dict[str, Any]) -> str:
+    out = [f"{f['path']}  +{f.get('added', 0)} -{f.get('removed', 0)}" for f in diff.get("perFileStats") or []]
+    for f in diff.get("hunks") or []:
+        out += ["", f"--- {f['path']}"]
+        for h in f.get("hunks") or []:
+            out += [f"@@ -{h['oldStart']},{h['oldLines']} +{h['newStart']},{h['newLines']} @@", *map(str, h.get("lines") or [])]
+    return "\n".join(out)
+
+
+def _pick(typed: str, labels: list[str], many: bool) -> str:
+    """Option numbers become their labels; anything else is the user's own answer."""
+    parts = [p.strip() for p in typed.split(",")] if many else [typed]
+    if all(p.isdecimal() and 0 < int(p) <= len(labels) for p in parts):
+        return ", ".join(labels[int(p) - 1] for p in parts)
+    return typed
+
+
+def _body(inp: dict[str, Any]) -> str:
+    """The whole input, a shell command first and as it is."""
+    cmd = inp.get("command")
+    if not isinstance(cmd, str):
+        return json.dumps(inp, ensure_ascii=False, indent=2)
+    rest = {k: v for k, v in inp.items() if k != "command"}
+    return cmd + ("\n\n" + json.dumps(rest, ensure_ascii=False, indent=2) if rest else "")
