@@ -1049,7 +1049,7 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
         return _finish(app, c)
     hits = [] if app.focus or hub.area != "input" else app.completion()
     if hits:  # nothing lies over a panel: what a request shows must be seen
-        n = max(0, min(len(hits), 6, stop - y - 8))
+        n = max(0, min(len(hits), 6, stop - y - 5))  # some rows at every size: the keys go through this list
         stop -= n
         if n:
             wb._completion(c, app, hits, stop, n)
