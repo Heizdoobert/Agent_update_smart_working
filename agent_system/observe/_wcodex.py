@@ -16,6 +16,7 @@ from agent_system.observe._winlive import Ask, Driver, Kid, Limit, Live
 # never wider than this: no full access, no session grants, no policy amendments
 RULES = {"approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "workspace-write"}
 CLIENT = {"clientInfo": {"name": "agent_top", "title": "agent-top", "version": "1"}, "capabilities": {"experimentalApi": True}}
+NO_LOGIN = -32600  # the error code when the usage is asked for without an account
 PLAN = ["-c", "tools.update_plan={enabled=true}"]  # for this process only: the agent may keep a task list
 QUIET = {"userMessage", "agentMessage", "plan", "reasoning", "hookPrompt", "subAgentActivity", "contextCompaction"}
 STATUS = {"completed": "ok", "failed": "fail", "declined": "denied"}
@@ -28,6 +29,7 @@ class Codex(Driver):
     def __init__(self) -> None:
         super().__init__("codex")
         self.planning = False  # this codex takes PLAN
+        self.shown = False  # the bar showed it since the usage was last asked for
 
     def probe(self) -> None:
         super().probe()
@@ -293,9 +295,24 @@ class Codex(Driver):
         if d.get("limitId") not in (None, "codex"):  # that of one model only
             return
         for w in (d.get("primary"), d.get("secondary")):  # None = nothing new
-            name = {300: "5h", 10080: "7d"}.get(w.get("windowDurationMins")) if w else None
+            name = {300: "5h", 1440: "24h", 10080: "7d"}.get(w.get("windowDurationMins")) if w else None
             if w and name and w.get("resetsAt"):
-                self.limits[name] = Limit(w["usedPercent"], w["resetsAt"])
+                self.report(name, Limit(w["usedPercent"], w["resetsAt"]))
+
+    def meter(self) -> tuple[list[str], list[dict[str, Any]]] | None:
+        if not self.shown:
+            return None
+        self.shown = False
+        hello = {"id": 1, "method": "initialize", "params": CLIENT}
+        return ["codex", "app-server"], [hello, {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"}]
+
+    def metered(self, d: dict[str, Any]) -> bool:
+        if d.get("id") != 2 or "method" in d:
+            return False
+        if "result" in d or (d.get("error") or {}).get("code") == NO_LOGIN:
+            self.limits = {}  # it may be another account now
+            self._limits((d.get("result") or {}).get("rateLimits") or {})
+        return True
 
     def _completed(self, conv: Live, who: chat.Conv, tid: str, turn: dict[str, Any]) -> None:
         m = conv.mem

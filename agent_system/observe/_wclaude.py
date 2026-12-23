@@ -6,6 +6,7 @@ Permission requests arrive on stdout as `control_request` and are answered on st
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import time
 import uuid
 from typing import Any
 
-from agent_system.observe import _winlive, chat
+from agent_system.observe import _winlive, _wusage, chat
 
 _ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}  # task status -> kid state
 _BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
@@ -75,6 +76,8 @@ class Claude(_winlive.Driver):
 
     def __init__(self) -> None:
         super().__init__("claude")
+        self._seen: tuple[int, int] | None = None  # its settings file, as last read
+        self._account: Any = ""  # who is logged in; None = nobody, "" = not looked yet
 
     def launch(self, sid: str) -> list[str]:
         argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
@@ -299,7 +302,46 @@ class Claude(_winlive.Driver):
         for name, key in _WINDOWS.items():
             w = (info.get("unifiedWindows") or {}).get(key) or {}
             if isinstance(w.get("utilization"), (int, float)) and isinstance(w.get("resetsAt"), (int, float)):
-                self.limits[name] = _winlive.Limit(100 * w["utilization"], w["resetsAt"])
+                self.report(name, _winlive.Limit(100 * w["utilization"], w["resetsAt"]))
+
+    def look(self) -> None:
+        """Any claude of this account writes there what it was last told. The file is private: only these fields are used."""
+        path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"), ".claude.json")
+        try:
+            st = os.stat(path)
+            if (st.st_mtime_ns, st.st_size) == self._seen:
+                return
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            account = (d.get("oauthAccount") or {}).get("accountUuid")
+            cache = d.get("cachedUsageUtilization") or {}
+            owner, at, windows = cache.get("accountUuid"), cache.get("fetchedAtMs"), cache.get("utilization") or {}
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return
+        self._seen = st.st_mtime_ns, st.st_size
+        if account != self._account:
+            if self._account != "":  # the numbers are those of somebody else
+                self.limits = {}
+            self._account = account
+            self.asked = min(self.asked, time.monotonic() - _wusage.EVERY + _wusage.SOON)
+        if not account or owner != account or not isinstance(at, (int, float)):
+            return
+        for name, key in _WINDOWS.items():
+            try:
+                used, resets = float(windows[key]["utilization"]), windows[key]["resets_at"]
+                resets = datetime.datetime.fromisoformat(resets).timestamp() if resets else 0.0
+            except _BAD:
+                continue
+            self.report(name, _winlive.Limit(used, resets, min(at / 1000, time.time())))
+
+    def meter(self) -> tuple[list[str], list[dict[str, Any]]] | None:
+        """What /usage shows, without its text. The answer is not used: claude also writes it to the file, with the account."""
+        argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        ask = {"type": "control_request", "request_id": "top-usage", "request": {"subtype": "get_usage", "skip_behaviors": True}}
+        return ([*argv, "--no-session-persistence", "--safe-mode"], [ask]) if self._account else None
+
+    def metered(self, d: dict[str, Any]) -> bool:
+        return d.get("type") == "control_response"
 
     def _effort(self, conv: _winlive.Live) -> None:
         """The stream does not say it, but the CLI writes it beside each answer in its transcript."""

@@ -53,6 +53,7 @@ class Job:
     needs_you: str = ""
     step: str = ""
     conv: chat.Conv | None = None
+    row: Any = None
     secs: float = 720.0
     platform: str = "claude"
 

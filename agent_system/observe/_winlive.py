@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import queue
 import subprocess
@@ -34,7 +35,7 @@ class Limit:
     """How much of a usage window of the account is used, as the CLI reported it."""
 
     used: float  # percent
-    resets: float  # Unix time
+    resets: float  # Unix time; 0 = the window has not begun
     at: float = dataclasses.field(default_factory=time.time)  # when it was reported
 
 
@@ -61,7 +62,27 @@ class Driver(chat.Backend):
 
     def __init__(self, name: str) -> None:
         super().__init__(name, self.launch, self.read, self.interactive)
-        self.limits: dict[str, Limit] = {}  # "5h", "7d": of the account, whatever session reported them
+        self.limits: dict[str, Limit] = {}  # "5h", "7d", "24h": of the account, whatever session reported them
+        self._newest = threading.Lock()
+        self.asked = -math.inf  # when `meter` was last used (monotonic)
+
+    def report(self, name: str, limit: Limit) -> None:
+        """The newest report of a window wins, wherever it comes from."""
+        with self._newest:
+            if name not in self.limits or limit.at >= self.limits[name].at:
+                self.limits[name] = limit
+
+    # `_wusage` calls these three on its own thread
+    def look(self) -> None:
+        """Take over what the CLI keeps on disk about the usage of the account, if that changed."""
+
+    def meter(self) -> tuple[list[str], list[dict[str, Any]]] | None:
+        """(command, messages for it) that asks for the usage without a model call; None = not possible or not needed now."""
+        return None
+
+    def metered(self, d: dict[str, Any]) -> bool:
+        """One message of that command. True = it was the answer."""
+        return False
 
     def launch(self, sid: str) -> list[str]:
         raise NotImplementedError
