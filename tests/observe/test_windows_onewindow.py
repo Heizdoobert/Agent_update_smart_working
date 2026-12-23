@@ -165,6 +165,19 @@ def test_tree_order(tmp_path: Path) -> None:
     assert a.v.sel == a.v.target == two.id
 
 
+def test_running_agents_come_before_old_ones(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    one = started(a, "mine")
+    a.m.ingest(event("SessionStart", -4000, meta={"source": "startup"}))
+    a.m.ingest(event("Stop", -3990))
+    got = jobs(a)
+    assert [(j.state, j.old) for j in got] == [("running", False), ("idle", True)] and got[0].id == one.id
+    assert "+ done 0, idle 1" in screen(a)
+    a._select("done:fold")
+    a.feed(["\r"])
+    assert "session 12345678" in screen(a)
+
+
 def test_main_roles_plan_progress_and_stop_message(tmp_path: Path) -> None:
     a = app(tmp_path)
     conv = started(a, "hello")

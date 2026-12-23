@@ -26,6 +26,7 @@ from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 # one line per backend: (module, class)
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
 MODELS = {"claude": ["opus", "sonnet", "haiku"]}  # for drivers without models()
+OLD = 3600  # an idle or stale agent without activity for this long is folded away
 QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be silent for longer
 MIN_SHOWN = 0.5  # a request is this long on the screen before ^Y counts
 TRANSCRIPTS = 8
@@ -123,6 +124,7 @@ class Job(top.Job):
     result: str = ""
     new: bool = False  # finished and not looked at yet
     needs_you: str = ""
+    old: bool = False  # idle or stale for long
     platform: str = ""
     tools: int = 0
     step: str = ""  # of a playbook
@@ -147,9 +149,11 @@ class _Node:
 def _rank(j: Job) -> int:
     if j.needs_you:
         return 0
-    if (j.state == "failed" and j.new) or j.state == "stale" or (j.state == "running" and j.quiet is not None):
-        return 1
-    return {"running": 2, "idle": 3}.get(j.state, 4)
+    if j.state == "running":
+        return 2 if j.quiet is None else 1
+    if j.state == "failed" and j.new:
+        return 3
+    return 4 if j.state in ("idle", "stale") else 5
 
 
 def _ordered(trees: list[_Node]) -> list[Job]:
@@ -160,7 +164,7 @@ def _ordered(trees: list[_Node]) -> list[Job]:
     for t in trees:
         flat = walk(t, 0)
         rank = min(_rank(n.job) for n, _ in flat)
-        when = max(n.active for n, _ in flat) if rank == 4 else t.started
+        when = max(n.active for n, _ in flat) if rank >= 4 else t.started
         keyed.append(((rank, -when), flat))
     out: list[Job] = []
     for _, flat in sorted(keyed, key=lambda k: k[0]):
@@ -268,7 +272,7 @@ class Model(top.Model):
     # -- jobs --
 
     def jobs(self, only_run: bool = False) -> list[top.Job]:
-        """Trees with depth: what needs you, then quiet or failed, running, done (newest first)."""
+        """Trees with depth: what needs you, then running (quiet ones first), failed, idle or stale, done (newest first)."""
         clock, wall = time.monotonic(), time.time()
         nodes: dict[int, _Node] = {}
         trees: list[_Node] = []
@@ -396,6 +400,7 @@ class Model(top.Model):
             j.progress = self.progress(key)
         silent = wall - n.active if j.state == "running" else 0.0
         j.quiet = silent if silent > (QUIET_COMMAND if key in self.busy else QUIET) else None
+        j.old = j.state in ("idle", "stale") and wall - n.active > OLD
         j.new = j.token is not None and _epoch(r.get("ended_at")) >= self.born and self.looked.get(key) != j.token
         return n
 
@@ -509,7 +514,7 @@ class App(top.App):
         job = self.selected()
         hidden = _winboard.folded(cast("list[Any]", jobs), job.id if job else self.v.sel, self.show_done)
         ids = [j.id for j in jobs if j.id not in hidden]
-        finished = any(j.state in _winboard.FINISHED and not (cast(Job, j).new or cast(Job, j).needs_you) for j in jobs)
+        finished = any(_winboard.foldable(cast("Any", j)) for j in jobs)
         if hidden or (self.show_done and finished):
             ids.append(_winboard.DONE)
         if not ids:

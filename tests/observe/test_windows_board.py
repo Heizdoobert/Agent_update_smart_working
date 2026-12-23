@@ -212,6 +212,28 @@ def test_board_keeps_the_selection_visible(h: int, w: int) -> None:
         assert ("▲" in out) == (i > 1 and "job number 000" not in out)
 
 
+def test_old_idle_jobs_fold_but_never_what_runs_or_needs_you() -> None:
+    old = [Job("i", state="idle"), Job("s", 1, state="stale"), Job("p", state="idle"), Job("k", 1, state="running"), Job("n", state="idle", needs_you="x")]
+    for j in old:
+        j.__dict__["old"] = True
+    old[3].__dict__["old"] = False
+    assert wb.folded(old, None) == {"i", "s"}
+    assert "+ done 0, idle 2" in render(App(old), 30, 100)
+
+
+@pytest.mark.parametrize("w", [160, 100, 80])
+@pytest.mark.parametrize("depth", [0, 1])
+def test_no_character_of_a_conversation_is_lost(w: int, depth: int) -> None:
+    words = " ".join(f"w{i:03d}{'x' * (i % 7)}" for i in range(80)) + " " + "0123456789" * 30
+    for item in (chat.Item("user", words), chat.Item("text", words), chat.Item("text", f"- {words}"), chat.Item("text", f"```\n{words}\n```"), chat.Item("note", words)):
+        app = App([Job("a", depth)], [item])
+        app.v.sel, app.v.chat = "a", True
+        out = render(app, 60, w)
+        pane = [ln.split("│", 1)[1] if w >= wb.WIDE and "│" in ln else ln for ln in out.split("\n")[3:55]]
+        got = "".join("".join(pane).replace("│", "").split())
+        assert "".join(words.split()) in got, out
+
+
 def test_steps_folded_and_open() -> None:
     app = App(jobs(), talk())
     closed = render(app, 40, 120)

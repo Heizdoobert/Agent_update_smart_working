@@ -104,8 +104,13 @@ class App(Protocol):
     def cost(self) -> float | None: ...
 
 
+def foldable(j: Job) -> bool:
+    """Finished and looked at, or idle or stale for long; never one that runs or needs you."""
+    return not (j.new or j.needs_you) and (j.state in FINISHED or bool(getattr(j, "old", False)))
+
+
 def folded(jobs: Sequence[Job], sel: str | None, show_done: bool = False) -> set[str]:
-    """Finished jobs from elsewhere that were looked at and have nothing visible below them; the selected one stays."""
+    """Foldable jobs from elsewhere that have nothing visible below them; the selected one stays."""
     out: set[str] = set()
     if show_done:
         return out
@@ -115,7 +120,7 @@ def folded(jobs: Sequence[Job], sel: str | None, show_done: bool = False) -> set
         while shown and shown[-1] > j.depth:
             shown.pop()
             parent = True
-        if j.state in FINISHED and not (j.conv or j.new or j.needs_you or parent or j.id == sel):
+        if foldable(j) and not (j.conv or parent or j.id == sel):
             out.add(j.id)
         else:
             shown.append(j.depth)
@@ -213,7 +218,7 @@ def _header(c: _Canvas, app: App, jobs: Sequence[Job]) -> None:
     counts = (
         (f"NEEDS YOU {(n := sum(bool(j.needs_you) for j in jobs))}", "orangeb" if n else "comment"),
         (f"running {(n := sum(_sign(j)[0] == '*' for j in jobs))}", "greenb" if n else "comment"),
-        (f"quiet {(n := sum(_sign(j)[0] == '?' for j in jobs))}", "yel" if n else "comment"),
+        (f"quiet {(n := sum(_sign(j)[0] == '?' and not foldable(j) for j in jobs))}", "yel" if n else "comment"),
         (f"new results {(n := sum(j.new and j.state in FINISHED for j in jobs))}", "purpleb" if n else "comment"),
     )
     cost = app.cost()
@@ -290,7 +295,8 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, rows: int, j: Job, me: bo
 def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x: int, width: int, height: int) -> None:
     v = app.v
     hidden = folded(jobs, job.id if job else v.sel, app.show_done)
-    n_done = sum(j.state in FINISHED and not (j.new or j.needs_you) for j in jobs) if app.show_done else len(hidden)
+    away = [j for j in jobs if (foldable(j) if app.show_done else j.id in hidden)]
+    n_done, n_old = len(away), sum(j.state not in FINISHED for j in away)
     rows: list[Job | None] = [j for j in jobs if j.id not in hidden]  # None is the "done N" line
     if n_done:
         rows.append(None)
@@ -328,8 +334,9 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
             bg = "_row" if me else ""
             if me:
                 c.raw(yy, x, " " * width, "base_row")
+            label = f"+ done {n_done - n_old}" + (f", idle {n_old}" if n_old else "")
             tail = ("shown · Enter folds" if app.show_done else "Enter shows") if me else ""
-            c.put(yy, x, [("> " if me else "  ", "pinkb"), (f"+ done {n_done}", "comment"), (f"  {tail}", "comment")], x + width, bg)
+            c.put(yy, x, [("> " if me else "  ", "pinkb"), (label, "comment"), (f"  {tail}", "comment")], x + width, bg)
         yy += sizes[i]
 
 
@@ -422,7 +429,7 @@ _MARK = {"denied": "!", "failed": "-", "running": "*"}
 
 @lru_cache(maxsize=8192)
 def _prompt(text: str, width: int, who: str) -> list[Line]:
-    body = [ln for raw in text.strip("\n").split("\n") for ln in chat.wrap([(clean(raw), "bold")], width - 6)]
+    body = [ln for raw in text.strip("\n").split("\n") for ln in chat.wrap([(clean(raw), "bold")], width - len(who) - 3)]
     return [[], *([(f"{who} > " if i == 0 else " " * (len(who) + 3), "pinkb"), *ln] for i, ln in enumerate(body)), []]
 
 
@@ -496,7 +503,8 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
     blocks: list[list[Line]] = []
     tools: list[chat.Item] = []
     if app.steps_view:
-        meta = [[(f"{clean(k):<9}", "purple"), (" ", ""), (val, "")] for k, val in app.meta(job)]
+        rows = ([(f"{clean(k):<9}", "purple"), (" ", ""), (clean(val), "")] for k, val in app.meta(job))
+        meta = [ln for row in rows for ln in chat.wrap(row, width, " " * 10)]
         blocks = [meta, BLANK] if meta else []
         tools = [i for i in items if i.kind == "tool"]
         if not tools:
