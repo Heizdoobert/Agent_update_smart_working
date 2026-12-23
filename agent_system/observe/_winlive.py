@@ -1,4 +1,4 @@
-"""Live conversations for agent-top on Windows: one CLI process per conversation, kept over many turns.
+"""Live conversations for agent-top: one CLI process per conversation, kept over many turns.
 
 `Live` is the conversation and owns the process; `Kid` is one of its sub-agents (nested to any depth); `Ask` is a permission
 request that waits for the user. A `Driver` speaks the protocol of one CLI. Everything runs on the TUI thread from `pump`,
@@ -194,7 +194,7 @@ class Live(chat.Conv):
             self._signal()
             return
         if self.state == "running":
-            self.stop_at, self.kills = time.monotonic() + INTERRUPT_SECS, 1  # step 1 of _winproc.stop ends the whole job
+            self.stop_at, self.kills = time.monotonic() + INTERRUPT_SECS, 1  # step 1 ends the job (Windows) or sends SIGTERM
             self.backend.interrupt(self)
         for kid in self.kids.values():
             if kid.state == "running":
@@ -291,7 +291,9 @@ class Live(chat.Conv):
                 popen: Any = subprocess.Popen
                 if sys.platform == "win32":
                     popen = _winproc.popen
-                self.proc = popen(argv, cwd=self.cwd, env=self.backend.env(self), stdin=pipe, stdout=pipe, stderr=pipe)
+                self.proc = popen(
+                    argv, cwd=self.cwd, env=self.backend.env(self), start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe
+                )
             except OSError as e:
                 why = f"cannot start {self.backend.name}: {e.strerror}"
         if why or not self.proc:

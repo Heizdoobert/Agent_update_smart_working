@@ -175,6 +175,15 @@ def _brief(inp: str) -> str:
         return inp
 
 
+def _end_group(proc: subprocess.Popen[bytes]) -> None:
+    """Once the CLI has exited: kill what it left running in its process group, as closing the job does on Windows.
+
+    Asked before the exit is collected: until then no other group can get this id.
+    """
+    if sys.platform != "win32" and proc.returncode is None and os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
 class Conv:
     def __init__(self, n: int, backend: Backend, cwd: str, extra: list[str], emit: Callable[[Conv, str, str], None]) -> None:
         self.n, self.backend, self.cwd, self.extra, self.emit = n, backend, cwd, extra, emit
@@ -241,6 +250,8 @@ class Conv:
         if not self.proc:
             return False
         assert self.proc.stdout and self.proc.stderr
+        if sys.platform != "win32":
+            _end_group(self.proc)
         dead = self.proc.poll() is not None  # before the read, so that nothing printed last is lost
         new = self._read(self.proc.stdout, 1 << 20)
         self.err = (self.err + self._read(self.proc.stderr, 1 << 16))[-4000:]

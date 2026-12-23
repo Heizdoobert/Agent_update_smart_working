@@ -1,4 +1,4 @@
-"""Codex for agent-top on Windows: one `codex app-server` per conversation, JSON-RPC lines over its pipes.
+"""Codex for agent-top: one `codex app-server` per conversation, JSON-RPC lines over its pipes.
 
 The user's hooks, plugins and MCP servers stay on. Every approval is answered once, for that one request.
 """

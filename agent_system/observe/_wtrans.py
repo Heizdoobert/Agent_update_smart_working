@@ -1,4 +1,4 @@
-"""Read-only view of Claude sessions and sub-agents started elsewhere, from their transcripts (Windows).
+"""Read-only view of Claude sessions and sub-agents started elsewhere, from their transcripts.
 
 A file is opened anew for every read, through folders that are real and ours, and read only through that descriptor.
 Nothing is ever written, locked or deleted.
@@ -7,9 +7,11 @@ Nothing is ever written, locked or deleted.
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import json
 import os
 import re
+import stat
 import sys
 import time
 from collections.abc import Collection
@@ -120,18 +122,99 @@ if sys.platform == "win32":
         finally:
             _k32.CloseHandle(h)
 else:
+    _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+    def _enter(name: str, at: int | None = None) -> int:
+        """Descriptor of a real folder of ours, `name` taken inside the folder `at`. FileNotFoundError passes through."""
+        try:
+            fd = os.open(name, _DIR, dir_fd=at)
+        except OSError as e:
+            if e.errno in (errno.ENOTDIR, errno.ELOOP):
+                raise _No("a folder on the way is a link or not a folder") from None
+            raise
+        if os.fstat(fd).st_uid != os.getuid():
+            os.close(fd)
+            raise _No("a folder on the way belongs to another user")
+        return fd
 
     def _folder(path: str) -> None:
-        raise _No("transcripts are read on Windows only")
+        """_No unless `path` is a real folder of ours. FileNotFoundError passes through."""
+        os.close(_enter(path))
 
     def _open(root: str, path: str) -> tuple[int, int, int, int]:
-        raise _No("transcripts are read on Windows only")
+        """(descriptor, size, file id, mtime in ns) of a regular file of ours below `root`. The caller closes it.
+
+        Each step is opened inside the folder opened before it, so a folder swapped meanwhile changes nothing.
+        """
+        root, path = os.path.abspath(root), os.path.abspath(path)
+        if not path.startswith(root + os.sep):
+            raise _No("the path is outside the Claude folder")
+        *parts, name = os.path.relpath(path, root).split(os.sep)
+        at = _enter(root)
+        try:
+            for part in parts:
+                below = _enter(part, at)
+                os.close(at)
+                at = below
+            try:  # O_NONBLOCK: a pipe must not hold the screen
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=at)
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    raise _No("the file is a link") from None
+                raise
+        finally:
+            os.close(at)
+        st = os.fstat(fd)
+        why = ""
+        if not stat.S_ISREG(st.st_mode):
+            why = "it is not a regular file"
+        elif st.st_uid != os.getuid():
+            why = "the file belongs to another user"
+        elif st.st_nlink != 1:
+            why = "the file has more than one name (hard link)"
+        if why:
+            os.close(fd)
+            raise _No(why)
+        return fd, st.st_size, st.st_ino, st.st_mtime_ns
 
     def _pread(fd: int, n: int, off: int) -> bytes:
-        return b""
+        return os.pread(fd, n, off)
 
     def _running(pid: int, start: Any, domain: Any) -> float | None:
-        return 0.0
+        """None if `pid` is dead or is not the process that registered; else its start (Unix time), 0 if that cannot be told.
+
+        Everything that cannot be told counts as alive.
+        """
+        if domain is not None and domain != _domain():  # another machine or container: its pids say nothing here
+            return 0.0
+        try:
+            os.kill(pid, 0)  # sends nothing
+        except ProcessLookupError:
+            return None
+        except (OSError, OverflowError):
+            pass  # it exists, but is not ours
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                state, *rest = f.read().rpartition(b")")[2].split()  # the name before it may hold anything
+            made = int(rest[18])  # starttime, in clock ticks since boot
+            with open("/proc/stat", "rb") as f:
+                boot = next(int(ln.split()[1]) for ln in f if ln.startswith(b"btime "))
+        except (OSError, ValueError, IndexError, StopIteration):
+            return 0.0
+        if state in (b"Z", b"X"):  # exited, not collected yet
+            return None
+        # procStart is that starttime as a decimal string
+        if domain is None or not isinstance(start, str) or not start.isdecimal():
+            return 0.0
+        return boot + made / os.sysconf("SC_CLK_TCK") if int(start) == made else None
+
+    def _domain() -> str:
+        """The pidDomain that a Claude process of this machine and pid namespace registers; "" if it cannot be told."""
+        try:
+            with open("/etc/machine-id", encoding="ascii") as f:
+                return f"linux:{f.read().strip()}:{os.readlink('/proc/self/ns/pid')}"
+        except (OSError, ValueError):
+            return ""
 
 
 def _small(root: str, path: str) -> bytes:
@@ -162,7 +245,7 @@ def _real(path: str) -> bool:
 
 def find(sid: str, agent: str = "") -> str | None:
     """The transcript of a session, or of one of its sub-agents; the newest if several projects have one."""
-    if sys.platform != "win32" or not _SID.fullmatch(sid) or (agent and not _AGENT.fullmatch(agent)) or not _real(ROOT):
+    if not _SID.fullmatch(sid) or (agent and not _AGENT.fullmatch(agent)) or not _real(ROOT):
         return None
     found: list[tuple[float, str]] = []
     for project in _subdirs(ROOT):

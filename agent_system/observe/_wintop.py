@@ -1,4 +1,4 @@
-"""agent-top on Windows, all in one window: the data and the keys behind `_winboard`.
+"""agent-top, all in one window: the data and the keys behind `_winboard`.
 
 Own conversations are `_winlive.Live` with their sub-agents; agents started elsewhere come from their events and, while one
 is selected, from its transcript. A permission is only ever allowed by a lone ^Y on a request whose whole input was shown.
@@ -7,6 +7,7 @@ is selected, from its transcript. A permission is only ever allowed by a lone ^Y
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import functools
 import importlib
@@ -29,7 +30,7 @@ QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be si
 MIN_SHOWN = 0.5  # a request is this long on the screen before ^Y counts
 TRANSCRIPTS = 8
 PANEL_STEP = 4
-KEY_NAMES = {**top.NAMES, "\n": "NEWLINE", "\x04": "DENY", "\x0b": "PICK"}  # Enter is "\r" in PDCurses, Ctrl-Enter is not
+KEY_NAMES = {**top.NAMES, "\n": "NEWLINE", "\x04": "DENY", "\x0b": "PICK"}  # Enter is "\r"; Ctrl-Enter (Windows) or ^J is "\n"
 _SHELL = ("bash", "shell", "powershell", "command", "exec_command")
 _SID = re.compile(r"S-1-[\d-]+")
 _SESSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]{35}")
@@ -53,6 +54,13 @@ def drivers() -> dict[str, Driver]:
 def account(uid: str) -> str:
     """The name shown for a uid; a Windows SID is never drawn."""
     if not uid.startswith("S-"):
+        if sys.platform != "win32" and uid.isdecimal():
+            import pwd
+
+            try:
+                return pwd.getpwuid(int(uid)).pw_name
+            except (KeyError, OverflowError):
+                pass  # an account that is gone, or of another host
         return uid
     name = uid
     if sys.platform == "win32":
@@ -1001,7 +1009,8 @@ class App(top.App):
         left = sum(r.proc is not None for r in self.m.roots)
         if not left:
             return
-        print(f"closing {left} conversation{'s' if left > 1 else ''}… (^C ends them now)", flush=True)
+        with contextlib.suppress(OSError):  # the terminal may be gone
+            print(f"closing {left} conversation{'s' if left > 1 else ''}… (^C ends them now)", flush=True)
         end = time.monotonic() + EXIT_SECS + 4
         while any(r.proc for r in self.m.roots) and time.monotonic() < end:
             try:
@@ -1098,9 +1107,8 @@ def run(args: argparse.Namespace) -> int:
         threading.Thread(target=b.probe, daemon=True).start()
     extra = {n: ["--model", x] for n, _, x in (s.partition("=") for s in args.model)}
     app = App(m, os.path.abspath(args.cwd), extra, args.running)
-    if sys.platform == "win32":
-        import curses
+    import curses
 
-        app.beep = curses.beep
+    app.beep = curses.beep
     top.run_tui(app)
     return 0

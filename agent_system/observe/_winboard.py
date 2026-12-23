@@ -10,6 +10,7 @@ import dataclasses
 import datetime as dt
 import json
 import re
+import sys
 import time
 import unicodedata
 from collections.abc import Sequence
@@ -690,10 +691,11 @@ def _input_rows(buf: str, pos: int, width: int) -> tuple[list[str], int, int]:
 
 def _input(c: _Canvas, app: App, y: int, height: int, rows: list[str], row: int, col: int, one: bool) -> None:
     v, w = app.v, c.w
-    entries = ["Enter send", "Ctrl-Enter new line", "Tab next target", "^N/^P select", "^C stop", "^Q quit"]
+    newline = "Ctrl-Enter new line" if sys.platform == "win32" else "^J new line"
+    entries = ["Enter send", newline, "Tab next target", "^N/^P select", "^C stop", "^Q quit"]
     if one:
         entries.insert(0, "^T conversation" if not v.chat else "^T board" if app.steps_view else "^T steps")
-    for drop in ("^N/^P select", "Tab next target", "^C stop", "Ctrl-Enter new line", "Enter send"):
+    for drop in ("^N/^P select", "Tab next target", "^C stop", newline, "Enter send"):
         if len("   ".join(entries)) <= w - 8:
             break
         entries.remove(drop)

@@ -19,17 +19,13 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from typing import Any
 
-from agent_system.observe import chat, forwarder, roster
+from agent_system.observe import _wintui, chat, forwarder, roster
 from agent_system.observe.chat import Line, clean, clip, wid
-
-if sys.platform == "win32":
-    from agent_system.observe import _wintui
 
 ALT_EVENTS = "/var/lib/agent-events"  # per-uid spools as installed on this host (e.g. agent/)
 STREAM_CAP = 3000  # shell lines kept, all agents together
@@ -882,6 +878,7 @@ def run_tui(app: App) -> None:
         curses.mousemask(curses.BUTTON4_PRESSED | wheel_down)  # Shift-drag still selects text
         curses.mouseinterval(0)
         if sys.platform != "win32":  # PDCurses reads no escape sequences: see _wintui.mark_paste
+            curses.nonl()  # Enter is "\r", so that ^J ("\n") can be a new line
             sys.stdout.write("\x1b[?2004h")
             sys.stdout.flush()
 
@@ -938,7 +935,8 @@ def run_tui(app: App) -> None:
         if hasattr(curses, "set_escdelay"):  # windows-curses has none
             curses.set_escdelay(25)
         st = palette()
-        if sys.platform == "win32":
+        draw = getattr(app, "draw", None)  # the all-in-one-window app
+        if draw:
             st = _wintui.theme(curses)  # Dracula
         scr.bkgd(" ", st[""])
         setup()
@@ -960,7 +958,6 @@ def run_tui(app: App) -> None:
                 h, w = scr.getmaxyx()
                 app.page = max(3, h // 3)
                 scr.erase()
-                draw = getattr(app, "draw", None) if sys.platform == "win32" else None  # the all-in-one-window app
                 for y, x, text, s in draw(h, w) if draw else frame(m, h, w, v):
                     try:
                         scr.addstr(y, x, text, st.get(s, st[""]))
@@ -984,8 +981,13 @@ def run_tui(app: App) -> None:
         curses.wrapper(loop)
     finally:
         if sys.platform != "win32":
-            sys.stdout.write("\x1b[?2004l")
-            sys.stdout.flush()
+            for sig in (signal.SIGTERM, signal.SIGHUP):  # a second one must not cut `close` short: it is bounded
+                signal.signal(sig, signal.SIG_IGN)
+            try:
+                sys.stdout.write("\x1b[?2004l")
+                sys.stdout.flush()
+            except OSError:
+                pass  # the terminal is gone
         app.close()
 
 
@@ -1010,22 +1012,15 @@ def main(argv: list[str] | None = None) -> int:
         "--model", action="append", default=[], metavar="CLI=MODEL", help="model for new conversations, e.g. claude=haiku (repeatable)"
     )
     args = ap.parse_args(argv)
-    if sys.platform == "win32" and not args.once:
+    if not args.once:
         # everything in one window; it builds on this module, so it is only looked up when it is needed
         return int(importlib.import_module("agent_system.observe._wintop").run(args))
     m = build_model(args)
-    m.backends = chat.backends()
-    if args.once:
-        m.poll(max_batches=10**6)
-        size = shutil.get_terminal_size((120, 40))
-        if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):  # a pipe there is cp1252 with CRLF
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
-        sys.stdout.write(plain(frame(m, size.lines, size.columns, View(only_run=args.running, cwd=args.cwd)), size.lines, size.columns))
-        return 0
-    for b in m.backends.values():
-        threading.Thread(target=b.probe, daemon=True).start()
-    extra = {n: ["--model", x] for n, _, x in (s.partition("=") for s in args.model)}
-    run_tui(App(m, os.path.abspath(args.cwd), extra, args.running))
+    m.poll(max_batches=10**6)
+    size = shutil.get_terminal_size((120, 40))
+    if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):  # a pipe there is cp1252 with CRLF
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")
+    sys.stdout.write(plain(frame(m, size.lines, size.columns, View(only_run=args.running, cwd=args.cwd)), size.lines, size.columns))
     return 0
 
 

@@ -1,4 +1,4 @@
-"""OpenCode for agent-top on Windows: one `opencode acp` per conversation, Agent Client Protocol lines over its pipes.
+"""OpenCode for agent-top: one `opencode acp` per conversation, Agent Client Protocol lines over its pipes.
 
 Shell and edit ask; a user rule that denies them still denies. A later rule wins in OpenCode and OPENCODE_CONFIG_CONTENT comes
 after the user's own files, so a plain "ask everything" would undo a deny. The process started here therefore reads the
