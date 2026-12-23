@@ -14,8 +14,8 @@ from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _whub, _wintop, _wrole, _wteam, _wtrans, chat, forwarder, top
-from agent_system.observe._winlive import Ask, Driver, Kid, Live
+from agent_system.observe import _wbar, _whub, _wintop, _wrole, _wteam, _wtrans, chat, forwarder, top
+from agent_system.observe._winlive import Ask, Driver, Kid, Limit, Live
 
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 SESSION = "12345678-1234-1234-1234-123456789abc"
@@ -1160,6 +1160,8 @@ def test_a_stopped_background_session_is_attached(tmp_path: Path, monkeypatch: p
         assert "Enter opens the stopped session" in a.note(a.selected()) and "it is stopped" in a.refusal(a.v.sel)
         a.feed(["\r"])
         assert a.open and a.open[0] == ["claude", "attach", JOB] and a.pane_job == f"main:{SESSION}" and not a.m.roots
+        a.m.backends["claude"].limits = {"5h": Limit(40, time.time() + 60)}  # type: ignore[attr-defined]
+        assert "5h 40%" in "".join(s for s, _ in _wbar.line(a, a.selected(), 200))
 
 
 def test_text_for_a_session_that_was_stopped_since_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

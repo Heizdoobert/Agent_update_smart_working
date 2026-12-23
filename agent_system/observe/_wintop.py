@@ -23,7 +23,7 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Any, cast
 
-from agent_system.observe import _wbar, _wfiles, _whub, _winboard, _wrole, _wteam, chat, redact, roster, top
+from agent_system.observe import _wbar, _wfiles, _whub, _winboard, _wrole, _wteam, _wusage, chat, redact, roster, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -719,7 +719,7 @@ class Model(top.Model):
 
     def transcript(self, job: top.Job | None) -> Any:
         """The `_wtrans.Transcript` of an agent from elsewhere, or None. At most TRANSCRIPTS are kept."""
-        if not job or not job.row or job.id.startswith("flow:") or job.row.get("uid") not in (None, top._uid()):
+        if not job or not job.row or not _wbar.ours(job):
             return None
         t = self.transcripts.get(job.id)
         if t:
@@ -753,6 +753,7 @@ class App(top.App):
         self.team: _wteam.Editor | None = None
         self.hub = _whub.Hub(self)
         self.bar = _wbar.Bar(self)
+        self.usage = _wusage.Usage(m)
         self.armed: tuple[Any, float] | None = None  # what a second press does: (key, screen), and when it was announced
         self.begun = ""  # the row that was marked when the text in Flow was begun
         self.killed = ""  # what Ctrl+K, U or W took last
@@ -2123,6 +2124,8 @@ class App(top.App):
 
     def pump(self) -> bool:
         changed = any([r.pump() for r in self.m.roots]) | self.hub.pump()
+        changed |= self.usage.dirty
+        self.usage.dirty = False
         self._stamp()
         for r in self.m.roots:
             if r.commands:
@@ -2169,6 +2172,7 @@ class App(top.App):
 
     def close(self) -> None:
         """End every process started here; curses has ended by now, so this may print. A second Ctrl+C ends them at once."""
+        self.usage.close()
         for r in self.m.roots:
             r.quit()
         if self.pane:
@@ -2398,5 +2402,6 @@ def run(args: argparse.Namespace) -> int:
 
     app.beep = curses.beep
     app.hub.start()
+    app.usage.start()
     top.run_tui(app)
     return 0

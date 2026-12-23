@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from agent_system.observe import _whub, _winboard
+from agent_system.observe import _whub, _winboard, top
 from agent_system.observe._winlive import Kid, Limit, Live, Task
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -26,6 +26,11 @@ def _count(n: int) -> str:
     return f"{n / 1e6:.3g}M" if n >= 999_500 else f"{n / 1000:.0f}k" if n >= 1000 else str(n)
 
 
+def ours(job: Any) -> bool:
+    """An agent from elsewhere that runs under our account."""
+    return bool(job and job.row and not job.id.startswith("flow:") and job.row.get("uid") in (None, top._uid()))
+
+
 def _root(job: Any) -> Any:
     c = job.conv if job else None
     return c.root if isinstance(c, Kid) else c
@@ -33,10 +38,11 @@ def _root(job: Any) -> Any:
 
 def _window(name: str, limit: Limit | None, reset: bool) -> Line:
     now = time.time()
-    if not limit or limit.resets <= now:  # a new window has begun, and nobody said how much of it is used
+    # a new window has begun, and nobody said how much of it is used; one that had not begun can have done so since
+    if not limit or (limit.resets <= now if limit.resets else now - limit.at > OLD):
         return [(f"{name} ", "comment"), ("-", "comment")]
     out: Line = [(f"{name} ", "comment"), (f"{'~' if now - limit.at > OLD else ''}{limit.used:.0f}%", _tint(limit.used))]
-    if reset:
+    if reset and limit.resets:
         far = time.localtime(limit.resets)[:3] != time.localtime(now)[:3]
         out.append((time.strftime(" resets %a %H:%M" if far else " resets %H:%M", time.localtime(limit.resets)), "comment"))
     return out
@@ -46,8 +52,14 @@ def line(app: Any, job: Any, width: int, focused: bool = False) -> Line:
     """The bar for a session, not wider than `width` as long as that is possible."""
     root = _root(job)
     conv = (job.conv or app.m.transcript(job)) if job else None
-    name = root.backend.name if root else job.platform if job and conv else app.v.target if not job else ""
-    limits = getattr(app.m.backends.get(name), "limits", {})
+    name = root.backend.name if root else job.platform if ours(job) else app.v.target if not job else ""
+    if job and not root and name.startswith("claude"):  # its hook calls it claude-code
+        name = "claude"
+    be = app.m.backends.get(name)
+    limits = getattr(be, "limits", {})
+    if hasattr(be, "shown"):
+        be.shown = True
+    short = "24h" if "24h" in limits and "5h" not in limits else "5h"  # some plans of codex have that one instead
     # without a process of ours the CLI can have moved on without a word
     maybe = "" if root and root.proc else "~"
     used, context = conv.used if conv else 0, app.context(job)
@@ -64,7 +76,7 @@ def line(app: Any, job: Any, width: int, focused: bool = False) -> Line:
         for label in ("effort", "mode"):
             value = clip(clean(getattr(conv, label, "")), 20)
             parts.append((label, [(f"{label} ", "comment"), (maybe + value if value else "-", "" if value else "comment")]))
-        parts[2:2] = [(w, _window(w, limits.get(w), f"{w} reset" not in gone)) for w in ("5h", "7d")]
+        parts[2:2] = [(w, _window(n, limits.get(n), f"{w} reset" not in gone)) for w, n in (("5h", short), ("7d", "7d"))]
         bg = "_sel" if focused else ""
         if root is None or root.tasks is None:
             tasks: Line = [("tasks ", "comment"), ("-", "comment")]
