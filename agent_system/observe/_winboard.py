@@ -1,4 +1,4 @@
-"""The one-window dashboard of agent-top on Windows: pure functions from the app's data to draw ops. No curses here.
+"""The one-window dashboard of agent-top: pure functions from the app's data to draw ops. No curses here.
 
 `draw` reads the app and writes back only the scroll bookkeeping (`v.total`, `v.scroll`, `v.fresh`, `panel_scroll`),
 the cursor position, the page size and, when nothing is selected, the automatic choice (`v.auto`).
@@ -249,18 +249,16 @@ def _branch(out: list[Row], own: list[Job], parent: dict[str, Job], start: str, 
             up = parent.get(up.id)
         kids.setdefault(up.id if up else "", []).append(j)
 
-    def walk(at: str, before: str, depth: int) -> None:
-        below = kids.get(at, [])
-        for i, j in enumerate(below):
-            last = i == len(below) - 1
-            after = before + ("   " if last else "│  ")
-            said = clean(j.description or j.role)
-            if said and title.split(" · ")[0] == said:  # the line above says it already
-                said = "main conversation"
-            out.append(Row(j.id, j, first=before + ("└─ " if last else "├─ "), second=after + "  ", title=said))
-            walk(j.id, after if depth < 4 else before, depth + 1)
-
-    walk("", start, 0)
+    todo = [(j, start, i == 0, 0) for i, j in enumerate(reversed(kids.get("", [])))]
+    while todo:
+        j, before, last, depth = todo.pop()
+        after = before + ("   " if last else "│  ")
+        said = clean(j.description or j.role)
+        if said and title.split(" · ")[0] == said:  # the line above says it already
+            said = "main conversation"
+        out.append(Row(j.id, j, first=before + ("└─ " if last else "├─ "), second=after + "  ", title=said))
+        below = after if depth < 4 else before
+        todo += [(k, below, i == 0, depth + 1) for i, k in enumerate(reversed(kids.get(j.id, [])))]
 
 
 def selected(jobs: Sequence[Job], v: View) -> Job | None:

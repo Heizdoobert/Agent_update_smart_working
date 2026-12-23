@@ -13,7 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 - **Windows support:** the observe hook, forwarder (`--dry-run` only), chat, `agent-top` and the grephook run natively, and the spend ledger lock works there. `windows-curses>=2.4.2` is a new dependency on Windows only.
-- **One-window `agent-top` on Windows:** agent tree with role, model and state, conversation pane, input box, a picker for Claude, Codex or OpenCode, playbooks (Claude only) and inline permission prompts. No bypass flags are passed to the agents. The Linux `agent-top` keeps its layout.
+- **One-window `agent-top` on Linux and Windows:** agent board, conversation pane, input box, a picker for Claude, Codex or OpenCode, playbooks (Claude only) and inline permission prompts. No bypass flags are passed to the agents. On Linux it replaces the two-pane layout; `--once` is unchanged.
+    - The board groups agents by role and session title; `^G` shows them by parent.
+    - Progress bars and a PROGRESS block from playbook steps and the agents' own task lists. Codex is started with its plan tool on, for that process only.
+    - Slash commands that only claude's own window has open the real `claude` on that session and come back. `@` completes files and picks an agent.
+    - Linux reads transcripts of the own account only, and refuses links, foreign owners and files with a second hard link.
+- **Live `agent-top` (#30):** a terminal dashboard of all agents on the host that follows new events, with a prompt line for claude and opencode.
 - **Memory screen gate and agent-writable inbox (F-7, GAP-10):** agents can now propose memory without writing to `agent_system.db`.
     - `agent_system/memory/learn_gate.py`: `screen(s, what)` refuses empty text, text over 4096 UTF-8 bytes, invisible or control characters (TAB, LF and CR are allowed; the hidden ranges and the categories Cc, Cf, Cs, Co, Cn, Zl, Zp are checked by `invisible(c)`) and instruction-like or delimiter patterns. It raises `LearnRejected` (a `ValueError`) as `"<what>: <reason>"` and never quotes the input (r8 6.1a1, E-1, D-17).
     - `human_tty()` is a convenience check only, not a control against a uid-1000 model: a pty plus `env -u CLAUDECODE` passes it (R-B2W, closed by H-17). `read_tty(prompt)` reads one line (max 256 bytes) from `/dev/tty`, never stdin, and opens it binary and unbuffered because text mode `r+` fails on a tty (E-B3-1).
@@ -68,12 +73,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **grephook tree-sitter add-on** is installed and works for `alexheiz` (latency median 29.9 ms with no grep, 43.6 ms on a tree-sitter hit). The `agent` uid is pending the bwrap fix below.
 
 ### Security
+- `agent-top`: ^Y counts only once every line of a request was drawn. Events that other accounts may write (deep JSON, odd ids and dates, very long parent chains) no longer end it.
+- **Masking fix:** `password = value` and `setx NAME Bearer value` left the value readable since #33.
 - **Secret masking** in the observe hook covers more formats. Masking and secret-file detection are pattern based, so best effort only.
 - On Windows, newly created spool folders are private to the current user and SYSTEM; existing folders keep their permissions. File ownership is checked by SID and reparse points are refused. **DACLs are not checked.**
 
 ### Known issues
 - Windows: POSTing to n8n, `memory review` and direct `ctypes` grammar loading are not supported, and the spend ledger lock waits with no timeout.
-- Windows `agent-top`: many Claude slash commands do not work (for example `/resume`, `/hooks`, `/permissions`), playbooks are Claude only, Codex and OpenCode have limits on stopping sub-agents, and some prompts are tested only against a fake server.
+- `agent-top`: playbooks are Claude only, Codex and OpenCode have limits on stopping sub-agents, and some prompts are tested only against a fake server.
 - Windows: parts of the test suite still fail, and the Windows CI job still stops at test collection. Compared file by file with `main`, no test that passed there fails now. Some files that `main` cannot even load on Windows now load and still report failures (POSIX-only fixtures and paths, and `memory review`), and the slow fuzz tests need several minutes.
 - CI is red on `main` for reasons that predate #16 and #18: Windows cannot import `fcntl` or use `os.geteuid`, and one llm-patcher test on Linux and macOS expects an older error message. Tracked in #17, which is still open. Latest counts: 9 failing tests on macOS and 43 on Windows. Not fixed.
 - Four `deploy/trust_boundary/tests/test_b1_setup.py` checks fail on a host where the B1 fence is already applied, because the dry run then prints `ok:` instead of `would:`.

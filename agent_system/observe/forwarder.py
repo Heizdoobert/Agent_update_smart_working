@@ -264,7 +264,7 @@ def iso(ts: Any) -> str:
     try:
         d = dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
         d = d.astimezone(dt.UTC) if d.tzinfo else d.replace(tzinfo=dt.UTC)
-    except ValueError:
+    except (ValueError, OverflowError):  # the year 10000 in UTC
         d = dt.datetime.now(dt.UTC)
     return d.strftime("%Y-%m-%dT%H:%M:%S.") + f"{d.microsecond // 1000:03d}Z"
 

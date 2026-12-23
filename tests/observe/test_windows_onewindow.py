@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _wintop, _wrole, _wtrans, chat, top
+from agent_system.observe import _wintop, _wrole, _wtrans, chat, forwarder, top
 from agent_system.observe._winlive import Ask, Driver, Kid, Live
 
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
@@ -591,3 +591,14 @@ def test_tab_takes_the_agent_that_was_shown(tmp_path: Path) -> None:
     conv.kid("k2", desc="review parser")  # it would be the first row now
     a.feed(["\t"])
     assert a.v.target == first.id
+
+
+def test_odd_events_of_others_end_nothing(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    assert forwarder.iso("9999-12-31T23:59:59-14:00").endswith("Z")
+    for i in range(1500):  # each the parent of the next
+        a.m.ingest(event("PostToolUse", 0, tool_name="Agent", agent_id=f"a{i}", meta={"child_agent_id": f"a{i + 1}"}))
+    a.m.ingest(event("SubagentStart", 1, agent_id="conv:1"))
+    assert "conv:1" not in a.m.rows and len(jobs(a)) > 1000
+    for a.tree in (True, False):
+        screen(a)

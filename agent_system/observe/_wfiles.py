@@ -11,6 +11,7 @@ import heapq
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -92,19 +93,28 @@ def _git(folder: str) -> list[str]:
     git = shutil.which("git")
     if not git or not os.path.isabs(git):  # Windows also looks in the current directory: never run a git from there
         return []
-    # fsmonitor would run a program named by the repository
-    argv = [git, "--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "-codt", "--exclude-standard", "-z"]
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # the repository may name programs in its config: for fsmonitor, and to fetch a missing object
+    argv = [git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.sshCommand=false", "-c", "protocol.allow=never"]
+    argv += ["ls-files", "-codt", "--exclude-standard", "-z"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"GIT_NO_LAZY_FETCH": "1"}
     null = subprocess.DEVNULL
-    with subprocess.Popen(argv, cwd=folder, env=env, stdin=null, stdout=subprocess.PIPE, stderr=null) as p:
-        timer = threading.Timer(SECS, p.kill)
+    with subprocess.Popen(argv, cwd=folder, env=env, stdin=null, stdout=subprocess.PIPE, stderr=null, start_new_session=True) as p:
+
+        def end() -> None:
+            if sys.platform == "win32":
+                p.kill()
+            elif p.poll() is None:  # with what it started
+                with contextlib.suppress(OSError):
+                    os.killpg(p.pid, signal.SIGKILL)
+
+        timer = threading.Timer(SECS, end)
         timer.daemon = True
         timer.start()
         try:
             data = p.stdout.read(GIT_BYTES) if p.stdout else b""
         finally:
             timer.cancel()
-            p.kill()
+            end()
     found: dict[str, None] = {}
     for part in data.split(b"\0")[:-1]:  # the last one is empty, or cut
         tag, name = part[:1], part[2:].decode("utf-8", "surrogateescape")

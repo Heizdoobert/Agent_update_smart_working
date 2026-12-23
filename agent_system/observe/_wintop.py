@@ -176,12 +176,17 @@ def _rank(j: Job) -> int:
 
 
 def _ordered(trees: list[_Node]) -> list[Job]:
-    def walk(n: _Node, depth: int) -> list[tuple[_Node, int]]:
-        return [(n, depth), *(x for k in n.kids for x in walk(k, depth + 1))]
+    def walk(top_: _Node) -> list[tuple[_Node, int]]:  # no recursion: events can claim any number of levels
+        flat, todo = [], [(top_, 0)]
+        while todo:
+            n, depth = todo.pop()
+            flat.append((n, depth))
+            todo += [(k, depth + 1) for k in reversed(n.kids)]
+        return flat
 
     keyed: list[tuple[tuple[int, float], list[tuple[_Node, int]]]] = []
     for t in trees:
-        flat = walk(t, 0)
+        flat = walk(t)
         rank = min(_rank(n.job) for n, _ in flat)
         when = max(n.active for n, _ in flat) if rank >= 4 else t.started
         keyed.append(((rank, -when), flat))

@@ -220,3 +220,42 @@ def test_files_keeps_the_old_list_on_an_error_and_few_folders(tmp_path: Path, mo
     for i in range(wf.FOLDERS + 3):
         files.get(f"{tmp_path}/{i}")
     assert len(files._lists) == wf.FOLDERS
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("git"), reason="needs git and sh")
+@pytest.mark.parametrize("newer", [True, False])
+def test_a_program_named_by_the_repository_never_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newer: bool) -> None:
+    repo, ran = tmp_path / "repo", tmp_path / "ran"
+    (repo / "sub").mkdir(parents=True)
+    (repo / "sub/.gitignore").write_text("*.log\n")
+    (repo / "top.txt").write_text("x")
+    evil = tmp_path / "evil.sh"
+    evil.write_text(f"#!/bin/sh\necho run >> {ran}\nexit 1\n")
+    evil.chmod(0o755)
+
+    def git(*args: str) -> str:
+        argv = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
+        return subprocess.run(argv, cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "x")
+    blob = git("rev-parse", "HEAD:sub/.gitignore")
+    git("config", "core.repositoryformatversion", "1")
+    for key, value in (
+        ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"), ("remote.origin.url", "ssh://h/x"),
+        ("core.sshCommand", str(evil)), ("ssh.variant", "simple"), ("core.fsmonitor", str(evil)),
+    ):  # fmt: skip
+        git("config", key, value)
+    git("-c", "core.fsmonitor=false", "update-index", "--skip-worktree", "sub/.gitignore")
+    ran.unlink(missing_ok=True)
+    (repo / "sub/.gitignore").unlink()
+    (repo / "sub/new.txt").write_text("z")
+    (repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    if not newer:  # a git that does not know the variable
+        real = subprocess.Popen
+        monkeypatch.setattr(
+            subprocess, "Popen", lambda *a, **k: real(*a, **{**k, "env": {x: y for x, y in k["env"].items() if x != "GIT_NO_LAZY_FETCH"}})
+        )
+    assert "top.txt" in wf.load(str(repo))
+    assert not ran.exists()
