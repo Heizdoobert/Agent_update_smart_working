@@ -636,6 +636,7 @@ class App:
         self.paste = False
         self.quit = self.redraw = False
         self.page = 10
+        self.why = ""  # said before it opens
         self.open: tuple[list[str], str, dict[str, str]] | None = None  # argv, cwd, env of the real CLI to run now
 
     def feed(self, keys: list[str]) -> None:
@@ -917,6 +918,9 @@ def run_tui(app: App) -> None:
             sys.stdout.write("\x1b[?2004l")
             sys.stdout.flush()
         curses.endwin()
+        if app.why:  # before the CLI takes the screen
+            print(app.why, flush=True)
+            time.sleep(1)
         old = signal.signal(signal.SIGINT, lambda *_: None)  # ^C belongs to the CLI; a handler, unlike SIG_IGN, is not inherited
         try:
             p = subprocess.Popen(chat.resolve(argv), cwd=cwd, env=env)

@@ -6,6 +6,7 @@ Nothing is ever written, locked or deleted.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import errno
 import json
@@ -31,9 +32,6 @@ LIVE_SECS = 2.0
 
 _SID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
-_COMMAND = re.compile(r"<command-name>(.*?)</command-name>", re.S)
-_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 
 
 class _No(Exception):
@@ -353,9 +351,33 @@ def live_elsewhere(sid: str, own: Collection[int] = ()) -> str:
 # ---- the conversation -------------------------------------------------------
 
 
+def _tagged(s: str, tag: str) -> str:
+    """What the first such tag holds. No pattern: text full of opening tags would take one hours."""
+    _, _, rest = s.partition(f"<{tag}>")
+    inner, end, _ = rest.partition(f"</{tag}>")
+    return inner if end else ""
+
+
+def _no_reminders(s: str) -> str:
+    first, last = "<system-reminder>", "</system-reminder>"
+    out, at = [], 0
+    while (a := s.find(first, at)) >= 0 and (b := s.find(last, a)) >= 0:
+        out.append(s[at:a])
+        at = b + len(last)
+    return "".join(out) + s[at:]
+
+
 def _short(v: Any, n: int) -> str:
     """For what is drawn without passing through Item.lines."""
     return chat.clip(chat.clean(v[: 4 * n]), n) if isinstance(v, str) else ""
+
+
+def hand_over(t: chat.Conv, conv: chat.Conv) -> None:
+    """Show what was read of a transcript so far in another conversation."""
+    conv.items[:] = [dataclasses.replace(i, cache=None) for i in t.items]
+    for i in conv.items:
+        i.__dict__["at"] = 0.0  # when it was said is not known here
+    conv.todos = dict(t.todos) if t.todos else t.todos
 
 
 class Transcript(chat.Conv):
@@ -542,10 +564,10 @@ class Transcript(chat.Conv):
             )
         if not isinstance(content, str):
             return
-        s = _REMINDER.sub("", content).strip()
+        s = _no_reminders(content).strip()
         if s.startswith(("<command-name>", "<command-message>")):
-            name, args = _COMMAND.search(s), _ARGS.search(s)
-            s = f"{name.group(1)} {args.group(1) if args else ''}".strip() if name else ""
+            name, args = _tagged(s, "command-name"), _tagged(s, "command-args")
+            s = f"{name} {args}".strip() if name else ""
         if s.startswith("<local-command-stdout"):  # a local slash command: no answer of the model follows
             self._last, self._at = "end", at
         if not s or s.startswith(("<task-notification", "<local-command-")):

@@ -6,6 +6,8 @@ The user's hooks, plugins and MCP servers stay on. Every approval is answered on
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from typing import Any
 
 from agent_system.observe import chat
@@ -14,17 +16,31 @@ from agent_system.observe._winlive import Ask, Driver, Kid, Live
 # never wider than this: no full access, no session grants, no policy amendments
 RULES = {"approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "workspace-write"}
 CLIENT = {"clientInfo": {"name": "agent_top", "title": "agent-top", "version": "1"}, "capabilities": {"experimentalApi": True}}
+PLAN = ["-c", "tools.update_plan={enabled=true}"]  # for this process only: the agent may keep a task list
 QUIET = {"userMessage", "agentMessage", "plan", "reasoning", "hookPrompt", "subAgentActivity", "contextCompaction"}
 STATUS = {"completed": "ok", "failed": "fail", "declined": "denied"}
 BOOKKEEPING = {"type", "id", "status", "startedAtMs", "completedAtMs", "durationMs", "pluginId", "processId", "scriptPath"}
 
 
 class Codex(Driver):
+    expands = False
+
     def __init__(self) -> None:
         super().__init__("codex")
+        self.planning = False  # this codex takes PLAN
+
+    def probe(self) -> None:
+        super().probe()
+        if sys.platform != "win32" and not self.why:  # a .cmd shim mangles the braces
+            try:
+                null = subprocess.DEVNULL
+                p = subprocess.run(["codex", *PLAN, "features", "list"], stdin=null, stdout=null, stderr=null, timeout=20)
+                self.planning = p.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
     def launch(self, sid: str) -> list[str]:
-        return ["codex", "app-server"]
+        return ["codex", "app-server", *(PLAN if self.planning else [])]
 
     def interactive(self, sid: str) -> list[str]:
         return ["codex", "resume", sid] if sid else ["codex"]

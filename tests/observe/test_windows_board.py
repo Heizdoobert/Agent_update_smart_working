@@ -6,6 +6,7 @@ import dataclasses
 import json
 import time
 import unicodedata
+from typing import Any, cast
 
 import pytest
 
@@ -55,6 +56,7 @@ class App:
         self.picker: wb.Picker | None = None
         self.ask: wb.Panel | None = None
         self.waiting = ""
+        self.parts: list[wb.Part] = []
 
     def jobs(self) -> list[Job]:
         return self._jobs
@@ -74,8 +76,11 @@ class App:
     def panel(self) -> wb.Panel | None:
         return self.ask
 
-    def panel_drawn(self, at_end: bool) -> None:
-        self.ends.append(at_end)
+    def progress(self, job: Job) -> tuple[str, list[wb.Part]]:
+        return "tasks", self.parts
+
+    def panel_drawn(self, first: int, stop: int, total: int, width: int) -> None:
+        self.ends.append(stop >= total)
 
     def completion(self) -> list[tuple[str, str]]:
         return self.commands
@@ -215,7 +220,13 @@ def test_board_keeps_the_selection_visible(h: int, w: int) -> None:
 
 
 def test_old_idle_jobs_fold_but_never_what_runs_or_needs_you() -> None:
-    old = [Job("i", state="idle"), Job("s", 1, state="stale"), Job("p", state="idle"), Job("k", 1, state="running"), Job("n", state="idle", needs_you="x")]
+    old = [
+        Job("i", state="idle"),
+        Job("s", 1, state="stale"),
+        Job("p", state="idle"),
+        Job("k", 1, state="running"),
+        Job("n", state="idle", needs_you="x"),
+    ]
     for j in old:
         j.__dict__["old"] = True
     old[3].__dict__["old"] = False
@@ -227,7 +238,13 @@ def test_old_idle_jobs_fold_but_never_what_runs_or_needs_you() -> None:
 @pytest.mark.parametrize("depth", [0, 1])
 def test_no_character_of_a_conversation_is_lost(w: int, depth: int) -> None:
     words = " ".join(f"w{i:03d}{'x' * (i % 7)}" for i in range(80)) + " " + "0123456789" * 30
-    for item in (chat.Item("user", words), chat.Item("text", words), chat.Item("text", f"- {words}"), chat.Item("text", f"```\n{words}\n```"), chat.Item("note", words)):
+    for item in (
+        chat.Item("user", words),
+        chat.Item("text", words),
+        chat.Item("text", f"- {words}"),
+        chat.Item("text", f"```\n{words}\n```"),
+        chat.Item("note", words),
+    ):
         app = App([Job("a", depth)], [item])
         app.v.sel, app.v.chat = "a", True
         out = render(app, 60, w)
@@ -398,3 +415,59 @@ def test_a_busy_frame_is_fast() -> None:
     slow = max(1.0, (time.perf_counter() - start) / 0.008)  # 30 ms is for an unthrottled machine
     print({k: f"{v * 1000:.1f}ms" for k, v in took.items()}, f"slow={slow:.1f}")
     assert max(took.values()) < 0.03 * slow, (took, slow)
+
+
+def test_role_view_groups_by_role_and_session_with_the_urgent_ones_first() -> None:
+    def job(name: str, group: str, session: str, state: str = "running", **kw: Any) -> Job:
+        j = Job(name, state=state, description=name)
+        for k, val in {"group": group, "session": session, "session_title": f"title {session}", "unit": "steps", **kw}.items():
+            setattr(j, k, val)
+        return j
+
+    jobs = [
+        job("old one", "coder", "s1", "done", active=1.0),
+        job("writes it", "coder", "s1", active=900.0, progress=(2, 5), step="3/5 fix"),
+        job("other work", "coder", "s2", active=300.0),
+        job("tests it", "tester", "s1", "done", active=800.0),
+        job("asks", "reviewer", "s2", needs_you="allow Bash?"),
+    ]
+    a = App(jobs)
+    a.tree = False
+    text = render(a, 50, 160)
+    order = ["REVIEWER", "asks", "CODER", "title s1", "writes it", "title s2", "other work", "TESTER"]
+    at = [text.index(x) for x in order]
+    assert at == sorted(at) and "+ 1 old" in text[at[-1] :], text
+    assert "2 running" in text and "3/5 fix" in text and "├─" in text and "└─" in text
+    ids = [r.id for r in wb.rows(cast(Any, a), cast(Any, jobs), None) if r.id]
+    assert {"asks", "writes it", "other work"} <= set(ids)  # never folded
+    a.v.sel = "other work"
+    render(a, 50, 160)
+    jobs.reverse()
+    render(a, 50, 160)
+    assert a.v.sel == "other work"
+
+
+def test_progress_is_never_full_while_it_runs() -> None:
+    def bar(state: str, progress: Any, step: str = "") -> str:
+        j = Job("x", state=state)
+        j.__dict__.update(progress=progress, step=step, unit="steps")
+        return wb._bar(cast(Any, j))
+
+    assert bar("running", (2, 5), "3/5 fix") == "[##>--] 3/5 fix"
+    assert bar("running", (5, 5), "5/5 review") == "5/5 review"
+    assert bar("done", (5, 5), "5/5 review") == "[#####] 5/5 review"
+    assert bar("running", (3, None)) == "3 steps done" and bar("running", None) == ""
+
+
+def test_progress_block() -> None:
+    a = App([Job("x", state="running", description="lead")], [chat.Item("text", "hello")])
+    assert "PROGRESS" not in render(a, 50, 160)
+    a.parts = [wb.Part("done", f"part {i}", "tester", "ok", 60.0) for i in range(5)]
+    a.parts += [wb.Part("running", "part 5", "coder", "editing auth.py", 5.0), *(wb.Part("todo", f"part {i}") for i in range(6, 12))]
+    text = render(a, 50, 160)
+    block = text[text.index("PROGRESS") :]
+    assert "+ part 3" in block and "* part 5" in block and "editing auth.py" in block and ". part 8" in block
+    assert "+ 6 more" in block and "part 9" not in block and "part 2" not in block and "hello" in text
+    a.v.chat = True
+    small = render(a, 24, 80)
+    assert "PROGRESS" in small and "part 5" in small and "part 6" not in small  # one line

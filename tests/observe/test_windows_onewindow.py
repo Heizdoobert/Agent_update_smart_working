@@ -93,7 +93,7 @@ def ask(conv: Live, who: chat.Conv | None = None, body: str = "echo hi", questio
 def seen(a: _wintop.App, at_end: bool = True, age: float = 1.0) -> None:
     """As after the board drew the request `age` seconds ago."""
     a.current_ask()
-    a.panel_drawn(at_end)
+    a.panel_drawn(0, 9 if at_end else 5, 9, 80)
     assert a._ask_at is not None
     a._ask_at -= age
 
@@ -247,7 +247,7 @@ def test_allow_needs_the_end_seen_time_and_a_lone_key(tmp_path: Path) -> None:
     seen(a, at_end=False)
     a.feed(["\x19"])
     assert "end of the request" in a.v.msg
-    a.panel_drawn(True)
+    a.panel_drawn(0, 9, 9, 80)
     a._ask_at = time.monotonic()  # only just appeared
     a.feed(["\x19"])
     seen(a)
@@ -434,3 +434,142 @@ def test_two_hundred_agents_are_quick(tmp_path: Path) -> None:
 
 def test_importable_without_windows_names() -> None:
     assert os.sep and _wintop.account("3999999999") == "3999999999"
+
+
+def test_a_request_must_be_drawn_without_a_gap(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    got = ask(conv, body="\n".join(f"line {i}" for i in range(200)))
+    screen(a)
+    a._ask_at = 0.0
+    a.feed(["PGDN"] * 60)  # one slow frame, many keys
+    screen(a)
+    a.feed(["\x19"])
+    assert not got and "scroll to the end" in a.v.msg
+    for _ in range(60):
+        a.feed(["PGDN"])
+        screen(a)
+    screen(a, w=120)  # wrapped anew: what was seen no longer counts
+    a.feed(["\x19"])
+    assert not got
+    for k in ["PGUP"] * 60 + ["PGDN"] * 60:
+        a.feed([k])
+        screen(a, w=120)
+    a.feed(["\x19"])
+    assert got == [(True, "")]
+
+
+def test_deeply_nested_events_end_nothing(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    for name in ("PreToolUse", "PostToolUse"):
+        a.m.ingest(event(name, 0, tool_name="TodoWrite", input="[" * 2000, output=""))
+    a.m.ingest(event("PreToolUse", 1, tool_name=["x"], input={"a": 1}))
+    assert jobs(a) and chat._brief("[" * 200_000)
+    screen(a)
+
+
+def test_a_command_of_the_real_cli_opens_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Fake, "opens", {"hooks": "configured hooks"})
+    a = app(tmp_path)
+    a.v.target = "claude"
+    a.feed([*"/ho"])
+    assert ("hooks", "opens claude: configured hooks") in a.completion()
+    a.feed(["\x15", *"/hooks", "\r"])  # nothing was said yet: a fresh one in the chosen folder
+    conv = a.m.roots[0]
+    assert a.open and a.open[1] == str(tmp_path) and "type /hooks there" in a.why and "/exit" in a.why
+    assert a.open[2]["AGENT_EVENTS_DIR"] == os.devnull and not conv.proc
+    a.open = None
+    a.returned(["claude"])
+    assert "back from claude" in conv.items[-1].text and conv.state == "new"
+    say(a, "work")
+    assert conv.state == "running"
+    say(a, "/hooks x")
+    assert a.open is None and "wait for the turn" in a.v.msg and a.v.buf == "/hooks x" and not conv.waiting
+    conv.turn_done()
+    a.feed(["\r"])
+    assert a.open is None and conv.leaving  # never two processes on one session
+    conv.proc, conv.leaving = None, False
+    a.pump()
+    assert a.open
+
+
+def test_claude_opens_on_the_command_and_nothing_else() -> None:
+    from agent_system.observe._wclaude import Claude
+
+    be = Claude()
+    conv = Live(1, be, "/w", ["--model", "haiku", "--agents", "{}"], lambda *_: None, sid=SESSION)
+    assert be.own_window(conv, "hooks") == ["claude", "--resume", SESSION, "/hooks"]
+    assert be.own_window(conv, "nosuch") == ["claude", "--resume", SESSION]
+    conv.sid = ""
+    argv = be.own_window(conv, "memory")
+    assert argv == ["claude", "--session-id", conv.sid, "--model", "haiku", "/memory"] and len(conv.sid) == 36
+
+
+def wait_for_files(a: _wintop.App) -> None:
+    end = time.monotonic() + 5
+    while not a.completion() and time.monotonic() < end:
+        time.sleep(0.02)
+
+
+def test_at_completes_files_and_picks_agents(tmp_path: Path) -> None:
+    (tmp_path / "my dir").mkdir()
+    (tmp_path / "my dir" / "auth.py").write_text("")
+    a = app(tmp_path)
+    conv = started(a, "fix the parser")
+    a.v.target = "claude"
+    a.feed([*"look at @auth"])
+    wait_for_files(a)
+    assert a.completion() == [("@my dir/auth.py", "")]
+    assert "> @my dir/auth.py" in screen(a)
+    a.feed(["\t"])
+    assert a.v.buf == 'look at @"my dir/auth.py" ' and a.v.pos == len(a.v.buf) and not a.completion()
+    a.feed(["\x15", *"see @pars"])
+    assert a.completion()[0][0].endswith(": fix the parser")
+    a.feed(["\t"])
+    assert a.v.target == conv.id and a.v.buf == "see "
+    a.feed([*"mail@auth"])
+    assert not a.completion()
+    a.feed(["\x15", *"@auth"])
+    assert a.completion()
+    a.feed(["ESC"])
+    assert not a.completion() and a.v.buf == "@auth"
+
+
+def test_a_cli_that_does_not_expand_gets_the_plain_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "auth.py").write_text("")
+    monkeypatch.setattr(Fake, "expands", False)
+    a = app(tmp_path)
+    a.v.target = "claude"
+    a.feed([*"read @au"])
+    wait_for_files(a)
+    a.feed(["\t", *"now"])
+    assert a.v.buf == "read auth.py now"
+
+
+def test_progress_parts_of_a_playbook_and_of_helpers(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    conv = started(a)
+    one = conv.kid("k1", desc="[reproduce] a failing test")
+    one.end("done")
+    conv.kid("k2", desc="[cause] why it expires")
+
+    def job() -> _wintop.Job:
+        return next(j for j in jobs(a) if j.conv is conv)
+
+    name, parts = a.progress(job())
+    assert name == "sub-agents" and [p.state for p in parts] == ["running", "done"]
+    conv.playbook = "bug-fix"
+    name, parts = a.progress(job())
+    assert name == "bug-fix" and [p.state for p in parts[:3]] == ["done", "running", "todo"] and parts[1].role == "debugger"
+    conv.playbook, conv.todos = "", {"1": ("completed", "alpha"), "2": ("inProgress", "beta"), "3": ("pending", "gamma")}
+    assert job().progress == (1, 3) and [p.state for p in a.progress(job())[1]] == ["done", "running", "todo"]
+
+
+def test_mini_titles(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    a.m.ingest(event("SessionStart", 0, cwd=str(tmp_path / "web")))
+    a.m.titles[SESSION] = (time.monotonic(), "Port agent-top")
+    assert jobs(a)[0].session_title == "Port agent-top · web"
+    a.m.rows[f"main:{SESSION}"]["uid"] = "S-1-5-21-1-1-1-9"  # another account: its folder only
+    title = a.m._session(a.m.rows[f"main:{SESSION}"])
+    assert "Port" not in title and title.endswith("web")

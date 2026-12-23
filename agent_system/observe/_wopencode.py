@@ -130,6 +130,8 @@ def executable() -> str:
 
 
 class OpenCode(Driver):
+    expands = False
+
     def __init__(self) -> None:
         super().__init__("opencode")
 

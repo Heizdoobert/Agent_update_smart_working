@@ -19,8 +19,11 @@ _WORDS = (  # in this order: the first word of the text that is found decides
     ("docs", r"docs?|document(?:s|ing|ation)?|readme|changelog"),
     ("searcher", r"search\w*|find|explor\w*|locat\w*|investigat\w*|research\w*|map|read"),
     ("orchestrator", r"orchestrat\w*|delegat\w*|coordinat\w*"),
-    ("coder", r"implement\w*|fix\w*|write|writing|add|adding|build\w*|refactor\w*|cod(?:e|er|ing)|edit\w*|creat\w*|updat\w*"
-                r"|port(?:s|ing)?|migrat\w*"),
+    (
+        "coder",
+        r"implement\w*|fix\w*|write|writing|add|adding|build\w*|refactor\w*|cod(?:e|er|ing)|edit\w*|creat\w*|updat\w*"
+        r"|port(?:s|ing)?|migrat\w*",
+    ),
 )
 _TEST = re.compile(r"\b(pytest|unittest|jest|vitest|(npm|yarn|pnpm|cargo|go|make|dotnet)\s+(run\s+)?test)\b")
 _DOC = re.compile(r"\.(md|rst|adoc)\b", re.I)

@@ -171,7 +171,7 @@ def _brief(inp: str) -> str:
             (d[k] for k in ("command", "file_path", "path", "pattern", "url", "description") if isinstance(d.get(k), str)),
             "".join(vals[:1]),
         )
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return inp
 
 
@@ -198,7 +198,7 @@ def todo(state: Todos | None, name: str, inp: str, out: str) -> None:
             else:
                 was = state[tid]
                 state[tid] = str(d.get("status") or was[0]), str(d.get("subject") or was[1])[:200]
-    except (ValueError, TypeError, KeyError, AttributeError):
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         pass
 
 
@@ -331,7 +331,7 @@ class Conv:
             d = json.loads(line)
             if isinstance(d, dict):
                 self.backend.parse(self, d)
-        except (ValueError, TypeError, AttributeError, KeyError):
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
             pass  # not JSON, or not a shape we know: the exit status still tells how the run ended
 
     def stop(self) -> None:

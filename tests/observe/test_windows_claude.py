@@ -386,7 +386,7 @@ def test_mapped_commands(conv: _winlive.Live) -> None:
     assert note("/btw what is 2+2") == "four"
     assert note("/diff") == "no diff: no-repository"
     assert note("/rename x y") == "session renamed: x y"
-    assert "does not work here" in note("/resume")
+    assert "nothing was sent" in note("/resume")  # the window opens claude itself before it comes to this
     assert "/btw" in note("/help")
     assert "nothing was sent" in note("/nosuch arg") and "nothing was sent" in note("/__nope")
     assert conv.proc is proc

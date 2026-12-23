@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from agent_system.observe import chat
@@ -31,6 +31,9 @@ Emit = Callable[[chat.Conv, str, str], None]
 class Driver(chat.Backend):
     """One CLI. `launch` builds the command; the other methods write to `conv` or read one message of it."""
 
+    opens: Mapping[str, str] = {}  # commands that only its own window has -> what they do
+    leave = "/exit"  # how to leave that window
+    expands = True  # the CLI puts the file behind "@path" into the message
     relays = True  # a message to a sub-agent goes through its parent; False = the CLI takes it directly
 
     def __init__(self, name: str) -> None:
@@ -42,6 +45,14 @@ class Driver(chat.Backend):
     def interactive(self, sid: str) -> list[str]:
         """The CLI's own window on that session (the old ^O)."""
         raise NotImplementedError
+
+    def own_window(self, conv: Live, command: str) -> list[str]:
+        """Its own window for that conversation, on `command` if the CLI can start there. It may give a new one its session id."""
+        return self.interactive(conv.sid)
+
+    def reread(self, conv: Live) -> bool:
+        """Take over what was said in the CLI's own window. False = this CLI keeps nothing we may read."""
+        return False
 
     def extra(self, conv: Live) -> list[str]:
         """Arguments added to the command; a CLI that takes the model in its protocol returns []."""

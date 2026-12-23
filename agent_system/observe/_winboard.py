@@ -42,6 +42,17 @@ class Panel:
 
 
 @dataclasses.dataclass
+class Part:
+    """One line of the PROGRESS block. `state`: done | running | failed | stopped | needs | todo."""
+
+    state: str
+    title: str
+    role: str = ""
+    detail: str = ""
+    secs: float | None = None
+
+
+@dataclasses.dataclass
 class Picker:
     tab: str = "new"  # new | switch
     field: int = 0  # 0 platform, 1 model, 2 folder
@@ -102,8 +113,9 @@ class App(Protocol):
     def note(self, job: Any) -> str: ...
     def meta(self, job: Any) -> Sequence[tuple[str, str]]: ...
     def timing(self, item: chat.Item) -> tuple[str, float | None]: ...
+    def progress(self, job: Any) -> tuple[str, Sequence[Part]]: ...  # what it is the progress of, its parts
     def panel(self) -> Panel | None: ...
-    def panel_drawn(self, at_end: bool) -> None: ...
+    def panel_drawn(self, first: int, stop: int, total: int, width: int) -> None: ...
     def completion(self) -> Sequence[tuple[str, str]]: ...
     def header(self) -> str: ...
     def queued(self) -> str: ...
@@ -488,7 +500,7 @@ def _target(inp: str) -> str:
     try:
         d = json.loads(inp)
         found = {k: d[k] for k in _KEYS if isinstance(d.get(k), str)}
-    except (ValueError, AttributeError, TypeError):
+    except (ValueError, AttributeError, TypeError, RecursionError):
         found = {}
         for k, raw in _FIELD.findall(inp[:2000]):
             found.setdefault(k, raw.replace("\\\\", "\\").replace('\\"', '"'))
@@ -610,6 +622,58 @@ def _step(app: App, it: chat.Item, width: int) -> Line:
     return [*left, (words + " " * max(0, room - wid(words)), ""), (tail, style)]
 
 
+_MARKS = {
+    "done": ("+", "comment"),
+    "running": ("*", "greenb"),
+    "failed": ("-", "redb"),
+    "needs": ("!", "orangeb"),
+    "stopped": ("x", "comment"),
+}
+
+
+def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height: int) -> int:
+    """The parts of the selected job, above its conversation; in a low window only the first line. The rows used."""
+    name, parts = app.progress(job)
+    if not parts:
+        return 0
+    end = x + width
+    now = next((i for i, p in enumerate(parts) if p.state in ("needs", "running", "failed")), None)
+    head: Line = [("PROGRESS", "purpleb"), (f"  {clean(name)}", "bold")]
+    bar = _bar(job)
+    if bar:
+        head.append((f"  {bar}", "purple"))
+    else:
+        counts = ((s, sum(p.state == s for p in parts)) for s in _MARKS)
+        head.append(("  " + "  ".join(f"{n} {'needs you' if s == 'needs' else s}" for s, n in counts if n), "comment"))
+    if height < 24:
+        if now is not None and parts[now].title not in bar:
+            head.append((f"  {parts[now].title}", "comment"))
+        c.put(y, x, head, end)
+        return 1
+    c.put(y, x, head, end)
+    room = 7 if len(parts) <= 7 else 6
+    at = now if now is not None else sum(p.state == "done" for p in parts)
+    first = max(0, min(at - 2, len(parts) - room))
+    tw = min(max(wid(clean(p.title)) for p in parts), width // 2 if any(p.detail for p in parts) else width)
+    rw = min(max(wid(clean(p.role)) for p in parts), 10)
+    for p in parts[first : first + room]:
+        y += 1
+        sign, style = _MARKS.get(p.state, (".", "comment"))
+        ago = f" {_ago(p.secs):>5}" if p.secs is not None else ""
+        title, role = clip(clean(p.title), tw), clip(clean(p.role), rw)
+        line: Line = [(f" {sign} ", style), (title + " " * (tw - wid(title)), "bold" if p.state in ("running", "needs") else "comment")]
+        if rw:
+            line.append(("  " + role + " " * (rw - wid(role)), "cyan"))
+        line.append((f"  {p.detail}", "red" if p.state == "failed" else ""))
+        c.put(y, x, line, end - len(ago))
+        c.put(y, end - len(ago), [(ago, "comment")], end)
+    if len(parts) > room:
+        y += 1
+        c.put(y, x, [(f"   + {len(parts) - room} more", "comment")], end)
+    c.raw(y + 1, x, "─" * width, "dark")
+    return min(len(parts), 7) + 2
+
+
 def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: int, height: int, tabs: bool) -> None:
     v = app.v
     end = x + width
@@ -634,6 +698,8 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
     else:
         c.raw(y, x, "─" * width, "dark")
     y, height = y + 1, height - 1
+    used = _progress(c, app, job, y, x, width, height) if height >= 8 else 0
+    y, height = y + used, height - used
     body = height - 1 if tabs else height
     items = app.items(job)
     blocks: list[list[Line]] = []
@@ -736,7 +802,7 @@ def _panel(c: _Canvas, app: App, p: Panel, y: int, x: int, width: int, height: i
     c.box(y, x, height, width, "orange", title, [(p.keys, "bold")], more or None)
     for i, text in enumerate(rows[top : top + body]):
         c.put(y + 1 + i, x + 2, [(text, "")], x + width - 2)
-    app.panel_drawn(top + body >= len(rows))
+    app.panel_drawn(top, min(len(rows), top + body), len(rows), width)
 
 
 def _panel_rows(p: Panel, width: int) -> list[str]:
@@ -811,7 +877,11 @@ def _completion(c: _Canvas, app: App, hits: Sequence[tuple[str, str]], y: int, h
         me = i == at
         if me:
             c.raw(y + i - first, 0, " " * c.w, "base_row")
-        segs: Line = [("> " if me else "  ", "pinkb"), (f"/{name}", "cyanb" if me else "cyan"), (f"  {about}", "comment")]
+        segs: Line = [
+            ("> " if me else "  ", "pinkb"),
+            (name if name.startswith("@") else f"/{name}", "cyanb" if me else "cyan"),
+            (f"  {about}", "comment"),
+        ]
         c.put(y + i - first, 1, segs, c.w - 1, "_row" if me else "")
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import datetime as dt
 import functools
 import importlib
 import json
@@ -20,7 +21,7 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, cast
 
-from agent_system.observe import _winboard, _wrole, chat, top
+from agent_system.observe import _wfiles, _winboard, _wrole, chat, top
 from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 
 # one line per backend: (module, class)
@@ -43,6 +44,7 @@ _SID = re.compile(r"S-1-[\d-]+")
 _SESSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]{35}")
 _TELLING = ("command", "file_path", "pattern", "path", "url", "query", "description")
 _FIELD = re.compile(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)')
+_SLASH = re.compile(r"/([\w:.-]+)(?:\s|\Z)")
 _WORDS = {"new": "idle", "queued": "idle", "permission": "done", "partial": "failed", "skipped": "stopped"}
 _UNREAD = chat.Item("note", "no transcript of this agent can be read: only its events are known")
 
@@ -84,7 +86,7 @@ def _unescape(text: str) -> str:
 def _detail(inp: str) -> str:
     try:
         d = json.loads(inp)
-    except ValueError:  # events carry only the start of a long input
+    except (ValueError, RecursionError):  # events carry only the start of a long input
         cut = dict(_FIELD.findall(inp)) if inp.lstrip().startswith("{") else {}
         return next((_unescape(cut[k])[:200] for k in _TELLING if k in cut), "") if cut else inp[:200]
     if isinstance(d, dict):
@@ -230,6 +232,13 @@ class Model(top.Model):
     # -- events --
 
     def ingest(self, ev: dict[str, Any]) -> None:
+        try:
+            self._note(ev)
+        except (TypeError, ValueError, AttributeError, KeyError):  # one odd line must not end the program
+            pass
+        super().ingest(ev)
+
+    def _note(self, ev: dict[str, Any]) -> None:
         uid = ev.get("uid")
         if isinstance(uid, str) and uid.startswith("S-"):
             self.uids.add(uid)
@@ -245,7 +254,6 @@ class Model(top.Model):
                 self.busy.discard(key)
                 if name == "PostToolUse" and uid == top._uid() and isinstance(ev.get("input"), str):
                     chat.todo(self.todos.setdefault(key, {}), tool, ev["input"], str(ev.get("output") or ""))
-        super().ingest(ev)
 
     def scrub(self, text: str) -> str:
         """Known SIDs (also cut off ones) replaced by account names."""
@@ -567,7 +575,11 @@ class App(top.App):
         self._ask: Ask | None = None
         self._ask_at: float | None = None  # first time this request was drawn
         self._ask_end = self._ask_visible = False
+        self._ask_seen = self._ask_width = 0  # rows drawn from the first one on without a gap, at that width
         self._pending: Live | None = None  # to be opened in its CLI once its process is gone
+        self._command = ""  # on this command
+        self._files = _wfiles.Files()
+        self._found: tuple[Any, str, list[str]] = (None, "", [])  # names, typed, the best of them
         self._opened: Live | None = None
         self._open_ids: list[str] = []
         self._polled = 0.0
@@ -689,7 +701,8 @@ class App(top.App):
         elif k == "NEWLINE":
             super()._insert("\n")
         elif k in ("PGUP", "PGDN") and self.current_ask():
-            self.panel_scroll = max(0, self.panel_scroll + (PANEL_STEP if k == "PGDN" else -PANEL_STEP))
+            step = PANEL_STEP if k == "PGDN" else -PANEL_STEP
+            self.panel_scroll = max(0, min(self.panel_scroll + step, self._ask_seen))  # no row is jumped over between two frames
         elif k in ("UP", "DOWN") and self._line_move(-1 if k == "UP" else 1):
             pass
         elif k in ("NEXT", "PREV"):
@@ -799,6 +812,7 @@ class App(top.App):
         if not any(a is self._ask for a in asks):
             self._ask = asks[0] if asks else None
             self._ask_at, self._ask_end, self._ask_visible, self.panel_scroll = None, False, False, 0
+            self._ask_seen = self._ask_width = 0
         return self._ask
 
     def panel(self) -> _winboard.Panel | None:
@@ -811,12 +825,16 @@ class App(top.App):
         keys = "type the answer, Enter sends   ^D deny" if ask.question else "^Y allow once   ^D deny   Enter (empty) deny"
         return _winboard.Panel(title, [_visible(x) for x in text], keys, len(self._asks()))
 
-    def panel_drawn(self, at_end: bool) -> None:
-        """The board drew the panel of `panel()`; `at_end`: the last row of the request is among what it drew."""
+    def panel_drawn(self, first: int, stop: int, total: int, width: int) -> None:
+        """The board drew these rows of `panel()`. The request counts as shown once every row was drawn, wrapped at one width."""
         self._ask_visible = True
         if self._ask_at is None:
             self._ask_at = time.monotonic()
-        self._ask_end |= at_end
+        if width != self._ask_width:
+            self._ask_seen, self._ask_width = 0, width
+        if first <= self._ask_seen:
+            self._ask_seen = max(self._ask_seen, stop)
+        self._ask_end = self._ask_seen >= total
 
     def _allow(self) -> None:
         ask = self.current_ask()
@@ -922,17 +940,63 @@ class App(top.App):
             self.picker = None
             v.msg = f"type the first message for the new {name} conversation"
 
-    # -- "/" completion --
+    # -- "/" and "@" completion --
 
-    def completion(self) -> list[tuple[str, str]]:
-        buf = self.v.buf
-        if not buf.startswith("/") or any(c.isspace() for c in buf) or buf == self._closed or self.picker:
-            return []
+    def _commands(self) -> dict[str, str]:
+        """What "/" offers for the target: what its CLI reported, and what only the CLI's own window has."""
         c = self._target()
         root = c.root if isinstance(c, Kid) else cast("Live | None", c)
-        name = root.backend.name if root else self.v.target
+        name = root.backend.name if root else "claude" if self.v.target in self.m.rows else self.v.target
         known = (root.commands if root and root.commands else None) or self.known.get(name, {})
-        cmds = {**known, "cd": "folder of new conversations"}
+        be = self.m.backends.get(name) or next(iter(self.m.backends.values()), None)
+        opens = {n: f"opens {be.name}: {h}" for n, h in getattr(be, "opens", {}).items()} if be else {}
+        return {**opens, **known, "cd": "folder of new conversations"}
+
+    def _agents(self, typed: str) -> list[tuple[str, str]]:
+        """(`role: title`, id) of the open conversations and their sub-agents, newest first."""
+        clock, out = time.monotonic(), []
+        for c in reversed(self.m.convs):
+            job = self.m._conv_job(c, clock)
+            name = chat.clip(self.m.scrub(f"{job.role}: {job.description or job.platform}"), 60)
+            if typed.lower() in name.lower():
+                out.append((name, c.id))
+        return out[:5]
+
+    def _names(self, typed: str) -> list[str]:
+        c = self._target()
+        folder = c.cwd if c else self.m.info.get(self.v.target, {}).get("cwd") or self.v.cwd
+        names = self._files.get(folder)
+        if self._found[0] is not names or self._found[1] != typed:
+            self._found = (names, typed, _wfiles.match(names, typed, 30))
+        return self._found[2]
+
+    def _complete_at(self, at: tuple[int, int, str]) -> None:
+        """Put the chosen name in, or make the chosen agent the target."""
+        v, agents = self.v, self._agents(at[2])
+        row = min(self.comp_row, len(agents) + len(self._names(at[2])) - 1)
+        if row >= len(agents):
+            path = self._names(at[2])[row - len(agents)]
+            v.buf, v.pos = _wfiles.insert(v.buf, at[:2], path)
+            c = self._target()
+            be = self.m.backends.get(c.backend.name if c else v.target)
+            if be and not getattr(be, "expands", True):  # plain text to this CLI: the agent opens the file itself
+                v.buf, v.pos = v.buf[: at[0]] + v.buf[at[0] + 1 :], v.pos - 1
+        else:
+            v.buf, v.pos = v.buf[: at[0]] + v.buf[at[1] :].removeprefix(" "), at[0]
+            self._select(agents[row][1])
+
+    def completion(self) -> list[tuple[str, str]]:
+        """The rows of the list: commands without their "/", agents and files with their "@"."""
+        buf = self.v.buf
+        if buf == self._closed or self.picker:
+            return []
+        at = _wfiles.token(buf, self.v.pos)
+        if at:
+            agents = [(f"@{name}", "talk to it") for name, _ in self._agents(at[2])]
+            return agents + [(f"@{chat.clean(n)}", "") for n in self._names(at[2])]
+        if not buf.startswith("/") or any(c.isspace() for c in buf):
+            return []
+        cmds = self._commands()
         typed = buf[1:].lower()
         hits = sorted((n for n in cmds if typed in n.lower()), key=lambda n: (not n.lower().startswith(typed), n))
         return [(chat.clean(n), chat.clean(cmds[n][:200])) for n in hits]
@@ -942,8 +1006,13 @@ class App(top.App):
         if k in ("UP", "DOWN"):
             self.comp_row = max(0, min(len(hits) - 1, self.comp_row + (1 if k == "DOWN" else -1)))
         elif k == "TAB" or (k == "RIGHT" and v.pos == len(v.buf)):
-            v.buf = f"/{hits[min(self.comp_row, len(hits) - 1)][0]} "
-            v.pos, self.comp_row = len(v.buf), 0
+            at = _wfiles.token(v.buf, v.pos)
+            if at:
+                self._complete_at(at)
+            else:
+                v.buf = f"/{hits[min(self.comp_row, len(hits) - 1)][0]} "
+                v.pos = len(v.buf)
+            self.comp_row = 0
         elif k == "ESC":
             self._closed = v.buf
         else:
@@ -970,6 +1039,10 @@ class App(top.App):
             return
         if root.backend.why:
             v.msg = f"{root.backend.name} is unavailable: {root.backend.why}"
+            return
+        m = _SLASH.match(text)
+        if m and m[1] not in (root.commands or self.known.get(root.backend.name, {})) and m[1] in root.backend.opens:
+            self._open_window(root, m[1])
             return
         busy = root.state == "running"
         sent = root.tell(conv, text) if isinstance(conv, Kid) else root.send(text)
@@ -1000,9 +1073,10 @@ class App(top.App):
             t = self.m.transcript(next((j for j in self.m.jobs() if j.id == v.target), None))
             be = cast(Driver, self.m.backends["claude"])
             conv = Live(len(self.m.roots) + 1, be, cwd, list(self.extra.get(be.name, [])), self.m.conv_event, sid=sid)
-            for item in t.items if t else []:
-                conv.items.append(dataclasses.replace(item, cache=None))
-                conv.items[-1].__dict__["at"] = 0.0  # when it was said is not known here
+            if t:
+                from agent_system.observe import _wtrans
+
+                _wtrans.hand_over(t, conv)
             return conv
         name = v.target if v.target in self.m.backends else next(iter(self.m.backends))
         be = cast(Driver, self.m.backends[name])
@@ -1033,10 +1107,7 @@ class App(top.App):
             elif not root.sid:
                 v.msg = "this conversation has no session id yet"
             else:
-                root.release()
-                self._pending = root
-                v.msg = f"opening the real CLI when its process has exited (up to {EXIT_SECS} s)…"
-                self._open_pending()
+                self._open_window(root, "")
         elif job and job.row:
             why, sid, cwd = self.resumable(job.id)
             if why:
@@ -1044,19 +1115,46 @@ class App(top.App):
             else:
                 self.open = (cast(Driver, self.m.backends["claude"]).interactive(sid), cwd, dict(os.environ))
 
+    def _open_window(self, root: Live, command: str) -> None:
+        """The CLI itself on that conversation, in this terminal. Its process must be gone: never two on one session."""
+        v, name = self.v, root.backend.name
+        if root.state == "running":
+            v.msg = f"/{command} opens {name} itself: wait for the turn to end or stop it with ^C, then press Enter again"
+            return
+        if root not in self.m.roots:
+            self.m.roots.append(root)
+        v.target = v.sel = root.id
+        v.buf, v.pos, v.chat, v.scroll = ("", 0, True, 0) if command else (v.buf, v.pos, v.chat, v.scroll)
+        root.release()
+        self._pending, self._command = root, command
+        v.msg = f"opening {name} when its process has exited (up to {EXIT_SECS} s)…"
+        self._open_pending()
+
     def _open_pending(self) -> bool:
         c = self._pending
         if not c or c.proc:
             return False
-        self._pending, self._opened, self.v.msg = None, c, ""
-        self.open = (c.backend.interactive(c.sid), c.cwd, chat.private_env())
+        be, command = c.backend, self._command
+        self._pending, self.v.msg = None, be.refuse(c)
+        if self.v.msg:
+            return True
+        self._opened = c
+        argv = be.own_window(c, command)
+        self.open = (argv, c.cwd, chat.private_env())
+        say = f" on /{command}" if f"/{command}" in argv else f": type /{command} there" if command else ""
+        self.why = f"agent-top: opening {be.name}{say}. {be.leave} brings you back here."
         return True
 
     def returned(self, argv: list[str]) -> None:
         c, self._opened = self._opened, None
         if c:
-            c.state = "done"
-            c.add(chat.Item("note", f"── back from `{' '.join(argv)}`: what was said there is not shown here"))
+            name = c.backend.name
+            read = c.backend.reread(c)
+            if not read and not c.items:  # nothing was said there
+                c.sid = ""
+            c.state = "done" if c.items else "new"
+            c.add(chat.Item("note", f"── back from {name}" + ("" if read else ": what was said there is not shown here")))
+        self.why = ""
 
     # -- loop --
 
@@ -1131,6 +1229,52 @@ class App(top.App):
             return job.conv.items
         t = self.m.transcript(job)
         return cast("list[chat.Item]", t.items) if t else [_UNREAD]
+
+    def progress(self, job: Any) -> tuple[str, list[_winboard.Part]]:
+        """The steps of a playbook, else the agent's own tasks, else its direct sub-agents."""
+        c = job.conv
+        root = c.root if isinstance(c, Kid) else c
+        now = dt.datetime.now(dt.UTC)
+        if c and c is root and root.playbook and job.progress:
+            return root.playbook, self._steps(root, now)
+        todos = c.todos if c else self.m.tasks_of(job.id)
+        if todos:
+            states = {"completed": "done", "in_progress": "running", "inProgress": "running"}
+            return "tasks", [_winboard.Part(states.get(s, "todo"), chat.clean(self.m.scrub(t))) for s, t in todos.values()]
+        jobs = cast("list[Job]", self.jobs())
+        at = next((i for i, j in enumerate(jobs) if j.id == job.id), len(jobs))
+        kids = []
+        for j in jobs[at + 1 :]:
+            if j.depth <= job.depth:
+                break
+            if j.depth == job.depth + 1:
+                kids.append(j)
+        kids.sort(key=lambda j: _winboard._urgency(cast(Any, j)))
+        return "sub-agents", [self._part(j, j.description or j.role, now) for j in kids]
+
+    @staticmethod
+    def _part(j: Job, title: str, now: dt.datetime) -> _winboard.Part:
+        ended = j.state in _winboard.FINISHED
+        state = "needs" if j.needs_you else j.state if ended or j.state == "running" else "todo"
+        return _winboard.Part(state, title, j.role, j.result if ended else j.now, _winboard._secs(cast(Any, j), now))
+
+    def _steps(self, root: Live, now: dt.datetime) -> list[_winboard.Part]:
+        """Each step with its newest sub-agent. After a failed check the later steps are open again."""
+        steps = importlib.import_module("agent_system.observe._wplaybook").PLAYBOOKS[root.playbook].steps
+        names = [s.name for s in steps]
+        newest: dict[str, Kid] = {}
+        at = -1
+        for k in root.kids.values():
+            m = re.match(r"\s*\[\s*([\w-]+)\s*\]", k.desc)
+            if m and (name := m[1].lower()) in names:
+                newest[name], at = k, names.index(name)
+        clock, out = time.monotonic(), []
+        for i, s in enumerate(steps):
+            k2 = newest.get(s.name) if i <= at else None
+            part = self._part(self.m._conv_job(k2, clock), s.name, now) if k2 else _winboard.Part("todo", s.name)
+            part.role = s.role
+            out.append(part)
+        return out
 
     def note(self, job: top.Job) -> str:
         if job.conv:

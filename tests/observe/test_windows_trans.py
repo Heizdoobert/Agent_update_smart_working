@@ -422,3 +422,12 @@ def test_key_files_are_never_opened(root: Path, monkeypatch: pytest.MonkeyPatch)
         monkeypatch.setattr(os, "open", spy)
     assert _wtrans.live_elsewhere(SID)
     assert opened and all(p.endswith(".json") for p in opened)
+
+
+def test_unclosed_tags_take_no_time() -> None:
+    began = time.monotonic()
+    text = "<system-reminder>" * 100_000
+    assert _wtrans._no_reminders(text) == text and _wtrans._tagged("<command-name>" * 100_000, "command-name") == ""
+    assert time.monotonic() - began < 1
+    assert _wtrans._no_reminders("a<system-reminder>x</system-reminder>b<system-reminder>c") == "ab<system-reminder>c"
+    assert _wtrans._tagged("<command-name>/x</command-name>", "command-name") == "/x"
