@@ -380,7 +380,7 @@ class Model(top.Model):
                 n.job.quiet = None
         trees += self._row_trees(wall)
         out: list[top.Job] = [*_ordered(trees)]
-        return [j for j in out if j.state == "running"] if only_run else out
+        return [j for j in out if j.state == "running" or cast(Job, j).needs_you] if only_run else out
 
     def _conv_job(self, c: chat.Conv, clock: float) -> Job:
         root = c.root if isinstance(c, Kid) else cast(Live, c)

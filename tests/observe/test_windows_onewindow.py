@@ -759,3 +759,14 @@ def test_text_for_a_waiting_session_starts_nothing(tmp_path: Path) -> None:
     a._select("a-helper-whose-row-is-gone")
     say(a, "yes")
     assert not a.m.roots and a.header().startswith("nobody: ")
+
+
+@pytest.mark.parametrize("state", ["stale", "idle"])
+def test_running_only_keeps_who_needs_you(tmp_path: Path, state: str) -> None:
+    a = app(tmp_path)
+    a.m.ingest(own_event("UserPromptSubmit", 2400, input="go"))
+    a.m.rows[f"main:{SESSION}"]["status"] = state
+    assert not a.m.jobs(only_run=True)
+    a.m.waits = {SESSION: {"for": "permission prompt", "kind": "interactive", "cwd": "", "started": 0.0}}
+    a.v.only_run = True
+    assert [j.id for j in a.m.jobs(only_run=True)] == [f"main:{SESSION}"] and "NEEDS YOU 1" in screen(a)
