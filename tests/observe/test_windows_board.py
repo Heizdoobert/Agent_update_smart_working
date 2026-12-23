@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import sys
 import time
 import unicodedata
 
 import pytest
 
-if sys.platform != "win32":
-    pytest.skip("Windows only", allow_module_level=True)
-
-from agent_system.observe import _winboard as wb  # noqa: E402
-from agent_system.observe import chat, top  # noqa: E402
+from agent_system.observe import _winboard as wb
+from agent_system.observe import chat, top
 
 SIZES = [(14, 60), (24, 80), (30, 100), (50, 160), (90, 300)]
 NAMES = ("green", "orange", "purple", "cyan", "red", "comment")

@@ -8,12 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from agent_system.observe import chat
+from agent_system.observe import _wcodex, _winlive, chat
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
-
-if sys.platform == "win32":
-    from agent_system.observe import _wcodex, _winlive
+pytestmark = pytest.mark.skipif(sys.platform not in ("win32", "linux"), reason="Windows and Linux only")
 
 # A fake `codex app-server`: the text of a turn picks what happens. Everything it receives goes to a log.
 FAKE = r"""

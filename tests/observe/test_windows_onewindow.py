@@ -4,18 +4,14 @@ from __future__ import annotations
 
 import datetime as dt
 import os
-import sys
 import time
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-if sys.platform != "win32":
-    pytest.skip("Windows only", allow_module_level=True)
-
-from agent_system.observe import _wintop, _wrole, _wtrans, chat, top  # noqa: E402
-from agent_system.observe._winlive import Ask, Driver, Kid, Live  # noqa: E402
+from agent_system.observe import _wintop, _wrole, _wtrans, chat, top
+from agent_system.observe._winlive import Ask, Driver, Kid, Live
 
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 SESSION = "12345678-1234-1234-1234-123456789abc"
@@ -422,4 +418,4 @@ def test_two_hundred_agents_are_quick(tmp_path: Path) -> None:
 
 
 def test_importable_without_windows_names() -> None:
-    assert os.sep and _wintop.account("1000") == "1000"
+    assert os.sep and _wintop.account("3999999999") == "3999999999"

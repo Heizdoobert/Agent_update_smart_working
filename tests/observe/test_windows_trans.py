@@ -13,10 +13,13 @@ from typing import Any
 
 import pytest
 
-if sys.platform != "win32":
-    pytest.skip("Windows only", allow_module_level=True)
+if sys.platform not in ("win32", "linux"):
+    pytest.skip("Windows and Linux only", allow_module_level=True)
 
-from agent_system.observe import _win, _wtrans, chat  # noqa: E402
+from agent_system.observe import _wtrans, chat  # noqa: E402
+
+if sys.platform == "win32":
+    from agent_system.observe import _win
 
 SID = "0f8b6c1e-1111-4222-8333-944455556666"
 AID = "a1b2c3d4e5f6"
@@ -88,10 +91,15 @@ def shown(t: _wtrans.Transcript) -> str:
 
 
 def junction(link: Path, target: Path) -> None:
+    if sys.platform != "win32":
+        link.symlink_to(target)
+        return
     subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
 
 
 def created(pid: int) -> str:
+    if sys.platform != "win32":
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
     from ctypes import byref, wintypes
 
     h = _wtrans._k32.OpenProcess(0x1000, False, pid)
@@ -107,7 +115,7 @@ def register(pid: int, start: str | None = None, sid: str = SID, name: str = "",
         "pid": pid,
         "sessionId": sid,
         "procStart": start or created(pid),
-        "pidDomain": "win32:host",
+        "pidDomain": "win32:host" if sys.platform == "win32" else _wtrans._domain(),
         "kind": "interactive",
         "status": "busy",
     }
@@ -306,7 +314,7 @@ def test_junction(root: Path, tmp_path: Path, level: str) -> None:
     link.rename(moved)
     junction(link, moved)
     assert _wtrans.find(SID, AID) is None
-    refused(_wtrans.Transcript(str(real)), "junction")
+    refused(_wtrans.Transcript(str(real)), "a folder on the way is a link")
 
 
 def test_hard_link(root: Path, tmp_path: Path) -> None:
@@ -317,7 +325,11 @@ def test_hard_link(root: Path, tmp_path: Path) -> None:
 
 def test_foreign_owner(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     p = main_file(root, say("PRIVATE"))
-    monkeypatch.setattr(_win, "_my_owners", lambda: frozenset({"S-1-5-18"}))
+    if sys.platform == "win32":
+        monkeypatch.setattr(_win, "_my_owners", lambda: frozenset({"S-1-5-18"}))
+    else:
+        other = os.getuid() + 1
+        monkeypatch.setattr(os, "getuid", lambda: other)
     refused(_wtrans.Transcript(str(p)), "another user")
     assert _wtrans.find(SID) is None
 
@@ -396,7 +408,17 @@ def test_key_files_are_never_opened(root: Path, monkeypatch: pytest.MonkeyPatch)
     (Path(_wtrans.SESSIONS) / f"1.{SID}.key").write_text(SID)
     register(os.getpid())
     opened: list[str] = []
-    real = _win.open_regular
-    monkeypatch.setattr(_win, "open_regular", lambda path, owner: opened.append(path) or real(path, owner))
+    if sys.platform == "win32":
+        real = _win.open_regular
+        monkeypatch.setattr(_win, "open_regular", lambda path, owner: opened.append(path) or real(path, owner))
+    else:
+        real_open = os.open
+
+        def spy(path: str, flags: int, **kw: Any) -> int:
+            if not flags & os.O_DIRECTORY:
+                opened.append(path)
+            return real_open(path, flags, **kw)
+
+        monkeypatch.setattr(os, "open", spy)
     assert _wtrans.live_elsewhere(SID)
     assert opened and all(p.endswith(".json") for p in opened)
