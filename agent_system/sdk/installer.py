@@ -101,9 +101,14 @@ def _atomic_write_text(path: Path, text: str) -> None:
     """
     target = path.resolve()
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    newline = "\n"  # text mode would write CRLF on Windows; only a file that already uses CRLF keeps it
+    if sys.platform == "win32":
+        with contextlib.suppress(FileNotFoundError):
+            if b"\r\n" in target.read_bytes():
+                newline = "\r\n"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)  # umask applies to new files
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as fh:
             _write_temp(fh, text)
             fh.flush()
             os.fsync(fh.fileno())

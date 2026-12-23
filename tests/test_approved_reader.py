@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -67,7 +68,7 @@ def test_open_uri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sqlite3, "connect", lambda name, **kw: calls.append((name, kw)))
     approved.open_approved(tmp_path / "a b#.db")
     ((name, kw),) = calls
-    assert name.endswith("/a%20b%23.db?mode=ro&immutable=1") and kw == {"uri": True}
+    assert name.endswith(urllib.parse.quote(os.sep) + "a%20b%23.db?mode=ro&immutable=1") and kw == {"uri": True}
 
 
 def test_missing_file_is_not_created(tmp_path: Path) -> None:

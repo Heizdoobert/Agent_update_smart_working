@@ -439,7 +439,8 @@ def test_inject_mcp_config_keeps_file_mode(tmp_path: Path, fixed_cmd: str) -> No
     cfg.write_text("{}", encoding="utf-8")
     os.chmod(cfg, 0o600)
     inject_mcp_config(cfg)
-    assert stat.S_IMODE(cfg.stat().st_mode) == 0o600  # current behaviour: existing mode is not changed
+    if sys.platform != "win32":  # no POSIX permission bits there
+        assert stat.S_IMODE(cfg.stat().st_mode) == 0o600  # current behaviour: existing mode is not changed
 
 
 # ---------------------------------------------------------------- managed rules block
@@ -492,7 +493,8 @@ def test_managed_block_keeps_existing_file_mode(tmp_path: Path) -> None:
     rules.write_text("x\n", encoding="utf-8")
     os.chmod(rules, 0o640)
     write_managed_block(rules, "BODY")
-    assert stat.S_IMODE(rules.stat().st_mode) == 0o640
+    if sys.platform != "win32":  # no POSIX permission bits there
+        assert stat.S_IMODE(rules.stat().st_mode) == 0o640
 
 
 # ---------------------------------------------------------------- install_agent_environment
@@ -603,7 +605,8 @@ def test_install_rules_preserve_user_text_and_mode(home: Path, fixed_cmd: str) -
     assert text.endswith(
         "include clickable links (`file:///...`).\n" + RULES_END_LINE + "\n"
     )
-    assert stat.S_IMODE(user_rules.stat().st_mode) == 0o640
+    if sys.platform != "win32":  # no POSIX permission bits there
+        assert stat.S_IMODE(user_rules.stat().st_mode) == 0o640
 
 
 def test_universal_instruction_is_pinned_length(home: Path) -> None:
@@ -851,7 +854,7 @@ def test_wizard_full_run_exact_stdout_and_files(tmp_path: Path) -> None:
     out = io.StringIO()
     wiz = OnboardingWizard(target_dir=project, stdin=_io("my_proj", "Rules here", "act_a, 1bad, b_2", "crit_x"), stdout=out)
     assert wiz.run() is True
-    assert out.getvalue() == FULL_RUN_OUT
+    assert out.getvalue() == FULL_RUN_OUT.replace("Created: .agent/", f"Created: .agent{os.sep}")
 
     assert (project / ".agent" / "rules.md").read_text(encoding="utf-8") == (
         "# Project Operating Rules: my_proj\n\n## Core Guidelines\n- Rules here\n\n"
@@ -981,7 +984,8 @@ def test_wizard_failure_during_scaffold_rolls_back_created_files(tmp_path: Path)
     out = io.StringIO()
     wiz = OnboardingWizard(target_dir=project, stdin=_io("pj", "r", "", "c"), stdout=out)
     assert wiz.run() is False
-    assert "❌ Error during setup: [Errno 21] Is a directory:" in out.getvalue()
+    error = "[Errno 13] Permission denied:" if sys.platform == "win32" else "[Errno 21] Is a directory:"
+    assert f"❌ Error during setup: {error}" in out.getvalue()
     assert out.getvalue().endswith("Cleaning up...\n")
     assert not (project / ".agent").exists()
     assert not (project / "agent_plugin.json").exists()

@@ -175,7 +175,7 @@ class KnowledgeIngester:
                     "actions": [],
                     "critics": [],
                 }
-                plugin_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+                plugin_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8", newline="\n")
 
         # 2. Ingest Tier 2 Documentation into Semantic Memory (always runs).
         indexed, files_skipped, documents_failed = self._ingest_documentation_to_memory(manifest)
