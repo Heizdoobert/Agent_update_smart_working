@@ -170,7 +170,7 @@ def test_the_real_app_draws_quits_and_restores_the_terminal(tmp_path: Path, end:
             out += os.read(master, 1 << 16)
 
     try:
-        until(lambda: b"AGENT HUB" in out and b"@claude (new)" in out, read)
+        until(lambda: b"AGENT HUB" in out and b"new claude conversation" in out, read)
         if end == "^Q":
             os.write(master, b"\x11")
         else:

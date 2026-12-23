@@ -263,9 +263,7 @@ class Conv:
             popen: Any = subprocess.Popen
             if sys.platform == "win32":
                 popen = _winproc.popen
-            self.proc = popen(
-                argv, cwd=self.cwd, env=private_env(), start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe
-            )
+            self.proc = popen(argv, cwd=self.cwd, env=private_env(), start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe)
         except OSError as e:
             self.finish("failed", f"cannot start {self.backend.name}: {e.strerror}")
             return True

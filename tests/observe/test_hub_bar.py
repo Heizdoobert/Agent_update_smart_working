@@ -316,3 +316,24 @@ def test_the_process_took_its_tasks_with_it(tmp_path: Path) -> None:
 
 def test_the_pane_leaves_room_for_the_bar() -> None:
     assert _winboard.pane_box(_winboard.BAR, 100)[2] == _winboard.pane_box(_winboard.BAR - 1, 100)[2]
+
+
+def test_the_bar_and_its_list_stand_in_both_screens_and_esc_there_stops_no_turn(tmp_path: Path) -> None:
+    for inside in (True, False):
+        a, c = make(tmp_path)
+        c.backend.begin(c)
+        c.backend.read(c, running("one"))
+        c.state = "running"
+        if not inside:
+            a.enter("")
+        assert "tasks 1 running" in bar(a) and a.v.chat == inside
+        for _ in range(3):  # what it does in the list or the history goes first
+            if not a.bar.state:
+                a.feed(["DOWN"])
+        assert a.bar.state == "item" and a.selected()
+        a.feed(["\r"])
+        assert "Background tasks" in "\n".join(screen(a)) and a.v.chat == inside
+        for state in ("item", "", ""):
+            if a.bar.state:
+                a.feed(["\x1b"])
+                assert a.bar.state == state and c.state == "running" and a.v.chat == inside

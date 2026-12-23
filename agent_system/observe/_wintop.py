@@ -37,6 +37,7 @@ QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be si
 MIN_SHOWN = 0.5  # a request is this long on the screen before ^Y counts
 TRANSCRIPTS = 8
 PANEL_STEP = 4
+AWAY = "open in another terminal: type there, or end it there first"
 LAST_WORDS = 12  # rows kept of the screen of a CLI that ended by itself
 KEY_NAMES = {
     **top.NAMES,
@@ -692,7 +693,7 @@ class App(top.App):
 
     def __init__(self, m: Model, cwd: str, extra: dict[str, list[str]] | None = None, only_run: bool = False) -> None:
         super().__init__(m, cwd, extra, only_run)
-        self.steps_view = self.show_done = self.narrow = self.tree = False
+        self.steps_view = self.show_done = self.tree = False
         self.opened: set[str] = set()  # roles whose old agents are shown
         self.picker: Picker | None = None
         self.team: _wteam.Editor | None = None
@@ -704,6 +705,9 @@ class App(top.App):
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
         self.choice: dict[str, tuple[str, str]] = {}  # backend -> (model, playbook) picked for new conversations
         self.beep: Any = lambda: None
+        self.fresh = self.v.target  # the platform of a new conversation, while a session is on the screen
+        self.drafts: dict[str, tuple[str, int]] = {}  # text not sent yet: of each session, "" = of Flow
+        self._draft = ""  # what was in the box before Up went through the history
         self._closed = ""  # the input for which Esc closed the completion list
         self._ask: Ask | None = None
         self._ask_at: float | None = None  # first time this request was drawn
@@ -733,13 +737,66 @@ class App(top.App):
         return [j for j in jobs if cast(Job, j).group == name] if self.hub.only else jobs
 
     def selected(self) -> Job | None:
+        if self.v.chat:  # never another one in its place
+            return cast("Job | None", next((j for j in self.m.jobs() if j.id == self.v.target), None))
         return cast("Job | None", _winboard.selected(cast("list[Any]", self.jobs()), self.v))
 
     def _select(self, job_id: str) -> None:
         v = self.v
         v.sel, v.scroll = job_id, 0
-        if not _winboard.is_fold(job_id):
-            v.target = job_id
+
+    def enter(self, job_id: str) -> None:
+        """Go into that session: its screen, and a text box that writes to it only. "" = back to Flow, where it writes to a new one.
+        One that runs in the background is opened itself, in the pane; the lead's for a sub-agent."""
+        v, hub = self.v, self.hub
+        own = any(c.id == job_id for c in self.m.convs)
+        if job_id and not own and self._look_running(job_id)[1] and self.attach(job_id):
+            return
+        if v.buf:
+            self.drafts[v.target if v.chat else ""] = v.buf, v.pos
+        if not v.chat:
+            self.fresh = v.target
+        v.chat, v.target, v.scroll = bool(job_id), job_id or self.fresh, 0
+        v.sel = job_id or v.sel
+        (v.buf, v.pos), self.hidx = self.drafts.pop(job_id, ("", 0)), len(self.hist)
+        hub.area, hub.tab, hub.kanban = "input", 0, False
+        self.focus = bool(self.pane and self.pane_job == job_id and not self.pane.stop_at)  # its CLI is the session then
+
+    def refusal(self, job_id: str) -> str:
+        """Why no text can go to it now, and what helps, in a few words; "" = it can."""
+        c = next((c for c in self.m.convs if c.id == job_id), None)
+        if c:
+            root = c.root if isinstance(c, Kid) else cast(Live, c)
+            be = root.backend
+            return f"{be.name} is unavailable: {be.why}" if be.why and be.why != "checking" else self._pane_has(root)
+        if self.running(job_id)[1]:
+            return "it runs in the background: Enter opens it"
+        why, r = self.resumable(job_id)[0], self.m.rows.get(job_id)
+        if why == IN_TERMINAL:
+            return why
+        if not why:
+            return "its CLI is still closing" if self.pane and self.pane_job == job_id else ""
+        if not r and job_id[5:].lower() not in self.m.waits:
+            return "no longer listed: ← goes back to Flow"
+        if r and r.get("uid") != top._uid():
+            return "it belongs to another user and takes no input here"
+        if job_id.startswith("flow:"):
+            return "a step of the task engine takes no messages"
+        if not job_id.startswith("main:"):
+            return "only its own session, in another terminal, can write to it"
+        if why.startswith("not resumed: cannot tell"):
+            return "it may still run in another terminal: end it there first"
+        return AWAY if r is None or r["status"] != "done" or why.startswith("not resumed") else why
+
+    def _pane_has(self, root: Live) -> str:
+        """Why nothing is sent to a conversation that is open in the pane: never two processes on one session."""
+        if not self.pane or not (self.pane_job == root.id or root.sid and self.pane_sid == root.sid):
+            return ""
+        name = root.backend.name
+        if self.pane.stop_at:
+            return f"{name} in the pane is still closing: press Enter again in a moment"
+        # it may be at work without a sign of it: only the user ends it
+        return f"not sent: {name} is open in the pane. ^C ends it first, ^O goes back to it"
 
     def _target(self) -> chat.Conv | None:
         return next((c for c in self.m.convs if c.id == self.v.target), None)
@@ -836,6 +893,8 @@ class App(top.App):
             return "it belongs to its own terminal and takes no input here", "", ""
         if r.get("uid") != top._uid():
             return "it belongs to another user and takes no input here", "", ""
+        if not str(r.get("source_tool") or "claude").startswith("claude"):
+            return "only sessions of claude can be continued here", "", ""
         t = self.m.transcripts.get(job_id)
         cwd = self.m.info.get(job_id, {}).get("cwd") or (t.cwd if t else "")
         if not _SESSION.fullmatch(sid) or not os.path.isdir(cwd):
@@ -864,9 +923,10 @@ class App(top.App):
             rest = self.pane.keys("".join(k for k in keys if len(k) == 1))
             if rest is None:
                 return
-            self.focus = False
-            if self.attached:
-                self._to_list()
+            left = self.attached
+            self.enter("")  # the CLI goes on
+            if left:
+                self._select(self.pane_job)
                 self.v.msg = "the session stays open: Enter goes back to it, Ctrl+C leaves it running"
             keys = list(rest.replace("\x19", ""))  # ^Y counts only alone, on a request that is on the screen
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
@@ -929,10 +989,14 @@ class App(top.App):
         place = self.bar.place(k)
         if k in ("QUIT", "REDRAW", "NONE"):
             super()._key(k)
+        elif k.startswith("CLICK "):
+            self._click(*map(int, k.split()[1:]))
         elif self.team:
             self.team.key(k)
         elif k == "TEAM":
             self.picker = None
+            if v.chat:
+                self.enter("")
             self.hub.show_team()
         elif k == "DENY":
             self._deny()
@@ -941,7 +1005,8 @@ class App(top.App):
         elif k == "PICK":
             self._pick_open()
         elif k == "BACKTAB":
-            self.hub.next()
+            if not v.chat:
+                self.hub.next()
         elif self.hub.area == "input" and self.completion() and self._complete_key(k):
             pass
         elif not (k in ("PGUP", "PGDN") and self.current_ask()) and self.hub.key(k):
@@ -953,10 +1018,16 @@ class App(top.App):
         elif k in ("PGUP", "PGDN") and self.current_ask():
             step = PANEL_STEP if k == "PGDN" else -PANEL_STEP
             self.panel_scroll = max(0, min(self.panel_scroll + step, self._ask_seen))  # no row is jumped over between two frames
-        elif k in ("UP", "DOWN") and self._line_move(-1 if k == "UP" else 1):
-            pass
+        elif k in ("UP", "DOWN") and not v.buf and not v.chat:
+            self.hub._move(1 if k == "DOWN" else -1)
+        elif k in ("UP", "DOWN") and not v.buf and self.refusal(v.target):  # nothing to write there: it is read
+            super()._key("WHEEL" + k)
+        elif k in ("UP", "DOWN"):
+            if not self._line_move(-1 if k == "UP" else 1):
+                self._recall(k)
         elif k in ("NEXT", "PREV"):
-            self._move(1 if k == "NEXT" else -1)
+            if not v.chat:
+                self._move(1 if k == "NEXT" else -1)
         elif k == "TAB":
             self._tab()
         elif k == "GROUP":
@@ -969,12 +1040,10 @@ class App(top.App):
             self._stop()
         elif k == "OPEN":
             self.open_cli()
-        elif k == "ESC" and not v.buf:
-            if v.chat and self.narrow:
-                v.chat = False
-            else:
-                v.sel = None
-            v.scroll = 0
+        elif k == "LEFT" and v.chat and not v.buf:  # as `claude attach` does; what runs there goes on
+            self.enter("")
+        elif k == "ESC" and v.chat and (self._asks_here() or getattr(self._target(), "state", "") == "running"):
+            self._stop()
         else:
             super()._key(k)
         self.bar.reached(place)
@@ -986,12 +1055,14 @@ class App(top.App):
         elif not v.buf.strip():
             if ask:
                 self._deny()
-            elif _winboard.is_fold(v.sel):
+            elif not v.chat and _winboard.is_fold(v.sel):
                 self.toggle_fold()
-            else:
-                v.chat = True
-                if (job := self.selected()) and not self.aimed():
-                    self.attach(job.id)
+            elif not v.chat and (job := self.selected()):
+                self.enter(job.id)
+            elif v.chat and self.running(v.target)[1]:
+                self.enter(v.target)
+            elif v.chat:
+                v.msg = "another CLI is just being opened: try again in a moment" if self._pending or self.open else self.refusal(v.target)
         elif ask and ask.question:
             if not self._ask_visible or self._ask_at is None or time.monotonic() - self._ask_at < MIN_SHOWN:
                 v.msg = "the question was not on the screen long enough: press Enter again"
@@ -1000,6 +1071,15 @@ class App(top.App):
             v.buf, v.pos = "", 0
         else:
             self.send()
+
+    def _click(self, y: int, x: int) -> None:
+        """On a row of the board: as if it was chosen with the arrows and Enter."""
+        hit = next((i for row, a, b, i in self.v.spots if row == y and a <= x < b), "")
+        if _winboard.is_fold(hit):
+            self._select(hit)
+            self.toggle_fold()
+        elif hit:
+            self.enter(hit)
 
     def toggle_fold(self) -> None:
         if self.v.sel == _winboard.DONE:
@@ -1018,25 +1098,24 @@ class App(top.App):
         v.pos = sum(len(x) + 1 for x in lines[: row + step]) + min(col, len(lines[row + step]))
         return True
 
-    def _view(self) -> None:
+    def _recall(self, k: str) -> None:
+        """Up/Down through what was sent; the text that was in the box comes back below the newest."""
         v = self.v
-        v.scroll = 0
-        if not self.narrow:
-            self.steps_view = not self.steps_view
-        elif not v.chat:
-            v.chat, self.steps_view = True, False
-        elif not self.steps_view:
-            self.steps_view = True
-        else:
-            v.chat = False
+        if self.hidx >= len(self.hist):
+            self._draft = v.buf
+        super()._key(k)
+        if self.hidx >= len(self.hist):
+            v.buf, v.pos = self._draft, len(self._draft)
+
+    def _view(self) -> None:
+        if self.v.chat:
+            self.v.scroll, self.steps_view = 0, not self.steps_view
 
     def _tab(self) -> None:
-        ring = [*self.m.backends, *(c.id for c in self.m.convs)]
-        v = self.v
-        t = ring[(ring.index(v.target) + 1) % len(ring)] if v.target in ring else ring[0]
-        v.target = t
-        if t.startswith("conv:"):
-            v.sel, v.scroll = t, 0
+        """In Flow: the next platform for a new conversation."""
+        ring, v = [*self.m.backends], self.v
+        if not v.chat:
+            v.target = ring[(ring.index(v.target) + 1) % len(ring)] if v.target in ring else ring[0]
 
     def _stop(self) -> None:
         job = self.selected()
@@ -1069,9 +1148,15 @@ class App(top.App):
     def _asks(self) -> list[Ask]:
         return sorted((a for r in self.m.roots for a in r.asks), key=lambda a: a.since)
 
+    def _asks_here(self) -> list[Ask]:
+        """Those of the session on the screen, with its sub-agents."""
+        c = self._target() if self.v.chat else None
+        return [a for a in self._asks() if c and (a.who is c or self._root_of(a) is c)]
+
     def current_ask(self) -> Ask | None:
-        """The request on show: the oldest one, and it stays until it is answered or withdrawn."""
-        asks = self._asks()
+        """The request on show: the oldest one of this session, and it stays until it is answered or withdrawn.
+        Whoever leaves the session has to see it anew."""
+        asks = self._asks_here()
         if not any(a is self._ask for a in asks):
             self._ask = asks[0] if asks else None
             self._ask_at, self._ask_end, self._ask_visible, self.panel_scroll = None, False, False, 0
@@ -1086,7 +1171,7 @@ class App(top.App):
         title = chat.clean(f"{root.backend.name} #{root.n} · {job.group} asks: {ask.tool}")
         text = [*([f"reason: {ask.why}", ""] if ask.why else []), *ask.body.split("\n")]
         keys = "type the answer, Enter sends   ^D deny" if ask.question else "^Y allow once   ^D deny   Enter (empty) deny"
-        return _winboard.Panel(title, [_visible(x) for x in text], keys, len(self._asks()))
+        return _winboard.Panel(title, [_visible(x) for x in text], keys, len(self._asks_here()))
 
     def panel_drawn(self, first: int, stop: int, total: int, width: int) -> None:
         """The board drew these rows of `panel()`. The request counts as shown once every row was drawn, wrapped at one width."""
@@ -1191,8 +1276,8 @@ class App(top.App):
         assert p
         if p.tab == "switch":
             if p.open:
-                self._select(self._open_ids[p.row])
-                v.chat, self.picker, self.hub.area = True, None, "input"
+                self.picker = None
+                self.enter(self._open_ids[p.row])
             return
         name, why = p.platforms[p.platform]
         folder = os.path.abspath(os.path.join(v.cwd, os.path.expanduser(p.folder.strip() or "~")))
@@ -1202,6 +1287,7 @@ class App(top.App):
             v.msg = f"no such directory: {folder}"
         else:
             self.choice[name] = (p.model.strip(), p.playbooks[p.playbook] if name == "claude" else "")
+            self.enter("")
             v.cwd, v.target, v.sel, v.scroll = folder, name, None, 0
             self.picker, self.hub.area = None, "input"
             v.msg = f"type the first message for the new {name} conversation"
@@ -1220,15 +1306,16 @@ class App(top.App):
         return {**opens, **known, "cd": "folder of new conversations"}
 
     def _agents(self, typed: str) -> list[tuple[str, str]]:
-        """(`role: title`, id) of the open conversations and their sub-agents, newest first; then a new one of each platform."""
-        clock, out = time.monotonic(), []
-        for c in reversed(self.m.convs):
+        """(`role: title`, id) of the sub-agents of this session, to name one in a message; in Flow a new one of each platform."""
+        clock, out, c = time.monotonic(), [], self._target() if self.v.chat else None
+        root = c.root if isinstance(c, Kid) else cast("Live | None", c)
+        for c in reversed(root.kids.values() if root else ()):
             job = self.m._conv_job(c, clock)
             name = chat.clip(self.m.scrub(f"{_winboard.team(job, True)}: {job.description or job.platform}"), 60)
             if typed.lower() in name.lower():
                 out.append((name, c.id))
         new = [(f"{n}: new conversation", n) for n, be in self.m.backends.items() if not be.why and n.startswith(typed.lower())]
-        return out[:5] + new
+        return new if not self.v.chat else out[:5]
 
     def _names(self, typed: str) -> list[str]:
         c = self._target()
@@ -1239,7 +1326,7 @@ class App(top.App):
         return self._found[2]
 
     def _complete_at(self, at: tuple[int, int, str]) -> None:
-        """Put the chosen name in, or make the chosen agent the target."""
+        """Put the chosen name in."""
         v, (typed, agents, names) = self.v, self._drawn
         if typed != at[2]:  # nothing was drawn for this text yet
             agents, names = self._agents(at[2]), self._names(at[2])
@@ -1252,10 +1339,12 @@ class App(top.App):
             if be and not getattr(be, "expands", True):  # plain text to this CLI: the agent opens the file itself
                 v.buf, v.pos = v.buf[: at[0]] + v.buf[at[0] + 1 :], v.pos - 1
         else:
-            v.buf, v.pos = v.buf[: at[0]] + v.buf[at[1] :].removeprefix(" "), at[0]
-            self._select(agents[row][1])
-            if v.target in self.m.backends:
+            name, to = agents[row]
+            if to in self.m.backends and not v.chat:
+                v.buf, v.pos, v.target = v.buf[: at[0]] + v.buf[at[1] :].removeprefix(" "), at[0], to
                 v.sel = None
+            else:
+                v.buf, v.pos = _wfiles.insert(v.buf, at[:2], name)
 
     def completion(self) -> list[tuple[str, str]]:
         """The rows of the list: commands without their "/", agents and files with their "@"."""
@@ -1267,7 +1356,9 @@ class App(top.App):
             typed, agents, names = self._drawn
             if typed != at[2]:
                 agents, names = self._agents(at[2]), self._names(at[2])
-            return [(f"@{name}", "talk to it") for name, _ in agents] + [(f"@{chat.clean(n)}", "") for n in names]
+            return [(f"@{name}", "name it in the message" if self.v.chat else "the next message starts it") for name, _ in agents] + [
+                (f"@{chat.clean(n)}", "") for n in names
+            ]
         if not buf.startswith("/") or any(c.isspace() for c in buf):
             return []
         cmds = self._commands()
@@ -1320,12 +1411,8 @@ class App(top.App):
         if m and m[1] not in (root.commands or self.known.get(root.backend.name, {})) and m[1] in root.backend.opens:
             self._open_window(root, m[1])
             return
-        if self.pane and (self.pane_job == root.id or root.sid and self.pane_sid == root.sid):  # never two processes on one session
-            name = root.backend.name
-            if self.pane.stop_at:
-                v.msg = f"{name} in the pane is still closing: press Enter again in a moment"
-            else:  # it may be at work without a sign of it: only the user ends it
-                v.msg = f"not sent: {name} is open in the pane. ^C ends it first, ^O goes back to it"
+        if why := self._pane_has(root):
+            v.msg = why
             return
         busy = root.state == "running"
         sent = root.tell(conv, text) if isinstance(conv, Kid) else root.send(text)
@@ -1338,9 +1425,9 @@ class App(top.App):
             v.msg = "queued: it is sent when the running turn ends"
         self.hist.append(v.buf)
         self.hidx = len(self.hist)
-        v.buf, v.pos = "", 0
-        v.target = v.sel = conv.id
-        v.chat, v.scroll, v.only_run = True, 0, False
+        v.buf, v.pos, v.scroll, v.only_run = "", 0, 0, False
+        if not v.chat or v.target != conv.id:
+            self.enter(conv.id)
 
     def _unusable(self, be: chat.Backend) -> bool:
         """Say why nothing can be sent. While the CLI is still being checked, right after the start, Enter is only put off."""
@@ -1359,7 +1446,8 @@ class App(top.App):
         busy = self.picker or self.team or self.focus or self.hub.small or self.hub.area != "input" or self.hub.gate or self._asks()
         if busy or then != [self.v.target, self.v.buf]:
             self._early = None
-            self.v.msg = "not sent: something changed since. Press Enter again" if self.v.buf else ""
+            left = self.v.buf or self.drafts.get("")
+            self.v.msg = "not sent: something changed since. Press Enter again" if left else ""
         elif be.why == "checking":
             return False
         else:
@@ -1373,9 +1461,10 @@ class App(top.App):
         if self._elsewhere():
             if self.attach(v.target):  # the text stays in the input
                 return None
-            why, sid, cwd = self._check(v.target)  # not the cached answer: a second process must never start
+            why, sid, cwd = got = self._check(v.target)  # not the cached answer: a second process must never start
+            self._resume[v.target] = (time.monotonic(), got)
             if why:
-                v.msg = why
+                v.msg = f"not sent: {self.refusal(v.target)}"
                 return None
             old = next((r for r in self.m.roots if r.sid == sid), None)
             if old:
@@ -1465,7 +1554,7 @@ class App(top.App):
 
     def _to_list(self) -> None:
         """From an attached session back to its row in Flow."""
-        self.focus, self.hub.tab, self.v.chat = False, 0, False
+        self.enter("")
         self._select(self.pane_job)
 
     def _in_pane(self, job_id: str) -> bool:
@@ -1502,6 +1591,8 @@ class App(top.App):
             else:
                 self.open = (cast(Driver, self.m.backends["claude"]).interactive(sid), cwd, dict(os.environ))
                 self.pane_job, self.pane_sid = job.id, sid
+                if not v.chat:
+                    self.enter(job.id)
 
     def aimed(self) -> str:
         """The platform that ^O opens: the marked one, or without a selection that of the text box. "" = it is for the agent on show."""
@@ -1526,7 +1617,7 @@ class App(top.App):
             if self.pane.stop_at:
                 v.msg = f"{self.pane_hint.split(' ')[0]} in the pane is still closing: try again in a moment"
             elif there and there.backend.name == be.name:
-                self.focus = True
+                self.enter(self.pane_job)
             else:
                 v.msg = f"{self.pane_hint.split(' ')[0]} is still open: end it first. Enter on its row goes back to it"
             return
@@ -1552,9 +1643,11 @@ class App(top.App):
             return
         if root not in self.m.roots:
             self.m.roots.append(root)
-        v.target = v.sel = root.id
-        v.only_run = self.hub.only = False  # else its row, and with it the way back, may be hidden
-        v.buf, v.pos, v.chat, v.scroll = ("", 0, True, 0) if command else (v.buf, v.pos, v.chat, v.scroll)
+        self.hub.only = v.only_run = False  # else its row, and with it the way back, may be hidden
+        if command:
+            v.buf, v.pos = "", 0
+        if not v.chat or v.target != root.id:
+            self.enter(root.id)
         root.release()
         self._pending, self._command = root, command
         v.msg = f"opening {name} when its process has exited (up to {EXIT_SECS} s)…"
@@ -1669,13 +1762,12 @@ class App(top.App):
     # -- for the board --
 
     def draw(self, h: int, w: int) -> list[top.Op]:
-        self.narrow = _whub.low(h, w)
         self._ask_visible = False
         at = _wfiles.token(self.v.buf, self.v.pos)
         self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
         ops = _whub.draw(self, h, w)
-        flow = not (self.picker or self.team or self.hub.tab or self.hub.kanban or self.hub.small or self.bar.state == "list")
-        self._seen = self.selected() if flow and (self.v.chat or not self.narrow) else None
+        flow = self.v.chat and not (self.picker or self.team or self.focus or self.hub.small or self.bar.state == "list")
+        self._seen = self.selected() if flow else None
         return ops
 
     def everyone(self) -> list[top.Job]:
@@ -1704,8 +1796,8 @@ class App(top.App):
         if self._elsewhere():
             if self.running(t)[1]:
                 return f"@claude ({'running' if t.startswith('main:') else 'its lead runs'}: Enter opens it)"
-            return "@nobody" if self.resumable(t)[0] else "@claude (resume)"
-        return f"@{t if t in self.m.backends else next(iter(self.m.backends), 'nobody')} (new)"
+            return "view only" if self.resumable(t)[0] else "@claude (resume)"
+        return f"new {t if t in self.m.backends else next(iter(self.m.backends), 'nobody')} conversation"
 
     def items(self, job: top.Job) -> list[chat.Item]:
         if job.conv:
@@ -1762,6 +1854,10 @@ class App(top.App):
         return out
 
     def note(self, job: top.Job) -> str:
+        if isinstance(job.conv, Kid):
+            c, root = job.conv, job.conv.root
+            if root.backend.relays and not root.mem.get("direct", {}).get(c.key):
+                return f"messages go through its parent, {root.backend.name} #{root.n}, which is asked to pass them on"
         if job.conv:
             return ""
         if self.running(job.id)[1]:
@@ -1803,7 +1899,7 @@ class App(top.App):
         elif self._elsewhere():
             job, folder = self.running(v.target)[1:]
             why, sid, cwd = self.resumable(v.target)
-            text = f"nobody: {why}" if why else f"resume claude session {sid[:8]} · {top._tilde(cwd)}"
+            text = "" if why else f"sending resumes claude session {sid[:8]} · {top._tilde(cwd)}"
             if job:
                 text = f"running claude session {job} · {top._tilde(folder)}"
         else:

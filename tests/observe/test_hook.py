@@ -61,8 +61,14 @@ def test_source_tool_cli_arg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setenv("AGENT_EVENTS_DIR", str(tmp_path))
     line = json.dumps(by("SessionStart")).encode()
-    for argv, want in (([], "claude-code"), (["--source-tool", "codex"], "codex"), (["--source-tool=opencode"], "opencode"),
-                       (["--source-tool", "bogus"], "unknown"), (["--source-tool"], "claude-code"), (["--other", "x"], "claude-code")):
+    for argv, want in (
+        ([], "claude-code"),
+        (["--source-tool", "codex"], "codex"),
+        (["--source-tool=opencode"], "opencode"),
+        (["--source-tool", "bogus"], "unknown"),
+        (["--source-tool"], "claude-code"),
+        (["--other", "x"], "claude-code"),
+    ):
         monkeypatch.setattr(sys, "stdin", type("S", (), {"buffer": io.BytesIO(line)})())
         for f in tmp_path.glob("events-*.jsonl"):
             f.unlink()
@@ -182,7 +188,11 @@ def test_append_forces_group_read_despite_umask(tmp_path: Path) -> None:
 
 def test_meta_masks_full_string_before_truncating() -> None:
     secret = "sk-abcdefgh12345678"
-    p = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"prompt": "x" * 195 + secret, "description": "d" * 195 + secret}}
+    p = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "x" * 195 + secret, "description": "d" * 195 + secret},
+    }
     meta = hook.build_event(p, NOW)["meta"]
     for k in ("prompt_head", "description"):
         assert "sk-" not in meta[k] and len(meta[k]) <= 200, (k, meta[k])
@@ -199,7 +209,10 @@ def test_read_payload_cap_and_drain() -> None:
 
 
 def test_oversize_payload_head_fields() -> None:
-    head = b'{"session_id":"S9","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"T9","agent_id":"A9","tool_response":"' + b"z" * 100
+    head = (
+        b'{"session_id":"S9","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"T9","agent_id":"A9","tool_response":"'
+        + b"z" * 100
+    )
     p = hook.head_payload(head)
     assert p == {"session_id": "S9", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "T9", "agent_id": "A9"}
     assert hook.head_payload(b"garbage") is None
@@ -315,7 +328,11 @@ def test_subprocess_missing_sibling_still_silent_exit_zero(py: str, tmp_path: Pa
 @pytest.mark.parametrize("py", INTERPRETERS)
 def test_subprocess_oversize_stdin_emits_metadata_only_event(py: str, installed: Path, tmp_path: Path) -> None:
     spool = tmp_path / "spool"
-    body = b'{"session_id":"S1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"T1","tool_response":"' + b"q" * ((16 << 20) + 5000) + b'"}'
+    body = (
+        b'{"session_id":"S1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"T1","tool_response":"'
+        + b"q" * ((16 << 20) + 5000)
+        + b'"}'
+    )
     r, _ = run_hook(py, installed, body, str(spool), tmp_path)
     assert r.returncode == 0 and r.stdout == b"" and r.stderr == b""
     (ev,) = [json.loads(x) for f in spool.glob("events-*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]
