@@ -159,8 +159,9 @@ def test_names_that_cannot_be_typed_are_left_out(tmp_path: Path, repo: bool) -> 
         git(tmp_path, "init", "-q")
     nfd = unicodedata.normalize("NFD", "chú.txt")
     make(tmp_path, "ok", nfd, "a\x1b[2Jb", "a\nb", "a\tb", 'a"b', "a\u202eb", "a\u200bb", "bad\x07/inner")
-    with open(os.fsencode(tmp_path) + b"/\xff", "wb"):
-        pass
+    if sys.platform != "darwin":  # it refuses such a name
+        with open(os.fsencode(tmp_path) + b"/\xff", "wb"):
+            pass
     assert wf.load(str(tmp_path)) == sorted(["ok", nfd])
 
 
