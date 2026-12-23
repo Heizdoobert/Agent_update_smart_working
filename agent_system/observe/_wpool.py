@@ -20,7 +20,7 @@ import time
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from agent_system.observe import _wteam, chat, redact
+from agent_system.observe import _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Kid, Live
 from agent_system.observe._wrole import SHORT
 
@@ -86,8 +86,8 @@ def masked(text: str) -> str:
 
 
 def where(cwd: str) -> str:
-    """The folder of the pool for a work folder."""
-    real = os.path.normcase(os.path.realpath(cwd))
+    """The folder of the pool for a work folder; a role in a worktree of its own shares that of the folder it was made for."""
+    real = os.path.normcase(_wtree.home(os.path.realpath(cwd)))
     name = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()[:16]
     return os.path.join(os.path.dirname(_wteam.path()), "pool", name)
 
@@ -230,6 +230,8 @@ class Pool:
         said = masked(said)
         if len(said) > RESULT:
             said = f"{said[:RESULT]}\n[{len(said) - RESULT} more characters in its session]"
+        if not isinstance(conv, Kid):
+            said = f"{said}\n\n{_wtree.note(conv.cwd)}".strip()
         run.state, run.ended, run.result, run.needs = conv.state, time.time(), said, ""
         if isinstance(conv, Kid) and conv.prepares:
             run.chief = "role"

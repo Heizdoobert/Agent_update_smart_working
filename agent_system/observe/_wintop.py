@@ -1981,6 +1981,7 @@ class App(top.App):
             if bad or seen != self.hub.seen:  # another team than the one BINDING shows
                 v.msg = f"nothing sent: {bad or 'team.json changed on disk'}; /team opens the team"
                 return None
+            cfg, bad = _wteam.apart(cfg, v.cwd)
             args = _wteam.launch_args(cfg, self.m.pool.file(v.cwd))
             if not args:
                 v.msg = "every role of the team is off: /team opens it"
@@ -1997,6 +1998,7 @@ class App(top.App):
         conv = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
         conv.team = playbook == _wteam.NAME
         conv.away = _wteam.away(cfg) if conv.team else {}
+        conv.trees = conv.team and any(own.get("worktree") for own in cfg.values())
         conv.egg = _wteam.egg(cfg) if conv.team else None
         conv.playbook = "" if conv.team else playbook
         v.msg = bad

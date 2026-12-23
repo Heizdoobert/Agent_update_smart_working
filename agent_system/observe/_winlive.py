@@ -247,6 +247,7 @@ class Live(chat.Conv):
         self.model = ""
         self.team = False  # its main agent is the Chief of Staff of _wteam
         self.away: dict[str, tuple[str, str]] = {}  # roles of that team on another CLI -> (platform, model)
+        self.trees = False  # those of them that write work in a git worktree of their own
         self.duty: Duty | None = None  # the conversation itself has a role of the team
         self.egg: tuple[str, str] | None = None  # platform and model of Dr. Eggbot, who prepares each job of a role first
         self.prep: Any = None  # he is at work on the message that is to be sent: `_wegg.Prep`
