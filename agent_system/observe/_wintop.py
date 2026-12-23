@@ -681,9 +681,11 @@ class App(top.App):
         if self.focus and self.pane:
             if "REDRAW" in keys:
                 self.redraw = True
-            if self.pane.keys("".join(k for k in keys if len(k) == 1)) is not None:
-                self.focus = False
-            return
+            rest = self.pane.keys("".join(k for k in keys if len(k) == 1))
+            if rest is None:
+                return
+            self.focus = False
+            keys = list(rest.replace("\x19", ""))  # ^Y counts only alone, on a request that is on the screen
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
             self.m.looked[self._seen.id] = self._seen.token
         if keys == ["\x19"] and not self.paste:

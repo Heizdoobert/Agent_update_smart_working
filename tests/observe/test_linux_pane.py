@@ -452,3 +452,12 @@ def test_a_paste_marker_cut_between_two_reads(tmp_path: Path) -> None:
     assert p.paste
     p.stop(0)
     wait(p.ended)
+
+
+def test_what_is_typed_after_the_way_back_is_kept(tmp_path: Path) -> None:
+    a = window(tmp_path)
+    a.feed([*"/hooks", "\r"])
+    a.start_pane(30, 120)
+    a.feed([*"\x1b[200~a\x1db\x1b[201~\x1dhi\x19 there\x1b[A"])  # the first ^] is pasted text
+    assert not a.focus and a.v.buf == "hi there"
+    a.close()
