@@ -796,6 +796,9 @@ class App(top.App):
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
         self.choice: dict[str, tuple[str, str]] = {}  # backend -> (model, playbook) picked for new conversations
         self.beep: Any = lambda: None
+        self.told: dict[str, tuple[str, bool]] = {}  # job id -> (how it stood, it needed the user), at the last look
+        self._heard = False  # what was there at the start has been taken note of, without a word
+        self._alert = ""  # the last alert that was put on the status line
         self.fresh = self.v.target  # the platform of a new conversation, while a session is on the screen
         self.drafts: dict[str, tuple[str, int]] = {}  # text not sent yet: of each session, "" = of Flow
         self._draft = ""  # what was in the box before Up went through the history
@@ -2180,6 +2183,7 @@ class App(top.App):
     def returned(self, argv: list[str]) -> None:
         c, self._opened = self._opened, None
         if c:
+            self.told.pop(c.id, None)  # back from its CLI is not an end to ring for
             name = c.backend.name
             read = c.backend.reread(c)
             if not read and _whub.blank(c):  # nothing was said there
@@ -2199,6 +2203,7 @@ class App(top.App):
         for r in self.m.roots:
             if r.commands:
                 self.known[r.backend.name] = r.commands
+        news: list[str] = []
         now = time.monotonic()
         if now - self._polled >= 0.5:
             self._polled = now
@@ -2210,10 +2215,16 @@ class App(top.App):
         if now - self._waited >= 1:
             self._waited = now
             changed |= self.m.look_up_waits()
+            news += self._news()
         for a in self._asks():
             if "beeped" not in a.__dict__:
-                a.__dict__["beeped"] = changed = True
-                self.beep()
+                a.__dict__["beeped"] = True
+                news.append(f"{a.who.backend.name} #{a.who.n} needs you")
+        if news:  # one bell for all that came at once
+            changed = True
+            self.beep()
+            if self.v.msg in ("", self._alert):  # what answers a key stays
+                self.v.msg = self._alert = news[0] + (f" (+{len(news) - 1} more)" if len(news) > 1 else "")
         if self.pane:
             changed |= self.pane.pump() and self.pane.shown
             if self.pane.ended():
@@ -2221,6 +2232,37 @@ class App(top.App):
                 changed = True
         changed |= self._stopped()
         return self._send_early() or self._open_pending() or changed
+
+    def _news(self) -> list[str]:
+        """What began to need the user, finished or failed since the last look; nothing of what was there at the start."""
+        news: list[str] = []
+        told: dict[str, tuple[str, bool]] = {}  # only what is there now: a wait that is gone and back is new
+        for j in cast("list[Job]", self.m.jobs()):
+            was, needed = self.told.get(j.id, ("", False))
+            if j.needs_you:  # a request of a conversation of this window is told by itself, in `pump`
+                root: Any = getattr(j.conv, "root", j.conv)
+                if not needed and not (root and any(a.who is j.conv for a in root.asks)):
+                    news.append(f"{j.description[:40]}: needs you")
+                told[j.id] = was, True
+                continue
+            end = j.state if j.state in ("running", "done", "failed") else ""
+            if not j.conv and end != "running":
+                if cast(dict[str, Any], j.row).get("uid") != top._uid():
+                    end = ""
+                elif j.id.startswith("main:") and end != "failed":
+                    end = "done" if j.id in self.m.turns else ""  # its turn ended; closing it later says nothing new
+            if end in ("done", "failed") and end != was:
+                if j.conv:
+                    fresh = end == "failed" or was == "running"
+                else:  # by the time of its event: history that is read now stays silent
+                    row = cast(dict[str, Any], j.row)
+                    fresh = _epoch(row.get("ended_at") or row.get("updated_at")) >= self.m.born
+                if fresh:
+                    news.append(f"{j.description[:40]}: {'finished' if end == 'done' else 'failed'}")
+            told[j.id] = end, False
+        self.told = told
+        quiet, self._heard = not self._heard, self.m.loaded
+        return [] if quiet else news
 
     def _stamp(self) -> None:
         """When each conversation last changed, and when its items appeared and ended (the CLIs send no times)."""
@@ -2486,7 +2528,8 @@ def run(args: argparse.Namespace) -> int:
     app = App(m, os.path.abspath(args.cwd), extra, True)
     import curses
 
-    app.beep = curses.beep
+    if not args.no_bell:
+        app.beep = curses.beep
     app.hub.start()
     app.usage.start()
     top.run_tui(app)
