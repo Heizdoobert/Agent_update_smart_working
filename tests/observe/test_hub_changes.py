@@ -83,9 +83,9 @@ def test_without_commits_detached_and_no_git(folder: Path, tmp_path: Path) -> No
     fresh = tmp_path / "fresh"
     fresh.mkdir()
     git(fresh, "init", "-q", "-b", "main")
-    (fresh / "s.txt").write_text("staged\n")
+    (fresh / "s.txt").write_bytes(b"staged\n")
     git(fresh, "add", ".")
-    (fresh / "s.txt").write_text("then changed\n")
+    (fresh / "s.txt").write_bytes(b"then changed\n")
     head, lines = read(fresh)
     assert head == "No commits yet on main · 1 changed, 0 new" and lines and "+then changed" in lines
 
@@ -138,7 +138,7 @@ def test_long_lines_go_on_and_the_position_stays(folder: Path) -> None:
 def test_secrets_are_masked_before_the_diff_is_cut(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     token, key = "ghp_" + "a1B2" * 9, "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIhunter\n" * 40 + "-----END RSA PRIVATE KEY-----\n"
     git(folder, "checkout", "-qb", f"use-{token}")
-    (folder / "a.txt").write_text(f"api_key = {token}\n{key}after\n")
+    (folder / "a.txt").write_bytes(f"api_key = {token}\n{key}after\n".encode())
     (folder / f"new-{token}.txt").write_text("x")
     repo = _whub.Repo()
     head, lines = read(folder, repo)
@@ -337,4 +337,4 @@ def test_branch_and_counts_are_whole_in_a_small_window(folder: Path) -> None:
     repo = _whub.Repo()
     read(folder, repo)
     first = screen(str(folder), repo, 20, 70)[0].split("\n")[1]
-    assert "/work  main · 1 changed, 0 new" in first and "PgUp/PgDn" in first and first.split()[0].startswith("…")
+    assert f"{os.sep}work  main · 1 changed, 0 new" in first and "PgUp/PgDn" in first and first.split()[0].startswith("…")
