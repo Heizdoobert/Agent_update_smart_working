@@ -54,8 +54,8 @@ def render(symbols: list[Symbol]) -> str:
     return "\n".join(lines)
 
 
-def _grep_text(data: dict[str, Any], cwd: str) -> tuple[str, str | None] | None:
-    """(grep output, default path for single-file output) for a grep call, else None."""
+def _grep_text(data: dict[str, Any], cwd: str) -> tuple[str, str | None, str] | None:
+    """(grep output, default path for single-file output, folder the paths are relative to) for a grep call, else None."""
     tool, ti, resp = data.get("tool_name"), data.get("tool_input"), data.get("tool_response")
     if not isinstance(ti, dict):
         return None
@@ -64,17 +64,20 @@ def _grep_text(data: dict[str, Any], cwd: str) -> tuple[str, str | None] | None:
         cmd = ti.get("command")
         if not isinstance(cmd, str) or not _may_grep(cmd):
             return None
-        from agent_system.grephook.parse import default_path_from_command, is_grep_command  # lazy: keep the non-grep path cheap
+        from agent_system.grephook.parse import default_path_from_command, is_grep_command, search_dir  # lazy: keep the non-grep path cheap
 
         if not is_grep_command(cmd, powershell):
             return None
+        where = search_dir(cmd, cwd, powershell)
+        if where is None:  # no symbols are better than those of a same-named file elsewhere
+            return None
         text = resp.get("stdout") if isinstance(resp, dict) else resp
-        return (text, default_path_from_command(cmd, cwd, powershell)) if isinstance(text, str) else None
+        return (text, default_path_from_command(cmd, where, powershell), where) if isinstance(text, str) else None
     if tool == "Grep" and ti.get("output_mode") == "content":
         text = resp.get("content") if isinstance(resp, dict) else resp
         path = ti.get("path")
         single = path if isinstance(path, str) and ti.get("-n", True) and os.path.isfile(os.path.join(cwd, path)) else None
-        return (text, single) if isinstance(text, str) else None
+        return (text, single, cwd) if isinstance(text, str) else None
     return None
 
 
@@ -84,12 +87,13 @@ def build_context(data: dict[str, Any]) -> str:
     got = _grep_text(data, cwd)
     if got is None:
         return ""
+    text, default_path, cwd = got
     from agent_system.grephook.enclose import enclose, supported
     from agent_system.grephook.parse import parse_hits
 
     deadline = time.monotonic() + DEADLINE_S
     symbols: list[Symbol] = []
-    for n, (path, lines) in enumerate(parse_hits(got[0], cwd, got[1], deadline, supported).items()):
+    for n, (path, lines) in enumerate(parse_hits(text, cwd, default_path, deadline, supported).items()):
         if n >= MAX_FILES or time.monotonic() > deadline:
             break
         symbols += enclose(path, lines, cwd)
