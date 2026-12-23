@@ -295,6 +295,7 @@ class View:
     fresh: int = 0  # lines that arrived below while scrolled up
     total: tuple[Any, int] = (None, 0)
     tick: int = 0  # 10 per second
+    moving: bool = False  # something on the board of the one-window app is animated
     hide: int = 0  # characters at the end of the stream not typed yet
     buf: str = ""
     pos: int = 0
@@ -957,8 +958,12 @@ def run_tui(app: App) -> None:
             if sys.platform == "win32" and _wintui.resized(curses, scr):  # KEY_RESIZE can be missed
                 scr.clear()
                 dirty = True
-            moving = v.hide > 0 or not m.loaded or any(j.state == "RUN" for j in m.jobs(True))
-            if dirty or (moving and v.tick != old) or v.tick // 5 != old // 5:
+            if draw:  # four frames a second while an agent is at work, else one for the clocks
+                due = not m.loaded or v.tick // 10 != old // 10 or (v.moving and v.tick * 2 // 5 != old * 2 // 5)
+            else:
+                due = v.hide > 0 or not m.loaded or any(j.state == "RUN" for j in m.jobs(True))
+                due = (due and v.tick != old) or v.tick // 5 != old // 5
+            if dirty or due:
                 h, w = scr.getmaxyx()
                 app.page = max(3, h // 3)
                 scr.erase()

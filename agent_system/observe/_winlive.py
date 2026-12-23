@@ -290,6 +290,7 @@ class Live(chat.Conv):
         shown, prompt = self.waiting.pop(0)
         self.add(chat.Item("user", shown))
         self.state, self.error, self.started, self.stop_at, self.kills = "running", "", time.monotonic(), 0.0, 0
+        self.asked = self.started
         self.emit(self, "Start", "")
         if self.proc or self._start():
             self.backend.prompt(self, prompt)

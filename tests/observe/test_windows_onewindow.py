@@ -560,7 +560,7 @@ def test_progress_parts_of_a_playbook_and_of_helpers(tmp_path: Path) -> None:
         return next(j for j in jobs(a) if j.conv is conv)
 
     name, parts = a.progress(job())
-    assert name == "sub-agents" and [p.state for p in parts] == ["running", "done"]
+    assert name == "this request" and [p.state for p in parts] == ["running", "done"]
     conv.playbook = "bug-fix"
     name, parts = a.progress(job())
     assert name == "bug-fix" and [p.state for p in parts[:3]] == ["done", "running", "todo"] and parts[1].role == "debugger"

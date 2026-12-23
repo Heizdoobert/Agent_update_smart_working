@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 DONE = "done:fold"  # pseudo id of the "done N" line: selectable, Enter toggles `show_done`
 FINISHED = ("done", "failed", "stopped")
 WIDE = 90  # below this there is one column
+STALL = 60  # seconds without any activity after which a bar stands still
 OLD = "old:"  # pseudo ids of the "N old" lines of the role view: this and the role
 BLANK: list[Line] = [[]]
 
@@ -376,30 +377,56 @@ def _tier(model: str) -> str:
     return m[0] if m else model
 
 
-def _bar(j: Job) -> str:
-    """How far it is, from its own steps or tasks only: `[##>--] 3/5 fix`. Never full while it still runs."""
-    step = clean(str(getattr(j, "step", "") or ""))
-    progress: tuple[int, int | None] | None = getattr(j, "progress", None)
-    if not progress:
-        return step
-    done, total = progress
-    unit = getattr(j, "unit", "steps")
-    if not total:
-        return step or f"{done} {unit} done"
-    live = j.state == "running"
-    if live and done >= total:
-        return step
-    n = 5 * min(done, total) // total
-    cells = "#" * n + ((">" if live else "-") + "-" * (4 - n) if n < 5 else "")
-    return f"[{cells}] {step or f'{done}/{total} {unit}'}".rstrip()
+def frame_of(tick: int) -> int:
+    """Four animation frames a second, from ten ticks."""
+    return tick * 2 // 5
 
 
-def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me: bool, tick: int, tree: bool) -> None:
+def moves(j: Job) -> bool:
+    """It runs and did something just now (or a tool or helper of it is at work): only then its bar may move."""
+    return j.state == "running" and not j.needs_you and j.quiet is None and getattr(j, "idle", 0.0) < STALL
+
+
+def gauge(j: Job, frame: int, cells: int = 8) -> tuple[str, str, str]:
+    """(bar, percent, word) of a job. A percent only from its own finished steps or tasks, and 100% only once it is done;
+    without a total the bar slides while the job is active. Every state has its own fill, so none needs its colour."""
+    progress: tuple[int, int | None] = getattr(j, "progress", None) or (0, None)
+    done, total = progress[0], progress[1] or 0
+    known = total > 0 and not (j.state == "running" and done >= total)  # all ticked off but still at work: not 100%
+    count = f"{done}/{total}" if total else f"{done} done" if done else ""
+    live = moves(j)
+    if j.needs_you:
+        fill, word = "!", "needs"
+    elif j.state == "failed":
+        fill, word = "x", "failed"
+    elif j.state == "stopped":
+        fill, word = " ", "stopped"
+    elif j.state == "done":
+        fill, word = "-" if known else "#", "done"
+    elif j.state == "stale" or j.quiet is not None:
+        fill, word = ".", "stale" if j.state == "stale" else "quiet"
+    elif j.state == "running":
+        fill, word = "-" if live else ".", count if live else "silent"
+    elif known:
+        fill, word = "-", j.state
+    else:
+        return "", "", ""
+    if known:
+        n = cells * min(done, total) // total
+        return f"[{'#' * n}{fill * (cells - n)}]", f"{100 * min(done, total) // total}%", word
+    if not live:
+        return f"[{fill * cells}]", "", word
+    span = cells - 2
+    at = span - abs(frame % (2 * span) - span)  # there and back
+    return f"[{' ' * at}=={' ' * (span - at)}]", "", word
+
+
+def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me: bool, tick: int) -> None:
     j = row.job
     assert j
     sign, colour, word = _sign(j)
-    if sign == "*":
-        sign = "*/|\\"[tick // 5 % 4]  # it moves while the agent runs
+    if sign == "*" and moves(j):
+        sign = "*/|\\"[frame_of(tick) % 4]  # it moves while the agent runs
     bg = "_row" if me else ""
     if me:
         for k in range(lines):
@@ -407,18 +434,20 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     end = x + width
     secs = _secs(j, dt.datetime.now(dt.UTC))
     tail: Line = []
-    bar = _bar(j)
+    wide = width >= 60
+    bar, percent, state = gauge(j, frame_of(tick), 8 if wide else 4)
     tools = getattr(j, "tools", None)
     count = f"{tools} tool{'s' if tools != 1 else ''}" if isinstance(tools, int) else ""
-    if bar and width >= 60:
-        tail.append((f"  {clip(bar, 24)}", "purple" + bg))
-    if tree and width >= 60:
-        tail.append((f" {word:>9}", colour + bg))
-    if width >= 80:
+    # every column has one width, so the bars of all rows stand under each other
+    tint = ("purple" if sign != "!" and j.state == "running" and j.quiet is None else colour) + bg
+    tail.append((f" {bar:<10} {percent:>4} {clip(state, 7):<7}" if wide else f" {bar:<6} {percent:>4}", tint))
+    if width >= 100:
         tail.append((f" {count:>10}", "comment" + bg))
-    if j.model:
-        tail.append((f"  {clip(_tier(clean(j.model)), 10)}", "cyan" + bg))
-    tail.append((f" {_ago(secs) if secs is not None else '':>5}", "comment" + bg))
+    if wide:
+        tail.append((f" {clip(_tier(clean(j.model or '')), 8):<8}", "cyan" + bg))
+        tail.append((f" {_ago(secs) if secs is not None else '':>5}", "comment" + bg))
+    else:  # the title needs the room: the time goes to the second line
+        count = " ".join(filter(None, (count, _ago(secs) if secs is not None else "")))
     tx = end - _width(tail)
     c.put(y, tx, tail, end)
     mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (f"{sign} ", ("hi" if colour == "yel" else colour + "b") + bg)]
@@ -435,11 +464,14 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
         what = [("result: " if j.result else word, "comment"), (j.result, "red" if j.state == "failed" else "")]
     elif j.quiet is not None:
         what = [(f"quiet {_ago(j.quiet)}: ", "yel"), (j.now, "comment")]
+    elif j.state == "running" and not moves(j):
+        what = [(f"no activity for {_ago(getattr(j, 'idle', 0.0))}: ", "yel"), (j.now, "comment")]
     else:
         what = [("now: " if j.now else word, "comment"), (j.now, "")]
-    if bar and width < 60:
-        what = [(f"{bar} · ", "purple"), *what]
-    if count and width < 80 and j.state not in FINISHED:
+    step = clean(str(getattr(j, "step", "") or ""))
+    if step and j.state not in FINISHED:
+        what = [(f"step {step} · ", "purple"), *what]
+    if count and width < 100 and (j.state not in FINISHED or not wide):
         c.put(y + 1, end - len(count), [(count, "comment" + bg)], end)
         end -= len(count) + 1
     c.put(y + 1, x + 1, [(row.second, "dark"), *((t.split("\n")[0], s) for t, s in what)], end, bg)
@@ -458,7 +490,7 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
     at = next((i for i, r in enumerate(entries) if r.id and r.id == sel), 0)
     if height < 4:  # under a request panel: the selected job only
         if entries[at].job and height > 0:
-            _job_lines(c, y, x, width, height, entries[at], job is not None, v.tick, app.tree)
+            _job_lines(c, y, x, width, height, entries[at], job is not None, v.tick)
         return
     sizes = [2 if r.job else 1 for r in entries]
     if sum(sizes) > height:  # what is over needs its second line least
@@ -478,7 +510,7 @@ def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x
             break
         me = bool(r.id) and r.id == sel
         if r.job:
-            _job_lines(c, yy, x, width, sizes[i], r, me, v.tick, app.tree)
+            _job_lines(c, yy, x, width, sizes[i], r, me, v.tick)
         else:
             if me:
                 c.raw(yy, x, " " * width, "base_row")
@@ -638,14 +670,15 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     end = x + width
     now = next((i for i, p in enumerate(parts) if p.state in ("needs", "quiet", "running", "failed")), None)
     head: Line = [("PROGRESS", "purpleb"), (f"  {clean(name)}", "bold")]
-    bar = _bar(job)
+    bar = " ".join(filter(None, gauge(job, frame_of(app.v.tick)))) if getattr(job, "progress", None) else ""
+    step = clean(str(getattr(job, "step", "") or ""))
     if bar:
-        head.append((f"  {bar}", "purple"))
+        head.append((f"  {bar}{f' · step {step}' if step and job.state == 'running' else ''}", "purple"))
     else:
         counts = ((s, sum(p.state == s for p in parts)) for s in _MARKS)
         head.append(("  " + "  ".join(f"{n} {'needs you' if s == 'needs' else s}" for s, n in counts if n), "comment"))
     if height < 24:
-        if now is not None and parts[now].title not in bar:
+        if now is not None and parts[now].title not in step:
             head.append((f"  {parts[now].title}", "comment"))
         c.put(y, x, head, end)
         return 1
@@ -715,7 +748,7 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
         if not items:
             blocks.append([[("Nothing said yet. Type below and press Enter.", "comment")]])
         if conv and conv.state == "running" and conv.started:
-            spin = "|/-\\"[v.tick // 2 % 4]  # the console fonts lack the round ones
+            spin = "|/-\\"[frame_of(v.tick) % 4]  # the console fonts lack the round ones
             blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}  (^C stops)", "green")]])
     fixed = sum(map(len, blocks))
     total = fixed + len(tools)
@@ -933,6 +966,7 @@ def draw(app: App, h: int, w: int) -> list[Op]:
     c = _Canvas(h, w)
     jobs = app.jobs()
     job = selected(jobs, v)
+    v.moving = any(moves(j) for j in jobs)
     _header(c, app, jobs)
 
     # the input box and the notice line above it

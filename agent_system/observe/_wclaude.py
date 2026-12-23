@@ -76,6 +76,10 @@ class Claude(_winlive.Driver):
         argv += ["--include-partial-messages", "--forward-subagent-text", "--replay-user-messages", "--permission-prompt-tool", "stdio"]
         return [*argv, *(["--resume", sid] if sid else [])]
 
+    def env(self, conv: _winlive.Live) -> dict[str, str]:
+        """Newer models get no task list tools without this, and then nothing tells how far they are."""
+        return {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", **super().env(conv)}
+
     def interactive(self, sid: str) -> list[str]:
         return ["claude", "--resume", sid]
 

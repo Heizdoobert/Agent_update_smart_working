@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import time
 import unicodedata
 from typing import Any, cast
@@ -284,7 +285,7 @@ def test_a_call_still_streaming_and_a_search_in_a_folder() -> None:
 def test_plan_progress_and_a_helpers_prompt() -> None:
     plan = Job("p", description="Ship it")
     plan.progress = (2, 5)  # type: ignore[attr-defined]
-    assert "2/5 steps" in render(App([plan]), 30, 100)
+    assert "40%" in render(App([plan]), 30, 100)
     app = App([Job("r"), Job("k", 1)], [chat.Item("user", "look at this")])
     app.v.sel = "k"
     assert "task > look at this" in render(app, 30, 120)
@@ -448,16 +449,41 @@ def test_role_view_groups_by_role_and_session_with_the_urgent_ones_first() -> No
     assert a.v.sel == "other work"
 
 
-def test_progress_is_never_full_while_it_runs() -> None:
-    def bar(state: str, progress: Any, step: str = "") -> str:
+def test_a_percent_counts_finished_items_and_is_never_invented() -> None:
+    def gauge(state: str, progress: Any = None, frame: int = 0, **more: Any) -> tuple[str, str, str]:
         j = Job("x", state=state)
-        j.__dict__.update(progress=progress, step=step, unit="steps")
-        return wb._bar(cast(Any, j))
+        j.__dict__.update(progress=progress, **more)
+        return wb.gauge(cast(Any, j), frame)
 
-    assert bar("running", (2, 5), "3/5 fix") == "[##>--] 3/5 fix"
-    assert bar("running", (5, 5), "5/5 review") == "5/5 review"
-    assert bar("done", (5, 5), "5/5 review") == "[#####] 5/5 review"
-    assert bar("running", (3, None)) == "3 steps done" and bar("running", None) == ""
+    assert gauge("running", (4, 7)) == ("[####----]", "57%", "4/7")
+    assert gauge("running", (0, 7)) == ("[--------]", "0%", "0/7")
+    assert gauge("running", (199, 200))[:2] == ("[#######-]", "99%")
+    assert gauge("done", (7, 7)) == ("[########]", "100%", "done")
+    assert gauge("done", (3, 5)) == ("[####----]", "60%", "done")  # it ended with tasks left
+    assert gauge("done") == ("[########]", "", "done")
+    # no total, or all ticked off but still at work: a bar that slides, no number
+    assert gauge("running") == ("[==      ]", "", "")
+    assert gauge("running", (5, 5)) == ("[==      ]", "", "5/5")
+    assert gauge("running", (3, None)) == ("[==      ]", "", "3 done")
+    seen = [gauge("running", frame=f)[0] for f in range(13)]
+    assert seen[3] == "[   ==   ]" and seen[6] == "[      ==]" and seen[12] == seen[0] and seen[7] == seen[5]
+    # no activity: it stands still and says so
+    for more, word in (({"idle": 61.0}, "silent"), ({"quiet": 400.0}, "quiet")):
+        assert {gauge("running", None, f, **more) for f in range(9)} == {("[........]", "", word)}
+        assert gauge("running", (4, 7), **more) == ("[####....]", "57%", word)
+    fills = {gauge(s, (4, 7), **m)[0] for s, m in (("running", {}), ("running", {"needs_you": "x"}), ("failed", {}), ("stopped", {}))}
+    assert fills == {"[####----]", "[####!!!!]", "[####xxxx]", "[####    ]"}
+
+
+@pytest.mark.parametrize(("h", "w"), [(24, 80), (45, 160), (30, 100)])
+def test_the_bars_stand_in_one_column(h: int, w: int) -> None:
+    some = [Job(f"j{i}", state=s, description=f"Job {i}", model=m, new=True) for i, (s, m) in enumerate(
+        (("running", "opus"), ("running", ""), ("failed", "claude-haiku-4-5"), ("done", "gpt-6-luna")))]  # fmt: skip
+    some[0].__dict__["progress"] = (4, 7)
+    app = App(some)
+    rows = [r for r in render(app, h, w).split("\n") if re.search(r"Job \d.* \[[# =x-]{4,8}\]", r)]
+    assert len(rows) == 4 and len({re.search(r" \[[# =x-]{4,8}\]", r).start() for r in rows}) == 1  # type: ignore[union-attr]
+    assert "57%" in rows[0] and app.v.moving
 
 
 def test_progress_block() -> None:

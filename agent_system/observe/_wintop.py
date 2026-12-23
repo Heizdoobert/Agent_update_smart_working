@@ -46,6 +46,8 @@ _TELLING = ("command", "file_path", "pattern", "path", "url", "query", "descript
 _FIELD = re.compile(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)')
 _SLASH = re.compile(r"/([\w:.-]+)(?:\s|\Z)")
 _WORDS = {"new": "idle", "queued": "idle", "permission": "done", "partial": "failed", "skipped": "stopped"}
+# prompts nobody typed; the last one is <task-notification after the hook masked "sk-notification" as a key
+_MACHINE = ("<agent-message", "<cross-session-message", "<system-reminder", "<task-notification", "<ta[REDACTED]")
 _UNREAD = chat.Item("note", "no transcript of this agent can be read: only its events are known")
 
 
@@ -134,6 +136,7 @@ class Job(top.Job):
     description: str = ""
     now: str = ""
     quiet: float | None = None  # set only when it is unusually silent
+    idle: float = 0.0  # seconds since its last sign of life; 0 while a tool or a helper of it is at work
     result: str = ""
     new: bool = False  # finished and not looked at yet
     needs_you: str = ""
@@ -209,6 +212,7 @@ class Model(top.Model):
         self.transcripts: OrderedDict[str, Any] = OrderedDict()
         self._missing: dict[str, float] = {}
         self._roles: dict[str, tuple[object, str, bool]] = {}
+        self.asked: dict[str, float] = {}  # row id -> when a person last wrote to it
         self.todos: dict[str, chat.Todos] = {}  # row id -> its task list, from the events of our own agents
         self.titles: dict[str, tuple[float, str]] = {}  # session id -> (when it was looked up, title)
         self._nodes: dict[str, tuple[object, _Node]] = {}  # rows as last built: most are unchanged between frames
@@ -249,6 +253,8 @@ class Model(top.Model):
         if isinstance(uid, str) and uid.startswith("S-"):
             self.uids.add(uid)
         key = str(ev.get("agent_id") or f"main:{ev.get('session_id') or ''}")
+        if ev.get("event") == "UserPromptSubmit" and not str(ev.get("input") or "").lstrip().startswith(_MACHINE):
+            self.asked[key] = _epoch(ev.get("ts"))
         if ev.get("pool", "claude") == "claude":  # before the line of this event is written: it names the role
             name, tool = ev.get("event"), str(ev.get("tool_name") or "")[:60]
             if name == "PreToolUse":
@@ -323,6 +329,7 @@ class Model(top.Model):
             node = nodes[id(c)] = _Node(job, c.started, wall - (clock - seen[1]) if seen else wall)
             (nodes[id(c.parent)].kids if isinstance(c, Kid) and id(c.parent) in nodes else trees).append(node)
         for n in reversed(list(nodes.values())):  # a parent that waits for an active child is not quiet
+            n.job.idle = min([n.job.idle, *(k.job.idle for k in n.kids if k.job.state == "running")])
             if n.job.quiet is not None and any(k.job.state == "running" and k.job.quiet is None for k in n.kids):
                 n.job.quiet = None
         trees += self._row_trees(wall)
@@ -368,6 +375,7 @@ class Model(top.Model):
             description=chat.clean(desc),
             now=self._now(c, root, asks, running) if state == "running" or asks else "",
             quiet=silent if silent > limit and not asks else None,
+            idle=0.0 if running else silent,
             result=result,
             new=done and self.looked.get(c.id) != token,
             needs_you=chat.clean(f"allow {asks[0].tool}?" if not asks[0].question else "answer a question") if asks else "",
@@ -437,11 +445,14 @@ class Model(top.Model):
             if active and n.job.state in ("idle", "stale"):
                 n.job.state, n.job.old = "running", False
                 n.job.now = f"waiting for {len(active)} helper{'s' if len(active) > 1 else ''}"
+            n.job.idle = min([n.job.idle, *(k.job.idle for k in active)])
             if any(k.job.quiet is None for k in active):
                 n.job.quiet = None
         trees += [dataclasses.replace(n, kids=[]) for k, n in nodes.items() if k not in reach]  # a cycle of parents
         for k in [k for k in self._nodes if k not in self.rows]:
             del self._nodes[k]
+        for k in [k for k in self.asked if k not in self.rows]:
+            del self.asked[k]
         for k in [k for k in self.todos if k not in self.rows]:
             del self.todos[k]
         return trees
@@ -467,6 +478,7 @@ class Model(top.Model):
             j.progress = _tally(self.tasks_of(key))
         silent = wall - n.active if j.state == "running" else 0.0
         j.quiet = silent if silent > (QUIET_COMMAND if key in self.busy else QUIET) else None
+        j.idle = 0.0 if key in self.busy else max(0.0, silent)
         j.old = j.state in ("idle", "stale") and wall - n.active > OLD
         j.new = j.token is not None and _epoch(r.get("ended_at")) >= self.born and self.looked.get(key) != j.token
         return n
@@ -1257,7 +1269,7 @@ class App(top.App):
         return cast("list[chat.Item]", t.items) if t else [_UNREAD]
 
     def progress(self, job: Any) -> tuple[str, list[_winboard.Part]]:
-        """The steps of a playbook, else the agent's own tasks, else its direct sub-agents."""
+        """The steps of a playbook, else the agent's own tasks, else its direct sub-agents: a lead's of its current request."""
         c = job.conv
         root = c.root if isinstance(c, Kid) else c
         now = dt.datetime.now(dt.UTC)
@@ -1270,13 +1282,14 @@ class App(top.App):
         jobs = cast("list[Job]", self.jobs())
         at = next((i for i, j in enumerate(jobs) if j.id == job.id), len(jobs))
         kids = []
+        since = getattr(c, "asked", 0.0) if c else self.m.asked.get(job.id, 0.0)
         for j in jobs[at + 1 :]:
             if j.depth <= job.depth:
                 break
-            if j.depth == job.depth + 1:
+            if j.depth == job.depth + 1 and (j.began >= since or j.state == "running"):
                 kids.append(j)
         kids.sort(key=lambda j: _winboard._urgency(cast(Any, j)))
-        return "sub-agents", [self._part(j, j.description or j.role, now) for j in kids]
+        return "this request" if since else "sub-agents", [self._part(j, j.description or j.role, now) for j in kids]
 
     @staticmethod
     def _part(j: Job, title: str, now: dt.datetime) -> _winboard.Part:
