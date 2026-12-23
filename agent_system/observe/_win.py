@@ -51,6 +51,8 @@ _GetInfo = _sig(_k32, "GetFileInformationByHandle", W.BOOL, W.HANDLE, ctypes.POI
 _GetFileType = _sig(_k32, "GetFileType", W.DWORD, W.HANDLE)
 _WriteFile = _sig(_k32, "WriteFile", W.BOOL, W.HANDLE, _PV, W.DWORD, _PDW, _PV)
 _LocalFree = _sig(_k32, "LocalFree", _PV, _PV)
+_CreateDirectoryW = _sig(_k32, "CreateDirectoryW", W.BOOL, W.LPCWSTR, _PV)
+_SddlToSd = _sig(_adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW", W.BOOL, W.LPCWSTR, W.DWORD, _PPV, _PDW)
 _GetCurrentProcess = _sig(_k32, "GetCurrentProcess", W.HANDLE)
 _OpenProcessToken = _sig(_adv, "OpenProcessToken", W.BOOL, W.HANDLE, W.DWORD, ctypes.POINTER(W.HANDLE))
 _GetTokenInformation = _sig(_adv, "GetTokenInformation", W.BOOL, W.HANDLE, ctypes.c_int, _PV, W.DWORD, _PDW)
@@ -255,9 +257,32 @@ def is_devnull(d: str) -> bool:
     return d.lower() in (os.devnull, "\\\\.\\nul")
 
 
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [("length", W.DWORD), ("descriptor", ctypes.c_void_p), ("inherit", W.BOOL)]
+
+
+def _make_private(d: str) -> None:
+    """makedirs where each new folder has a protected DACL: this user and SYSTEM only, inherited by its content."""
+    d = os.path.abspath(d)
+    if os.path.lexists(d):
+        return
+    if os.path.dirname(d) != d:
+        _make_private(os.path.dirname(d))
+    sd = ctypes.c_void_p()
+    sddl = f"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user_sid()})"
+    if not _SddlToSd(sddl, 1, ctypes.byref(sd), None):
+        raise _err()
+    try:
+        sa = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), sd, False)
+        if not _CreateDirectoryW(d, ctypes.byref(sa)) and ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+            raise _err()
+    finally:
+        _LocalFree(sd)
+
+
 def check_dir(d: str) -> None:
     """Create the spool folder if missing; OSError unless it is a real folder owned by us."""
-    os.makedirs(d, exist_ok=True)
+    _make_private(d)
     if dir_owner(d) not in _my_owners():
         raise PermissionError(f"spool folder owned by someone else: {d}")
 
