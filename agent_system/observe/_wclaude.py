@@ -434,8 +434,11 @@ class Claude(_winlive.Driver):
             kid.model = used[1]
         ended = bool(conv.stop_at) or any(i.kind == "note" and i.text.startswith("denied by you") for i in kid.items)
         bad = bool(b.get("is_error"))
-        kid.add(chat.Item("text", out))
-        why = [ln for ln in out.split("\n") if ln.strip()][1 if used else 0 :]  # it is there as a whole; this is for the note
+        head, _, said = out.partition("\n") if used else ("", "", out)
+        if head:  # not a part of the answer, whose first line is what the board shows as the result
+            kid.add(chat.Item("note", head))
+        kid.add(chat.Item("text", said.strip("\n")))
+        why = [ln for ln in said.split("\n") if ln.strip()]  # it is there as a whole; this is for the note
         kid.end("stopped" if bad and ended else "failed" if bad else "done", why[0][:200] if bad and why and not ended else "")
 
     def _system(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
@@ -545,7 +548,10 @@ class Claude(_winlive.Driver):
         why, far = str(r.get("decision_reason") or r.get("description") or ""), call in conv.mem.get("away", ())
         who = conv.kids[call] if far else conv.kid(agent) if agent else conv.owner.get(call, conv)
         if far:
-            why = f"it runs on {who.backend.name} with {conv.kids[call].model}"
+            from agent_system.observe import _wteam
+
+            kid = conv.kids[call]
+            why = _wteam.handover(kid.role, kid.backend.name, kid.model)
         if tool == "AskUserQuestion" and inp.get("questions"):
             self._question(conv, rid, who, inp, why, {})
             return

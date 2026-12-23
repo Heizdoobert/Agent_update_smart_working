@@ -538,7 +538,7 @@ class Hub:
         self.platform = 0
         self.role = KINDS.index("builder")  # whose binding is shown
         self.only = False  # the middle shows that role alone
-        self.bind = 0
+        self._mark = ("start", "")  # the marked entry of BINDING
         self.scan, self.repo = Scan(app.v.cwd), Repo()
         self.cfg, self.bad, self.seen = _wteam.read()
         self.small = False  # the window is too small to show anything
@@ -652,6 +652,17 @@ class Hub:
         names = _wteam.models(name, self.app.m.backends)  # the chosen one is there also when the list is not
         out += [("model", m, m == own["model"], "") for m in ([] if own["model"] in names else [own["model"]]) + names]
         return [*out, ("constraints", "", False, ""), ("prompt", "", False, "")]
+
+    @property
+    def bind(self) -> int:
+        """Where the marked entry stands now: its list may have come late or be another one. Gone, it is the model in use."""
+        entries = self.entries()
+        at = [i for i, e in enumerate(entries) if e[:2] == self._mark]
+        return at[0] if at else next(i for i, e in enumerate(entries) if e[0] == "model" and e[2])
+
+    @bind.setter
+    def bind(self, at: int) -> None:
+        self._mark = self.entries()[at][:2]
 
     def _no_role(self, p: Platform) -> str:
         if p is self.scan.claude:
@@ -1047,8 +1058,9 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         y += 1
     lines: list[tuple[Line, str]] = []  # and the background of its row
     at, before = 0, ""
+    marked = hub.bind if mine else -1
     for i, (kind, text, chosen, why) in enumerate(hub.entries()):
-        me = mine and i == hub.bind
+        me = i == marked
         bg = "_sel" if me else "_row" if chosen else ""
         if kind != before:
             lines += [([], "")] * (gap if before else 0)

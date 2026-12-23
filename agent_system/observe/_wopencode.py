@@ -35,6 +35,8 @@ ASKED = ("shell", "edit")
 ROLE = "AGENT_TOP_ROLE"  # environment of the launcher: the role of this process, as JSON
 READS = ("read", "grep", "glob")  # all that a role may do besides ASKED, like the tools of `_wteam.ROLES`
 ABOVE = ("..", "../*", "..\\*", "/*", "?:*")  # paths in the work folder are relative; worktrees that a tool may remove are not
+# what the next agent or git in that folder runs or obeys. OpenCode compares without case only where the system does
+GUARDED = (".opencode", "opencode.json", "opencode.jsonc", ".claude", ".mcp.json", ".codex", ".agents", ".git")
 PROBE_SECS = 240
 QUIET_SECS = 30.0  # a turn that OpenCode started by itself has no end marker: silence this long ends it
 RETRIES, RETRY_SECS = 10, 3.0  # CatalogNotReady
@@ -75,7 +77,8 @@ def role_rules(rules: list[dict[str, str]], writes: bool, shell: bool, alone: bo
         ]
     # in a git repository all of it is "inside" for OpenCode, also what lies above the work folder
     above = [{"action": a, "resource": r, "effect": "deny"} for a in ("read", "edit") for r in ABOVE]
-    return [*out, *above, {"action": "external_directory", "resource": "*", "effect": "deny"}]
+    settings = [{"action": "edit", "resource": r, "effect": "deny"} for n in GUARDED for r in (n, f"{n}/*", f"*/{n}", f"*/{n}/*")]
+    return [*out, *above, *settings, {"action": "external_directory", "resource": "*", "effect": "deny"}]
 
 
 def _config(env: dict[str, str]) -> dict[str, Any]:
@@ -167,10 +170,11 @@ def work(duty: Duty, model: str) -> tuple[list[str], dict[str, str]]:
     return launcher(), {ROLE: json.dumps({**duty._asdict(), "model": model})}
 
 
-def worked(out: str, err: str) -> tuple[str, str, str]:
+def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
     """(answer, the model that opencode says it used, its limits)."""
     used = re.findall(r"^> team-[\w-]+ · (\S+)\s*$", err, re.M)
-    return out.strip(), used[-1] if used else "", "no commands, writes only in this folder" if used else "limits not confirmed"
+    did = "no command tool, edits by rules (links lead outside)" if writes else "no command and no edit tool"
+    return out.strip(), used[-1] if used else "", did if used else "limits not confirmed"
 
 
 def executable() -> str:

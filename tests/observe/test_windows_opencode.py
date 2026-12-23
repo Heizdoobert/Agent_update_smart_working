@@ -316,6 +316,9 @@ def test_a_role_gets_what_it_needs_and_never_more_than_the_user_allows(duty: Dut
     assert effect(got, "shell") == ("deny" if alone else "ask") and effect(got, "shell", "rm a") == "deny"
     assert {effect(got, a) for a in ("external_directory", "subagent", "webfetch", "some_mcp_tool")} == {"deny"}
     assert {effect(got, a, r) for a in ("read", "edit") for r in ("../up.txt", "..\\up.txt", "/etc/x", "C:\\x")} == {"deny"}
+    for name in (".opencode/plugins/x.js", "opencode.json", "opencode.jsonc", ".git/hooks/x", ".git", ".mcp.json", ".claude/settings.json"):
+        assert effect(got, "edit", name) == effect(got, "edit", "sub/" + name) == "deny", name
+    assert {effect(got, "edit", r) for r in (".gitignore", ".github/w.yml", "a/x.opencode")} == {effect(got, "edit")}
     order = ("deny", "ask", "allow")
     for own in ("deny", "ask"):  # of the user, for everything or for one thing
         for action in ("*", "edit", "shell", "read"):
@@ -334,8 +337,9 @@ def test_a_job_runs_once_with_the_role_and_nothing_else(make: Make, tmp_path: Pa
     agent = json.loads(raw)["agents"]["team-reviewer"]
     assert agent["system"] == "Only look." and agent["mode"] == "primary"
     assert effect(agent["permissions"], "edit") == effect(agent["permissions"], "shell") == "deny"
-    assert oc.worked(" ok ", "x\n> team-reviewer · p/m\n") == ("ok", "p/m", "no commands, writes only in this folder")
-    assert oc.worked("ok", "> build · p/m\n")[1:] == ("", "limits not confirmed")
+    assert oc.worked(" ok ", "x\n> team-reviewer · p/m\n", False) == ("ok", "p/m", "no command and no edit tool")
+    assert "links lead outside" in oc.worked("ok", "> team-builder · p/m\n", True)[2]
+    assert oc.worked("ok", "> build · p/m\n", False)[1:] == ("", "limits not confirmed")
 
 
 def test_a_conversation_takes_the_role_before_anything_is_sent(make: Make, tmp_path: Path) -> None:

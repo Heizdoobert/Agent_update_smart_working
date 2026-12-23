@@ -465,13 +465,13 @@ def work(duty: Duty, model: str) -> tuple[list[str], dict[str, str]]:
     """(command, more environment) of one run that takes its prompt from stdin.
 
     `codex exec` rejects whatever its sandbox does not allow. The user's configuration and rules stay out: an MCP server
-    or a rule with "allow" would work outside of the sandbox.
+    or a rule with "allow" would work outside of the sandbox, and so would the connectors of the ChatGPT account.
     """
-    limits = ["-s", SANDBOX[duty.writes], "--ignore-user-config", "--ignore-rules"]
+    limits = ["-s", SANDBOX[duty.writes], "--ignore-user-config", "--ignore-rules", "--disable", "apps", "--disable", "plugins"]
     return ["codex", "exec", "-m", model, *limits, "--skip-git-repo-check", "--color", "never", "-"], {}
 
 
-def worked(out: str, err: str) -> tuple[str, str, str]:
+def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
     """(answer, the model that codex says it used, its sandbox and session)."""
     head = {k: v.strip() for k, v in re.findall(r"^(model|sandbox|session id): (.+)$", err.partition("\nuser\n")[0], re.M)}
     note = " · ".join(f"{k} {head[k]}" for k in ("sandbox", "session id") if k in head)

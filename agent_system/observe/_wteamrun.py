@@ -7,15 +7,17 @@ comes from the binding (`_wteam._server`), never from the call. Claude asks for 
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 from typing import Any
 
-from agent_system.observe import _wcodex, _wopencode, _wteam, chat, redact
+from agent_system.observe import _wcodex, _whold, _wopencode, _wteam, chat, redact
 from agent_system.observe._winlive import Duty
 from agent_system.observe._wrole import TEAM
 
@@ -24,8 +26,9 @@ if sys.platform == "win32":
 
 CLIS: dict[str, Any] = {"codex": _wcodex, "opencode": _wopencode}  # each with `work` and `worked`
 BEAT = 20.0  # seconds between signs of life, so that claude does not take a long job for a dead one
-GRACE = 3.0
-LAST = 0.2  # the same when the lead goes: claude ends its servers with SIGKILL soon after SIGINT
+LATE = 5.0  # seconds for the last output; one that could not be ended may keep the pipe open for ever
+MOST = 1_000_000  # bytes of an answer: a job that writes more is ended
+LOG = 1 << 16  # bytes kept of the start and of the end of its log
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -41,52 +44,78 @@ class Job:
 
     def __init__(self) -> None:
         self.proc: subprocess.Popen[bytes] | None = None
-        self.gone = False
+        self.gone = self.big = False
+        self.out, self.err = bytearray(), bytearray()
         self._lock = threading.Lock()
 
     def start(self, argv: list[str], env: dict[str, str]) -> subprocess.Popen[bytes] | None:
         pipe = subprocess.PIPE
         popen: Any = subprocess.Popen
+        argv = chat.resolve(argv)
         if sys.platform == "win32":
             popen = _winproc.popen
+        elif not shutil.which(argv[0]):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+        else:
+            root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            argv = [sys.executable, "-I", "-c", _whold.BOOT, root, str(os.getpid()), *argv]
         with self._lock:
             if not self.gone:
-                self.proc = popen(chat.resolve(argv), env=env, start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe)
+                self.proc = popen(argv, env=env, start_new_session=True, stdin=pipe, stdout=pipe, stderr=pipe)
             return self.proc
 
-    def stop(self, grace: float = GRACE) -> None:
+    def talk(self, p: subprocess.Popen[bytes], given: bytes, beat: Any) -> None:
+        """Until it has ended, and with it all that it started: only then its pipes are sure to close."""
+        ends = [threading.Thread(target=f, args=(p,), daemon=True) for f in (self._read_out, self._read_err)]
+        for t in (*ends, threading.Thread(target=_feed, args=(p, given), daemon=True)):
+            t.start()
+        while True:
+            try:
+                p.wait(BEAT)
+                break
+            except subprocess.TimeoutExpired:
+                beat()
+        if sys.platform == "win32":
+            _winproc.close(p)
+        for t in ends:
+            t.join(LATE)
+
+    def _read_out(self, p: subprocess.Popen[bytes]) -> None:
+        assert p.stdout
+        while got := os.read(p.stdout.fileno(), 1 << 16):
+            if len(self.out) < MOST:
+                self.out += got
+            elif not self.big:
+                self.big = True
+                self._end()
+
+    def _read_err(self, p: subprocess.Popen[bytes]) -> None:
+        """The log of its work: its first lines and its last ones say all that is needed here."""
+        assert p.stderr
+        while got := os.read(p.stderr.fileno(), 1 << 16):
+            self.err += got
+            del self.err[LOG:-LOG]
+
+    def stop(self) -> None:
         with self._lock:
-            self.gone, p = True, self.proc
+            self.gone = True
+        self._end()
+
+    def _end(self) -> None:
+        p = self.proc
         if not p or p.poll() is not None:
             return
         if sys.platform == "win32":
-            _winproc.stop(p, 1)
-            return
-        groups = _groups(p.pid)  # before it ends: then nobody knows any more whose they were
-        _kill(groups, signal.SIGTERM)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            p.wait(grace)
-        _kill(groups, signal.SIGKILL)
+            with contextlib.suppress(OSError):  # it ended just now
+                _winproc.stop(p, 1)
+        else:
+            p.terminate()  # `_whold` does the rest, also if this server is killed meanwhile
 
 
-def _groups(pid: int) -> set[int]:
-    """The process groups of that process and of all it started: codex runs each command in a session of its own and leaves it."""
-    try:
-        said = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2).stdout
-        rows = [tuple(map(int, ln.split())) for ln in said.splitlines()]
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        rows = []
-    mine, before = {pid}, 0
-    while len(mine) > before:
-        before = len(mine)
-        mine |= {p for p, parent, _ in rows if parent in mine}
-    return {pid, *(group for p, _, group in rows if p in mine)}
-
-
-def _kill(groups: set[int], sig: int) -> None:
-    for group in groups:
-        with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
-            os.killpg(group, sig)
+def _feed(p: subprocess.Popen[bytes], data: bytes) -> None:
+    assert p.stdin
+    with contextlib.suppress(OSError), p.stdin as f:  # it may end before it has read all
+        f.write(data)
 
 
 def tools(roles: dict[str, Any]) -> list[dict[str, Any]]:
@@ -106,24 +135,22 @@ def run(kind: str, r: dict[str, Any], brief: str, job: Job, beat: Any) -> tuple[
     text = brief
     if r["platform"] == "codex":  # it has no other place for them that a .cmd shim could take
         text = f"Your role in a team:\n{duty.text}\n\nYour job, from the lead of the team:\n{brief}"
+    # what claude gives its own children stays here, like the socket and the token of the session; keys of providers go on
+    env = {k: v for k, v in chat.private_env().items() if not k.startswith("CLAUDE")}
     try:
-        p = job.start(argv, {**chat.private_env(), **more})
-        if not p:
-            return "stopped before it started", False
-        given: bytes | None = text.encode()
-        while True:
-            try:
-                out, err = p.communicate(given, BEAT)
-                break
-            except subprocess.TimeoutExpired:
-                given = None
-                beat()
+        p = job.start(argv, {**env, **more})
     except OSError as e:
         return f"{name} did not start: {e.strerror or e}", False
-    said, model, note = cli.worked(out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+    if not p:
+        return "stopped before it started", False
+    job.talk(p, text.encode(), beat)
+    err = job.err.decode("utf-8", "replace")
+    said, model, note = cli.worked(job.out.decode("utf-8", "replace"), err, duty.writes)
     head = f"[{name} · {model or r['model']} · {'' if model else 'model as asked for, not confirmed · '}{note}]"
+    if job.big:
+        return f"{head}\n\n{name} was ended: it wrote more than {MOST // 1000} kB. Its answer began with:\n{said[:2000]}", False
     if p.returncode or not said:
-        why = redact.mask_text(err.decode("utf-8", "replace").strip()[-1500:])
+        why = redact.mask_text(err.strip()[-1500:])
         end = "was stopped" if job.gone else f"failed (exit code {p.returncode})" if p.returncode else "gave no answer"
         return f"{head}\n\n{name} {end}.\n{said}\n{why}".strip(), False
     return f"{head}\n\n{said}", True
@@ -185,9 +212,6 @@ def main(raw: str) -> int:
     finally:
         for s in ends:  # the next one must not break this off
             signal.signal(s, signal.SIG_IGN)
-        last = [threading.Thread(target=job.stop, args=(LAST,)) for job in list(jobs.values())]
-        for t in last:
-            t.start()
-        for t in last:
-            t.join()
+        for job in list(jobs.values()):
+            job.stop()
     return 0

@@ -15,7 +15,7 @@ import pytest
 if sys.platform not in ("win32", "linux"):
     pytest.skip("Windows and Linux only", allow_module_level=True)
 
-from agent_system.observe import _wclaude, _winlive  # noqa: E402
+from agent_system.observe import _wclaude, _winlive, _wteam  # noqa: E402
 
 FAKE = r"""
 import json, os, subprocess, sys
@@ -623,7 +623,8 @@ def test_a_job_on_another_platform_has_its_own_row(conv: _winlive.Live) -> None:
     assert (kid.role, kid.desc, kid.state, kid.backend.name, kid.model) == ("builder", "fix it", "running", "codex", "gpt-x")
     assert conv.tell(kid, "more") is False and texts(kid, "user") == ["the brief"]
     answer("t1", "[Codex · gpt-real · sandbox workspace-write]\n\nall done")
-    assert (kid.state, kid.model, kid.error) == ("done", "gpt-real", "") and texts(kid)[0].endswith("all done")
+    assert (kid.state, kid.model, kid.error) == ("done", "gpt-real", "") and texts(kid) == ["all done"]
+    assert texts(kid, "note")[0] == "[Codex · gpt-real · sandbox workspace-write]"
     call("t2")
     answer("t2", "[Codex · gpt-x · model as asked for, not confirmed · ]\n\nCodex failed (exit code 1).\nno such model", bad=True)
     assert (conv.kids["t2"].state, conv.kids["t2"].error) == ("failed", "Codex failed (exit code 1).")
@@ -640,7 +641,7 @@ def test_the_request_for_an_outside_job_is_on_its_row(conv: _winlive.Live) -> No
     ask = {"subtype": "can_use_tool", "tool_name": _wclaude.TOOL + "builder", "input": {"brief": "b"}, "tool_use_id": "t1"}
     conv.backend.read(conv, {"type": "control_request", "request_id": "r", "request": ask})
     kid = conv.kids["t1"]
-    assert conv.asks[0].who is kid and conv.asks[0].why == "it runs on codex with gpt-x"
+    assert conv.asks[0].who is kid and conv.asks[0].why == _wteam.handover("builder", "codex", "gpt-x")
     conv.answer(conv.asks[0], False)
     answer("t1", "The user denied this.", bad=True)
     assert (kid.state, kid.error) == ("stopped", "")

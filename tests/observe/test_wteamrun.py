@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -32,6 +33,23 @@ if job == "hang":  # with a command in a session of its own, as the sandbox of t
         f.write(f"{os.getpid()} {child.pid}")
     os.replace("pid.tmp", "pid")
     time.sleep(60)
+if job.startswith("leave"):  # a command in the background that made itself a daemon, and still has the pipes
+    code = "import os, signal, time; os.fork() and os._exit(0); os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN)"
+    code += f"; f = open('{job}.tmp', 'w'); f.write(str(os.getpid())); f.close(); os.rename('{job}.tmp', '{job}'); time.sleep(60)"
+    if sys.platform == "win32":
+        code = f"import os, time; f = open('{job}', 'w'); f.write(str(os.getpid())); f.close(); time.sleep(60)"
+    subprocess.Popen([sys.executable, "-c", code])
+    while not (os.path.exists(job) and os.path.getsize(job)):
+        time.sleep(0.02)
+    end = time.monotonic() + 60
+    while job == "leave2" and not os.path.exists("go") and time.monotonic() < end:
+        time.sleep(0.02)
+if job == "flood":
+    while True:
+        print("x" * 10000)
+if job == "env":
+    print(sorted(k for k in os.environ if k.startswith("CLAUDE") or k in ("PROVIDER_API_KEY", "AGENT_EVENTS_DIR", "HOME", "PATH")), os.environ["AGENT_EVENTS_DIR"])
+    sys.exit()
 if job == "fail":
     print("no such model", file=sys.stderr)
     sys.exit(3)
@@ -80,9 +98,30 @@ def lead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Lead]:
         (tmp_path / "codex").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     one = Lead(tmp_path)
-    yield one
-    one.p.kill()
-    one.p.wait()
+    try:
+        yield one
+    finally:
+        one.p.kill()
+        one.p.wait()
+        left = _inside(tmp_path)
+        end = time.monotonic() + 20
+        while left and time.monotonic() < end:
+            time.sleep(0.02)
+            left = _inside(tmp_path)
+        for pid in left:  # of this test only: nothing else works in its folder
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+    assert not left, "the job outlived its server"
+
+
+def _inside(folder: Path) -> list[int]:
+    """What works in that folder: each process of a job here. Windows ends them with the job object of the server."""
+    out = []
+    for p in Path("/proc").glob("[0-9]*") if sys.platform != "win32" else ():
+        with contextlib.suppress(OSError):
+            if os.readlink(p / "cwd") == str(folder):
+                out.append(int(p.name))
+    return out
 
 
 def soon(cond: Callable[[], object], secs: float = 20) -> None:
@@ -121,7 +160,44 @@ def test_a_cli_that_is_missing_is_said(tmp_path: Path, monkeypatch: pytest.Monke
     assert text.startswith("Codex did not start: ") and not ok
 
 
-@pytest.mark.parametrize("how", ["cancelled", "end of stdin", "SIGINT", "SIGTERM"])
+def test_what_a_job_leaves_behind_ends_with_it_and_only_that(lead: Lead, tmp_path: Path) -> None:
+    lead.say(id=7, method="tools/call", params={"name": "reviewer", "arguments": {"brief": "leave2"}})
+    soon((tmp_path / "leave2").exists)
+    other = int((tmp_path / "leave2").read_text())
+    assert lead.job("leave1") == ("[Codex · gpt-real · sandbox read-only]\n\ndid: leave1 with the role", False)
+    assert not _alive(int((tmp_path / "leave1").read_text())) and _alive(other)  # of the job beside it
+    (tmp_path / "go").touch()
+    assert lead.got.get(timeout=30)["id"] == 7 and not _alive(other)
+
+
+def test_a_job_that_writes_without_end_is_ended(lead: Lead) -> None:
+    text, bad = lead.job("flood")
+    assert bad and "was ended: it wrote more than 1000 kB" in text and len(text) < 5000
+
+
+def test_the_log_is_kept_from_both_ends() -> None:
+    job, (r, w) = _wteamrun.Job(), os.pipe()
+
+    class P:
+        stderr = open(r, "rb")
+
+    with P.stderr:
+        t = threading.Thread(target=job._read_err, args=(P,))
+        t.start()
+        with open(w, "wb") as f:
+            f.write(b"first" + b"x" * 5_000_000 + b"last")
+        t.join()
+    assert len(job.err) == 2 * _wteamrun.LOG and job.err.startswith(b"first") and job.err.endswith(b"last")
+
+
+def test_the_session_of_the_lead_stays_with_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    for name in ("CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDECODE", "PROVIDER_API_KEY", "HOME"):
+        monkeypatch.setenv(name, "x")
+    text, _ = request.getfixturevalue("lead").job("env")
+    assert text.endswith(f"['AGENT_EVENTS_DIR', 'HOME', 'PATH', 'PROVIDER_API_KEY'] {os.devnull}")
+
+
+@pytest.mark.parametrize("how", ["cancelled", "end of stdin", "SIGINT", "SIGTERM", "SIGKILL"])
 def test_nothing_goes_on_without_the_lead(lead: Lead, tmp_path: Path, how: str) -> None:
     if how.startswith("SIG") and sys.platform == "win32":
         pytest.skip("no signals there")

@@ -405,9 +405,10 @@ def test_one_job_without_a_window(tmp_path: Path) -> None:
     for duty, box in ((READER, "read-only"), (BUILDER, "workspace-write")):
         argv, more = _wcodex.work(duty, "small")
         assert argv[:4] == ["codex", "exec", "-m", "small"] and argv[argv.index("-s") + 1] == box and argv[-1] == "-" and not more
+        assert " --disable apps --disable plugins " in " ".join(argv)
         assert {"--ignore-user-config", "--ignore-rules"} < set(argv) and not [
             a for a in argv if "yolo" in a or "bypass" in a or "auto" in a
         ]
     err = "OpenAI Codex\n--------\nmodel: small-1\nsandbox: read-only\nsession id: s\n--------\nuser\nmodel: other\n"
-    assert _wcodex.worked(" ok\n", err) == ("ok", "small-1", "sandbox read-only · session id s")
-    assert _wcodex.worked("", "boom") == ("", "", "")
+    assert _wcodex.worked(" ok\n", err, False) == ("ok", "small-1", "sandbox read-only · session id s")
+    assert _wcodex.worked("", "boom", False) == ("", "", "")

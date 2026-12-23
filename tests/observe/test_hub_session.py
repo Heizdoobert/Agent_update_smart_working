@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from agent_system.observe import _winboard, _wintop, _wtrans, top
+from agent_system.observe import _winboard, _wintop, _wteam, _wtrans, top
 from agent_system.observe._winlive import Ask, Driver, Live
 
 SIDS = [f"{n}2345678-1234-1234-1234-123456789abc" for n in range(1, 4)]
@@ -24,6 +25,9 @@ class Fake(Driver):
 
     def interrupt(self, conv: Live) -> None:
         conv.turn_done()
+
+    def interactive(self, sid: str) -> list[str]:
+        return ["claude", "--resume", sid]
 
 
 @pytest.fixture
@@ -242,6 +246,38 @@ def test_a_finished_session_goes_on_here(app: _wintop.App) -> None:
     assert conv.sid == SIDS[0] and sent(app) == [(conv.id, "go on")] and app.v.target == conv.id and app.v.chat
     app.feed(["LEFT"])
     assert app.v.sel == conv.id
+
+
+@pytest.mark.parametrize("team", ["limits", "elsewhere", "not valid"])
+@pytest.mark.parametrize("role", ["builder", "researcher", "chief-of-staff", "my-own", ""])
+@pytest.mark.parametrize("how", ["sends", "opens"])
+def test_a_role_goes_on_here_with_its_limits_or_says_that_they_are_gone(app: _wintop.App, role: str, team: str, how: str) -> None:
+    cfg = _wteam.defaults()
+    cfg["researcher"]["prompt"] = "Look twice."
+    if team == "elsewhere":
+        cfg.update({k: _wteam.bound(cfg[k], "codex", "gpt-x") for k in ("builder", "researcher")})
+    _wteam.save(cfg, None)
+    if team == "not valid":
+        Path(_wteam.path()).write_text("{")
+    elsewhere(app, SIDS[0])
+    t = _wtrans.Transcript(os.path.join(_wtrans.ROOT, "p", f"{SIDS[0]}.jsonl"))
+    if role:
+        t._record({"type": "agent-setting", "agentSetting": role, "sessionId": SIDS[0]})
+    app.m.transcript = lambda job: t  # type: ignore[method-assign]
+    app.feed(["\r"])
+    held = team == "limits" and role in ("builder", "researcher")
+    warned = role in _wteam.ROLES and not held
+    args = _wteam.solo_args(cfg, role) if held else []
+    assert (f"not the limits of a role from BINDING ({role})" in screen(app)) is warned and not app.m.roots
+    assert ("with the tools of its role from BINDING" in screen(app)) is held
+    if how == "opens":
+        app.open_cli()
+        assert app.open and app.open[0] == ["claude", "--resume", SIDS[0], *args]
+        assert ("without the limits" in app.why) is warned
+        return
+    app.feed([*"go on", "\r"])
+    (conv,) = app.m.roots
+    assert conv.extra == args and conv.duty == (_wteam.duty(cfg, role) if held else None)
 
 
 def test_a_sub_agent_says_that_its_parent_passes_it_on(app: _wintop.App) -> None:

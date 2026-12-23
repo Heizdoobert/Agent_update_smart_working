@@ -1534,9 +1534,12 @@ class App(top.App):
             old = self._own(sid)
             if old:
                 return old
-            t = self.m.transcript(next((j for j in self.m.jobs() if j.id == f"main:{sid}"), None))
+            main = next((j for j in self.m.jobs() if j.id == f"main:{sid}"), None)
+            t, (role, team) = self.m.transcript(main), self._role(main)
             be = cast(Driver, self.m.backends["claude"])
-            conv = Live(len(self.m.roots) + 1, be, cwd, list(self.extra.get(be.name, [])), self.m.conv_event, sid=sid)
+            extra = _wteam.solo_args(team, role) if team else list(self.extra.get(be.name, []))
+            conv = Live(len(self.m.roots) + 1, be, cwd, extra, self.m.conv_event, sid=sid)
+            conv.duty = _wteam.duty(team, role) if team else None
             if t:
                 from agent_system.observe import _wtrans
 
@@ -1657,7 +1660,10 @@ class App(top.App):
             if why:
                 v.msg = why
             else:
-                self.open = (cast(Driver, self.m.backends["claude"]).interactive(sid), cwd, dict(os.environ))
+                role, team = self._role(next((j for j in self.m.jobs() if j.id == f"main:{sid}"), None))
+                argv = cast(Driver, self.m.backends["claude"]).interactive(sid)
+                self.open = (argv + (_wteam.solo_args(team, role) if team else []), cwd, dict(os.environ))
+                self.why = f"claude without the limits of its role from BINDING ({role})" if role and not team else ""
                 self.pane_job, self.pane_sid = self._lead(job.id), sid
                 if not v.chat:
                     self.enter(self.pane_job)
@@ -1943,7 +1949,19 @@ class App(top.App):
         if self.running(job.id)[1] or self.ended(job.id)[1]:
             return f"Enter opens the {'running' if self.running(job.id)[1] else 'stopped'} session{lead}"
         why = self.resumable(job.id)[0]
-        return f"view only: {why}" if why else f"sending resumes the session{lead}" if lead else "sending resumes it"
+        if why or lead:
+            return f"view only: {why}" if why else f"sending resumes the session{lead}"
+        role, cfg = self._role(job)
+        if cfg:
+            return f"sending resumes it, with the tools of its role from BINDING ({role})"
+        return "sending resumes it" + (f", but not the limits of a role from BINDING ({role})" if role else "")
+
+    def _role(self, job: top.Job | None) -> tuple[str, _wteam.Config | None]:
+        """The role of BINDING that a claude session from elsewhere was started with, and the team that limits it now, if one does.
+
+        Claude drops an agent that no file defines, and with it its tools: they have to be given again."""
+        role = getattr(self.m.transcript(job), "setting", "")
+        return (role, _wteam.again(role)) if role in _wteam.ROLES else ("", None)
 
     def meta(self, job: top.Job) -> list[tuple[str, str]]:
         c, r = job.conv, job.row

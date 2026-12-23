@@ -313,7 +313,9 @@ def test_roles_on_other_platforms_are_tools_and_no_agents() -> None:
     cfg = abroad()
     args = _wteam.launch_args(cfg)
     flags = dict(zip(args[::2], args[1::2], strict=True))
-    assert flags.keys() == {"--model", "--agents", "--mcp-config", "--append-system-prompt"}  # never a flag about permissions
+    assert flags.keys() == {"--model", "--agents", "--mcp-config", "--settings", "--append-system-prompt"}
+    # one that writes is asked for, also in mode auto; nothing is ever allowed here
+    assert json.loads(flags["--settings"]) == {"permissions": {"ask": [_wclaude.TOOL + "builder"]}}
     assert json.loads(flags["--agents"]).keys() == {"eggbot", "engineering-lead", "researcher"}
     ((name, server),) = json.loads(flags["--mcp-config"])["mcpServers"].items()
     jobs = json.loads(server["args"][-1])
@@ -327,6 +329,49 @@ def test_roles_on_other_platforms_are_tools_and_no_agents() -> None:
     assert "researcher" in near and "builder" not in near
     cfg["builder"]["active"] = cfg["reviewer"]["active"] = False
     assert "--mcp-config" not in _wteam.launch_args(cfg) and _wteam.away(cfg) == {}
+
+
+def test_claude_finds_nothing_to_put_in_for_in_the_text_of_a_role() -> None:
+    cfg = abroad()
+    cfg["builder"]["prompt"] = text = 'Use ${ANTHROPIC_API_KEY} and ${X:-"y"}.'
+    args = _wteam.launch_args(cfg)
+    raw = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"][_wteam.SERVER]["args"][-1]
+    assert "$" not in raw and json.loads(raw)["builder"]["text"].startswith(text)
+
+
+def test_the_marked_entry_is_kept_and_not_its_number(config: Path, app: _wintop.App) -> None:
+    codex = app.m.backends["codex"]
+    codex.names = [f"gpt-{n}" for n in range(40)]  # type: ignore[attr-defined]
+    cfg = _wteam.defaults()
+    cfg["builder"] = _wteam.bound(cfg["builder"], "codex", "gpt-0")
+    _wteam.save(cfg, None)
+    bind(app, "builder", "gpt-30")
+    codex.names = ["new-1", "new-2", *codex.names]  # type: ignore[attr-defined]
+    screen(app)
+    app.feed(["\r"])  # the list grew above the marked one
+    assert app.hub.cfg["builder"]["model"] == "gpt-30"
+    app.hub.role = list(_wteam.ROLES).index("researcher")  # a role with a short list
+    screen(app)
+    app.feed(["\r"])
+    assert app.hub.cfg == {**cfg, "builder": {**cfg["builder"], "model": "gpt-30"}}
+    app.feed(["DOWN"])
+    screen(app)
+
+
+@pytest.mark.parametrize("model", [5, None, ["gpt-x"], True])
+def test_a_model_is_a_text(config: Path, model: object) -> None:
+    cfg = abroad()
+    cfg["builder"]["model"] = model
+    assert _wteam.problem(cfg) == "unknown model for builder"
+
+
+def test_the_request_names_what_does_not_hold_a_writer() -> None:
+    codex, opencode = (_wteam.handover("builder", where, "m-1") for where in ("codex", "opencode"))
+    for name in (".mcp.json", ".claude", ".opencode", "opencode.json", "nested .git", "your Codex rules are ignored"):
+        assert name in codex, name
+    assert "links that lead out of the folder" in opencode
+    assert codex.startswith("Codex with m-1 does it. ") and opencode.startswith("OpenCode with m-1 does it. ")
+    assert "cannot write files" in _wteam.handover("reviewer", "codex", "m-1")
 
 
 def test_a_direct_role_gets_its_own_arguments() -> None:

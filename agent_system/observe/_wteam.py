@@ -33,7 +33,7 @@ CANNOT = {
     "agy": "its print mode writes files without asking, and its plan mode stops for an approval",
     "cursor-agent": "agent-top does not know how to run it",
 }
-BEYOND = {"codex": ". Your own Codex rules and MCP servers are not held by its sandbox"}  # in a conversation of its own
+BEYOND = {"codex": ". Your own Codex rules, MCP servers and connectors are not held by its sandbox"}  # in a conversation of its own
 BOOT = "import sys; sys.path.insert(0, sys.argv[1]); from agent_system.observe._wteamrun import main; sys.exit(main(sys.argv[2]))"
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,99}")  # it goes into a command: no option and nothing for a shell
 
@@ -326,6 +326,14 @@ def solo_args(cfg: Config, kind: str) -> list[str]:
     return model if platform(cfg[kind]) != "claude" else [*model, "--agents", agents_json(cfg, [kind]), "--agent", kind]
 
 
+def again(name: str) -> Config | None:
+    """The team, if it still has limits for a claude session that was started with that role; claude itself keeps only the name."""
+    if name not in ROLES or name == CHIEF:
+        return None
+    cfg, bad, _ = read()
+    return None if bad or platform(cfg[name]) != "claude" else cfg
+
+
 def _server(cfg: Config) -> str:
     """`claude --mcp-config`: the roles on other CLIs as tools. What a role may do is fixed here, not by who calls it."""
     jobs = {k: {"platform": p, "model": m, "about": ROLES[k].duty, **duty(cfg, k)._asdict()} for k, (p, m) in away(cfg).items()}
@@ -390,7 +398,11 @@ def launch_args(cfg: Config) -> list[str]:
         return []
     args = ["--model", chief["model"]] if chief["active"] else []
     args += ["--agents", agents_json(cfg, near)] if near else []
-    return [*args, *(["--mcp-config", _server(cfg)] if far else []), "--append-system-prompt", brief(cfg)]
+    args += ["--mcp-config", _server(cfg)] if far else []
+    # mode "auto" judges a call by its title and brief, not by what the other CLI may do: for one that writes, the user is asked
+    ask = [f"mcp__{SERVER}__{k}" for k in far if duty(cfg, k).writes]
+    args += ["--settings", json.dumps({"permissions": {"ask": ask}})] if ask else []
+    return [*args, "--append-system-prompt", brief(cfg)]
 
 
 # ---- the editor -------------------------------------------------------------
@@ -401,11 +413,13 @@ def limits(kind: str, where: str = "claude") -> str:
     tools = ROLES[kind].tools
     writes, shell = set(EDIT) & set(tools), set(SHELL) & set(tools)
     if where == "codex":
-        say = "can write the work folder and /tmp" if writes else "cannot write files"
-        return f"{say} (sandbox). Runs commands unasked in a team; alone, your yes goes past it"
+        say = "can write the folder, agent settings too, and /tmp" if writes else "cannot write files"
+        return f"{say} (sandbox). Commands unasked in a team; alone, your yes goes past it"
     if where == "opencode":
-        say = "can write any file of the work folder" if writes else "cannot edit files"
-        return f"{say} (rules). No commands{' in a team; alone, each asks and can do more' if shell else ''}"
+        if writes:  # that goes for a formatter, a plugin or a hook that the project has already
+            say = "can write the work folder and past links (rules). No commands in a team, but edited code may run"
+            return f"{say}; alone, each can do more"
+        return f"cannot edit files (rules). No commands{' in a team; alone, each asks and can do more' if shell else ''}"
     if not tools:
         return "can do all the session can, also edit files; only told not to"
     if set(EDIT) & set(tools):
@@ -413,6 +427,17 @@ def limits(kind: str, where: str = "claude") -> str:
     else:
         say = "can write files through the shell; no Edit/Write" if set(SHELL) & set(tools) else "cannot write files"
     return f"{say}. Tools: {', '.join(tools)}"
+
+
+def handover(kind: str, where: str, model: str) -> str:
+    """For the request of claude to give a job to that platform: who does it, and for one that writes what does not hold it."""
+    who = f"{PLATFORMS[where]} with {model} does it. "
+    if not set(EDIT) & set(ROLES[kind].tools):
+        return f"{who}It {limits(kind, where)}"
+    if where == "codex":
+        who += "It writes in this folder and /tmp and runs commands, unasked. Its sandbox does not protect"
+        return f"{who} .mcp.json, .claude, .opencode, opencode.json and nested .git; your Codex rules are ignored"
+    return f"{who}It edits files in this folder, unasked and without a sandbox, also through links that lead out of the folder"
 
 
 class Editor:
