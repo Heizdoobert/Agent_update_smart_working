@@ -27,8 +27,6 @@ CHIEF = "chief-of-staff"
 MODELS = ("opus", "sonnet", "haiku")  # aliases: claude picks the newest version the account may use
 LIMIT = 4000  # characters of one text
 MAX_FILE = 256 * 1024
-FLOW = ((CHIEF, "Chief of Staff"), ("engineering-lead", "Eng Lead"), ("researcher", "Researcher"), ("builder", "Builder"),
-        ("reviewer", "Reviewer"))  # fmt: skip
 
 Config = dict[str, dict[str, Any]]
 
@@ -269,7 +267,7 @@ def launch_args(cfg: Config) -> list[str]:
     return [*args, *(["--agents", agents_json(cfg)] if on else []), "--append-system-prompt", brief(cfg)]
 
 
-# ---- the screen -------------------------------------------------------------
+# ---- the editor -------------------------------------------------------------
 
 
 def limits(kind: str) -> str:
@@ -282,33 +280,23 @@ def limits(kind: str) -> str:
     return ", ".join(tools) + (": no Edit or Write, but a shell can write files too" if set(SHELL) & set(tools) else ": it cannot write")
 
 
-class Screen:
-    """The open screen: a draft of the team, and the keys. Nothing is written before `s`."""
+class Editor:
+    """The prompt and the hard constraints of one role, typed in place of the text box; both are saved when it closes."""
 
-    def __init__(self, app: Any) -> None:
-        self.app = app
-        self.saved, self.bad = load()
-        self.cfg: Config = {k: dict(v) for k, v in self.saved.items()}
-        self.row = 0
-        self.field = ""  # prompt | constraints, while one is edited: its text is then in v.buf
-        self.kept = ("", 0)  # what stood in the input box
-        self.sure = False  # Esc was pressed once with changes that are not saved
-        self.roomy = True
-
-    @property
-    def kind(self) -> str:
-        return list(ROLES)[self.row]
-
-    @property
-    def dirty(self) -> bool:
-        return self.cfg != self.saved
+    def __init__(self, app: Any, cfg: Config, kind: str, field: str = "prompt") -> None:
+        self.app, self.kind = app, kind
+        self.cfg: Config = {k: dict(v) for k, v in cfg.items()}
+        self.kept = app.v.buf, app.v.pos  # what stood in the text box
+        self._open(field)
 
     def _open(self, field: str) -> None:
         v = self.app.v
-        if not self.field:
-            self.kept = v.buf, v.pos
         self.field, v.buf = field, self.cfg[self.kind][field]
         v.pos = len(v.buf)
+
+    @property
+    def dirty(self) -> bool:
+        return bool({**self.cfg[self.kind], self.field: self.app.v.buf} != self.app.hub.cfg[self.kind])
 
     def _store(self) -> None:
         v, own = self.app.v, self.cfg[self.kind]
@@ -318,27 +306,13 @@ class Screen:
             v.msg = "an empty prompt goes back to the built-in one"
 
     def key(self, k: str) -> None:
-        if self.field:
-            self._edit_key(k)
-            return
-        v, own, sure, self.sure = self.app.v, self.cfg[self.kind], self.sure, False
-        if k in ("UP", "DOWN"):
-            self.row = max(0, min(len(ROLES) - 1, self.row + (1 if k == "DOWN" else -1)))
-        elif k in ("LEFT", "RIGHT"):
-            own["model"] = MODELS[(MODELS.index(own["model"]) + (1 if k == "RIGHT" else -1)) % len(MODELS)]
-        elif k == "ENTER":
-            self._open("prompt")
-        elif k in ("ESC", "TEAM"):
-            if self.dirty and not sure:
-                self.sure, v.msg = True, "not saved: s saves, Esc again drops the changes"
-            else:
-                self.app.team = None
-
-    def _edit_key(self, k: str) -> None:
         v = self.app.v
         if k in ("ESC", "TEAM"):
             self._store()
-            self.field, (v.buf, v.pos) = "", self.kept
+            said = v.msg
+            if self.app.hub.save(self.cfg):
+                (v.buf, v.pos), self.app.team = self.kept, None
+                v.msg = said or v.msg
         elif k == "TAB":
             self._store()
             self._open("constraints" if self.field == "prompt" else "prompt")
@@ -357,145 +331,16 @@ class Screen:
             top.App._key(self.app, k)
 
     def insert(self, k: str) -> None:
-        """A character that is no named key."""
         v = self.app.v
-        if self.field:
-            if len(v.buf) < LIMIT:
-                top.App._insert(self.app, k)
-            else:
-                v.msg = f"at most {LIMIT} characters"
-            return
-        if self.app.paste:  # pasted text is no command
-            return
-        self.sure = False
-        own = self.cfg[self.kind]
-        if k == " ":
-            own["active"] = not own["active"]
-        elif k == "r":
-            recommend(self.cfg)
-            v.msg = "recommended models are set" + (": s saves" if self.dirty else "")
-        elif k == "s":
-            try:
-                save(self.cfg)
-            except (OSError, ValueError) as e:
-                v.msg = f"cannot save: {getattr(e, 'strerror', None) or e}"
-                return
-            self.saved, self.bad = {n: dict(x) for n, x in self.cfg.items()}, ""
-            v.msg = f"saved in {top._tilde(path())}"
-        elif k == "n":
-            if self.dirty or self.bad:
-                v.msg = "save it first: a session gets the saved team"
-            elif "claude" not in self.app.m.backends:
-                v.msg = "claude is not available"
-            else:
-                model = self.app.choice.get("claude", ("", ""))[0]
-                self.app.choice["claude"] = (model, NAME)
-                v.target, v.sel, v.scroll, self.app.team = "claude", None, 0, None
-                v.msg = "type the goal: a new claude conversation starts with the team"
+        if len(v.buf) < LIMIT:
+            top.App._insert(self.app, k)
+        else:
+            v.msg = f"at most {LIMIT} characters"
 
-    # -- drawing --
-
-    def draw(self, h: int, w: int) -> list[top.Op]:
-        """The whole window, at least 60x14."""
-        c = wb._Canvas(h, w)
-        self.app.v.cursor = (0, 0)
-        wb._header(c, self.app, self.app.jobs())
-        (self._editor if self.field else self._roles)(c)
-        return c.ops
-
-    def _box(self, c: wb._Canvas, title: Line, keys: list[str], corner: str = "") -> None:
-        text = "  ".join(keys)
-        c.box(1, 0, c.h - 1, c.w, "purple", title, [(text, "comment")], [(f" {corner} ", "pink")] if corner else None)
-
-    def _roles(self, c: wb._Canvas) -> None:
-        wide, self.roomy = c.w >= 80, c.w >= 100
-        title: Line = [("TEAM", "purpleb"), ("  for the next session started" if wide else "  next session", "comment")]
-        if self.dirty:
-            title.append(("  not saved", "orangeb"))
-        keys = ["←→ model", "Space on/off", "Enter edit", "s save", "Esc back"]
-        self._box(c, title, [*(["↑↓ role"] if wide else []), *keys], "r recommended  n start")
-        x, end, y, stop = 2, c.w - 2, 2, c.h - 2  # the last row is for messages and the flow
-        two = stop - y >= 2 * len(ROLES) + 3 + 3
-        gaps = stop - y >= 28
-        tier = ""
-        for i, (kind, r) in enumerate(ROLES.items()):
-            name, where = TEAM[kind]
-            own = self.cfg[kind]
-            me = i == self.row
-            if where != tier:
-                tier = where
-                y += gaps and i > 0
-                c.put(y, x, self._tier(where), end)
-                y += 1
-            bg = "_row" if me else ""
-            if me:
-                for k in range(1 + two):
-                    c.raw(y + k, 1, " " * (c.w - 2), "base_row")
-            on = own["active"]
-            line: Line = [
-                ("> " if me else "  ", "pinkb"),
-                ("[on]  " if on else "[off] ", "greenb" if on else "comment"),
-                (f"{name:<21}", "bold" if on else "comment"),
-                (f"{r.badge:<12}", "purple" if on else "comment"),
-                (f"{'< ' if me else '  '}{own['model']:<6}{' >' if me else '  '}", "cyanb" if on else "comment"),
-            ]
-            if own["model"] != r.model and wide:
-                line.append((f"  recommended: {r.model}", "comment"))
-            c.put(y, x, line, end, bg)
-            y += 1
-            if two:
-                c.put(y, x + 8, [(r.duty, "" if on else "comment")], end, bg)
-                y += 1
-        y += gaps
-        if two:
-            self._details(c, y, stop, x, end)
-        elif y < stop:
-            c.put(y, x, [(ROLES[self.kind].duty, "")], end)
-        c.put(stop, x, self._last(), c.w - 1)
-
-    def _tier(self, tier: str) -> Line:
-        if tier == "GATEKEEPER" and not self.cfg["reviewer"]["active"]:
-            return [(tier, "pinkb"), ("  ! off: nobody checks the work", "orangeb")]
-        lead = self.cfg["engineering-lead"]["active"]
-        who = "the chief" if self.cfg[CHIEF]["active"] else "the session"
-        work = f"  ▼ {who} hands out {'the tasks of the lead' if lead else 'the tasks'}"
-        return [(tier, "pinkb"), ({"WORKER": work, "GATEKEEPER": "  ▼ checks the result"}.get(tier, ""), "comment")]
-
-    def _last(self) -> Line:
-        if self.app.v.msg or self.bad:
-            return [(self.app.v.msg or self.bad, "yel")]
-        names = [label for kind, label in FLOW if self.cfg[kind]["active"]]
-        text = " > ".join(names).replace("Researcher > Builder", "Researcher/Builder")
-        alone = "   Dr. Eggbot: only when you ask" if self.cfg["eggbot"]["active"] and self.roomy else ""
-        return [(text or "nobody is in the flow", "cyan"), (alone, "comment")]
-
-    def _details(self, c: wb._Canvas, y: int, stop: int, x: int, end: int) -> None:
-        own, room = self.cfg[self.kind], max(1, (stop - y - 4) // 2)
-        usable, others = self._models()
-        rows: list[Line] = [[("models      ", "purple"), *usable], [(" " * 12, ""), *others]]
-        rows.append([("tools       ", "purple"), (limits(self.kind), "")])
-        if room > 2:
-            rows.append([])
-        for field in ("prompt", "constraints"):
-            lines = [ln for t in own[field].split("\n") for ln in wb._panel_rows(wb.Panel("", [clean(t)], ""), end - x - 12)]
-            if len(lines) > room:
-                lines = [*lines[: room - 1], clip(lines[room - 1], end - x - 15).rstrip(" .") + "..."]
-            rows += [[(f"{field if i == 0 else '':<12}", "purple"), (ln, "")] for i, ln in enumerate(lines)]
-        for i, row in enumerate(rows[: stop - y]):
-            c.put(y + i, x, row, end)
-
-    def _models(self) -> tuple[Line, Line]:
-        """Those that can be chosen, and those of the other CLIs."""
-        known = models(self.app.m.backends)
-        usable: Line = [(f"{m}  ", "cyanb" if m == self.cfg[self.kind]["model"] else "") for m, _ in known[: len(MODELS)]]
-        if known[0][1]:
-            usable.append((clip(known[0][1], 60), "orange"))
-        others = known[len(MODELS) :]
-        return usable, [(f"{', '.join(m for m, _ in others)}: {others[0][1]}", "comment")] if others else []
-
-    def _editor(self, c: wb._Canvas) -> None:
+    def draw(self, c: wb._Canvas) -> None:
         v = self.app.v
-        self._box(c, [("EDIT  ", "purpleb"), (TEAM[self.kind][0], "bold")], ["Tab prompt/constraints", "Enter new line", "Esc done"])
+        keys = "Tab prompt/constraints  Enter new line  Esc save and close"
+        c.box(1, 0, c.h - 1, c.w, "cyan", [("EDIT  ", "purpleb"), (TEAM[self.kind][0], "bold")], [(keys, "comment")])
         inner = c.h - 5  # without the borders and two labels
         small = max(2, inner // 3)
         y, width = 2, c.w - 4

@@ -10,7 +10,6 @@ import dataclasses
 import datetime as dt
 import json
 import re
-import sys
 import time
 import unicodedata
 from collections.abc import Sequence
@@ -388,32 +387,7 @@ def _sign(j: Job) -> tuple[str, str, str]:
     return "·", "comment", j.state
 
 
-# ---- header and board -------------------------------------------------------
-
-
-def _header(c: _Canvas, app: App, jobs: Sequence[Job]) -> None:
-    counts = (
-        (f"NEEDS YOU {(n := sum(bool(j.needs_you) for j in jobs))}", "orangeb" if n else "comment"),
-        # a session that ended its turn and that nobody opened since; the results of helpers are for their lead
-        (f"your turn {(n := sum(j.new and (_own(j) or bool(getattr(j, 'turn', ''))) for j in jobs))}", "purpleb" if n else "comment"),
-        (f"running {(n := sum(_sign(j)[0] == '*' for j in jobs))}", "greenb" if n else "comment"),
-        (f"quiet {(n := sum(_sign(j)[0] == '?' and not foldable(j) for j in jobs))}", "yel" if n else "comment"),
-    )
-    cost = app.cost()
-    end = c.w - 1
-    if cost is not None:
-        text = f"this window ${cost:.2f}"
-        end -= len(text)
-        c.raw(0, end, text, "cyan")
-        end -= 2
-    x = 1
-    for text, style in counts:
-        if text == "your turn 0":  # the room is for the others
-            continue
-        if x + len(text) > end:
-            break
-        c.raw(0, x, text, style)
-        x += len(text) + 3
+# ---- the board -------------------------------------------------------
 
 
 def _tier(model: str) -> str:
@@ -492,7 +466,7 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
         tail.append((f" {count:>10}", "comment" + bg))
     if wide:
         tail.append((f" {clip(_tier(clean(j.model or '')), 8):<8}", "cyan" + bg))
-        tail.append((f" {_ago(secs) if secs is not None else '':>5}", "comment" + bg))
+        tail.append((f" {_ago(secs) if secs is not None else '':>6}", "comment" + bg))
     else:  # the title needs the room: the time goes to the second line
         count = " ".join(filter(None, (count, _ago(secs) if secs is not None else "")))
     tx = end - _width(tail)
@@ -994,7 +968,7 @@ def _completion(c: _Canvas, app: App, hits: Sequence[tuple[str, str]], y: int, h
         c.put(y + i - first, 1, segs, c.w - 1, "_row" if me else "")
 
 
-# ---- input box and the whole window -----------------------------------------
+# ---- text and the CLI in the window -----------------------------------------
 
 
 def _input_rows(buf: str, pos: int, width: int) -> tuple[list[str], int, int]:
@@ -1012,38 +986,20 @@ def _input_rows(buf: str, pos: int, width: int) -> tuple[list[str], int, int]:
     return out, row, col
 
 
-def _input(c: _Canvas, app: App, y: int, height: int, rows: list[str], row: int, col: int, one: bool) -> None:
-    v, w = app.v, c.w
-    newline = "Ctrl-Enter new line" if sys.platform == "win32" else "^J new line"
-    group = "^G by role" if app.tree else "^G by parent"
-    entries = ["Enter send", newline, "Tab next target", "^N/^P select", group, "^R team", "^C stop", "^Q quit"]
-    if one:
-        entries.insert(0, "^T conversation" if not v.chat else "^T board" if app.steps_view else "^T steps")
-    for drop in ("^N/^P select", "Tab next target", "^C stop", group, newline, "^R team", "Enter send"):
-        if len("   ".join(entries)) <= w - 8:
-            break
-        entries.remove(drop)
-    corner: Line = [(" ^K change ", "pink")]
-    c.box(y, 0, height, w, "purple", [("To: ", "purpleb"), (app.header(), "bold")], [("   ".join(entries), "comment")], corner)
-    body = height - 2
-    first = max(0, min(row - body + 1, len(rows) - body))
-    for i, text in enumerate(rows[first : first + body]):
-        c.put(y + 1 + i, 2, [(text, "")], w - 1)
-    if not v.buf:
-        c.put(y + 1, 3, [("type a message", "dim")], w - 2)
-    v.cursor = (y + 1 + row - first, min(2 + col, w - 2))
-
-
-def _columns(w: int) -> tuple[int, int, int]:
-    """(width of the board or 0, first column and width of the right pane)."""
-    lw = 0 if w < WIDE else min(90, w * 45 // 100) if w >= 140 else max(36, w // 3)
-    return (lw, lw + 2, w - lw - 3) if lw else (0, 1, w - 2)
+def columns(w: int, all_of_it: bool = False) -> tuple[int, int, int]:
+    """(first column of the middle panel, its width, width of the right one) in the hub. A CLI that has the keys gets all
+    of a window below 120."""
+    if w < WIDE or (all_of_it and w < 120):
+        return 0, w, 0
+    left, right = (36, 32) if w >= 150 else (31, 28 if w >= 120 else 0)
+    return left + 1, w - left - 1 - (right + 1 if right else 0), right
 
 
 def pane_box(h: int, w: int) -> tuple[int, int, int, int]:
-    """Where a CLI inside the window is drawn when it has the keys: row, column, rows, columns."""
-    lw, x, width = _columns(w)
-    return (2, x, max(2, h - 3), width) if lw else (2, 0, max(2, h - 3), max(2, w))
+    """Where a CLI inside the window is drawn: row, column, rows, columns; in the middle panel, below its tabs and a line."""
+    x, width, _ = columns(w, True)
+    air = int(h > 45)
+    return 6 + 2 * air, x + 2, max(2, h - 12 - 3 * air), max(2, width - 4)
 
 
 def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> None:
@@ -1065,84 +1021,3 @@ def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> No
         row = y + screen.y - first
         app.v.caret = 25 in screen.modes and y <= row < y + height and screen.x < width
         app.v.cursor = (row, x + screen.x) if app.v.caret else (0, 0)
-
-
-def _focused(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None) -> None:
-    """The board and the CLI that has the keys, over the whole height; one line says how to get back."""
-    y, x, rows, width = pane_box(c.h, c.w)
-    lw = _columns(c.w)[0]
-    if lw:
-        _board(c, app, jobs, job, 1, 0, lw, c.h - 2)
-        for yy in range(1, c.h - 1):
-            c.raw(yy, lw, "│", "dark")
-    _window(c, app, y - 1, x, width, rows + 1)
-    line: Line = [("^] back to agent-top", "pinkb"), (f"   the keys go to {app.pane_hint}", "comment")]
-    c.put(c.h - 1, 1, line, c.w - 1)
-
-
-def draw(app: App, h: int, w: int) -> list[Op]:
-    v = app.v
-    v.cursor, v.caret = (0, 0), True
-    if h < 14 or w < 60:
-        text = clip(f"terminal too small ({w}x{h}), need 60x14", w)
-        return [(0, 0, text, "hi")] if h > 0 and text else []
-    c = _Canvas(h, w)
-    jobs = app.jobs()
-    job = selected(jobs, v)
-    v.moving = any(moves(j) for j in jobs)
-    _header(c, app, jobs)
-    if app.pane:
-        app.pane.resize(*pane_box(h, w)[2:])  # one size, with and without the keys: it does not draw all anew each time
-        app.pane.shown = app.focus or bool(job and job.id == app.pane_job)
-        if app.focus:
-            _focused(c, app, jobs, job)
-            return c.ops
-
-    # the input box and the notice line above it
-    rows, row, col = _input_rows(v.buf, v.pos, w - 4)
-    low, high = (1, 3) if h < 20 else (2, 3) if h < 24 else (2, 6)
-    bh = max(low, min(high, len(rows))) + 2
-    notice: Line = [(v.msg.replace("\n", " "), "yel")] if v.msg else []
-    queued = app.queued()
-    if queued:
-        notice += [("   " if notice else "", ""), (queued, "cyan")]
-    by = h - bh
-    mh = by - 1 - bool(notice)  # main rows are 1 .. mh
-    if notice:
-        c.put(by - 1, 1, notice, w - 1)
-    picker = app.picker
-    one = w < WIDE
-    _input(c, app, by, bh, rows, row, col, one)
-    hits = [] if picker else app.completion()
-    if hits:  # below the panel and the panes, which keep at least six rows
-        n = max(0, min(len(hits), 6, mh - 6))
-        mh -= n
-        if n:
-            _completion(c, app, hits, 1 + mh, n)
-
-    if picker:
-        _picker(c, app, picker, 1, mh)
-        return c.ops
-    lw, cx, cw = _columns(w)
-    p = app.panel()
-    ph, prows = 0, []
-    if p:
-        prows = _panel_rows(p, (w if one else w - lw - 1) - 4)
-        ph = min(mh, max(min(mh, 6), min(len(prows) + 2, mh * 2 // 3)))
-    conv_h = mh - ph
-    if not one:
-        _board(c, app, jobs, job, 1, 0, lw, mh)
-        for yy in range(1, mh + 1):
-            c.raw(yy, lw, "│", "dark")
-    elif not v.chat:
-        conv_h = 0
-        _board(c, app, jobs, job, 1, 0, w, mh - ph)
-    if conv_h >= 4 and app.pane and app.pane.shown:
-        _window(c, app, 1, cx, cw, conv_h)
-    elif conv_h >= 4:
-        _conversation(c, app, job, 1, cx, cw, conv_h, True)
-    elif conv_h:
-        c.put(1, cx, [("(conversation hidden behind the request)", "comment")], cx + cw)
-    if p:
-        _panel(c, app, p, 1 + mh - ph, 0 if one else lw + 1, w if one else w - lw - 1, ph, prows)
-    return c.ops

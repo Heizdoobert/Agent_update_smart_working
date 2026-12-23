@@ -686,8 +686,9 @@ class App(top.App):
         self.steps_view = self.show_done = self.narrow = self.tree = False
         self.opened: set[str] = set()  # roles whose old agents are shown
         self.picker: Picker | None = None
-        self.team: _wteam.Screen | None = None
+        self.team: _wteam.Editor | None = None
         self.hub = _whub.Hub(self)
+        self.warned = False  # that ^Q would lose text
         self.panel_scroll = 0
         self.comp_row = 0
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
@@ -715,7 +716,9 @@ class App(top.App):
     # -- selection --
 
     def jobs(self) -> list[top.Job]:
-        return self.m.jobs(self.v.only_run)
+        jobs = self.m.jobs(self.v.only_run)
+        name = _wrole.TEAM[self.hub.kind][0]
+        return [j for j in jobs if cast(Job, j).group == name] if self.hub.only else jobs
 
     def selected(self) -> Job | None:
         return cast("Job | None", _winboard.selected(cast("list[Any]", self.jobs()), self.v))
@@ -772,12 +775,17 @@ class App(top.App):
     # -- keys --
 
     def feed(self, keys: list[str]) -> None:
+        if self.hub.small:  # nobody sees what a key would do
+            self.redraw |= "REDRAW" in keys
+            self.quit |= "\x11" in keys
+            return
         if self.focus and self.pane:
             if "REDRAW" in keys:
                 self.redraw = True
             if self.pane.keys("".join(k for k in keys if len(k) == 1)) is not None:
                 self.focus = False
             return
+        self.hub.alone = len(keys) == 1
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
             self.m.looked[self._seen.id] = self._seen.token
         if keys == ["\x19"] and not self.paste:
@@ -793,7 +801,7 @@ class App(top.App):
             if seq:
                 i += seq.end()
                 self.paste = {"[200~": True, "[201~": False}.get(seq.group()[1:], self.paste)
-                self._key({"H": "HOME", "F": "END"}.get(seq.group()[-1], "NONE"))
+                self._key({"H": "HOME", "F": "END", "Z": "BACKTAB"}.get(seq.group()[-1], "NONE"))
                 continue
             i += 1
             if k == "\x19":
@@ -813,6 +821,10 @@ class App(top.App):
         if self.team:
             self.team.insert(k)
         elif not p:
+            if self.hub.area != "input" and not self.paste:
+                self.hub.char(k)
+                return
+            self.hub.area = "input"  # pasted text is text, whoever has the keys
             super()._insert(k)
             self.comp_row = 0
         elif p.tab == "new" and k.isprintable():
@@ -823,19 +835,28 @@ class App(top.App):
 
     def _key(self, k: str) -> None:
         v = self.v
+        if k == "QUIT" and self.team and self.team.dirty and not self.warned:
+            self.warned, v.msg = True, "not saved: Esc saves, ^Q again quits without it"
+            return
+        self.warned = False
         if k in ("QUIT", "REDRAW", "NONE"):
             super()._key(k)
         elif self.team:
             self.team.key(k)
         elif k == "TEAM":
-            self.picker, self.team = None, _wteam.Screen(self)
+            self.picker = None
+            self.hub.show_team()
         elif k == "DENY":
             self._deny()
         elif self.picker:
             self._pick_key(k)
         elif k == "PICK":
             self._pick_open()
-        elif self.completion() and self._complete_key(k):
+        elif k == "BACKTAB":
+            self.hub.next()
+        elif self.hub.area == "input" and self.completion() and self._complete_key(k):
+            pass
+        elif not (k in ("PGUP", "PGDN") and self.current_ask()) and self.hub.key(k):
             pass
         elif k == "ENTER":
             self._enter()
@@ -876,10 +897,8 @@ class App(top.App):
         elif not v.buf.strip():
             if ask:
                 self._deny()
-            elif v.sel == _winboard.DONE:
-                self.show_done = not self.show_done
-            elif v.sel and _winboard.is_fold(v.sel):
-                self.opened ^= {v.sel.removeprefix(_winboard.OLD)}
+            elif _winboard.is_fold(v.sel):
+                self.toggle_fold()
             else:
                 v.chat = True
         elif ask and ask.question:
@@ -890,6 +909,12 @@ class App(top.App):
             v.buf, v.pos = "", 0
         else:
             self.send()
+
+    def toggle_fold(self) -> None:
+        if self.v.sel == _winboard.DONE:
+            self.show_done = not self.show_done
+        elif self.v.sel:
+            self.opened ^= {self.v.sel.removeprefix(_winboard.OLD)}
 
     def _line_move(self, step: int) -> bool:
         """Up/Down inside a text of several lines; False at its first or last line, where the history takes over."""
@@ -1372,7 +1397,7 @@ class App(top.App):
     # -- loop --
 
     def pump(self) -> bool:
-        changed = any([r.pump() for r in self.m.roots])
+        changed = any([r.pump() for r in self.m.roots]) | self.hub.pump()
         self._stamp()
         for r in self.m.roots:
             if r.commands:
@@ -1450,17 +1475,25 @@ class App(top.App):
     def draw(self, h: int, w: int) -> list[top.Op]:
         self.narrow = _whub.low(h, w)
         self._ask_visible = False
-        if self.team and not self.focus and h >= 14 and w >= 60:
-            self._seen = None
-            return self.team.draw(h, w)
         at = _wfiles.token(self.v.buf, self.v.pos)
         self._drawn = (at[2], self._agents(at[2]), self._names(at[2])) if at else (None, [], [])
         ops = _whub.draw(self, h, w)
-        self._seen = self.selected() if not self.picker and (self.v.chat or not self.narrow) else None
+        flow = not (self.picker or self.team or self.hub.tab or self.hub.kanban or self.hub.small)
+        self._seen = self.selected() if flow and (self.v.chat or not self.narrow) else None
         return ops
 
     def everyone(self) -> list[top.Job]:
         return self.m.jobs(self.v.only_run)
+
+    def folder(self, job: Any) -> str:
+        """Where an agent works, "" if that is not known or not ours to look into."""
+        if job.conv:
+            return str(job.conv.cwd)
+        r = job.row or {}
+        if r.get("uid") != top._uid():
+            return ""
+        own = self.m.info.get(job.id) or self.m.info.get(f"main:{r.get('session_id')}") or {}
+        return str(own.get("cwd") or "")
 
     def context(self, job: Any) -> tuple[int, int] | None:
         return _whub.context(job, job.conv or self.m.transcript(job)) if job else None
@@ -1493,7 +1526,7 @@ class App(top.App):
         if todos:
             states = {"completed": "done", "in_progress": "running", "inProgress": "running"}
             return "tasks", [_winboard.Part(states.get(s, "todo"), chat.clean(self.m.scrub(t))) for s, t in todos.values()]
-        jobs = cast("list[Job]", self.jobs())
+        jobs = cast("list[Job]", self.everyone())
         at = next((i for i, j in enumerate(jobs) if j.id == job.id), len(jobs))
         kids = []
         since = getattr(c, "asked", 0.0) if c else self.m.asked.get(job.id, 0.0)
@@ -1604,6 +1637,6 @@ def run(args: argparse.Namespace) -> int:
     import curses
 
     app.beep = curses.beep
-    app.hub.scan.start()
+    app.hub.start()
     top.run_tui(app)
     return 0
