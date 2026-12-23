@@ -232,7 +232,8 @@ def test_kanban_arrows_enter_and_columns(tmp_path: Path) -> None:
         assert at and f"task {at.id[5:]} " in drawn(a, 24, 80) or at and at.description == "short"
         seen.append([at in column for column in _whub.lanes(jobs)].index(True))
     assert seen == [2, 3, 3, 3, 2, 1, 0, 0]
-    a.feed(["RIGHT", "\r"])
+    a.feed(["RIGHT"])
+    a.feed(["\r"])
     assert not a.hub.kanban and a.v.chat and a.hub.area == "input"
     b = make(tmp_path, [job(1, "running"), job(2, "done")])
     show(b, "centre", "kanban")

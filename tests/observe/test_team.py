@@ -59,6 +59,12 @@ def bind(a: _wintop.App, role: str, what: str = "") -> None:
     a.feed(["DOWN"] * at)
 
 
+def press(a: _wintop.App, *keys: str) -> None:
+    """One after the other, as a person does."""
+    for k in keys:
+        a.feed([k])
+
+
 def args_of(cfg: _wteam.Config) -> tuple[dict[str, str], dict[str, Any]]:
     args = _wteam.launch_args(cfg)
     flags = dict(zip(args[::2], args[1::2], strict=True))
@@ -140,7 +146,7 @@ def test_saving_keeps_a_file_that_is_not_valid(config: Path, app: _wintop.App, t
     config.parent.mkdir(parents=True)
     config.write_text(text)
     (config.parent / "team.json.bad").write_text("older")
-    app.feed(["\x12", "p"])
+    press(app, "\x12", "p")
     assert "team.json.bad2" in app.v.msg and (config.parent / "team.json.bad2").read_text() == text
     assert (config.parent / "team.json.bad").read_text() == "older" and _wteam.load() == (_wteam.defaults(), "")
     bind(app, "eggbot")
@@ -153,7 +159,7 @@ def test_saving_keeps_a_file_that_cannot_be_read(config: Path, app: _wintop.App)
     config.parent.mkdir(parents=True)
     config.write_text("mine")
     config.chmod(0)
-    app.feed(["\x12", "p"])
+    press(app, "\x12", "p")
     bad = config.parent / "team.json.bad"
     bad.chmod(0o600)
     assert bad.read_text() == "mine" and _wteam.load() == (_wteam.defaults(), "")
@@ -166,7 +172,7 @@ def test_saving_refuses_a_file_that_changed(config: Path, app: _wintop.App, befo
     if before is not None:
         config.write_text(before)
     bind(app, "builder", "prompt")
-    app.feed(["\r", *"mine"])
+    press(app, "\r", *"mine")
     config.unlink(missing_ok=True)
     if after is not None:
         config.write_text(after)
@@ -177,7 +183,7 @@ def test_saving_refuses_a_file_that_changed(config: Path, app: _wintop.App, befo
     assert "Esc again drops it" in " ".join(screen(app, 14, 60).replace("│", " ").split())
     app.feed(["\x1b"])
     assert app.team is None and "without saving" in app.v.msg
-    app.feed(["p", " "])  # nothing tries again with what was read before
+    press(app, "p", " ")  # nothing tries again with what was read before
     assert (config.read_text() if config.exists() else None) == after
     assert os.listdir(config.parent) == (["team.json"] if after is not None else [])
 
@@ -190,7 +196,7 @@ def test_saving_refuses_a_link(config: Path, tmp_path: Path, app: _wintop.App, t
     if text is not None:
         other.write_text(text)
     config.symlink_to(other)
-    app.feed(["\x12", " "])
+    press(app, "\x12", " ")
     assert "is a link" in app.v.msg and config.is_symlink()
     assert (other.read_text() if other.exists() else None) == text
 
@@ -258,10 +264,10 @@ def test_all_off_starts_nothing(app: _wintop.App) -> None:
         own["active"] = False
     assert _wteam.launch_args(cfg) == []
     _wteam.save(cfg, None)
-    app.feed(["\x12", "s"])
+    press(app, "\x12", "s")
     assert "every role of the team is off" in app.v.msg and "claude" not in app.choice
     app.choice["claude"] = "", _wteam.NAME
-    app.feed(["\x1b", *"hi", "\r"])
+    press(app, "\x1b", *"hi", "\r")
     assert not app.m.roots and "every role of the team is off" in app.v.msg
 
 
@@ -288,9 +294,9 @@ def test_headings_of_the_board() -> None:
 def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
     app.feed([*"draft"])
     bind(app, "builder", "haiku")
-    app.feed(["\r", " "])
+    press(app, "\r", " ")
     bind(app, "builder", "prompt")
-    app.feed(["\r", "\x15", *"Build ok.", "\r", *"Line 2", "\t", "\x15", *"- none"])
+    press(app, "\r", "\x15", *"Build ok.", "\r", *"Line 2", "\t", "\x15", *"- none")
     assert json.loads(config.read_text())["builder"]["prompt"] == _wteam.ROLES["builder"].prompt
     app.feed(["\x1b"])
     assert app.v.buf == "draft" and app.team is None and app.hub.area == "binding"
@@ -299,7 +305,7 @@ def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
     app.feed(["p"])
     assert json.loads(config.read_text())["builder"]["model"] == "sonnet" and "Builder sonnet" in app.v.msg
 
-    app.feed(["s", "\x15", *"do it", "\r"])
+    press(app, "s", "\x15", *"do it", "\r")
     conv = app.m.roots[0]
     assert conv.extra == _wteam.launch_args(got | {"builder": {**got["builder"], "model": "sonnet"}})
     kid = conv.kid("k1", role="engineering-lead", desc="cut the work")
@@ -309,7 +315,7 @@ def test_keys_change_save_and_start(config: Path, app: _wintop.App) -> None:
     assert "0% 0/1" in screen(app) and "ENGINEERING LEAD" in screen(app)
     app.feed(["\x15"])
     app.v.target = "claude"
-    app.feed([*"next", "\r"])
+    press(app, *"next", "\r")
     assert not app.m.roots[1].team and "--agents" not in app.m.roots[1].extra  # one conversation per start
 
 
@@ -319,16 +325,16 @@ def test_no_start_with_another_team_than_shown(config: Path, app: _wintop.App) -
     config.write_text(_with("builder", active=False))
     app.feed(["s"])
     assert "changed on disk" in app.v.msg and "claude" not in app.choice
-    app.feed(["\x12", "s"])
+    press(app, "\x12", "s")
     assert app.hub.area == "input" and app.choice["claude"][1] == "team"
 
 
 def test_a_draft_survives_a_file_that_changed(config: Path, app: _wintop.App) -> None:
     bind(app, "builder", "prompt")
-    app.feed(["\r", "\x15", *"mine"])
+    press(app, "\r", "\x15", *"mine")
     config.parent.mkdir(parents=True)
     config.write_text(_with("reviewer", model="haiku"))
-    app.feed(["\x1b", "\x12"])
+    press(app, "\x1b", "\x12")
     assert app.team and app.v.buf == "mine" and "kept" in app.v.msg
     app.feed(["\x1b"])
     got = _wteam.load()[0]
@@ -336,21 +342,21 @@ def test_a_draft_survives_a_file_that_changed(config: Path, app: _wintop.App) ->
 
 
 def test_nothing_is_sent_with_another_team_than_shown(config: Path, app: _wintop.App) -> None:
-    app.feed(["\x12", "s", *"my goal"])
+    press(app, "\x12", "s", *"my goal")
     config.parent.mkdir(parents=True)
     config.write_text(_with("builder", active=False))
     app.feed(["\r"])
     assert not app.m.roots and app.v.buf == "my goal" and "changed on disk" in app.v.msg
-    app.feed(["\x12", "\x1b", "\r"])
+    press(app, "\x12", "\x1b", "\r")
     assert len(app.m.roots) == 1 and '"builder"' not in " ".join(app.m.roots[0].extra)
 
 
 def test_quit_warns_once_about_unsaved_texts_and_too_small_takes_only_quit(config: Path, app: _wintop.App) -> None:
     bind(app, "builder", "prompt")
-    app.feed(["\r", *"mine", "\x11"])
+    press(app, "\r", *"mine", "\x11")
     assert not app.quit and "again quits" in app.v.msg
     screen(app, 10, 40)
-    app.feed(["\x1b", "x", "\r"])
+    press(app, "\x1b", "x", "\r")
     assert app.team and app.v.buf.endswith("mine") and not config.exists() and not app.quit
     app.feed(["\x11"])
     assert app.quit
@@ -368,16 +374,17 @@ def test_paste_is_no_command_and_an_empty_prompt_is_the_built_in_one(config: Pat
     app.feed(["\x1b", *"[200~", *" psY\r", "\x1b", *"[201~"])
     assert not config.exists() and "claude" not in app.choice and not app.m.roots
     bind(app, "builder", "prompt")
-    app.feed(["\r", "\x15", "\x1b"])
+    press(app, "\r", "\x15", "\x1b")
     assert app.team is None and "built-in" in app.v.msg and _wteam.load() == (_wteam.defaults(), "")
-    app.feed(["\r", "\x1b", *"[200~", *"x" * 5000, "\x1b", *"[201~"])
+    app.feed(["\r"])
+    app.feed(["\x1b", *"[200~", *"x" * 5000, "\x1b", *"[201~"])
     assert len(app.v.buf) == _wteam.LIMIT
 
 
 def test_the_picker_offers_the_team(app: _wintop.App) -> None:
-    app.feed(["\x0b", "UP", "LEFT", "\r"])
+    press(app, "\x0b", "UP", "LEFT", "\r")
     assert app.choice["claude"][1] == "team" and "team" in app.header()
-    app.feed(["\x0b", "\x12"])
+    press(app, "\x0b", "\x12")
     assert app.hub.area == "binding" and app.picker is None
 
 
@@ -420,7 +427,7 @@ def test_binding_is_whole_at_every_size(app: _wintop.App) -> None:
 def test_a_paste_that_ends_unseen_is_over(app: _wintop.App) -> None:
     app.feed(["\x1b", *"[200~", *"abc"])
     screen(app, 10, 40)
-    app.feed(["\x11", *"def"])
+    press(app, "\x11", *"def")
     assert app.paste and not app.quit
     app.feed(["\x1b", *"[201~"])
     assert not app.paste

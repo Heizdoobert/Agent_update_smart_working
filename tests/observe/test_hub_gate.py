@@ -289,6 +289,19 @@ def test_held_and_pasted_keys_never_merge(app: _wintop.App, gate: list[_whub.Pul
     assert not gate and app.v.buf == "YM"
 
 
+@pytest.mark.parametrize("area", ["platforms", "roles", "centre", "binding"])
+@pytest.mark.parametrize("text", [" fix it", "say no", "\rps 3", "2\r"])
+def test_text_pasted_without_marks_is_no_command(
+    app: _wintop.App, gate: list[_whub.Pull], monkeypatch: pytest.MonkeyPatch, area: str, text: str
+) -> None:
+    saved: list[Any] = []
+    monkeypatch.setattr(_wteam, "save", lambda *a: saved.append(a) or (None, ""))
+    app.hub.area, app.hub.bind = area, len(app.hub.entries()) - 3  # a model that Enter would choose
+    app.feed([*text])
+    assert not saved and app.hub.area == area and not app.hub.tab and not app.team and "come together" in app.v.msg
+    assert not app.hub.sure and not app.v.buf and app.hub.cfg == _wteam.defaults()
+
+
 @pytest.mark.parametrize("own", [{"headRefOid": "b" * 40}, {"isDraft": True}, {"baseRefName": "release"}, None])
 @pytest.mark.parametrize("drawn", [True, False])
 def test_a_changed_pull_request_cancels(app: _wintop.App, gate: list[_whub.Pull], own: dict[str, Any] | None, drawn: bool) -> None:

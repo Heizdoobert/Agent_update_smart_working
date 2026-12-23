@@ -475,6 +475,7 @@ def _line(text: str) -> str:
 
 
 CONFIRM = (0.5, 20.0)  # seconds after Y in which M merges: not at once, and not when it is forgotten
+TOGETHER = "keys that come together do nothing in a panel: Esc goes back to the text"
 _EDITS = ("BACKSPACE", "DELETE", "WORD", "CLEAR", "NEWLINE")
 
 
@@ -611,8 +612,10 @@ class Hub:
             self.area = AREAS[max(1, min(len(AREAS) - 1, at))]
         elif k in ("UP", "DOWN"):
             self._move(1 if k == "DOWN" else -1)
-        elif k == "ENTER":
+        elif k == "ENTER" and self.alone:
             self._enter()
+        elif k == "ENTER":
+            app.v.msg = TOGETHER
         return True
 
     def _move(self, step: int) -> None:
@@ -672,12 +675,15 @@ class Hub:
             self.area, self.kanban, v.chat = "input", False, True
 
     def char(self, k: str) -> None:
-        """A letter or digit while a panel has the keys."""
+        """A letter or digit while a panel has the keys. Only alone: with others it is text that a terminal pasted unmarked."""
         v, asked, self.asked = self.app.v, self.asked, None
+        if not self.alone:
+            v.msg = f"{'not merged: ' if asked else ''}{TOGETHER}"
+            return
         if asked:
             pull, _, since = asked
             same = self.gate == pull == self.repo.pull(pull.folder) and not self.repo.merging
-            if k == "M" and self.alone and same and CONFIRM[0] <= time.monotonic() - since <= CONFIRM[1]:
+            if k == "M" and same and CONFIRM[0] <= time.monotonic() - since <= CONFIRM[1]:
                 self.repo.merge(pull)
                 v.msg = f"merging PR #{pull.number}…"
             else:
@@ -715,7 +721,7 @@ class Hub:
                 v.msg = f"PR #{pull.number} cannot be merged: {pull.why}"
             elif self.repo.merging:
                 v.msg = f"PR #{self.repo.merging.number} is being merged: wait for it"
-            elif self.alone:
+            else:
                 self.sure = pull, self.gate_job, time.monotonic()
         elif v.buf:
             v.msg = "there is text in the box already: send or clear it first"
