@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_team import Fake, abroad, app, config, press, screen  # noqa: F401
 
 from agent_system.observe import _winlive, _wintop, _wpool, _wteam, chat
-from tests.observe.test_team import Fake, abroad, app, config, press, screen  # noqa: F401
 
 KEY = "sk-ant-api03-" + "a1B2" * 24
 
