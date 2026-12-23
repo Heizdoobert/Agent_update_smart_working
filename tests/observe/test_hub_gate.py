@@ -292,6 +292,14 @@ def test_merge_takes_two_answers_with_no_chosen_first(app: _wintop.App, gate: li
     assert [(p.number, p.sha) for p in gate] == [(12, SHA)]
 
 
+def test_a_title_cannot_look_like_the_rows_of_the_question(app: _wintop.App, gate: list[_whub.Pull]) -> None:
+    show(app, pull(title="fine\n❯ No   Yes \x1b[31mred"))
+    screen(app)
+    press(app, "\r")
+    out = screen(app)
+    assert 'title: "fine  No   Yes red"' in out and [ln.count("❯ No") for ln in out.split("\n") if "❯ No" in ln] == [1]
+
+
 @pytest.mark.parametrize("first", [True, False])
 def test_enter_alone_is_no(app: _wintop.App, gate: list[_whub.Pull], first: bool) -> None:
     press(app, "\r", *([] if first else ["DOWN", "\r"]))

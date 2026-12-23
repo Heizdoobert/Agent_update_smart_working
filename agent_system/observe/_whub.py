@@ -865,7 +865,7 @@ class Hub:
             sure = [f"Merge PR #{pull.number} now, commit {pull.sha[:12]}?", "It cannot be taken back from here."]
             app.confirm = Confirm(sure, "Yes, merge it now", "not merged", holds, merge, app._asks())
 
-        ask = [f"Merge PR #{pull.number} ({pull.sha[:12]}) into {pull.base} of {pull.repo}?", pull.title]
+        ask = [f"Merge PR #{pull.number} ({pull.sha[:12]}) into {pull.base} of {pull.repo}?", f'title: "{pull.title}"']
         app.confirm = Confirm(ask, "Yes, ask me once more", "not merged", holds, again, app._asks())
 
 
@@ -1389,11 +1389,12 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
 
 
 def _confirm(c: wb._Canvas, app: Any, r: Rect) -> None:
-    """The question of `app.confirm`, over the bottom of `r`. It counts as shown only as a whole."""
+    """The question of `app.confirm`, over the bottom of `r`. It counts as shown only as a whole.
+    The sign of the chosen row is left out of what it quotes."""
     q, width = app.confirm, r[3]
     lines: list[Line] = []
     for left_out in ((), (q.spare,), (q.spare, "keys")):
-        asked = (clean(ln) for ln in q.lines if ln not in left_out)
+        asked = (clean(ln).replace("❯", "") for ln in q.lines if ln not in left_out)
         lines = [[(ln[a:b], "goldb_gate")] for ln in asked for a, b in wb._layout(ln, width - 8)]
         lines += [[(f"{'❯' if i == q.row else ' '} {name}", "bold_gate")] for i, name in enumerate(("No", q.yes))]
         lines += [] if "keys" in left_out else [[("↑/↓ to choose · Enter to confirm · Esc: no", "comment_gate")]]
