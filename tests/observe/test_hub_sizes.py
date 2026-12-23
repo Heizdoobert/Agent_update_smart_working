@@ -188,7 +188,8 @@ def does(a: _wintop.App, hint: str, area: str, was: Any) -> bool:
         "[←→] View": lambda: (3 if hub.kanban else hub.tab) == min(3, was[0] + 1),
         "[→] Back to the list": lambda: hub.area == "input" and not v.chat,
         "[Enter] Its model and prompt": lambda: hub.area == "binding",
-        "[Enter] Change": lambda: "claude runs every role" in v.msg,
+        "[Enter] Start it": lambda: v.chat and a.m.roots[-1].duty is not None,
+        "[Enter] Change": lambda: hub.cfg[hub.kind]["model"] == "haiku",
         "[Esc] Back": lambda: hub.area == "roles",
         "[Esc] Close this view": lambda: not hub.kanban and not hub.tab,
         "[←→] Column": lambda: v.sel != was[1][3],
@@ -225,6 +226,22 @@ def test_every_key_in_the_status_line_does_what_it_says(tmp_path: Path, h: int, 
             if a.hub.area != "tabs" or hint != "[↑] Tabs":
                 a.feed([SEQ[key]])
         assert does(a, hint, area, was), hint
+
+
+def test_enter_in_binding_says_whether_it_changes_or_starts(tmp_path: Path) -> None:
+    for entry, hint in ((("model", "haiku"), "[Enter] Change"), (("start", ""), "[Enter] Start it")):
+        a = make(tmp_path, crowd())
+        show(a, "binding", "flow")
+        a.hub.bind = next(i for i, e in enumerate(a.hub.entries()) if e[:2] == entry)
+        assert hint in drawn(a, 45, 160).split("\n")[44]
+        a.feed(["\r"])
+        assert does(a, hint, "binding", None), hint
+    a = make(tmp_path, crowd())
+    show(a, "binding", "flow")
+    a.hub.bind = len(a.hub.entries()) - 1  # the team: the goal is typed first, in the text box of Flow
+    assert "[Enter] Start it" in drawn(a, 45, 160).split("\n")[44]
+    a.feed(["\r"])
+    assert a.hub.area == "input" and a.choice["claude"][1] == "team"
 
 
 def test_arrows_alone_reach_every_panel_and_tab(tmp_path: Path) -> None:

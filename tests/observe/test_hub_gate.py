@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _whub, _winboard, _wintop, _wteam, chat, top
+from agent_system.observe import _wclaude, _whub, _winboard, _wintop, _wteam, chat, top
 from agent_system.observe._whub import pull_of
 from agent_system.observe._winlive import Ask, Driver, Live
 from agent_system.observe._wrole import TEAM
@@ -503,6 +504,44 @@ def asked(a: _wintop.App, body: str = "echo hi") -> list[bool]:
     assert a._ask_at
     a._ask_at -= 1
     return got
+
+
+@pytest.mark.parametrize("allow", [True, False])
+@pytest.mark.parametrize("where", ["codex", "opencode"])
+@pytest.mark.parametrize(("h", "w"), [(45, 160), (24, 80), (14, 60)])
+def test_a_job_for_another_cli_is_read_whole_before_it_is_allowed(app: _wintop.App, where: str, h: int, w: int, allow: bool) -> None:
+    lead = app.m.roots[0]
+    lead.backend, lead.away, lead.state = _wclaude.Claude(), {"builder": (where, "m-1")}, "running"
+    said: list[dict[str, Any]] = []
+    lead.write = said.append  # type: ignore[method-assign]
+    name, given = _wclaude.TOOL + "builder", {"title": "fix it", "brief": "\n".join(f"step {i} of it" for i in range(200))}
+    lead.backend.read(lead, {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": name, "input": given}]}})
+    ask = {"subtype": "can_use_tool", "tool_name": name, "input": given, "tool_use_id": "t1"}
+    lead.backend.read(lead, {"type": "control_request", "request_id": "r", "request": ask})
+    app.enter(lead.kids["t1"].id)  # its own row; nothing can be written there, but this is answered there
+    seen = screen(app, h, w)
+    assert "❯ Deny" in seen and app._ask_at
+    app._ask_at -= 1
+    wait(app, 1)
+    app.feed(["DOWN"])
+    assert "❯ Allow once" in screen(app, h, w)
+    app.feed(["\r"])
+    assert not said and "scroll to the end" in app.v.msg
+    rows = dict.fromkeys(seen.split("\n"))  # each once, in their order
+    for _ in range(60):
+        app.feed(["PGDN"])
+        rows.update(dict.fromkeys(screen(app, h, w).split("\n")))
+    other = re.compile("PgUp/PgDn|Deny|Allow once|to choose|view only|●|ctx -")
+    flat = "".join("".join(x.replace("│", " ").split()) for x in rows if "│" in x and not other.search(x))
+    assert "".join(_wteam.handover("builder", where, "m-1").split()) in flat and "agent-top-team__builder" in flat
+    assert all(f"step{i}ofit" in flat for i in range(200))
+    if not allow:
+        app.feed(["UP"])
+        screen(app, h, w)
+    wait(app, 1)
+    app.feed(["\r"])
+    (got,) = [d["response"]["response"] for d in said]
+    assert got["behavior"] == ("allow" if allow else "deny") and got.get("updatedInput", given) == given and len(got) == 2
 
 
 def test_deny_is_chosen_and_a_long_tool_name(app: _wintop.App) -> None:

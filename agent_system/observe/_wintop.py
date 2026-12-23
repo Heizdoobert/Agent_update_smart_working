@@ -446,7 +446,7 @@ class Model(top.Model):
         if isinstance(c, Kid):
             role = self._role(c.id, c.role, desc or c.title, last)
         else:
-            role = root.playbook or _lead(desc, root.team or bool(root.kids))
+            role = root.duty.kind if root.duty else root.playbook or _lead(desc, root.team or bool(root.kids))
         asks = [a for a in root.asks if a.who is c]
         running = [i for i in tools[-10:] if i.status == "run"]
         seen = self.active.get(c.id)
@@ -851,6 +851,8 @@ class App(top.App):
         """Why no text can go to it now, and what helps, in a few words; "" = it can."""
         c = next((c for c in self.m.convs if c.id == job_id), None)
         if c:
+            if why := self.one_brief(c):
+                return why
             root = c.root if isinstance(c, Kid) else cast(Live, c)
             be = root.backend
             return f"{be.name} is unavailable: {be.why}" if be.why and be.why != "checking" else self._pane_has(root)
@@ -874,6 +876,12 @@ class App(top.App):
         if why.startswith("not resumed: cannot tell"):
             return "it may still run in another terminal: end it there first"
         return AWAY if r is None or why.startswith("not resumed") else why
+
+    @staticmethod
+    def one_brief(c: chat.Conv | None) -> str:
+        """Why nothing can be written to a job of a role that another CLI than its lead's does; "" = it is none."""
+        away = isinstance(c, Kid) and c.backend is not c.root.backend
+        return f"{c.backend.name} does this job, and it takes one brief only" if c and away else ""
 
     def _pane_has(self, root: Live) -> str:
         """Why nothing is sent to a conversation that is open in the pane: never two processes on one session."""
@@ -1511,6 +1519,7 @@ class App(top.App):
             return
         c = job.conv if job else None
         if isinstance(c, Kid) and c.state == "running":
+            starts = any(a.who is c for a in c.root.asks)
             c.stop()
             be, n = c.root.backend.name, c.root.n
             self.v.msg = f"stopping {c.title}…"
@@ -1518,6 +1527,8 @@ class App(top.App):
                 self.v.msg = f"stopping {c.title}; if codex #{n} stays running, stop it with /stop too"
             elif be == "opencode":
                 self.v.msg = f"opencode cannot stop one sub-agent: /stop on the row of #{n} stops all of it"
+            elif self.one_brief(c) and not starts:
+                self.v.msg = f"it ends only with the turn of its lead: /stop on the row of #{n}"
         elif isinstance(c, Live) and (c.proc or c.asks):
             c.stop()
             self.v.msg = f"stopping {c.backend.name} #{c.n}…"
@@ -1827,6 +1838,9 @@ class App(top.App):
             conv = self._open_conversation()
             if conv is None:
                 return
+        if why := self.one_brief(conv):  # also a command: it would open the CLI of its lead
+            v.msg = f"not sent: {why}"
+            return
         root = conv.root if isinstance(conv, Kid) else cast(Live, conv)
         if root is self._pending:
             v.msg = "it is being opened in its own CLI"
@@ -1907,9 +1921,12 @@ class App(top.App):
             old = self._own(sid)
             if old:
                 return old
-            t = self.m.transcript(next((j for j in self.m.jobs() if j.id == f"main:{sid}"), None))
+            main = next((j for j in self.m.jobs() if j.id == f"main:{sid}"), None)
+            t, (role, team) = self.m.transcript(main), self._role(main)
             be = cast(Driver, self.m.backends["claude"])
-            conv = Live(len(self.m.roots) + 1, be, cwd, list(self.extra.get(be.name, [])), self.m.conv_event, sid=sid)
+            extra = _wteam.solo_args(team, role) if team else list(self.extra.get(be.name, []))
+            conv = Live(len(self.m.roots) + 1, be, cwd, extra, self.m.conv_event, sid=sid)
+            conv.duty = _wteam.duty(team, role) if team else None
             if t:
                 from agent_system.observe import _wtrans
 
@@ -1942,6 +1959,7 @@ class App(top.App):
             self.choice[name] = (model, "")
         conv = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
         conv.team = playbook == _wteam.NAME
+        conv.away = _wteam.away(cfg) if conv.team else {}
         conv.playbook = "" if conv.team else playbook
         v.msg = bad
         return conv
@@ -2014,7 +2032,9 @@ class App(top.App):
         if self.aimed():
             self.hub.open(self.aimed())
         elif root:
-            if root.state == "running":
+            if why := self.one_brief(job.conv if job else None):
+                v.msg = f"view only: {why}"
+            elif root.state == "running":
                 v.msg = "still running: stop it with Esc before opening it in the real CLI"
             elif not root.sid and not _whub.blank(root):
                 v.msg = "this conversation has no session id: Enter in PLATFORMS opens a new one"
@@ -2027,7 +2047,10 @@ class App(top.App):
             if why:
                 v.msg = why
             else:
-                self.open = (cast(Driver, self.m.backends["claude"]).interactive(sid), cwd, dict(os.environ))
+                role, team = self._role(next((j for j in self.m.jobs() if j.id == f"main:{sid}"), None))
+                argv = cast(Driver, self.m.backends["claude"]).interactive(sid)
+                self.open = (argv + (_wteam.solo_args(team, role) if team else []), cwd, dict(os.environ))
+                self.why = f"claude without the limits of its role from BINDING ({role})" if role and not team else ""
                 self.pane_job, self.pane_sid = self._lead(job.id), sid
                 if not v.chat:
                     self.enter(self.pane_job)
@@ -2062,7 +2085,8 @@ class App(top.App):
         if self._pending or self.open:
             v.msg = "another CLI is just being opened: try again in a moment"
             return
-        old = (r for r in self.m.roots if r.backend.name == be.name and r.cwd == v.cwd and _whub.blank(r) and not (r.sid or r.proc))
+        old = (r for r in self.m.roots if r.backend.name == be.name and r.cwd == v.cwd and _whub.blank(r))
+        old = (r for r in old if not (r.sid or r.proc or r.duty))
         root = next(old, None)
         if not root:
             model = self.choice.get(be.name, ("", ""))[0]
@@ -2075,6 +2099,9 @@ class App(top.App):
         """The CLI itself on that conversation, in the pane (Windows: in this terminal). Its process must be gone: never two at once."""
         v, name = self.v, root.backend.name
         if self._in_pane(root.id):
+            return
+        if why := root.backend.no_window(root):
+            v.msg = why
             return
         if root.state == "running":
             v.msg = f"/{command} opens {name} itself: wait for the turn to end or stop it with Esc, then press Enter again"
@@ -2240,6 +2267,8 @@ class App(top.App):
     def short_target(self) -> str:
         """Who gets the text, as it stands before it."""
         c, t = self._target(), self.v.target
+        if self.one_brief(c):
+            return "view only"
         if isinstance(c, Kid):
             return f"@{_winboard.team(self.m._conv_job(c, time.monotonic()), True)}#{c.root.n}"
         if c:
@@ -2308,6 +2337,8 @@ class App(top.App):
         return out
 
     def note(self, job: top.Job) -> str:
+        if why := self.one_brief(job.conv):
+            return f"view only: {why}"
         if isinstance(job.conv, Kid):
             c, root = job.conv, job.conv.root
             if root.backend.relays and not root.mem.get("direct", {}).get(c.key):
@@ -2318,7 +2349,19 @@ class App(top.App):
         if self.running(job.id)[1] or self.ended(job.id)[1]:
             return f"Enter opens the {'running' if self.running(job.id)[1] else 'stopped'} session{lead}"
         why = self.resumable(job.id)[0]
-        return f"view only: {why}" if why else f"sending resumes the session{lead}" if lead else "sending resumes it"
+        if why or lead:
+            return f"view only: {why}" if why else f"sending resumes the session{lead}"
+        role, cfg = self._role(job)
+        if cfg:
+            return f"sending resumes it, with the tools of its role from BINDING ({role})"
+        return "sending resumes it" + (f", but not the limits of a role from BINDING ({role})" if role else "")
+
+    def _role(self, job: top.Job | None) -> tuple[str, _wteam.Config | None]:
+        """The role of BINDING that a claude session from elsewhere was started with, and the team that limits it now, if one does.
+
+        Claude drops an agent that no file defines, and with it its tools: they have to be given again."""
+        role = getattr(self.m.transcript(job), "setting", "")
+        return (role, _wteam.again(role)) if role in _wteam.ROLES else ("", None)
 
     def meta(self, job: top.Job) -> list[tuple[str, str]]:
         c, r = job.conv, job.row
@@ -2346,7 +2389,7 @@ class App(top.App):
         v, c = self.v, self._target()
         if isinstance(c, Kid):
             root = c.root
-            relay = root.backend.relays and not root.mem.get("direct", {}).get(c.key)
+            relay = root.backend.relays and not (root.mem.get("direct", {}).get(c.key) or self.one_brief(c))
             role = self.m._conv_job(c, time.monotonic()).group
             text = f"{role} {'via' if relay else 'of'} {root.backend.name} #{root.n}{' (relay)' if relay else ''} · {c.title}"
         elif c:

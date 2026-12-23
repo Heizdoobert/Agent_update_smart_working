@@ -27,11 +27,16 @@ from pathlib import Path
 from typing import Any
 
 from agent_system.observe import chat
-from agent_system.observe._winlive import Ask, Driver, Kid, Live
+from agent_system.observe._winlive import Ask, Driver, Duty, Kid, Live
 
 VAR = "OPENCODE_CONFIG_CONTENT"
 SENTINEL = "agent-top-probe"  # a rule no tool has: once an agent lists it, the configuration has been applied to it
 ASKED = ("shell", "edit")
+ROLE = "AGENT_TOP_ROLE"  # environment of the launcher: the role of this process, as JSON
+READS = ("read", "grep", "glob")  # all that a role may do besides ASKED, like the tools of `_wteam.ROLES`
+ABOVE = ("..", "../*", "..\\*", "/*", "?:*")  # paths in the work folder are relative; worktrees that a tool may remove are not
+# what the next agent or git in that folder runs or obeys. OpenCode compares without case only where the system does
+GUARDED = (".opencode", "opencode.json", "opencode.jsonc", ".claude", ".mcp.json", ".codex", ".agents", ".git")
 PROBE_SECS = 240
 QUIET_SECS = 30.0  # a turn that OpenCode started by itself has no end marker: silence this long ends it
 RETRIES, RETRY_SECS = 10, 3.0  # CatalogNotReady
@@ -54,6 +59,26 @@ def ask_rules(rules: list[dict[str, str]]) -> list[dict[str, str]]:
         effect = "ask" if r["effect"] == "allow" else r["effect"]
         out += [{"action": a, "resource": r["resource"], "effect": effect} for a in ASKED if fnmatch.fnmatchcase(a, r["action"])]
     return out
+
+
+def role_rules(rules: list[dict[str, str]], writes: bool, shell: bool, alone: bool) -> list[dict[str, str]]:
+    """Rules to append after `rules` for a role: nothing but what it needs, and of that only what the user's rules let it do.
+
+    `alone`: nobody can answer, so there are no commands at all (OpenCode has no sandbox for them) and an edit is not asked for.
+    """
+    may = (*READS, *(["edit"] if writes else []), *(["shell"] if shell and not alone else []))
+    out = [{"action": "*", "resource": "*", "effect": "deny"}]
+    for r in rules:
+        effect = "ask" if r["effect"] == "allow" and not alone else r["effect"]
+        out += [
+            {"action": a, "resource": r["resource"], "effect": effect if a in ASKED else r["effect"]}
+            for a in may
+            if fnmatch.fnmatchcase(a, r["action"])
+        ]
+    # in a git repository all of it is "inside" for OpenCode, also what lies above the work folder
+    above = [{"action": a, "resource": r, "effect": "deny"} for a in ("read", "edit") for r in ABOVE]
+    settings = [{"action": "edit", "resource": r, "effect": "deny"} for n in GUARDED for r in (n, f"{n}/*", f"*/{n}", f"*/{n}/*")]
+    return [*out, *above, *settings, {"action": "external_directory", "resource": "*", "effect": "deny"}]
 
 
 def _config(env: dict[str, str]) -> dict[str, Any]:
@@ -104,20 +129,52 @@ def effective_rules(command: list[str], env: dict[str, str]) -> dict[str, list[d
 
 
 def main(command: list[str]) -> int:
-    """`opencode acp` on this process's own pipes, with the ask rules in its environment."""
+    """`opencode acp` on this process's own pipes, with the ask rules in its environment; or one job of a role (`work`)."""
     env = dict(os.environ)
+    run = ["acp"]
     try:
+        role = json.loads(env.pop(ROLE, "") or "{}")
+        if role:
+            mine = _config(env)
+            about = {"description": role["kind"], "mode": "primary", "system": role["text"], "permissions": []}
+            mine["agents"] = {**(mine.get("agents") or {}), agent_name(role["kind"]): about}
+            env[VAR] = json.dumps(mine)
         rules = effective_rules(command, env)
         mine = _config(env)
         agents = mine.setdefault("agents", {})
         for name, have in rules.items():
             agent = agents.setdefault(name, {})
             agent["permissions"] = [*(agent.get("permissions") or []), *ask_rules(have)]
+        if role:
+            alone, name = bool(role.get("model")), agent_name(role["kind"])
+            agents[name]["permissions"] = role_rules(rules[name], role["writes"], role["shell"], alone)
+            if alone:
+                run = ["run", "--standalone", "--agent", name, "--model", role["model"]]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         # without the rules, nothing is started: shell and edit would run unasked, or a deny would be lost
         print(f"agent-top cannot read OpenCode's permission rules: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
-    return subprocess.run([*command, "acp"], env={**env, VAR: json.dumps(mine)}).returncode
+    return subprocess.run([*command, *run], env={**env, VAR: json.dumps(mine)}).returncode
+
+
+def agent_name(kind: str) -> str:
+    return f"team-{kind}"  # not the name of an agent that the user has
+
+
+def launcher() -> list[str]:
+    return [sys.executable, "-I", "-c", BOOT, str(Path(__file__).resolve().parents[2]), executable()]
+
+
+def work(duty: Duty, model: str) -> tuple[list[str], dict[str, str]]:
+    """(command, more environment) of one run that takes its prompt from stdin; `opencode run` rejects what would be asked."""
+    return launcher(), {ROLE: json.dumps({**duty._asdict(), "model": model})}
+
+
+def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
+    """(answer, the model that opencode says it used, its limits)."""
+    used = re.findall(r"^> team-[\w-]+ · (\S+)\s*$", err, re.M)
+    did = "no command tool, edits by rules (links lead outside)" if writes else "no command and no edit tool"
+    return out.strip(), used[-1] if used else "", did if used else "limits not confirmed"
 
 
 def executable() -> str:
@@ -135,10 +192,30 @@ class OpenCode(Driver):
 
     def __init__(self) -> None:
         super().__init__("opencode")
+        self.names: list[str] = []
+
+    def models(self) -> list[str]:
+        """What is set up here, as provider/model; empty until `probe` has asked."""
+        return self.names
+
+    def probe(self) -> None:
+        super().probe()
+        if not self.why:
+            try:
+                null = subprocess.DEVNULL
+                p = subprocess.run([executable(), "models", "--standalone"], stdin=null, stdout=subprocess.PIPE, stderr=null, timeout=60)
+                self.names = [n for n in p.stdout.decode("utf-8", "replace").split() if "/" in n]
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
     def launch(self, sid: str) -> list[str]:
-        root = str(Path(__file__).resolve().parents[2])
-        return [sys.executable, "-I", "-c", BOOT, root, executable()]
+        return launcher()
+
+    def env(self, conv: Live) -> dict[str, str]:
+        return {**super().env(conv), **({ROLE: json.dumps(conv.duty._asdict())} if conv.duty else {})}
+
+    def no_window(self, conv: Live) -> str:
+        return "opencode cannot open a role in its own screen: the limits of the role would be lost there" if conv.duty else ""
 
     def interactive(self, sid: str) -> list[str]:
         return ["opencode", "--standalone", *(["--session", sid] if sid else [])]
@@ -197,6 +274,13 @@ class OpenCode(Driver):
             self._call(conv, f"session/{tag}", {"sessionId": conv.sid, **params}, tag)
         else:
             self._call(conv, "session/new", params, "new")
+
+    def _choose(self, conv: Live) -> None:
+        if "--model" in conv.extra[:-1]:
+            model = conv.extra[conv.extra.index("--model") + 1]
+            self._call(conv, "session/set_config_option", {"sessionId": conv.sid, "configId": "model", "value": model}, "model")
+        else:
+            self._ready(conv)
 
     def _ready(self, conv: Live) -> None:
         conv.mem.update(ready=True, opening=False)
@@ -264,12 +348,17 @@ class OpenCode(Driver):
                 m["replay"] = False
                 conv.sid = res.get("sessionId") or conv.sid
                 self._options(conv, res)
-                if "--model" in conv.extra[:-1]:
-                    model = conv.extra[conv.extra.index("--model") + 1]
-                    params = {"sessionId": conv.sid, "configId": "model", "value": model}
-                    self._call(conv, "session/set_config_option", params, "model")
+                if conv.duty:
+                    params = {"sessionId": conv.sid, "configId": "mode", "value": agent_name(conv.duty.kind)}
+                    self._call(conv, "session/set_config_option", params, "role")
                 else:
-                    self._ready(conv)
+                    self._choose(conv)
+        elif tag == "role":
+            now = [o.get("currentValue") for o in res.get("configOptions") or [] if o.get("id") == "mode"]
+            if conv.duty and now == [agent_name(conv.duty.kind)]:
+                self._choose(conv)
+            else:  # without it, another agent with other limits would do the work
+                self._fail(conv, f"opencode did not take the role: {msg or 'it stays with another agent'}")
         elif tag == "model":
             if msg:
                 self._fail(conv, msg)

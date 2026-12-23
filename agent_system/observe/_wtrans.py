@@ -500,6 +500,7 @@ class Transcript(chat.Conv):
         sid = parts[1] if self.agent else name
         self.sid = sid if _SID.fullmatch(sid) else ""
         self.role, self.desc, self.model = "", "", ""
+        self.setting = ""  # claude --agent
         self.problem = ""
         self._meta_model, self._finished, self._meta_problem = "", False, ""
         self._born: float | None = None
@@ -634,6 +635,8 @@ class Transcript(chat.Conv):
         typ = d.get("type")
         if typ in ("user", "permission-mode"):
             self.mode = _short(d.get("permissionMode"), 20) or self.mode
+        if typ == "agent-setting":
+            self.setting = _short(d.get("agentSetting"), 40)
         if typ not in ("user", "assistant", "attachment") or (d.get("isSidechain") and not self.agent):
             return
         uid = d.get("uuid")

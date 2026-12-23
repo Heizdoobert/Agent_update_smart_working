@@ -52,7 +52,7 @@ def line(app: Any, job: Any, width: int, focused: bool = False) -> Line:
     """The bar for a session, not wider than `width` as long as that is possible."""
     root = _root(job)
     conv = (job.conv or app.m.transcript(job)) if job else None
-    name = root.backend.name if root else job.platform if ours(job) else app.v.target if not job else ""
+    name = job.conv.backend.name if root else job.platform if ours(job) else app.v.target if not job else ""
     if job and not root and name.startswith("claude"):  # its hook calls it claude-code
         name = "claude"
     be = app.m.backends.get(name)
