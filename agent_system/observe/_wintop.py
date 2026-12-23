@@ -1009,7 +1009,7 @@ class App(top.App):
         if not ask:
             return None
         root, job = self._root_of(ask), self.m._conv_job(ask.who, time.monotonic())
-        title = chat.clean(f"{root.backend.name} #{root.n} · {job.role} asks: {ask.tool}")
+        title = chat.clean(f"{root.backend.name} #{root.n} · {job.group} asks: {ask.tool}")
         text = [*([f"reason: {ask.why}", ""] if ask.why else []), *ask.body.split("\n")]
         keys = "type the answer, Enter sends   ^D deny" if ask.question else "^Y allow once   ^D deny   Enter (empty) deny"
         return _winboard.Panel(title, [_visible(x) for x in text], keys, len(self._asks()))
@@ -1150,7 +1150,7 @@ class App(top.App):
         clock, out = time.monotonic(), []
         for c in reversed(self.m.convs):
             job = self.m._conv_job(c, clock)
-            name = chat.clip(self.m.scrub(f"{job.role}: {job.description or job.platform}"), 60)
+            name = chat.clip(self.m.scrub(f"{_winboard.team(job, True)}: {job.description or job.platform}"), 60)
             if typed.lower() in name.lower():
                 out.append((name, c.id))
         return out[:5]
@@ -1530,7 +1530,7 @@ class App(top.App):
         """Who gets the text, as it stands before it."""
         c, t = self._target(), self.v.target
         if isinstance(c, Kid):
-            return f"@{self.m._conv_job(c, time.monotonic()).role}#{c.root.n}"
+            return f"@{_winboard.team(self.m._conv_job(c, time.monotonic()), True)}#{c.root.n}"
         if c:
             return f"@{c.backend.name}#{c.n}"
         if self._elsewhere():
@@ -1564,13 +1564,14 @@ class App(top.App):
             if j.depth == job.depth + 1 and (j.began >= since or j.state == "running"):
                 kids.append(j)
         kids.sort(key=lambda j: _winboard._urgency(cast(Any, j)))
-        return "this request" if since else "sub-agents", [self._part(j, j.description or j.role, now) for j in kids]
+        return "this request" if since else "sub-agents", [self._part(j, j.description or j.group, now) for j in kids]
 
     @staticmethod
     def _part(j: Job, title: str, now: dt.datetime) -> _winboard.Part:
         ended = j.state in _winboard.FINISHED
         state = "needs" if j.needs_you else j.state if ended else "running" if j.state == "running" and j.quiet is None else "quiet"
-        return _winboard.Part(state, title, j.role, j.result if ended else j.now or j.state, _winboard._secs(cast(Any, j), now))
+        detail = j.result if ended else j.now or j.state
+        return _winboard.Part(state, title, _winboard.team(j, True), detail, _winboard._secs(cast(Any, j), now))
 
     def _steps(self, root: Live, now: dt.datetime) -> list[_winboard.Part]:
         """Each step with its newest sub-agent. After a failed check the later steps are open again."""
@@ -1586,7 +1587,7 @@ class App(top.App):
         for i, s in enumerate(steps):
             k2 = newest.get(s.name) if i <= at else None
             part = self._part(self.m._conv_job(k2, clock), s.name, now) if k2 else _winboard.Part("todo", s.name)
-            part.role = s.role
+            part.role = _wrole.short(_wrole.group(s.role))
             out.append(part)
         return out
 
@@ -1623,7 +1624,7 @@ class App(top.App):
         if isinstance(c, Kid):
             root = c.root
             relay = root.backend.relays and not root.mem.get("direct", {}).get(c.key)
-            role = self.m._conv_job(c, time.monotonic()).role
+            role = self.m._conv_job(c, time.monotonic()).group
             text = f"{role} {'via' if relay else 'of'} {root.backend.name} #{root.n}{' (relay)' if relay else ''} · {c.title}"
         elif c:
             text = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", str(getattr(c, "model", "")), top._tilde(c.cwd))))

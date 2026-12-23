@@ -25,18 +25,9 @@ from typing import Any
 
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wteam, chat, redact
-from agent_system.observe._wrole import TEAM
+from agent_system.observe._wrole import SHORT, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
 
-# short names, as in the bar on top and in the list
-SHORT = {
-    "eggbot": "Eggbot",
-    _wteam.CHIEF: "CoS",
-    "engineering-lead": "Eng Lead",
-    "researcher": "Researcher",
-    "builder": "Builder",
-    "reviewer": "QA Reviewer",
-}
 PIPELINE = (
     (_wteam.CHIEF, "CoS", "cyan"),
     ("engineering-lead", "Lead", "cyan"),
@@ -1177,7 +1168,7 @@ def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
         c.put(y, at, [(name, style + "b"), (f" {len(column)}", "comment")], end)
         cards, most = [], 2 if end - at >= 20 else 3  # rows of a title
         for j in column:
-            title = clean(j.description or j.role)
+            title = clean(j.description or wb.team(j))
             spans = [(a, b) for a, b in wb._layout(title, end - at) if a < b]
             lines = [title[a:b].strip() for a, b in spans[:most]]
             if len(spans) > most:
@@ -1199,7 +1190,7 @@ def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
                 c.put(yy + n, at, [(text, "bold" + bg)], end)
             sign, colour, _ = wb._sign(j)
             secs = wb._secs(j, now)
-            what: Line = [(wb._ROUND.get(sign, sign + " "), colour + bg), (j.role, "purple" + bg)]
+            what: Line = [(wb._ROUND.get(sign, sign + " "), colour + bg), (wb.team(j, True), "purple" + bg)]
             what += [
                 (f" {wb._ago(secs)}" if secs is not None else "", "comment" + bg),
                 (f" {j.needs_you or j.now or j.result}", "comment" + bg),

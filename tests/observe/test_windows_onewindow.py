@@ -192,7 +192,7 @@ def test_running_agents_come_before_old_ones(tmp_path: Path) -> None:
     assert "+ done 0, idle 1" in screen(a)
     a._select("done:fold")
     a.feed(["\r"])
-    assert "chat: chat" in screen(a)
+    assert "other: chat" in screen(a)
 
 
 def test_main_roles_plan_progress_and_stop_message(tmp_path: Path) -> None:
@@ -322,7 +322,7 @@ def test_tab_relay_and_queue(tmp_path: Path) -> None:
         ring.append(a.v.target)
     assert ring == ["codex", conv.id, kid.id, "claude"]
     a._select(kid.id)
-    assert a.header().startswith("coder via claude #1 (relay)")
+    assert a.header().startswith("Engineer / Builder via claude #1 (relay)")
     say(a, "also this")
     assert a.queued() == "queued: 1 message" and "queued" in a.v.msg
     a.v.target = "codex"
@@ -668,7 +668,7 @@ def test_progress_parts_of_a_playbook_and_of_helpers(tmp_path: Path) -> None:
     assert name == "this request" and [p.state for p in parts] == ["running", "done"]
     conv.playbook = "bug-fix"
     name, parts = a.progress(job())
-    assert name == "bug-fix" and [p.state for p in parts[:3]] == ["done", "running", "todo"] and parts[1].role == "debugger"
+    assert name == "bug-fix" and [p.state for p in parts[:3]] == ["done", "running", "todo"] and parts[1].role == "Researcher"
     conv.playbook, conv.todos = "", {"1": ("completed", "alpha"), "2": ("inProgress", "beta"), "3": ("pending", "gamma")}
     assert job().progress == (1, 3) and [p.state for p in a.progress(job())[1]] == ["done", "running", "todo"]
 

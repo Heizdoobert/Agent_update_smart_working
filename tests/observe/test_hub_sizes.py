@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import datetime as dt
 import re
 from collections.abc import Callable
@@ -240,6 +241,22 @@ def test_kanban_arrows_enter_and_columns(tmp_path: Path) -> None:
     head = next(ln for ln in drawn(b, 24, 80).split("\n") if "WAITING" in ln)
     cols = [len(x) for x in head.strip("│").split("│")]
     assert cols[0] < 14 and cols[2] < 14 and min(cols[1], cols[3]) >= 24
+
+
+def test_only_the_names_of_the_team_are_shown(tmp_path: Path) -> None:
+    jobs = [*crowd()[:5], dataclasses.replace(job(6, "running", description="mix"), role="data-wrangler", group="other")]
+    a = make(tmp_path, jobs)
+    for tree in (False, True):
+        a.tree = tree
+        for view in ("flow", "chat", "kanban", "trace"):
+            show(a, "centre", view)
+            for j, name in zip(jobs, ("Engineer / Builder", "Chief of Staff", "Researcher", "Independent Reviewer", "", "other"), strict=True):
+                a.v.sel = j.id
+                text = drawn(a, 45, 160)
+                assert "coder" not in text and "wrangler" not in text, (tree, view)
+                assert view != "chat" or f" · {name}" in text
+                assert view != "kanban" or all(re.search(rf"[◐◈✔✖] {s} ", text) for s in ("Builder", "CoS", "Researcher", "QA Reviewer", "other"))
+                assert view != "flow" or not tree or "other: mix" in text
 
 
 # -- terminals --

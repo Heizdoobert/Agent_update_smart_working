@@ -198,7 +198,7 @@ def test_every_size_is_filled_and_nothing_passes_the_edge(h: int, w: int) -> Non
     assert rows[-2].startswith("╰─") and rows[-2].endswith("╯") and chat.wid(rows[-2]) == w and "^Q quit" in rows[-2]
     top_row = next(r for r in reversed(rows) if r.startswith("╭"))
     assert top_row.endswith("╮") and "claude #1 · opus" in top_row and chat.wid(top_row) == w and "^K" in rows[-2]
-    assert "orchestrator: Fix" in out and ("needs" in middle(out, w) or "◈ tester" in middle(out, w))
+    assert "CoS: Fix" in out and ("needs" in middle(out, w) or "◈ QA Reviewer" in middle(out, w))
     if not app.narrow:
         assert "you > Make the chat" in out and "3 steps: 2 files" not in out and "[chat]" in out
         assert "read 2 files, ran tests" in out

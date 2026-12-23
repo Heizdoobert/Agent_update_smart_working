@@ -173,6 +173,12 @@ class Row:
     where: str = ""  # its session, if that has no line of its own
 
 
+def team(j: Any, short: bool = False) -> str:
+    """The role of the team that a job counts for, the only names that are shown; "other" if none fits."""
+    name = str(getattr(j, "group", "") or _wrole.group(j.role))
+    return _wrole.short(name) if short else name
+
+
 def rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
     return _tree_rows(app, jobs, sel) if app.tree else _role_rows(app, jobs, sel)
 
@@ -183,8 +189,8 @@ def _tree_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
     for j in jobs:
         if j.id not in hidden:
             pad = "  " * min(j.depth, 4)
-            title = clean(j.description or j.role)
-            title = f"{clean(j.role)}: {title}" if j.role and j.description else title
+            title = clean(j.description or team(j))
+            title = f"{team(j, True)}: {title}" if j.role and j.description else title
             out.append(Row(j.id, j, first=" " + pad, second="   " + pad, title=title))
     away = [j for j in jobs if (foldable(j) if app.show_done else j.id in hidden)]
     if away:
@@ -269,7 +275,7 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
 
 
 def _branch_row(j: Job, first: str, second: str, title: str) -> Row:
-    said = clean(j.description or j.role)
+    said = clean(j.description or team(j))
     if said and title.split(" · ")[0] == said:  # its session says it already
         said = MAIN
     return Row(j.id, j, first=first, second=second + "   ", title=said)
@@ -480,7 +486,7 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     sign = _ROUND.get(sign, sign + " ") if c.round else sign + " "
     mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (sign, ("hi" if colour == "yel" else colour + "b") + bg)]
     left = c.put(y, x, mark, tx)
-    title = clean(j.description or j.role) if row.title is None else row.title
+    title = clean(j.description or team(j)) if row.title is None else row.title
     turn = getattr(j, "turn", "")
     new = " NEW" if j.new and (j.state in FINISHED or turn) else ""
     left = c.put(
@@ -760,7 +766,7 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     at = now if now is not None else sum(p.state == "done" for p in parts)
     first = max(0, min(at - 2, len(parts) - room))
     tw = min(max(wid(clean(p.title)) for p in parts), width // 2 if any(p.detail for p in parts) else width)
-    rw = min(max(wid(clean(p.role)) for p in parts), 10)
+    rw = min(max(wid(clean(p.role)) for p in parts), 11)
     for p in parts[first : first + room]:
         y += 1
         sign, style = _MARKS.get(p.state, (".", "comment"))
@@ -792,7 +798,7 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
     sign, colour, word = _sign(job)
     secs = _secs(job, dt.datetime.now(dt.UTC))
     head: Line = [(name, "bold")]
-    for text, style in ((job.role, "purple"), (job.model, "cyan"), (f"{word} {_ago(secs) if secs is not None else ''}".rstrip(), colour)):
+    for text, style in ((team(job), "purple"), (job.model, "cyan"), (f"{word} {_ago(secs) if secs is not None else ''}".rstrip(), colour)):
         if text:
             head += [(" · ", "comment"), (text, style)]
     c.put(y, x, head, end)
