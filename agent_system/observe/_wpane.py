@@ -470,7 +470,6 @@ _OUTER = (
 _CTTY = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
 _MOUSE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b\[M(?s:...)")
 BACK = "\x1d"  # ^]
-QUIET = 2.0  # a CLI at work moves its spinner: silent for this long means it only waits
 
 
 class Pane:
@@ -499,7 +498,6 @@ class Pane:
             raise
         finally:
             os.close(slave)
-        self.started = self.heard = time.monotonic()
         self.stop_at = 0.0
         self.paste = False
         self._out = b""
@@ -508,10 +506,6 @@ class Pane:
         import termios
 
         termios.tcsetwinsize(self.fd, (self.screen.rows, self.screen.cols))
-
-    @property
-    def busy(self) -> bool:
-        return time.monotonic() - self.heard < QUIET
 
     def resize(self, rows: int, cols: int) -> None:
         if (max(2, rows), max(2, cols)) != (self.screen.rows, self.screen.cols) and self.fd >= 0:
@@ -562,8 +556,6 @@ class Pane:
                 break
             got += len(data)
             self.screen.feed(data)
-        if got:
-            self.heard = time.monotonic()
         self._out, self.screen.reply = self._out + self.screen.reply, b""
         self._write()
         if self.stop_at and time.monotonic() > self.stop_at:

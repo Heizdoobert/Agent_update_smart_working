@@ -614,7 +614,6 @@ class App(top.App):
         self._drawn: tuple[str | None, list[tuple[str, str]], list[str]] = (None, [], [])
         self._opened: Live | None = None
         self.pane_job = self.pane_sid = self.pane_hint = ""  # the job it was opened from, its session, what is said about it
-        self._after: tuple[str, str] | None = None  # (target, text) to send once the CLI in the pane has exited
         self._open_ids: list[str] = []
         self._polled = 0.0
         self._resume: dict[str, tuple[float, tuple[str, str, str]]] = {}
@@ -1100,12 +1099,10 @@ class App(top.App):
             return
         if self.pane and (self.pane_job == root.id or root.sid and self.pane_sid == root.sid):  # never two processes on one session
             name = root.backend.name
-            if self.pane.busy and not self.pane.stop_at:
-                v.msg = f"{name} is still at work in the pane: ^O goes back to it, ^C ends it"
-            else:
-                self._after = v.target, v.buf
-                self._end_pane()
-                v.msg = f"{name} in the pane closes, then this is sent…"
+            if self.pane.stop_at:
+                v.msg = f"{name} in the pane is still closing: press Enter again in a moment"
+            else:  # it may be at work without a sign of it: only the user ends it
+                v.msg = f"not sent: {name} is open in the pane. ^C ends it first, ^O goes back to it"
             return
         busy = root.state == "running"
         sent = root.tell(conv, text) if isinstance(conv, Kid) else root.send(text)
@@ -1184,10 +1181,8 @@ class App(top.App):
         self.returned([])
         if pane.proc.returncode and not pane.stop_at:  # its last words were on a screen that is gone now
             self.v.msg = f"{self.pane_hint.split(' ')[0]} ended with an error: {chat.clean(pane.screen.said())}"
-        after, self._after = self._after, None
-        if after and after == (self.v.target, self.v.buf):
-            self.v.msg = ""
-            self.send()
+        elif pane.stop_at:
+            self.v.msg = f"{self.pane_hint.split(' ')[0]} in the pane has ended"
 
     def _in_pane(self, job_id: str) -> bool:
         """A CLI is open in the pane: go to it if it is this one's, else say so."""

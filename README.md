@@ -110,7 +110,7 @@ On Linux and on Windows it opens one window with the agent board, the conversati
 | PgUp, PgDn, Home, End, wheel | scroll; End follows the newest text |
 | ^E | expand or fold tool input and output |
 | ^O | open the real CLI in the right pane; only when the conversation is not running. The board stays; the keys go to the CLI |
-| ^] | from the CLI in the pane back to agent-top; the CLI stays open: ^O goes back to it, ^C or a new message ends it |
+| ^] | from the CLI in the pane back to agent-top; the CLI stays open: ^O goes back to it, ^C ends it. A message for that conversation is not sent before that |
 | ^C | stop the selected conversation or sub-agent |
 | ^Y, ^D | allow once, deny the pending permission request |
 | ^F, ^L, ^Q | running only, redraw, quit (quit stops the conversations started here) |

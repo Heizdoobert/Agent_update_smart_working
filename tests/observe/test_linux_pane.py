@@ -239,7 +239,7 @@ class Fake(Driver):
         pass
 
 
-def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_in_the_window_and_back(tmp_path: Path) -> None:
     be = Fake()
     m = _wintop.Model([], {}, "")
     m.backends = {"claude": be}
@@ -272,14 +272,19 @@ def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     a.feed(["\x0f"])
     assert a.focus
     a.feed(["\x1d"])
-    # a message ends it first: never two processes on one session
+    # a message never ends it, however long it has been silent: a tool of it may be at work
+    time.sleep(0.1)
+    a.pane.heard = time.monotonic() - 3600
     a.feed([*"next", "\r"])
-    assert "at work" in a.v.msg and not be.sent
-    monkeypatch.setattr(_wpane, "QUIET", 0.0)
+    assert not a.pane.stop_at and a.v.buf == "next" and "^C ends it" in a.v.msg and not be.sent
+    a.feed(["\x03"])
+    assert a.pane.stop_at and a.v.buf == "next"
     a.feed(["\r"])
-    assert a.pane and a.pane.stop_at and not be.sent and not conv.proc
+    assert not be.sent and not conv.proc
     wait(lambda: screen() and a.pane is None)
-    assert be.sent == ["next"] and conv.proc and "back from claude" in "".join(i.text for i in conv.items)
+    assert not be.sent and a.v.buf == "next" and "back from claude" in "".join(i.text for i in conv.items)
+    a.feed(["\r"])
+    assert be.sent == ["next"] and conv.proc
     a.close()
 
 
