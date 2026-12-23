@@ -1223,8 +1223,9 @@ def test_the_question_of_stop_fits_a_low_window(tmp_path: Path, alive: None, h: 
     job = a.selected()
     assert job
     job.description, job.now = "a title of many words " * 9, "a command with many words " * 9
-    a._ask_stop(job, JOB, "/w")
+    a._ask_stop(job, JOB, "/a/long/folder" * 20 + "/last")
     out = screen(a, h, w)
+    assert "/last" in out
     assert a.confirm and "Stop the background session" in out and JOB in out and "1 sub-agent at work in it" in out
     assert "❯ No" in out and "  Yes, stop it" in out and (h < 24 or "now: " in out)
     a.confirm.lines += ["one more line"] * 40

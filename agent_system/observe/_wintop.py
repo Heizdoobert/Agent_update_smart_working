@@ -1401,6 +1401,8 @@ class App(top.App):
         kids = sum(j.id != key and j.state == "running" and not j.conv and self._session(j.id) == mine for j in self.m.jobs())
         said = str(job.now or (job.turn and f"its turn is over, it said: {job.turn}") or job.state)
         now = chat.clip(chat.clean(self.m.scrub(said)), 90)
+        folder = top._tilde(cwd)
+        folder = folder if len(folder) <= 26 else "…" + folder[-25:]  # its end, on one line with the id at 60 columns
 
         def run() -> None:
             wait: list[Any] = [key, sid, title, time.monotonic() + 40, None]
@@ -1414,7 +1416,7 @@ class App(top.App):
         self.confirm = _whub.Confirm(
             [
                 f'Stop the background session "{title}"?',
-                f"claude session {sid} · {top._tilde(cwd)}",
+                f"claude session {sid} · {folder}",
                 f"now: {now}",
                 f"{kids or 'no'} sub-agent{'' if kids == 1 else 's'} at work in it; background jobs end too",
             ],
