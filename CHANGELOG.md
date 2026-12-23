@@ -9,28 +9,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Docs
-- README: install, recorded data and disable steps for the observe hook; Windows notes; `python3.14` in the `agent-top` commands. `graphify-out/` is ignored by git.
+- README: new layout with original pixel art, a short agent-top guide with one table of keys and one of commands, and folded reference parts. Links to files that do not exist are gone.
+- `docs/HANDOVER.md`: state of the work, how to install, update, go back and test, known limits and open work.
+- `graphify-out/` is ignored by git.
 
 ### Added
 - **Windows support:** the observe hook, forwarder (`--dry-run` only), chat, `agent-top` and the grephook run natively, and the spend ledger lock works there. `windows-curses>=2.4.2` is a new dependency on Windows only.
-- **One-window `agent-top` on Linux and Windows:** agent board, conversation pane, input box, a picker for Claude, Codex or OpenCode, playbooks (Claude only) and inline permission prompts. No bypass flags are passed to the agents. On Linux it replaces the two-pane layout.
-    - The board groups agents by role and session title; `/parents` shows them by parent. The headings are the six roles of the team, in the order of their tiers.
-    - AGENT HUB layout: platforms of this PC, team roles, the board and conversation in the middle with tabs for the diff or the real CLI and for the reviewers' evidence, a Kanban view, BINDING of the selected role, and a gate box for permission requests and pull requests with finished checks. The arrows lead from panel to panel; a merge needs two answers, and `gh` refuses it if the head has moved.
-    - Enter on a platform opens its own CLI inside the window: Claude Code, Codex, OpenCode, Antigravity, Cursor Agent, and Ollama when its server has a model. `@codex` in the text box starts a conversation by message instead. `/open` always opens something or says why not, and the last lines of a CLI that failed are kept.
-    - Team (`/team`): six roles with model, on/off, system prompt and hard constraints, saved in `~/.config/agent-top/team.json`. A new claude session started with the team gets the active roles as sub-agents with fixed tools. Each role can run on Claude, Codex or OpenCode; a role that writes files on another platform asks before it starts.
-    - The board fits its height with one line per job, folds helpers' results after 10 minutes, keeps sessions in place, says `now:` in plain words, and shows Claude sessions in other terminals that wait for you or ended their turn.
-    - Progress bars and a PROGRESS block from playbook steps and the agents' own task lists. Codex is started with its plan tool on, for that process only.
-    - Slash commands that only claude's own window has open the real `claude` on that session and come back. `@` completes files and picks an agent.
-    - Linux reads transcripts of the own account only, and refuses links, foreign owners and files with a second hard link.
-- `agent-top`: talking to a session takes the arrow keys, Enter and typing. Enter or a click on a row of Flow opens that session in the whole window, with one input that talks only to it; Left in the empty input goes back, Esc interrupts the running turn. Text typed in Flow starts a new conversation. A session that cannot take text says why; no message goes to another one instead.
-- `agent-top` uses the keys of Claude Code, so there is no second set to learn: Enter, Esc, Backspace, the arrows, `/` and `@` do everything, `?` shows the rest. The old Ctrl keys and panel letters are gone; `/start`, `/team`, `/steps`, `/open`, `/stop`, `/exit` and others stand in the `/` list. Ctrl+C interrupts or clears, a second press leaves.
-- `agent-top` starts with what is live, and reads the events of older sessions only when `/history` asks for them. `/history` replaces `/running` and `--running`; `--once` prints what is live too.
-- `agent-top`: `/stop` ends the session you marked. For a background session of claude it asks first and names it.
-- `agent-top`: a permission request and a merge are lists to choose from with the arrows and Enter; Deny and No are chosen first.
-- `agent-top`: a status bar for the selected session with context, effort, 5h and 7d usage, permission mode and background tasks; Down and Enter open the list of tasks with their last output.
-- `agent-top`: the 5h and 7d usage in the status bar is current for every Claude session, also when no conversation of the hub runs. It is refreshed every 5 minutes without a model call; Codex is asked while its usage is shown, also for its 24h window.
-- `agent-top`: a message typed while Claude works is sent at once. Claude reads it after the running tool or the text it is writing, not at the end of the whole turn; Esc takes back what it has not read. Slash commands, Codex and OpenCode still wait for the end of the turn.
-- **Live `agent-top` (#30):** a terminal dashboard of all agents on the host that follows new events, with a prompt line for claude and opencode.
+- **`agent-top`, the AGENT HUB:** one window on Linux and Windows that shows the live agents of this computer and lets you talk to them (Claude, Codex, OpenCode). No bypass flags are passed to the agents.
+    - **Layout:** platforms and team roles on the left, the list or the open session in the middle, the settings of a role (BINDING) on the right, the input box at the bottom. Four tabs: Flow, Diff/Term, QA Trace, Kanban.
+    - **Keys are those of Claude Code:** Enter, Esc, the arrows, `/`, `@` and `?`. Ctrl+C interrupts or clears, a second press leaves. All else is a command: `/start`, `/stop`, `/open`, `/team`, `/steps`, `/flow`, `/changes`, `/trace`, `/kanban`, `/platforms`, `/history`, `/parents`, `/cd`, `/exit`.
+    - **Live sessions only:** Flow and `--once` show what is live. `/history` also lists what is over, and only then reads its events.
+    - **One session, one screen:** Enter or a click opens a session with an input that talks only to it. One that cannot take text says why.
+    - **Messages to a working Claude** go out at once and are read after the running tool or text. Esc takes back what was not read yet. Codex, OpenCode and slash commands wait for the end of the turn.
+    - **Permission requests and merges** are lists where Deny and No are chosen first. A merge needs two answers, and `gh` refuses it if the head has moved.
+    - **Status bar:** context, effort, usage windows, permission mode and background tasks. The 5h and 7d usage is current for every Claude session, refreshed every 5 minutes without a model call; Codex is asked while its usage is shown.
+    - **Progress** comes from playbook steps and the agents' own task lists, and is never estimated.
+    - **Platforms:** Enter opens the CLI of Claude Code, Codex, OpenCode, Antigravity, Cursor Agent or Ollama inside the window (on Windows in the whole terminal). `@codex` starts a conversation by message.
+    - **Team:** six roles with model, on/off, prompt and hard constraints, saved in `~/.config/agent-top/team.json`. Each role except the Chief of Staff can run on Claude, Codex or OpenCode. A role that writes files on another platform asks before it starts.
+    - **Playbooks** (Claude only) run the steps of a kind of work with a sub-agent for each.
+    - **Transcripts** are read for the own account only; on Linux links, foreign owners and files with a second hard link are refused.
 - **Memory screen gate and agent-writable inbox (F-7, GAP-10):** agents can now propose memory without writing to `agent_system.db`.
     - `agent_system/memory/learn_gate.py`: `screen(s, what)` refuses empty text, text over 4096 UTF-8 bytes, invisible or control characters (TAB, LF and CR are allowed; the hidden ranges and the categories Cc, Cf, Cs, Co, Cn, Zl, Zp are checked by `invisible(c)`) and instruction-like or delimiter patterns. It raises `LearnRejected` (a `ValueError`) as `"<what>: <reason>"` and never quotes the input (r8 6.1a1, E-1, D-17).
     - `human_tty()` is a convenience check only, not a control against a uid-1000 model: a pty plus `env -u CLAUDECODE` passes it (R-B2W, closed by H-17). `read_tty(prompt)` reads one line (max 256 bytes) from `/dev/tty`, never stdin, and opens it binary and unbuffered because text mode `r+` fails on a tty (E-B3-1).
@@ -81,8 +78,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Verified
 - **n8n live observability (2026-12-22):** the live check LC-2 passed 13 of 13 checks. An agent tree of main, child and grandchild appears in the roster with 0.7 to 2 s lag; the `flow-task` row, the ingest execution and the ledger pipeline are present; the roster page answers 401 without auth and renders with auth. The daily 03:00 delete is removed from the published ingest workflow, so history is kept forever.
-- **grephook stdlib system install** is verified for both uids, `alexheiz` and `agent`.
-- **grephook tree-sitter add-on** is installed and works for `alexheiz` (latency median 29.9 ms with no grep, 43.6 ms on a tree-sitter hit). The `agent` uid is pending the bwrap fix below.
+- **grephook stdlib system install** is verified for the uid of the user and for `agent`.
+- **grephook tree-sitter add-on** is installed and works for the uid of the user (latency median 29.9 ms with no grep, 43.6 ms on a tree-sitter hit). The `agent` uid is pending the bwrap fix below.
 
 ### Security
 - `agent-top`: a request can be allowed only once every line of it was drawn. Events that other accounts may write (deep JSON, odd ids and dates, very long parent chains) no longer end it.
@@ -92,9 +89,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Known issues
 - Windows: POSTing to n8n, `memory review` and direct `ctypes` grammar loading are not supported, and the spend ledger lock waits with no timeout.
-- `agent-top`: playbooks are Claude only, Codex and OpenCode have limits on stopping sub-agents, and some prompts are tested only against a fake server.
-- Windows: parts of the test suite still fail, and the Windows CI job still stops at test collection. Compared file by file with `main`, no test that passed there fails now. Some files that `main` cannot even load on Windows now load and still report failures (POSIX-only fixtures and paths, and `memory review`), and the slow fuzz tests need several minutes.
-- CI is red on `main` for reasons that predate #16 and #18: Windows cannot import `fcntl` or use `os.geteuid`, and one llm-patcher test on Linux and macOS expects an older error message. Tracked in #17, which is still open. Latest counts: 9 failing tests on macOS and 43 on Windows. Not fixed.
+- `agent-top`: playbooks are Claude only, and Codex and OpenCode have limits on stopping sub-agents.
+- `agent-top`: a Codex Builder can write some agent settings inside its work folder, and an OpenCode Builder can write through a link that leads out of it. OpenCode was tested with a scripted local model only.
+- **Windows CI is red on `main`:** 66 failed tests and 10 errors in the last finished run on 2026-12-23, mostly older than the hub. Linux and macOS pass.
 - Four `deploy/trust_boundary/tests/test_b1_setup.py` checks fail on a host where the B1 fence is already applied, because the dry run then prints `ok:` instead of `would:`.
 - **Observability debt** (IDs are from the n8n observability live runbook, `Agent_system_reports/n8n_observability/LIVE_RUNBOOK.md`):
     - OQ-1 and OQ-2 are deferred until after B3. OQ-1: the hook inside a flowexec bwrap worker cannot reach any spool, so worker tool calls, prompts and stdout are not visible; only the plan, step and job lifecycle shows through the ledger (debt G1). OQ-2: re-running `b1_setup.sh` drops the managed observe hook of uid `agent` until it is pasted back, because the hook entry is not in `deploy/trust_boundary/policy/agent/managed-settings.json` (debt G8).

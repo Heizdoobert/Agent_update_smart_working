@@ -4,6 +4,7 @@ Documentation for agent-system and its FLOW_SKILL integration. It describes the 
 
 | Document | Purpose |
 |---|---|
+| [HANDOVER.md](HANDOVER.md) | Start here to go on with the work: what is finished, install, update and go back, tests, limits, open work |
 | [SRS.md](SRS.md) | Scope, actors, functional requirements, business rules, edge cases, known defects, and acceptance criteria |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Components, data flow, orchestration, concurrency and budgets, NFRs, security, deployment, env vars, gap register |
 | [API_SPEC.md](API_SPEC.md) | The 15 MCP tools, the `agent-system` CLI, the `flow-task` commands the bridge uses, and planned API changes |
