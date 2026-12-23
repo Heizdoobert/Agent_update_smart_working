@@ -180,3 +180,30 @@ def test_grep_tool_single_file_needs_line_numbers(tree: Path) -> None:
     ti = {"pattern": "return", "output_mode": "content", "path": "sample.py", "-n": False}
     p = run(payload("Grep", ti, "10:30 meeting\n", tree), tree)
     assert (p.returncode, p.stdout) == (0, "")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths in the commands")
+def test_cd_reads_the_folder_that_was_searched(tmp_path: Path) -> None:
+    here, there = tmp_path / "here", tmp_path / "there"
+    for d, name in ((here, "wrong"), (there, "right")):
+        d.mkdir()
+        (d / "a.py").write_text(f"def {name}():\n    return 1\n", encoding="utf-8")
+    hit = "a.py:2:    return 1\n"
+
+    def ctx(cmd: str, out: str = hit) -> str:
+        return claude.build_context(json.loads(bash(cmd, out, here)))
+
+    assert "wrong" in ctx("grep -rn return .")
+    for cmd in (f"cd {there} && grep -rn return .", f"cd '{there}'; rg -n return", f"cd {there}\ngrep -rn return ."):
+        assert "a.py:1-2 right <- 2" in ctx(cmd), cmd
+    assert "a.py:1-2 right <- 2" in ctx(f"cd {there} && grep -n return a.py", "2:    return 1\n")
+    for cmd in (
+        "cd ../there && grep -rn return .",
+        'cd "$X" && grep -rn return .',
+        f"cd {there} && cd .. && grep -rn return .",
+        f"(cd {there} && grep -rn return .)",
+        f"cd {tmp_path}/gone; grep -rn return .",
+        f"true && cd {there} && grep -rn return .",
+        f"git -C {there} grep -n return",
+    ):
+        assert ctx(cmd) == "", cmd

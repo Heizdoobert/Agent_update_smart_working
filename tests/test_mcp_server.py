@@ -481,7 +481,7 @@ def test_run_stdio_survives_handler_exception(monkeypatch):
     assert [json.loads(line)["id"] for line in server.stdout.getvalue().splitlines()] == [2]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads chmod 000 files")
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="chmod 000 is not enforced on Windows or for root")
 def test_agent_init_auto_payload_reports_documents_failed(tmp_path):
     from agent_system.mcp.handlers.project import ProjectHandlers
 

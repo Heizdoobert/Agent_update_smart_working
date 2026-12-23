@@ -360,11 +360,13 @@ def test_inject_opencode_preserves_other_keys_and_servers(tmp_path: Path) -> Non
     }
 
 
-def test_inject_opencode_replaces_non_servers_mcp_shape(tmp_path: Path) -> None:
+def test_inject_opencode_keeps_v1_servers(tmp_path: Path) -> None:
     p = tmp_path / "oc.json"
-    p.write_text(json.dumps({"mcp": {"foo": 1}}), encoding="utf-8")
+    p.write_text(json.dumps({"mcp": {"foo": {"type": "remote"}}}), encoding="utf-8")
     inst.inject_opencode_mcp_json(p, "/c", ["mcp"])
-    assert json.loads(p.read_text(encoding="utf-8")) == {"mcp": {"servers": {"agent-system": {"type": "local", "command": ["/c", "mcp"]}}}}
+    assert json.loads(p.read_text(encoding="utf-8")) == {
+        "mcp": {"foo": {"type": "remote"}, "servers": {"agent-system": {"type": "local", "command": ["/c", "mcp"]}}}
+    }
 
 
 def test_inject_opencode_invalid_file_is_refused_and_untouched(tmp_path: Path) -> None:

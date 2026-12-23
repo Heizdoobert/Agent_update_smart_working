@@ -35,9 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_install.add_argument(
         "--target",
-        choices=["all", "agy", "antigravity", "claude", "cursor", "windsurf", "hermes", "opencode", "mcp", "rules"],
+        choices=["all", "agy", "antigravity", "claude", "cursor", "windsurf", "hermes", "opencode", "mcp", "rules", "hooks"],
         default="all",
-        help="Target client or component (default: all)",
+        help="Target client or component (default: all; hooks = Claude Code hooks, never part of all)",
     )
     p_install.add_argument("--dry-run", action="store_true", help="Preview changes without modifying config files")
     p_install.add_argument("--print-instruction", action="store_true", help="Print the Universal System Instruction markdown to stdout")
