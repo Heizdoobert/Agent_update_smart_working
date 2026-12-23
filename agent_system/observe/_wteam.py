@@ -201,7 +201,7 @@ def problem(d: Any) -> str:
             return f"unknown platform for {k}"
         if where != "claude" and k == CHIEF:
             return f"{k} runs on claude only"
-        if own["model"] not in MODELS if where == "claude" else not _MODEL.fullmatch(str(own["model"])):
+        if own["model"] not in MODELS if where == "claude" else not (isinstance(own["model"], str) and _MODEL.fullmatch(own["model"])):
             return f"unknown model for {k}"
         if not isinstance(own["active"], bool):
             return f"active of {k} is not true or false"
