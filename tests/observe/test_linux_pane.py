@@ -326,3 +326,44 @@ def test_quit_ends_the_cli_in_the_pane(tmp_path: Path) -> None:
     assert a.pane is None
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+SID = "0f8b6c1e-1111-4222-8333-944455556666"
+
+
+def window(tmp_path: Path) -> _wintop.App:
+    m = _wintop.Model([], {}, "")
+    m.backends = {"claude": Fake()}
+    a = _wintop.App(m, str(tmp_path))
+    a.v.target = "claude"
+    return a
+
+
+def row_opened(a: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """^O on a finished session from elsewhere."""
+    job = _wintop.Job(f"main:{SID}", "done", "x", row={"uid": os.getuid(), "session_id": SID})
+    with monkeypatch.context() as mp:
+        mp.setattr(a, "selected", lambda: job)
+        mp.setattr(a, "resumable", lambda _: ("", SID, str(tmp_path)))
+        a.feed(["\x0f"])
+
+
+def test_enter_before_the_pane_starts_does_not_start_a_second_process(tmp_path: Path) -> None:
+    a = window(tmp_path)
+    a.feed([*"/hooks", "\r", *"next", "\r"])  # all in one read: the loop had no chance to start the pane
+    conv = a.m.roots[0]
+    assert a.open and not conv.proc and conv.state == "new" and a.v.buf == "next" and "being opened" in a.v.msg
+
+
+def test_a_session_opened_from_its_row_takes_no_message_meanwhile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = window(tmp_path)
+    row_opened(a, tmp_path, monkeypatch)
+    a.start_pane(30, 120)
+    assert a.pane and a.pane_job == f"main:{SID}"
+    a.feed(["\x1d"])
+    conv = Live(1, a.m.backends["claude"], str(tmp_path), [], a.m.conv_event, sid=SID)
+    a.m.roots.append(conv)
+    a.v.target = conv.id
+    a.feed([*"next", "\r"])
+    assert not conv.proc and conv.state == "new" and a.v.buf == "next"
+    a.close()

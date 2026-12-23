@@ -613,7 +613,7 @@ class App(top.App):
         # typed, agents, files on the screen: a key means these, whatever came since
         self._drawn: tuple[str | None, list[tuple[str, str]], list[str]] = (None, [], [])
         self._opened: Live | None = None
-        self.pane_job = self.pane_hint = ""
+        self.pane_job = self.pane_sid = self.pane_hint = ""  # the job it was opened from, its session, what is said about it
         self._after: tuple[str, str] | None = None  # (target, text) to send once the CLI in the pane has exited
         self._open_ids: list[str] = []
         self._polled = 0.0
@@ -1079,6 +1079,9 @@ class App(top.App):
         if text == "/cd" or text.startswith("/cd "):
             super().send()
             return
+        if self.open:  # the loop starts that CLI right after these keys: a second process now would share its session
+            v.msg = "a CLI is just being opened: press Enter again when it has ended"
+            return
         conv = self._target()
         if conv is None:
             conv = self._open_conversation()
@@ -1095,7 +1098,7 @@ class App(top.App):
         if m and m[1] not in (root.commands or self.known.get(root.backend.name, {})) and m[1] in root.backend.opens:
             self._open_window(root, m[1])
             return
-        if self.pane and self.pane_job == root.id:  # never two processes on one session
+        if self.pane and (self.pane_job == root.id or root.sid and self.pane_sid == root.sid):  # never two processes on one session
             name = root.backend.name
             if self.pane.busy and not self.pane.stop_at:
                 v.msg = f"{name} is still at work in the pane: ^O goes back to it, ^C ends it"
@@ -1164,14 +1167,13 @@ class App(top.App):
 
         assert self.open and not self.pane
         (argv, cwd, env), self.open = self.open, None
-        job = self._opened or self.selected()
         self.pane_hint = self.why or argv[0]
         try:
             self.pane = _wpane.Pane(argv, cwd, env, *_winboard.pane_box(h, w)[2:])
         except OSError as e:
             self._opened, self.why, self.v.msg = None, "", f"cannot start {argv[0]}: {e.strerror}"
             return
-        self.pane_job, self.focus, self.v.msg = job.id if job else "", True, ""
+        self.focus, self.v.msg = True, ""
 
     def _end_pane(self) -> None:
         self.pane.stop(EXIT_SECS)
@@ -1213,6 +1215,7 @@ class App(top.App):
                 v.msg = why
             else:
                 self.open = (cast(Driver, self.m.backends["claude"]).interactive(sid), cwd, dict(os.environ))
+                self.pane_job, self.pane_sid = job.id, sid
 
     def _open_window(self, root: Live, command: str) -> None:
         """The CLI itself on that conversation, in the pane (Windows: in this terminal). Its process must be gone: never two at once."""
@@ -1242,6 +1245,7 @@ class App(top.App):
         self._opened = c
         argv = be.own_window(c, command)
         self.open = (argv, c.cwd, chat.private_env())
+        self.pane_job, self.pane_sid = c.id, c.sid
         say = f" on /{command}" if f"/{command}" in argv else f": type /{command} there" if command else ""
         self.why = f"agent-top: opening {be.name}{say}. {be.leave} brings you back here."
         if sys.platform != "win32":
