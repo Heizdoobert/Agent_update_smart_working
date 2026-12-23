@@ -508,6 +508,21 @@ def test_deny_is_chosen_and_a_long_tool_name(app: _wintop.App) -> None:
     assert got == [False]
 
 
+@pytest.mark.parametrize("lines", [1, 30])
+@pytest.mark.parametrize(("h", "w"), [(14, 60), (14, 80), (15, 80), (16, 80), (17, 80), (18, 80)])
+@pytest.mark.parametrize("tool", ["Bash", "mcp__claude_ai_Google_Drive__download_file_content", "mcp__" + "x" * 90 + "_end"])
+def test_the_tool_is_shown_before_a_request_counts_as_shown(app: _wintop.App, h: int, w: int, tool: str, lines: int) -> None:
+    ask(app, "\n".join(["{}"] * lines), tool)
+    app.enter(app.m.roots[0].id)
+    seen = screen(app, h, w)
+    for _ in range(40):
+        if app._ask_end:
+            break
+        app.feed(["PGDN"])
+        seen += screen(app, h, w)
+    assert app._ask_end and tool[-12:] in seen
+
+
 @pytest.mark.parametrize(
     "keys",
     [

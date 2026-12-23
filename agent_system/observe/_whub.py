@@ -1335,6 +1335,10 @@ def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
         at += size
 
 
+def _panel_size(height: int, rows: int) -> int:
+    return min(height, max(min(height, 6), min(rows + 2, height * 2 // 3)))
+
+
 def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     """A request for permission, else a pull request with finished checks, at the bottom of the panel; the rows used."""
     y, x, height, width = r
@@ -1342,7 +1346,12 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     if p:
         if height < 14:  # no room for its frame
             rows = wb._panel_rows(p, width - 4)
-            size = min(height, max(min(height, 6), min(len(rows) + 2, height * 2 // 3)))
+            size = _panel_size(height, len(rows))
+            place = len(f"lines {len(rows)}-{len(rows)} of {len(rows)} · PgUp/PgDn") + 1 if len(rows) > size - 2 else 0
+            count = len(f"(1 of {p.waiting}) ") if p.waiting > 1 else 0
+            if count + wid(clean(p.title)) + place > width - 6:  # its frame cuts it, and the tool is part of the request
+                rows = [p.title[a:b] for a, b in wb._layout(p.title, width - 4)] + rows
+                size = _panel_size(height, len(rows))
             wb._panel(c, app, p, y + height - size, x, width, size, rows)
             return size
         name = f"◈ PERMISSION · {p.title}" + (f"  1 of {p.waiting}" if p.waiting > 1 else "")
