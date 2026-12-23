@@ -137,8 +137,8 @@ def test_role(kind: str, desc: str, tools: list[tuple[str, str]], want: str) -> 
         ("Edit", r"D:\x\chat.py", "editing chat.py"),
         ("Bash", "pytest -q", "running tests"),
         ("Bash", "git log --oneline -3", "running git log"),
-        ("Bash", "# set up\nD='/tmp/a b'; . $D/env && timeout -k 5 100 ./bin/build.sh -v all", "running build.sh all"),
-        ("Bash", "sleep 90; tail -5 log", "running tail log"),
+        ("Bash", "# set up\nD='/tmp/a b'; . $D/env && timeout -k 5 100 ./bin/build.sh -v all", "running timeout"),
+        ("Bash", "sleep 90; tail -5 log", "running tail"),
         ("Bash", "sleep 90", "waiting"),
         ("Bash", "for i in 1 2; do x; done", "running a script"),
         ("Bash", "a=" * 100, "running a command"),
@@ -768,7 +768,7 @@ def test_what_an_agent_does_in_its_own_words(tmp_path: Path) -> None:
     assert now() == "thinking 3m"
     a.m.ingest(own_event("PreToolUse", 130, tool_name="Bash", tool_use_id="1", input=call))
     assert now() == "Run the installer 2m"
-    a.m.ingest(own_event("PreToolUse", 30, tool_name="Read", tool_use_id="2", input='{"file_path": "/a/b.py"}'))
+    a.m.ingest(own_event("PreToolUse", 127, tool_name="Read", tool_use_id="2", input='{"file_path": "/a/b.py"}'))
     a.m.ingest(own_event("PostToolUse", 5, tool_name="Read", tool_use_id="2", input="{}"))
     assert now() == "Run the installer 2m"  # that one is still open
     a.m.ingest(own_event("PostToolUse", 5, tool_name="Bash", tool_use_id="1", input="{}"))
@@ -833,3 +833,46 @@ def test_a_session_elsewhere_that_waits_needs_you(tmp_path: Path, monkeypatch: p
     a.m.rows[f"main:{SESSION}"]["uid"] = OTHER
     a.m.waits = {SESSION.lower(): waits}
     assert [j.needs_you for j in jobs(a)] == [""]  # a row of another account is left as it is
+
+
+def test_text_for_a_waiting_session_starts_nothing(tmp_path: Path) -> None:
+    a = app(tmp_path)
+    sid = "00000000-1111-2222-3333-444444444444"
+    a.m.waits = {sid: {"for": "permission prompt", "kind": "interactive", "cwd": str(tmp_path), "started": time.time() - 9}}
+    a._select(f"main:{sid}")
+    for why in ("takes no input here", "no longer listed"):  # the second time it does not wait any more and its row is gone
+        assert a.header().startswith("nobody: ") and a.short_target() == "@nobody"
+        say(a, "yes")
+        assert not a.m.roots and a.v.buf == "yes" and why in a.v.msg
+        a.m.waits, a.v.buf, a.v.pos = {}, "", 0
+    a._select("a-helper-whose-row-is-gone")
+    assert "@nobody" in screen(a)
+    say(a, "yes")
+    assert not a.m.roots and a.header().startswith("nobody: ") and "no longer listed" in a.v.msg
+
+
+@pytest.mark.parametrize("state", ["stale", "idle"])
+def test_running_only_keeps_who_needs_you(tmp_path: Path, state: str) -> None:
+    a = app(tmp_path)
+    a.m.ingest(own_event("UserPromptSubmit", 2400, input="go"))
+    a.m.rows[f"main:{SESSION}"]["status"] = state
+    assert not a.m.jobs(only_run=True)
+    a.m.waits = {SESSION: {"for": "permission prompt", "kind": "interactive", "cwd": "", "started": 0.0}}
+    a.v.only_run = True
+    assert [j.id for j in a.m.jobs(only_run=True)] == [f"main:{SESSION}"] and "NEEDS YOU 1" in screen(a)
+
+
+def test_a_call_without_an_end_does_not_come_back(tmp_path: Path) -> None:
+    a = app(tmp_path)
+
+    def pre(ago: float, tool: str, key: str, **inp: str) -> None:
+        a.m.ingest(own_event("PreToolUse", ago, tool_name=tool, tool_use_id=key, input=json.dumps(inp)))
+
+    a.m.ingest(own_event("UserPromptSubmit", 900, input="go"))
+    pre(850, "Agent", "0", description="look around")
+    pre(800, "Bash", "1", command="rm -rf build", description="Delete the build folder")
+    for ago, key in ((700, "2"), (30, "3")):
+        pre(ago, "Read", key, file_path="/a/b.py")
+        a.m.ingest(own_event("PostToolUse", ago - 5, tool_name="Read", tool_use_id=key, input="{}"))
+        assert "Delete" not in jobs(a)[0].now
+    assert set(a.m.calls[f"main:{SESSION}"]) == {"0"}  # a helper may well work for longer

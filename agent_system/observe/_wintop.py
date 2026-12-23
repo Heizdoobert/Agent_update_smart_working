@@ -28,6 +28,7 @@ from agent_system.observe._winlive import EXIT_SECS, Ask, Driver, Kid, Live
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
 MODELS = {"claude": ["opus", "sonnet", "haiku"]}  # for drivers without models()
 FRESH = 600  # a result of a helper that nobody opened is folded away after this many seconds; a failed one stays
+TOGETHER = 10  # parallel calls of one message start within so many seconds (at most 5.4 in 362 recorded ones)
 THINKING, LONG = 10, 60  # seconds after its last tool until an agent "thinks"; a call open for longer shows its age
 OLD = 3600  # an idle or stale agent without activity for this long is folded away
 QUIET, QUIET_COMMAND = 300, 900  # seconds without activity; a command may be silent for longer
@@ -295,8 +296,12 @@ class Model(top.Model):
                 self.recent.setdefault(key, deque(maxlen=20)).append((tool, head))
                 said = _own_words(tool, ev["input"]) if uid == top._uid() and isinstance(ev.get("input"), str) else ""
                 words = chat.clean(_wrole.now(tool, head, said))
-                calls = self.calls.setdefault(key, {})
-                calls[str(ev.get("tool_use_id"))] = (tool, words, _epoch(ev.get("ts")))
+                at = _epoch(ev.get("ts"))
+                # some calls never report their end: a much later one of the same agent tells that they are over
+                before = self.calls.get(key, {}).items()
+                calls = {i: c for i, c in before if at - c[2] <= TOGETHER or c[0].lower() in ("agent", "task")}
+                self.calls[key] = calls
+                calls[str(ev.get("tool_use_id"))] = (tool, words, at)
                 if len(calls) > 50:
                     del calls[next(iter(calls))]
                 if tool.lower() in _SHELL:
@@ -381,7 +386,7 @@ class Model(top.Model):
                 n.job.quiet = None
         trees += self._row_trees(wall)
         out: list[top.Job] = [*_ordered(trees)]
-        return [j for j in out if j.state == "running"] if only_run else out
+        return [j for j in out if j.state == "running" or cast(Job, j).needs_you] if only_run else out
 
     def _conv_job(self, c: chat.Conv, clock: float) -> Job:
         root = c.root if isinstance(c, Kid) else cast(Live, c)
@@ -732,6 +737,11 @@ class App(top.App):
     def _target(self) -> chat.Conv | None:
         return next((c for c in self.m.convs if c.id == self.v.target), None)
 
+    def _elsewhere(self) -> bool:
+        """The target is no conversation of this window and no platform, so nothing may start for it; its row may be gone."""
+        t = self.v.target
+        return self._target() is None and (t in self.m.rows or (t not in self.m.backends and t != "claude"))
+
     def _conv(self) -> Live | None:
         job = self.selected()
         c = job.conv if job else None
@@ -759,7 +769,9 @@ class App(top.App):
     def _check(self, job_id: str) -> tuple[str, str, str]:
         r = self.m.rows.get(job_id)
         sid = job_id[5:]
-        if not r or not job_id.startswith("main:") or r["status"] != "done":
+        if not r:
+            return "this agent is no longer listed", "", ""
+        if not job_id.startswith("main:") or r["status"] != "done":
             return "it belongs to its own terminal and takes no input here", "", ""
         if r.get("uid") != top._uid():
             return "it belongs to another user and takes no input here", "", ""
@@ -1116,7 +1128,7 @@ class App(top.App):
         """What "/" offers for the target: what its CLI reported, and what only the CLI's own window has."""
         c = self._target()
         root = c.root if isinstance(c, Kid) else cast("Live | None", c)
-        name = root.backend.name if root else "claude" if self.v.target in self.m.rows else self.v.target
+        name = root.backend.name if root else "claude" if self._elsewhere() else self.v.target
         known = (root.commands if root and root.commands else None) or self.known.get(name, {})
         be = self.m.backends.get(name) or next(iter(self.m.backends.values()), None)
         where = "takes this terminal" if sys.platform == "win32" else "opens here"  # no pty in the stdlib of Windows
@@ -1246,7 +1258,7 @@ class App(top.App):
     def _open_conversation(self) -> Live | None:
         """A new conversation of the target backend, or one that resumes the selected session; None = not possible."""
         v = self.v
-        if v.target in self.m.rows:
+        if self._elsewhere():
             why, sid, cwd = self._check(v.target)  # not the cached answer: a second process must never start
             if why:
                 v.msg = why
@@ -1508,7 +1520,7 @@ class App(top.App):
             return f"@{self.m._conv_job(c, time.monotonic()).role}#{c.root.n}"
         if c:
             return f"@{c.backend.name}#{c.n}"
-        if t in self.m.rows:
+        if self._elsewhere():
             return "@nobody" if self.resumable(t)[0] else "@claude (resume)"
         return f"@{t if t in self.m.backends else next(iter(self.m.backends), 'nobody')} (new)"
 
@@ -1602,7 +1614,7 @@ class App(top.App):
             text = f"{role} {'via' if relay else 'of'} {root.backend.name} #{root.n}{' (relay)' if relay else ''} · {c.title}"
         elif c:
             text = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", str(getattr(c, "model", "")), top._tilde(c.cwd))))
-        elif v.target in self.m.rows:
+        elif self._elsewhere():
             why, sid, cwd = self.resumable(v.target)
             text = f"nobody: {why}" if why else f"resume claude session {sid[:8]} · {top._tilde(cwd)}"
         else:
