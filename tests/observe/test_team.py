@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _winlive, _wintop, _wrole, _wteam, chat, top
+from agent_system.observe import _wclaude, _winlive, _wintop, _wrole, _wteam, chat, top
 
 
 @pytest.fixture(autouse=True)
@@ -23,12 +23,18 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 class Fake(_winlive.Driver):
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, models: list[str] | None = None) -> None:
         super().__init__(name)
-        self.why = None
+        self.why, self.names = None, models or []
+
+    def models(self) -> list[str]:
+        return self.names
 
     def launch(self, sid: str) -> list[str]:
         return ["x"]
+
+    def interactive(self, sid: str) -> list[str]:
+        return [self.name]
 
 
 @pytest.fixture
@@ -98,17 +104,36 @@ def test_save_refuses_what_load_would_not_take(config: Path) -> None:
     assert cfg == _wteam.defaults()
 
 
-def test_models_that_can_be_used_and_why_others_cannot() -> None:
-    claude, codex, gone = Fake("claude"), Fake("codex"), Fake("opencode")
-    gone.why = "not on PATH"
+def test_what_can_run_a_role_and_why_the_rest_cannot() -> None:
+    claude, codex, gone, new = Fake("claude"), Fake("codex", ["one", "two", "--yolo", "a b"]), Fake("opencode"), Fake("codex")
+    gone.why, new.why = "not on PATH", "checking"
     all_ = {"claude": claude, "codex": codex, "opencode": gone}
-    usable = [(m, "") for m in _wteam.MODELS]
-    assert _wteam.models(all_) == [*usable, ("codex", "needs its own CLI, not wired yet")]
-    codex.models = lambda: ["one", "two"]  # type: ignore[attr-defined]
-    assert [m for m, why in _wteam.models(all_) if why] == ["codex one", "codex two"]
-    claude.why = "not logged in"
-    assert all("not logged in" in why for m, why in _wteam.models(all_) if m in _wteam.MODELS)
-    assert all(why for _, why in _wteam.models({}))
+    assert _wteam.models("claude", {}) == list(_wteam.MODELS) and _wteam.models("codex", all_) == ["one", "two"]
+    assert not _wteam.refusal("builder", "codex", all_) and not _wteam.refusal("chief-of-staff", "claude", all_)
+    for name, backends, why in (
+        ("opencode", all_, "not on PATH"),
+        ("codex", {}, "not installed"),
+        ("codex", {"codex": new}, "still being checked"),
+        ("codex", {"codex": Fake("codex")}, "list of models is not known"),
+        ("ollama", all_, "no tools"),
+        ("agy", all_, "without asking"),
+        ("cursor-agent", all_, "does not know"),
+        ("gh", all_, "no agent"),
+    ):
+        assert why in _wteam.refusal("builder", name, backends), name
+    assert "leads the team from Claude" in _wteam.refusal("chief-of-staff", "codex", all_)
+
+
+def test_a_role_on_another_platform_is_saved_and_an_old_file_stays_valid(config: Path) -> None:
+    cfg = _wteam.defaults()
+    assert not _wteam.problem(cfg) and "platform" not in json.dumps(cfg)
+    cfg["builder"] = _wteam.bound(cfg["builder"], "codex", "gpt-x")
+    _wteam.save(cfg, None)
+    assert _wteam.load() == (cfg, "") and json.loads(config.read_text("utf-8"))["builder"]["platform"] == "codex"
+    cfg["reviewer"]["model"] = "haiku"
+    _wteam.recommend(cfg)
+    assert cfg["builder"]["model"] == "gpt-x" and cfg["reviewer"]["model"] == "opus"
+    assert _wteam.bound(cfg["builder"], "claude", "sonnet") == _wteam.defaults()["builder"]
 
 
 def _with(role: str, **change: Any) -> str:
@@ -124,7 +149,9 @@ def _with(role: str, **change: Any) -> str:
         _with("boss"), _with("builder", model="gpt-4o"), _with("builder", model=["opus"]), _with("builder", active=1),
         _with("builder", prompt=5), _with("builder", prompt=" "), _with("builder", prompt="x" * (_wteam.LIMIT + 1)),
         _with("builder", constraints="a\x00b"), _with("builder", constraints="\x1b[2J"), _with("builder", prompt="\ud800"),
-        _with("builder", more=1), _with("builder")[:-1] + ', "builder": ' + json.dumps(_wteam.defaults()["builder"]) + "}",
+        _with("builder", platform="gh"), _with("builder", platform=["codex"], model="x"), _with("builder", platform="codex", model=""),
+        _with("builder", platform="codex", model="--yolo"), _with("builder", platform="codex", model="a b"),
+        _with("chief-of-staff", platform="codex", model="x"), _with("builder", more=1), _with("builder")[:-1] + ', "builder": ' + json.dumps(_wteam.defaults()["builder"]) + "}",
         _with("builder").replace('"active": true', '"active": false, "active": true', 1),
     ],
 )  # fmt: skip
@@ -272,6 +299,46 @@ def test_all_off_starts_nothing(app: _wintop.App) -> None:
     assert not app.m.roots and "every role of the team is off" in app.v.msg
 
 
+FAR = {"builder": ("codex", "gpt-x"), "reviewer": ("opencode", "fk/m1")}
+
+
+def abroad() -> _wteam.Config:
+    cfg = _wteam.defaults()
+    for k, where in FAR.items():
+        cfg[k] = _wteam.bound(cfg[k], *where)
+    return cfg
+
+
+def test_roles_on_other_platforms_are_tools_and_no_agents() -> None:
+    cfg = abroad()
+    args = _wteam.launch_args(cfg)
+    flags = dict(zip(args[::2], args[1::2], strict=True))
+    assert flags.keys() == {"--model", "--agents", "--mcp-config", "--append-system-prompt"}  # never a flag about permissions
+    assert json.loads(flags["--agents"]).keys() == {"eggbot", "engineering-lead", "researcher"}
+    ((name, server),) = json.loads(flags["--mcp-config"])["mcpServers"].items()
+    jobs = json.loads(server["args"][-1])
+    assert {k: (j["platform"], j["model"], j["writes"], j["shell"]) for k, j in jobs.items()} == {
+        "builder": ("codex", "gpt-x", True, True), "reviewer": ("opencode", "fk/m1", False, True),
+    }  # fmt: skip
+    said = flags["--append-system-prompt"]
+    assert f"mcp__{name}__builder, Codex gpt-x" in said and f"mcp__{name}__reviewer, OpenCode fk/m1" in said
+    assert f"mcp__{name}__" == _wclaude.TOOL and "Nobody checks" not in said
+    near = said.split("by subagent_type:")[1].split("\n\n")[0]
+    assert "researcher" in near and "builder" not in near
+    cfg["builder"]["active"] = cfg["reviewer"]["active"] = False
+    assert "--mcp-config" not in _wteam.launch_args(cfg) and _wteam.away(cfg) == {}
+
+
+def test_a_direct_role_gets_its_own_arguments() -> None:
+    cfg = abroad()
+    assert _wteam.solo_args(cfg, "builder") == ["--model", "gpt-x"]
+    args = _wteam.solo_args(cfg, "researcher")
+    assert args[:2] == ["--model", "sonnet"] and args[-2:] == ["--agent", "researcher"]
+    agent = json.loads(args[3])["researcher"]
+    assert args[2] == "--agents" and not {"Edit", "Write", "Agent"} & set(agent["tools"]) and "Hard constraints" in agent["prompt"]
+    assert _wteam.duty(cfg, "builder")[2:] == (True, True) and _wteam.duty(cfg, "eggbot")[2:] == (False, False)
+
+
 # -- the board --
 
 
@@ -363,11 +430,61 @@ def test_quit_warns_once_about_unsaved_texts_and_too_small_takes_only_quit(confi
     assert app.quit
 
 
-def test_only_claude_runs_a_role(config: Path, app: _wintop.App) -> None:
-    for name in ("Codex CLI (CLI)", "Ollama (GPU)", "Claude Code (CLI)"):
+def test_binding_a_role_to_a_platform_and_back(config: Path, app: _wintop.App) -> None:
+    app.m.backends["codex"] = Fake("codex", ["gpt-a", "gpt-b"])
+    for name, why in (("Ollama (GPU)", "no tools"), ("OpenCode (CLI)", "not installed")):
         bind(app, "builder", name)
-        app.feed(["\r"])
-        assert ("cannot run a role yet" in app.v.msg) == ("Claude" not in name) and not config.exists()
+        press(app, "\r")
+        assert "cannot run this role" in app.v.msg and why in app.v.msg and not config.exists()
+    bind(app, "chief-of-staff", "Codex CLI (CLI)")
+    press(app, "\r")
+    assert "leads the team from Claude" in app.v.msg and not config.exists()
+    bind(app, "builder", "Codex CLI (CLI)")
+    press(app, "\r")
+    bind(app, "builder", "gpt-b")
+    press(app, "\r")
+    got = json.loads(config.read_text())["builder"]
+    assert (got["platform"], got["model"]) == ("codex", "gpt-b") and "[Codex]" in screen(app)
+    bind(app, "builder", "Claude Code (CLI)")
+    press(app, "\r")
+    assert json.loads(config.read_text()) == _wteam.defaults()
+
+
+@pytest.mark.parametrize(("name", "model"), [("claude", "sonnet"), ("codex", "gpt-a"), ("opencode", "p/m")])
+def test_start_opens_a_conversation_with_the_role(app: _wintop.App, name: str, model: str) -> None:
+    app.m.backends.update(codex=Fake("codex", ["gpt-a"]), opencode=Fake("opencode", ["p/m"]))
+    cfg = _wteam.defaults()
+    cfg["builder"] = _wteam.bound(cfg["builder"], name, model)
+    _wteam.save(cfg, None)
+    bind(app, "builder", "start")
+    press(app, "\r")
+    (conv,) = app.m.roots
+    assert (conv.backend.name, conv.model, conv.extra) == (name, model, _wteam.solo_args(cfg, "builder"))
+    assert conv.duty == _wteam.duty(cfg, "builder") and app.v.target == conv.id and app.hub.area == "input"
+    assert next(j for j in app.m.jobs() if j.id == conv.id).group == "Engineer / Builder"  # type: ignore[attr-defined]
+    bind(app, "builder", "start")
+    press(app, "\r")
+    assert app.m.roots == [conv]  # nothing was said in it: no second one
+    app.hub.open(name)  # the screen of the platform itself has no role: it is another conversation
+    assert app._opened in app.m.roots and app._opened is not conv
+    app.open, app.v.target, app.v.sel, app.hub.area = None, conv.id, conv.id, "input"
+    press(app, "\x15", *"do it", "\r")
+    assert conv.state == "running" and [i.text for i in conv.items if i.kind == "user"] == ["do it"]
+
+
+def test_no_start_of_a_role_that_cannot_run(config: Path, app: _wintop.App) -> None:
+    _wteam.save(abroad(), None)
+    bind(app, "builder", "start")
+    app.m.backends["codex"].why = "not on PATH"
+    press(app, "\r")
+    assert app.v.msg == "Codex cannot run this role: not on PATH" and not app.m.roots
+    press(app, "s")
+    assert "QA Reviewer cannot work on OpenCode now: not installed" in app.v.msg  # the team starts, but the user knows
+    bind(app, "builder", "start")
+    app.m.backends["codex"] = Fake("codex", ["gpt-x"])
+    config.write_text(_with("builder", active=False))
+    press(app, "\r")
+    assert "Ctrl+R reads it again" in app.v.msg and not app.m.roots
 
 
 def test_paste_is_no_command_and_an_empty_prompt_is_the_built_in_one(config: Path, app: _wintop.App) -> None:
@@ -408,21 +525,32 @@ def test_drawing(app: _wintop.App, h: int, w: int) -> None:
     assert "SYSTEM PROMPT" in screen(app, h, w) and "Esc save and close" in screen(app, h, w)
 
 
-def test_binding_is_whole_at_every_size(app: _wintop.App) -> None:
+@pytest.mark.parametrize("name", _wteam.PLATFORMS)
+def test_binding_is_whole_at_every_size(app: _wintop.App, name: str) -> None:
+    if name != "claude":
+        app.m.backends[name] = Fake(name, [f"provider/a-model-with-quite-a-long-name-{n}" for n in range(60)])
+        cfg = _wteam.defaults()
+        for k in ("builder", "reviewer"):
+            cfg[k] = _wteam.bound(cfg[k], name, "provider/a-model-with-quite-a-long-name-50")
+        _wteam.save(cfg, None)
+
     def column(text: str, at: int) -> str:
         return " ".join(" ".join(ln.split("│")[at] for ln in text.split("\n") if ln.count("│") > 1).split())
 
     for h in (*range(14, 32), 45):
         for w in (60, 89, 90, 100, 119, 120, 160):
-            for kind in ("builder", "chief-of-staff"):
+            for kind in ("builder", "chief-of-staff" if name == "claude" else "reviewer"):
                 bind(app, kind, "prompt")
                 text = screen(app, h, w)
                 assert "▶ BINDING" in text and _wrole.TEAM[kind][0] in text and "PROMPT" in text, (h, w)
-                assert _wteam.limits(kind) in column(text, -2 if w >= 120 else 1), (h, w)
+                assert _wteam.limits(kind, name) in column(text, -2 if w >= 120 else 1), (h, w)
+                if name != "claude":  # the model that is chosen, far down in the list
+                    app.hub.bind = next(i for i, e in enumerate(app.hub.entries()) if e[2] and e[0] == "model")
+                    assert "▶ provider/a-model" in screen(app, h, w), (h, w)
                 app.feed(["\x1b"])
                 if w >= 120 and h >= 16:
                     text = column(screen(app, h, w), -2)
-                    assert "⚙ BINDING" in text and _wteam.limits(kind) in text, (h, w)
+                    assert "⚙ BINDING" in text and _wteam.limits(kind, name) in text, (h, w)
 
 
 def test_a_paste_that_ends_unseen_is_over(app: _wintop.App) -> None:

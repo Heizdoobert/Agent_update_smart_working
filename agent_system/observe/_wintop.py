@@ -407,7 +407,7 @@ class Model(top.Model):
         if isinstance(c, Kid):
             role = self._role(c.id, c.role, desc or c.title, last)
         else:
-            role = root.playbook or _lead(desc, root.team or bool(root.kids))
+            role = root.duty.kind if root.duty else root.playbook or _lead(desc, root.team or bool(root.kids))
         asks = [a for a in root.asks if a.who is c]
         running = [i for i in tools[-10:] if i.status == "run"]
         seen = self.active.get(c.id)
@@ -1342,6 +1342,7 @@ class App(top.App):
             self.choice[name] = (model, "")
         conv = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
         conv.team = playbook == _wteam.NAME
+        conv.away = _wteam.away(cfg) if conv.team else {}
         conv.playbook = "" if conv.team else playbook
         v.msg = bad
         return conv
@@ -1443,7 +1444,8 @@ class App(top.App):
         if self._pending or self.open:
             v.msg = "another CLI is just being opened: try again in a moment"
             return
-        old = (r for r in self.m.roots if r.backend.name == be.name and r.cwd == v.cwd and _whub.blank(r) and not (r.sid or r.proc))
+        old = (r for r in self.m.roots if r.backend.name == be.name and r.cwd == v.cwd and _whub.blank(r))
+        old = (r for r in old if not (r.sid or r.proc or r.duty))
         root = next(old, None)
         if not root:
             model = self.choice.get(be.name, ("", ""))[0]
@@ -1456,6 +1458,9 @@ class App(top.App):
         """The CLI itself on that conversation, in the pane (Windows: in this terminal). Its process must be gone: never two at once."""
         v, name = self.v, root.backend.name
         if self._in_pane(root.id):
+            return
+        if why := root.backend.no_window(root):
+            v.msg = why
             return
         if root.state == "running":
             v.msg = f"/{command} opens {name} itself: wait for the turn to end or stop it with ^C, then press Enter again"
