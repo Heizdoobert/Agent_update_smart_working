@@ -75,7 +75,7 @@ def test_list_candidate_exactly_at_budget_is_kept() -> None:
 
 def test_dict_candidate_exactly_at_budget_is_kept() -> None:
     data: dict[str, Any] = {"é0": {"é0": 0, "é1": {}, "a2": 3.5}, "a2": []}
-    assert T.truncate_json(data, max_bytes=41) == {"_omitted": "2 keys"}  # both keys dropped; HEAD counts every omitted key
+    assert T.truncate_json(data, max_bytes=41) == {"a2": [], "_omitted": "1 keys"}  # the small key fits; only "é0" is omitted
 
 
 def test_nested_sub_truncation_budget_excludes_prior_keys() -> None:

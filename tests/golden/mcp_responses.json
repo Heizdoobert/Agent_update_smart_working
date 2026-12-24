@@ -8,5 +8,5 @@
   "tools_call_invalid_params": "{\"jsonrpc\": \"2.0\", \"id\": 4, \"error\": {\"code\": -32602, \"message\": \"Invalid params: expected a JSON object\"}}",
   "unknown_method": "{\"jsonrpc\": \"2.0\", \"id\": 5, \"error\": {\"code\": -32601, \"message\": \"Method not found: 'nope/unknown'\"}}",
   "tools_call_unknown_tool": "{\"jsonrpc\": \"2.0\", \"id\": 6, \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"Error executing tool 'no_such_tool': Unknown tool: 'no_such_tool'\"}], \"isError\": true}}",
-  "tools_call_oversize": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"{\\\"_omitted\\\": \\\"2 keys\\\"}\"}], \"isError\": false}}"
+  "tools_call_oversize": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"{\\\"query\\\": \\\"golden\\\", \\\"_omitted\\\": \\\"1 keys\\\"}\"}], \"isError\": false}}"
 }

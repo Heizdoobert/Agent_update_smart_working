@@ -1080,6 +1080,14 @@ def test_context_oversize_issue_key_removes_no_memory(server: MCPServer, monkeyp
     assert [m["content"] for m in memories[1:]] == ["c", "b"]
 
 
+def test_context_oversize_list_field_does_not_empty_the_texts(
+    server: MCPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skill = {**_skill(1, "y" * 500), "description": ["d" * 100] * 600}
+    [got] = _prepare(server, monkeypatch, [], [skill])["matched_skills"]
+    assert (got["name"], got["instructions"]) == ("s1", "y" * 500)
+
+
 @pytest.mark.parametrize(
     "skills",
     [
