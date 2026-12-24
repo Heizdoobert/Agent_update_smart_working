@@ -1128,6 +1128,8 @@ class App(top.App):
         self.ask_row, self._ask_moved, self._ask_shown = 0, False, False  # who types does not mean the request
         if self.team:
             self.team.insert(k)
+        elif not p and not self.paste and not self.current_ask() and (self.hub.alone or self.hub.find) and self.hub.search(k):
+            pass
         elif not p:
             if k == "?" and not self.v.buf and not self.paste and not self.current_ask():
                 self.help = not shown
@@ -1187,6 +1189,8 @@ class App(top.App):
             pass
         elif k == "UP" and cleared:  # in Flow too, where an arrow on an empty line moves in the list
             self._recall(k)
+        elif self.hub.search_key(k):
+            pass
         elif self._edit(k):
             self.hub.area, self.ask_row, self._ask_moved, self._ask_shown = "input", 0, False, False
         elif not (k in ("PGUP", "PGDN") and ask) and self.hub.key(k):
