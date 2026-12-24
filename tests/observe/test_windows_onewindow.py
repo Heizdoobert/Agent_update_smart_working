@@ -681,7 +681,7 @@ def test_claude_opens_on_the_command_and_nothing_else() -> None:
     from agent_system.observe import _wteam
     from agent_system.observe._wclaude import Claude
 
-    be, egg = Claude(), ["--settings", json.dumps(_wteam.egg_hook())]  # but Dr. Eggbot is there too
+    be, egg = Claude(), ["--settings", json.dumps(_wteam.egg_hook("hub"))]  # but Dr. Eggbot is there too
     conv = Live(1, be, "/w", ["--model", "haiku", "--agents", "{}"], lambda *_: None, sid=SESSION)
     assert be.own_window(conv, "hooks") == ["claude", "--resume", SESSION, *egg, "/hooks"]
     assert be.own_window(conv, "nosuch") == ["claude", "--resume", SESSION, *egg]

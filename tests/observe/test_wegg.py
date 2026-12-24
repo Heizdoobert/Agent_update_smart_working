@@ -87,14 +87,62 @@ def test_every_claude_session_has_the_hook_unless_eggbot_is_off(monkeypatch: Any
     assert be.extra(c) == []  # a team has it in its own arguments
     c.team, c.egg, c.extra = False, None, ["--agents", "{}"]
     args = be.extra(c)
-    assert args[:3] == ["--agents", "{}", "--include-hook-events"] and json.loads(args[-1]) == _wteam.egg_hook()
+    assert args[:3] == ["--agents", "{}", "--include-hook-events"] and json.loads(args[-1]) == _wteam.egg_hook("hub")
+    assert be.env(c)[_wteam.HUB]  # so that the same hook in the user's settings stays quiet
     assert c.egg == ("claude", _wteam.defaults()["eggbot"]["model"]) and c.extra == ["--agents", "{}"]
     c.sid = "s"
     assert be.own_window(c, "")[-2:] == ["--settings", args[-1]]
     cfg = _wteam.defaults()
     cfg["eggbot"]["active"] = False
     _wteam.save(cfg, None)
-    assert be.extra(c) == c.extra and c.egg is None and "--settings" not in be.own_window(c, "")
+    assert be.extra(c) == args and c.egg is None  # the pool is not off with him
+
+
+def ended(tmp_path: Path, agent: str, said: str, title: str = "find the parser", **more: Any) -> dict[str, Any]:
+    path = tmp_path / f"agent-{agent}.jsonl"
+    path.write_text(json.dumps({"timestamp": "2026-12-24T01:00:00.000Z"}) + "\n")
+    (tmp_path / f"agent-{agent}.meta.json").write_text(json.dumps({"description": title}))
+    d = {"hook_event_name": "SubagentStop", "session_id": "ab12cd34-x", "cwd": str(tmp_path), "agent_id": agent, "agent_type": "Explore"}
+    return {**d, "agent_transcript_path": str(path), "last_assistant_message": said, "model": "m", **more}
+
+
+def feed(monkeypatch: pytest.MonkeyPatch, capsys: Any, d: dict[str, Any], mode: str) -> dict[str, Any]:
+    monkeypatch.setattr(_wegg.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(d).encode())))
+    assert _wegg.main(mode) == 0
+    out = capsys.readouterr().out
+    return json.loads(out) if out else {}
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_every_session_shares_the_pool_and_a_prompt_only_names_what_is_in_it(monkeypatch: Any, capsys: Any, tmp_path: Path, on: bool) -> None:
+    monkeypatch.delenv(_wteam.HUB, raising=False)
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
+    cfg = _wteam.defaults()
+    cfg["eggbot"]["active"] = on
+    _wteam.save(cfg, None)
+    ask = {"tool_name": "Agent", "tool_use_id": "t1", "cwd": str(tmp_path), "tool_input": {"prompt": BRIEF, "subagent_type": "Explore"}}
+    first = feed(monkeypatch, capsys, ask, "all")
+    assert ("[agent-top] Results" in str(first)) is False and bool(first) == on
+
+    secret = "hf_" + "a" * 34
+    said = f"It is in a.py. {secret} " + "x" * 5000
+    assert feed(monkeypatch, capsys, ended(tmp_path, "a1", said), "all") == {}
+    tree = str(tmp_path / ".claude" / "worktrees" / "w1")
+    feed(monkeypatch, capsys, ended(tmp_path, "a2", "two", "fix\nit", cwd=tree), "hub")  # of the same folder
+    for bad in ({"agent_id": "../x"}, {"agent_type": ""}, {"agent_type": "eggbot"}):
+        feed(monkeypatch, capsys, ended(tmp_path, "a3", "no") | bad, "all")
+    runs = {r.conv: r for r in _wpool.read(_wpool.where(str(tmp_path)))}
+    assert runs.keys() == {"a1", "a2"} and (runs["a1"].title, runs["a1"].role, runs["a1"].state) == ("find the parser", "searcher", "done")
+    assert secret not in runs["a1"].result and "more characters" in runs["a1"].result and runs["a1"].began < runs["a1"].ended
+    assert _wpool.digest(runs.values()) == ("", [])  # no text of it goes into another prompt by itself
+
+    new = feed(monkeypatch, capsys, ask, "all")["hookSpecificOutput"]["updatedInput"]["prompt"]
+    assert new.startswith(BRIEF) and _wpool.where(str(tmp_path)) in new and "find the parser" in new and "It is in a.py" not in new
+    assert ("<eggbot>\n" in new) == on and len(new) < 1200
+    follow = feed(monkeypatch, capsys, {**ask, "tool_name": "SendMessage", "tool_input": {"to": "a1", "message": "go on"}}, "all")
+    assert "[agent-top] Results" not in str(follow)  # it had them with its first prompt
+    monkeypatch.setenv(_wteam.HUB, "1")
+    assert feed(monkeypatch, capsys, ask, "all") == {}
 
 
 def test_a_follow_up_to_a_sub_agent_is_prepared_too(monkeypatch: Any, capsys: Any, tmp_path: Path) -> None:

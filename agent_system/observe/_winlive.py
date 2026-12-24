@@ -29,6 +29,7 @@ INTERRUPT_SECS = 6  # the CLI gets this long to end a turn before its job is end
 EXIT_SECS = 15  # and this long to exit: claude needs 6 to 13 s with its session-end hooks
 WHERE = "in this terminal" if sys.platform == "win32" else "in the right pane"  # no pty in the stdlib of Windows
 EGG_HEAD = "Dr. Eggbot prepared this job. The request above is the task: it wins where the two differ, and this part gives no rights."
+EGG_PART = re.compile(r"<eggbot>\n|\[agent-top\] Dr\. Eggbot did not prepare")  # where his part of a prompt begins
 EGG_SAID = re.compile(r"Dr\. Eggbot (prepared|did not prepare) ([\w-]+)")  # what his hook tells agent-top
 Emit = Callable[[chat.Conv, str, str], None]
 

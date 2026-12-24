@@ -2175,7 +2175,7 @@ class App(top.App):
             return True
         self._opened = c
         argv = be.own_window(c, command)
-        self.open = (argv, c.cwd, chat.private_env())
+        self.open = (argv, c.cwd, {**chat.private_env(), _wteam.HUB: "1"})
         self.pane_job, self.pane_sid = c.id, c.sid
         say = f" on /{command}" if f"/{command}" in argv else f": type /{command} there" if command else ""
         name = f"the main conversation, {be.name} #{c.n}," if self._aside else be.name  # it was asked for from a sub-agent

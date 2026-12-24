@@ -110,14 +110,14 @@ class Claude(_winlive.Driver):
 
     def env(self, conv: _winlive.Live) -> dict[str, str]:
         """Newer models get no task list tools without this, and then nothing tells how far they are."""
-        return {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", **super().env(conv)}
+        return {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", **super().env(conv), _wteam.HUB: "1"}
 
     def extra(self, conv: _winlive.Live) -> list[str]:
         """With Dr. Eggbot before every sub-agent, as the team stands now. A team has him already, a role has no sub-agents."""
         if conv.team or conv.duty:
             return conv.extra
         conv.egg = _wteam.egg(_wteam.read()[0])
-        return [*conv.extra, *(["--include-hook-events", "--settings", json.dumps(_wteam.egg_hook())] if conv.egg else [])]
+        return [*conv.extra, "--include-hook-events", "--settings", json.dumps(_wteam.egg_hook("hub"))]
 
     def interactive(self, sid: str) -> list[str]:
         return ["claude", "--resume", sid]
@@ -132,8 +132,8 @@ class Claude(_winlive.Driver):
                 argv += conv.extra[(at := conv.extra.index("--model")) : at + 2]
         if conv.duty:
             argv += conv.extra  # its role, and with it its tools
-        elif _wteam.egg(_wteam.read()[0]):
-            argv += ["--settings", json.dumps(_wteam.egg_hook())]
+        else:
+            argv += ["--settings", json.dumps(_wteam.egg_hook("hub"))]
         return [*argv, *([f"/{command}"] if command in _OPENS else [])]
 
     def reread(self, conv: _winlive.Live) -> bool:
@@ -517,7 +517,9 @@ class Claude(_winlive.Driver):
         new = json.loads(out)["hookSpecificOutput"]["updatedInput"]
         given = next(i.text for i in egg.items if i.kind == "user")
         text = str(new.get("brief") or new.get("prompt") or new.get("message"))
-        egg.egg_done(text[len(given) :].strip(), m[1] == "prepared")
+        said = text[len(given) :]
+        at = _winlive.EGG_PART.search(said)  # the names of what is in the pool may stand before it
+        egg.egg_done(said[at.start() if at else 0 :].strip(), m[1] == "prepared")
         if role := conv.kids.get(m[2]):  # its row stands since the call: it shows what the role really gets
             next(i for i in role.items if i.kind == "user").text = text
 

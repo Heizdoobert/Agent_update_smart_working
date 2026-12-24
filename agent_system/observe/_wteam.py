@@ -35,7 +35,8 @@ CANNOT = {
 }
 BEYOND = {"codex": ". Your own Codex rules, MCP servers and connectors are not held by its sandbox"}  # in a conversation of its own
 BOOT = "import sys; sys.path.insert(0, sys.argv[1]); from agent_system.observe._wteamrun import main; sys.exit(main(*sys.argv[2:]))"
-EGG = "import sys; sys.path.insert(0, sys.argv[1]); from agent_system.observe._wegg import main; sys.exit(main())"
+EGG = "import sys; sys.path.insert(0, sys.argv[1]); from agent_system.observe._wegg import main; sys.exit(main(*sys.argv[2:]))"
+HUB = "AGENT_TOP_EGG"  # set for a claude that agent-top starts: it has the hooks from there, those of the user's settings stay quiet
 EGG_SECS = 180  # that Dr. Eggbot may take for one job
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,99}")  # it goes into a command: no option and nothing for a shell
 
@@ -338,12 +339,19 @@ def egg(cfg: Config) -> tuple[str, str] | None:
     return (platform(cfg["eggbot"]), cfg["eggbot"]["model"]) if cfg["eggbot"]["active"] else None
 
 
-def egg_hook() -> dict[str, Any]:
-    """Settings of claude with which Dr. Eggbot gets every prompt for a sub-agent first."""
+def egg_hook(mode: str = "") -> dict[str, Any]:
+    """Settings of claude with which Dr. Eggbot gets every prompt for a sub-agent first.
+
+    `mode`: "" = the lead of a team, whose results agent-top keeps itself; "hub" = another session of agent-top, "all" = the
+    settings of the user, for every session. In those two the hook also keeps the results in the pool and names it to the agents.
+    """
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     # it reads the team itself, so that nothing of it stands here; it decides nothing: claude asks as before
-    hook = {"type": "command", "command": sys.executable, "args": ["-I", "-c", EGG, root], "timeout": EGG_SECS + 60}
-    return {"hooks": {"PreToolUse": [{"matcher": f"Agent|SendMessage|mcp__{SERVER}__.*", "hooks": [hook]}]}}
+    hook = {"type": "command", "command": sys.executable, "args": ["-I", "-c", EGG, root, *([mode] if mode else [])]}
+    hooks = {"PreToolUse": [{"matcher": f"Agent|SendMessage|mcp__{SERVER}__.*", "hooks": [{**hook, "timeout": EGG_SECS + 60}]}]}
+    if mode:
+        hooks["SubagentStop"] = [{"matcher": "", "hooks": [{**hook, "timeout": 15}]}]
+    return {"hooks": hooks}
 
 
 def duty(cfg: Config, kind: str) -> Duty:
