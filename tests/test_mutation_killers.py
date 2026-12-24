@@ -557,7 +557,7 @@ def test_truncate_json_nested_budget_ignores_size_of_kept_siblings():
 def test_truncate_json_top_level_indicator_only_when_keys_were_dropped():
     """When a nested value is shrunk but every key still fits, no top-level '_omitted' marker is added (zero keys dropped)."""
     out = StructuralTruncator.truncate_json({"big": {"a": "y" * 300, "b": 1}}, max_bytes=100)
-    assert out == {"big": {"_omitted": "2 keys"}}
+    assert out == {"big": {"b": 1, "_omitted": "1 keys"}}
 
 
 def test_truncate_json_list_indicator_counts_exactly_the_omitted_items():
@@ -565,3 +565,25 @@ def test_truncate_json_list_indicator_counts_exactly_the_omitted_items():
     out = StructuralTruncator.truncate_json(["xx"] * 8, max_bytes=47)
     assert out == ["xx", "xx", "xx", {"_truncated": "5 omitted"}]
     assert len(json.dumps(out).encode("utf-8")) <= 47
+
+
+def test_truncate_json_small_key_after_oversize_string_survives() -> None:
+    data = {"status": "PASS", "artifact": "x" * 1000, "requires_review": True}
+    out = StructuralTruncator.truncate_json(data, max_bytes=120)
+    assert out == {"status": "PASS", "requires_review": True, "_omitted": "1 keys"}
+    assert list(out) == ["status", "requires_review", "_omitted"]
+    assert len(json.dumps(out).encode("utf-8")) <= 120
+
+
+def test_truncate_json_non_empty_list_never_comes_back_as_bare_empty() -> None:
+    """A shortened list keeps a marker and a dropped one is counted: never a bare '[]' that reads as 'none found'."""
+    data = {"findings": ["y" * 200, "y" * 200], "status": "FAIL"}
+    for budget in range(2, 500):
+        out = StructuralTruncator.truncate_json(data, max_bytes=budget)
+        if isinstance(out, dict):
+            assert out.get("findings") != []
+
+
+def test_truncate_json_list_empty_in_input_stays_empty() -> None:
+    out = StructuralTruncator.truncate_json({"findings": [], "artifact": "x" * 1000}, max_bytes=120)
+    assert out == {"findings": [], "_omitted": "1 keys"}

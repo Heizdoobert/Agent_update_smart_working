@@ -256,7 +256,14 @@ def test_truncate_json_list_at_two_byte_budget_is_empty_list() -> None:
 
 def test_truncate_json_dict_omitted_count_at_exact_budget_116() -> None:
     # Witness for truncator #36 (`>` vs `>=` on the dict candidate): the count must include "a".
-    assert StructuralTruncator.truncate_json({"a": {"x": "y" * 100}, "b": 1}, 116) == {"_omitted": "2 keys"}
+    assert StructuralTruncator.truncate_json({"a": {"x": "y" * 100}, "b": 1}, 116) == {"a": {"_omitted": "1 keys"}, "b": 1}
+
+
+def test_truncate_json_dict_candidate_of_exactly_the_budget_is_taken_whole() -> None:
+    # `>` vs `>=`: {"b": 1, "a": ...} is exactly 116 bytes, so "a" goes in whole and then makes room
+    # for the marker; it must not be shrunk as an oversize value.
+    data = {"b": 1, "a": {"x": "y" * 92}, "c": "z" * 200}
+    assert StructuralTruncator.truncate_json(data, 116) == {"b": 1, "_omitted": "2 keys"}
 
 
 # ── truncate_json byte cap for max_bytes < 2 (user-approved 2026-12-14) ──────

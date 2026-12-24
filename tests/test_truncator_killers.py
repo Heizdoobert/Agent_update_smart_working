@@ -53,7 +53,7 @@ def test_list_truncation_adds_exact_omitted_indicator() -> None:
 
 
 def test_dict_truncation_adds_exact_omitted_keys_indicator() -> None:
-    assert T.truncate_json({"a": 1, "b": "x" * 50, "c": 3, "d": 4}, max_bytes=40) == {"a": 1, "_omitted": "3 keys"}
+    assert T.truncate_json({"a": 1, "b": "x" * 50, "c": 3, "d": 4}, max_bytes=40) == {"a": 1, "c": 3, "_omitted": "2 keys"}
 
 
 def test_list_with_no_fitting_item_degrades_to_single_indicator() -> None:

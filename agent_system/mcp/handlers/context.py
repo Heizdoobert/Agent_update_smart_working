@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import sys
+from bisect import bisect_right
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from agent_system.core.contracts import EmbedderProtocol
-from agent_system.core.truncator import ContextBudget
+from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.mcp.handlers.base import HandlerBase
 from agent_system.memory.semantic import SemanticMemory
 
@@ -29,6 +31,49 @@ class ContextPrepareResult(TypedDict):
 # Module-level registry cache: root path -> SkillRegistry. Avoids re-scanning the
 # skill tree on every _match_skills call within a session.
 _SKILL_REGISTRY_CACHE: dict[str, SkillRegistry] = {}
+
+# agent_context_prepare cuts only a payload over MCP_EXPANDED_BYTES, and fits it under that, so the
+# generic egress truncator never runs (its list rule keeps the front and would lose rank 2).
+_GOAL_BYTES = 2048  # echoed goal of a payload that is over, as JSON
+
+
+def _size(obj: Any) -> int:
+    return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+
+def _cut_json(text: str, budget: int) -> str:
+    """Cut ``text`` until its JSON form, quotes included, fits in ``budget`` bytes."""
+    if _size(text) <= budget:
+        return text
+
+    def size_at(limit: int) -> int:
+        return _size(StructuralTruncator.truncate_text(text, max_bytes=limit))
+
+    # Bisect for the longest cut that fits: JSON escapes inflate parts of a text up to six times.
+    limit = bisect_right(range(budget + 1), budget, key=size_at) - 1
+    return StructuralTruncator.truncate_text(text, max_bytes=max(limit, 0))
+
+
+def _shares(sizes: list[int], budget: int) -> list[int]:
+    """Split ``budget``, smallest first: what fits an equal share of the rest stays whole."""
+    shares = [0] * len(sizes)
+    for left, i in zip(range(len(sizes), 0, -1), sorted(range(len(sizes)), key=sizes.__getitem__), strict=True):
+        shares[i] = min(sizes[i], budget // left)
+        budget -= shares[i]
+    return shares
+
+
+def _fit(items: list[dict[str, Any]], budget: int) -> list[dict[str, Any]]:
+    """Fit memories and skills into ``budget`` bytes of JSON without dropping one; every cut is marked."""
+    fitted: list[dict[str, Any]] = []
+    for item, share in zip(items, _shares([_size(i) for i in items], budget), strict=True):
+        keys = [k for k, v in item.items() if isinstance(v, str)]
+        room = share - _size({**item, **dict.fromkeys(keys, "")}) + 2 * len(keys)  # 2: quotes of a text
+        # Half the share at least: odd fields that are not text must not empty the texts. truncate_json drops those.
+        cuts = _shares([_size(item[k]) for k in keys], max(room, share // 2))
+        cut = {**item, **{k: _cut_json(item[k], n) for k, n in zip(keys, cuts, strict=True)}}
+        fitted.append(StructuralTruncator.truncate_json(cut, max_bytes=share))  # type: ignore[arg-type]
+    return fitted
 
 
 def clear_skill_cache() -> None:
@@ -106,7 +151,7 @@ class ContextHandlers(HandlerBase):
             goal,
             top_k=5,
             expand_parents=expand_parents,
-            max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
+            max_bytes=sys.maxsize,  # no cut in search: it would lose low ranks; cut below instead
             **self._memory_scope(root, args),
         )
         items = [self._memory_item_payload(r) for r in results]
@@ -119,7 +164,17 @@ class ContextHandlers(HandlerBase):
 
         # 3. Skills matched against the goal (best-effort, never fatal);
         #    'expanded' also returns the full skill instructions.
-        skills = self._match_skills(goal, root, expanded=detail_level == "expanded")
+        skills: list[dict[str, Any]] = self._match_skills(goal, root, expanded=detail_level == "expanded")
+
+        # 4. Cut only what is over: the goal echo (both searches used the full goal), then the items.
+        cap = ContextBudget.MCP_EXPANDED_BYTES
+        info = {"budget_info": {"bytes_used": cap, "budget_bytes": cap}}  # widest form, to reserve its room
+        frame: dict[str, Any] = {"goal": goal, "detail_level": detail_level, "memories": [], "matched_skills": []}
+        if _size({**frame, "memories": items, "matched_skills": skills, **info}) > cap:
+            frame["goal"] = goal = _cut_json(goal, _GOAL_BYTES)
+            everything = [*items, *skills]
+            fitted = _fit(everything, cap - _size({**frame, **info}) - 2 * len(everything))  # 2: ", "
+            items, skills = fitted[: len(items)], fitted[len(items) :]
 
         # Size is measured over the four content keys, exactly as before the budget_info was attached.
         sized: dict[str, Any] = {
@@ -129,7 +184,7 @@ class ContextHandlers(HandlerBase):
             "matched_skills": skills,
         }
         budget_info: dict[str, int] = {
-            "bytes_used": len(json.dumps(sized, ensure_ascii=False).encode("utf-8")),
+            "bytes_used": _size(sized),
             "budget_bytes": ContextBudget.MCP_EXPANDED_BYTES,
         }
         return ContextPrepareResult(

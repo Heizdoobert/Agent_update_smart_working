@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from agent_system.core.contracts import CriticProtocol
+from agent_system.core.truncator import ContextBudget
 from agent_system.mcp.handlers.base import HandlerBase
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory, checkout_of
@@ -100,4 +101,13 @@ class ReflectionHandlers(HandlerBase):
             "llm_patched": result.llm_patched,
             "requires_review": result.requires_review,
         }
+        # The egress truncator would drop the artifact and not say that it was the repaired code.
+        whole = json.dumps(payload, ensure_ascii=False).encode("utf-8", "surrogatepass")
+        if len(whole) > ContextBudget.MCP_DEFAULT_BYTES:
+            size = len(result.final_artifact.encode("utf-8", "surrogatepass"))
+            changed = "differs from" if result.final_artifact != code else "is the same as"
+            payload["artifact"] = (
+                f"[ARTIFACT LEFT OUT: its {size} bytes do not fit in the result. It {changed} the input. "
+                "Send the code in smaller parts.]"
+            )
         return json.dumps(payload, indent=2)

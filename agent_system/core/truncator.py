@@ -126,7 +126,8 @@ class StructuralTruncator:
 
         if isinstance(data, dict):
             trimmed_dict: dict[str, Any] = {}
-            keys = list(data.keys())
+            # Smallest values first, so one oversize value cannot push out the small keys after it.
+            keys = sorted(data, key=lambda k: _json_bytes(data[k]))
             for k in keys:
                 v = data[k]
                 candidate_dict = dict(trimmed_dict)
@@ -140,7 +141,7 @@ class StructuralTruncator:
                             if _json_bytes(candidate_dict) <= max_bytes:
                                 trimmed_dict[k] = sub
                                 continue
-                    break
+                    continue
                 trimmed_dict[k] = v
 
             omitted = len(keys) - len(trimmed_dict)
@@ -163,7 +164,7 @@ class StructuralTruncator:
                 # Reached only when max_bytes < 2 ("{}" is 2 bytes). Same "" sentinel as the list branch.
                 return ""
 
-            return trimmed_dict
+            return {k: trimmed_dict[k] for k in [*data, "_omitted"] if k in trimmed_dict}
 
         # Fallback for scalar types
         return cls.truncate_text(str(data), max_bytes=max_bytes)

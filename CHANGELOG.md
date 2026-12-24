@@ -20,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - agent-top on Windows, Flow: each row shows the tokens in the context of its agent, where known, and the titles of sub-agents are coloured by depth.
 - agent-top: `own git worktree` in the BINDING of the Builder (off by default) gives each of its jobs a new git worktree and branch, so that builders do not overwrite each other. Its result names both; agent-top never merges or removes them.
 ### Fixed
+- MCP: a result cut to its byte budget keeps its small fields, also those after an oversize one.
+- MCP: the error text of a failed tool is masked for secrets and cut to 2000 characters.
+- MCP: `agent_context_prepare` over budget keeps every memory and matched skill and shares the room between them and between the text fields of each, cutting and marking only the longest texts and the echoed goal, instead of answering only `_omitted`. A result within the budget is not cut.
+- MCP: `agent_reflect` with code too large for its result says that the artifact was left out and whether it differs from the input, instead of dropping it under `_omitted`.
 - agent-top: Dr. Eggbot on Claude gave no answer, and every job went on without him, where `verbose` is on in the settings of Claude.
 - `agent-top` in Windows Terminal: after `/open` (or a CLI of PLATFORMS) gave the screen back, the top rows kept the terminal's own background until the window was resized.
 - Windows: `agent-system`, `python -m agent_system.memory.approved` and the forwarder dry run write UTF-8 to a pipe. Before, Vietnamese text ended them with `UnicodeEncodeError`.
