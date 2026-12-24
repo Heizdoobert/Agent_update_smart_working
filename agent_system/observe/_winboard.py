@@ -108,7 +108,6 @@ class App(Protocol):
     pane: Any  # `_wpane.Pane`: a CLI inside the window
     pane_job: str  # whose conversation it is in
     pane_hint: str
-    attached: bool
     focus: bool  # it gets the keys
 
     @property
@@ -1101,8 +1100,6 @@ def _window(c: _Canvas, app: App, y: int, x: int, width: int, height: int) -> No
     """The screen of the CLI in the pane; the lower part of it if there is less room."""
     pane, screen = app.pane, app.pane.screen
     keys = "it has the keys" if app.focus else "/open goes back to it, /stop ends it"
-    if app.attached and not app.focus:
-        keys = "Enter goes back to it, /stop ends it"
     name = app.pane_hint.split(" ")[0]
     c.put(y, x, [(name.upper(), "bold"), (" · open here · ", "comment"), (keys, "greenb" if app.focus else "yel")], x + width)
     y, height = y + 1, height - 1

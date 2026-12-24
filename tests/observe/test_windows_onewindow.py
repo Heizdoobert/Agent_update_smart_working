@@ -1066,49 +1066,160 @@ def alive(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_wtrans, "_running", lambda pid, start, domain: 1.0 if pid == os.getpid() else None)
 
 
-@pytest.mark.parametrize("key", [["\r"], ["RIGHT"], [*"/open", "\r"]])
-def test_enter_opens_a_running_background_session(tmp_path: Path, alive: None, key: list[str]) -> None:
+class Posted:
+    """Stands for `_wpost.Post`: keeps what it was given, and ends as `result` says."""
+
+    def __init__(self, row: str, sid: str, job: str, cwd: str, text: str) -> None:
+        self.row, self.sid, self.job, self.cwd, self.text = row, sid, job, cwd, text
+        self.pane: Any = None
+        self.entered = False
+        self.result: str | None = None
+
+    def pump(self) -> str | None:
+        return self.result
+
+
+@pytest.fixture
+def posting(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_system.observe import _wpost
+
+    monkeypatch.setattr(_wintop, "PTY", True)
+    monkeypatch.setattr(_wpost, "Post", Posted)
+
+
+@pytest.mark.parametrize("key", ["\r", "RIGHT", "CLICK"])
+def test_a_background_session_is_read_and_written_to_in_its_conversation(tmp_path: Path, alive: None, posting: None, key: str) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)
-    a.feed(key)
+    screen(a)
+    y, x = next((y, x) for y, x, _, i in a.v.spots if i == f"main:{SESSION}")
+    a.feed([f"CLICK {y} {x}" if key == "CLICK" else key])
+    assert a.v.chat and a.v.target == f"main:{SESSION}" and not a.open and not a.refusal(a.v.target)
+    a.feed(["\r"])  # an empty message is none, and no way to its screen
+    assert not a.open and not a.posts
+    say(a, "go on")
+    post = a.posts[SESSION]
+    assert (post.sid, post.job, post.cwd, post.text) == (SESSION, JOB, str(tmp_path), "go on")
+    assert not a.open and not a.m.roots and not a.v.buf and "queued" in screen(a)
+    say(a, "and test it")
+    assert post.text == "go on\n\nand test it" and len(a.posts) == 1
+    post.pane = object()
+    assert "sending" in screen(a)
+    say(a, "third")
+    assert a.v.buf == "third" and "just being typed" in a.v.msg and "third" not in post.text
+    post.pane, post.result = None, ""
+    a.pump()
+    assert not a.posts and a.v.buf == "third"
+    a.feed(["\x15", "LEFT"])
+    assert not a.v.chat and not a.open
+
+
+def test_the_screen_of_a_background_session_opens_only_on_request(tmp_path: Path, alive: None) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    say(a, "/open")
     assert a.open and a.open[:2] == (["claude", "attach", JOB], str(tmp_path)) and not a.m.roots
 
 
-def test_a_session_that_goes_to_the_background_while_it_is_read_opens_from_there(tmp_path: Path, alive: None) -> None:
-    """Text for it is kept, and nothing on the screen calls it view only or nobody."""
-    for text in ("", "go on"):
-        a = app(tmp_path)
-        in_background(a, tmp_path, kind="interactive")
-        a.feed(["\r"])
-        assert a.v.chat and not a.open and "type /bg there" in screen(a)
-        in_background(a, tmp_path)
-        a._resume.clear()
-        assert a.short_target() == "@claude (running: Enter opens it)" and "Enter opens it" in a.refusal(a.v.target)
-        assert "nobody" not in screen(a) and "view only" not in screen(a)
-        say(a, text) if text else a.feed(["\r"])
-        assert a.open and a.v.buf == text and ("your text is kept" in a.why) == bool(text) and not a.m.roots
-
-
-def test_a_click_opens_a_running_session_and_leaving_it_goes_back_to_its_row(tmp_path: Path, alive: None) -> None:
+def test_a_message_that_was_not_delivered_comes_back(tmp_path: Path, alive: None, posting: None) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)
-    a.v.sel, a.v.buf, a.v.pos = None, "half", 4
-    screen(a)
-    y, x = next((y, x) for y, x, _, i in a.v.spots if i == f"main:{SESSION}")
-    a.feed([f"CLICK {y} {x}"])
+    a.feed(["\r"])
+    say(a, "go on")
+    a.feed(["ESC"])  # it was only queued
+    assert not a.posts and a.v.buf == "go on"
+    a.feed(["\r"])
+    a.posts[SESSION].result = "another text stands in its input already"
+    a.pump()
+    assert not a.posts and a.v.buf == "go on" and "not sent: another text" in a.v.msg
+    a.feed(["\r", "LEFT"])
+    a.posts[SESSION].result = "it is no longer there"
+    a.pump()
+    assert not a.v.buf  # Flow is not where it was typed
+    a.enter(f"main:{SESSION}")
+    assert a.v.buf == "go on"
+    a.feed(["\r"])
+    a.posts[SESSION].entered, a.posts[SESSION].result = True, "claude did not take it"
+    a.pump()
+    assert not a.v.buf and "perhaps not sent" in a.v.msg  # it is not offered for a second time
+    a.feed(["UP"])
+    assert a.v.buf == "go on"
+
+
+@pytest.mark.parametrize("text", ["/compact", "!rm -rf x", "& do it"])
+def test_what_claude_takes_for_a_command_is_not_typed_unseen(tmp_path: Path, alive: None, posting: None, text: str) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    a.feed(["\r"])
+    say(a, text)
+    a.feed(["\r"])  # the first one may only have closed the list of commands
+    assert not a.posts and not a.open and a.v.buf.strip() == text and "/open" in a.v.msg
+
+
+def test_nothing_in_a_message_ends_the_paste(tmp_path: Path, alive: None, posting: None) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    assert a._post(f"main:{SESSION}", "a\x1b[201~\r\x03b\nc")
+    assert a.posts[SESSION].text == "a[201~b\nc"
+
+
+def test_a_session_that_waits_for_the_user_gets_no_message(tmp_path: Path, alive: None, posting: None) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    a.feed(["\r", *"go on"])
+    in_background(a, tmp_path, status="waiting", waitingFor="permission")
+    a.feed(["\r"])  # what was looked up a moment ago does not count
+    assert not a.posts and a.v.buf == "go on" and a.v.msg == f"not sent: {_wintop.NEEDS_YOU}"
+    a.feed(["\x15"])
+    assert "waits for your answer: /open" in screen(a) and not a.open
+    say(a, "/open")
     assert a.open and a.open[0] == ["claude", "attach", JOB]
-    a.open, a.pane, a.focus = None, cast(Any, SimpleNamespace(stop_at=None, keys=lambda text: "")), True
+
+
+def test_without_a_pty_only_the_screen_takes_text(tmp_path: Path, alive: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_wintop, "PTY", False)
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    a.feed(["\r"])
+    say(a, "go on")
+    assert not a.posts and not a.open and a.v.buf == "go on" and "on Windows" in a.v.msg
+
+
+def test_a_session_that_goes_to_the_background_while_it_is_read_takes_text(tmp_path: Path, alive: None, posting: None) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path, kind="interactive")
+    a.feed(["\r"])
+    assert a.v.chat and not a.open and "type /bg there" in screen(a)
+    say(a, "go on")
+    assert a.v.buf == "go on" and not a.posts
+    in_background(a, tmp_path)
+    a._resume.clear()
+    assert a.short_target() == "@claude (running)" and "nobody" not in screen(a) and "view only" not in screen(a)
+    a.feed(["\r"])
+    assert not a.open and a.posts[SESSION].text == "go on" and not a.m.roots
+
+
+def test_leaving_the_screen_of_a_session_goes_back_to_its_row(tmp_path: Path, alive: None) -> None:
+    a = app(tmp_path)
+    in_background(a, tmp_path)
+    say(a, "/open")
+    stops: list[float] = []
+    a.open, a.pane, a.focus = None, cast(Any, SimpleNamespace(stop_at=None, keys=lambda text: "", stop=stops.append)), True
     a.feed(["\x1d"])
-    assert not a.focus and not a.v.chat and a.v.sel == f"main:{SESSION}" and a.pane and a.v.buf == "half"  # it goes on
+    assert not a.focus and not a.v.chat and a.v.sel == f"main:{SESSION}" and len(stops) == 1  # only the view of it ends
 
 
-def test_a_sub_agent_opens_its_running_lead(tmp_path: Path, alive: None) -> None:
+def test_a_sub_agent_leads_to_its_running_lead(tmp_path: Path, alive: None, posting: None) -> None:
     a = app(tmp_path)
     in_background(a, tmp_path)
     kid = next(j.id for j in jobs(a) if not j.id.startswith("main:"))
     a._select(kid)
     assert a.note(next(j for j in jobs(a) if j.id == kid)).endswith("of its lead")
     a.feed(["\r"])
+    assert not a.open and a.v.chat and a.v.target == f"main:{SESSION}" and "lead of that sub-agent: a message goes to it" in a.v.msg
+    a.feed(["LEFT"])
+    a._select(kid)
+    say(a, "/open")
     assert a.open and a.open[0][2] == JOB and "of this sub-agent" in a.why and a.v.sel == a.pane_job == f"main:{SESSION}"
 
 
@@ -1149,7 +1260,7 @@ def ended(a: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: 
     return next(j.id for j in jobs(a) if not j.id.startswith("main:"))
 
 
-def test_a_stopped_background_session_is_attached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_stopped_background_session_is_written_to(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, posting: None) -> None:
     for n, on_kid in enumerate((False, True)):
         a, folder = app(tmp_path), tmp_path / str(n)
         folder.mkdir()
@@ -1158,20 +1269,24 @@ def test_a_stopped_background_session_is_attached(tmp_path: Path, monkeypatch: p
         kid = ended(a, folder, monkeypatch, JOB, ago=5)  # claude itself starts it: it need not have been quiet
         if on_kid:
             a._select(kid)
-        assert "Enter opens the stopped session" in a.note(a.selected()) and "it is stopped" in a.refusal(a.v.sel)
+        assert "a message goes to the stopped session" in a.note(a.selected()) and not a.refusal(a.v.sel)
         a.feed(["\r"])
+        assert not a.open and a.v.target == f"main:{SESSION}" and a.short_target() == "@claude (stopped)"
+        say(a, "go on")
+        assert not a.open and a.posts[SESSION].job == JOB and not a.m.roots
+        say(a, "/open")
         assert a.open and a.open[0] == ["claude", "attach", JOB] and a.pane_job == f"main:{SESSION}" and not a.m.roots
         a.m.backends["claude"].limits = {"5h": Limit(40, time.time() + 60)}  # type: ignore[attr-defined]
         assert "5h 40%" in "".join(s for s, _ in _wbar.line(a, a.selected(), 200))
 
 
-def test_text_for_a_session_that_was_stopped_since_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_text_for_a_session_that_was_stopped_since_goes_to_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, posting: None) -> None:
     a = app(tmp_path)
     ended(a, tmp_path, monkeypatch)
     a.enter(f"main:{SESSION}")
     monkeypatch.setattr(_wtrans, "ended_job", lambda sid: (JOB, str(tmp_path)))
     say(a, "go on")
-    assert a.open and a.open[0] == ["claude", "attach", JOB] and a.v.buf == "go on" and not a.m.roots
+    assert not a.open and a.posts[SESSION].text == "go on" and not a.v.buf and not a.m.roots
 
 
 @pytest.mark.parametrize(
@@ -1387,7 +1502,7 @@ def test_what_stop_cannot_stop_is_one_line(tmp_path: Path, alive: None, stops: l
 def test_stop_leaves_a_stopped_background_session_alone(
     tmp_path: Path, alive: None, stops: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Enter opens it again, but only an id of a process that runs may ever be stopped."""
+    """/open opens it again, but only an id of a process that runs may ever be stopped."""
     a = app(tmp_path)
     ended(a, tmp_path, monkeypatch, JOB)
     row = f"main:{SESSION}"
@@ -1396,7 +1511,7 @@ def test_stop_leaves_a_stopped_background_session_alone(
     say(a, "/stop")
     screen(a)
     assert "no process runs this session" in a.v.msg and not a.confirm and not stops
-    a.feed(["RIGHT"])
+    say(a, "/open")
     assert a.open and a.open[0] == ["claude", "attach", JOB]
 
 

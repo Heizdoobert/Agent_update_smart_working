@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+- agent-top, Flow: Right, Enter and a click on a row always open its conversation inside the hub, also for a background session of claude, running or stopped. What you type there is delivered to that session, and the answer appears in the conversation. The screen of a CLI opens only with `/open` or from PLATFORMS. A message for a session with a running turn is queued (Esc takes it back); while the session waits for your answer nothing is sent. On Windows such a session can be read there, but only its own screen (`/open`) takes text.
+- agent-top: Ctrl+] in the screen of a background session leaves it for good, instead of keeping a second view of it open.
+
 ### Added
 - agent-top: Dr. Eggbot prepares every prompt for a sub-agent in a Claude session of agent-top, also in playbooks, in a conversation without a team, and follow-ups to a sub-agent. Each one costs one more run (at most 180 s and $0.50); switch him off in BINDING.
 - agent-top: sub-agents of Claude sessions without a team share the pool. Their results are kept there, and a prompt names the newest ones without their text. With two hooks in the settings of Claude (see README) this and Dr. Eggbot hold for every Claude session, also outside of agent-top.
