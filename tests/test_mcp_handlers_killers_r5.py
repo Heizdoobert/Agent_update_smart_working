@@ -22,12 +22,15 @@ from __future__ import annotations
 
 import io
 import json
+import random
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from agent_system.core.contracts import MemoryItem
 from agent_system.mcp.handlers import context as context_mod
 from agent_system.mcp.handlers import reasoning as reasoning_mod
 from agent_system.mcp.handlers import reflection as reflection_mod
@@ -988,13 +991,164 @@ def test_context_memory_item_payload_has_exact_keys(server: MCPServer) -> None:
     assert item["reinforcement_count"] == 1
 
 
-def test_context_oversized_goal_collapses_to_omitted_marker_current_behaviour(server: MCPServer) -> None:
-    # Current behaviour: the 49152-byte egress budget is applied by the structural
-    # truncator, which replaces the whole payload with an omission marker. The output
-    # is still valid JSON within budget, but carries no goal, memories or budget_info.
-    text = _ok(server, "agent_context_prepare", {"goal": "x" * 60000})
+def test_context_oversized_goal_is_cut_and_memories_stay(server: MCPServer) -> None:
+    _ok(server, "agent_memory_index", {"text": "deploy alpha", "task_id": "a1"})
+    text = _ok(server, "agent_context_prepare", {"goal": "deploy " * 9000})
     assert len(text.encode("utf-8")) <= EXPANDED_BUDGET
-    assert json.loads(text) == {"_omitted": "5 keys"}
+    payload = json.loads(text)
+    assert set(payload) == CTX_KEYS
+    assert payload["goal"].endswith("[TRUNCATED]")
+    assert len(json.dumps(payload["goal"]).encode("utf-8")) <= 2048
+    assert [m["content"] for m in payload["memories"]] == ["deploy alpha"]
+    content = {k: v for k, v in payload.items() if k != "budget_info"}
+    assert payload["budget_info"]["bytes_used"] == len(json.dumps(content, ensure_ascii=False).encode("utf-8"))
+
+
+# Newlines and control characters grow when JSON escapes them.
+@pytest.mark.parametrize("filler", ["x", "line\n", "\x01"])
+def test_context_oversize_memories_and_skills_keep_rank_two(
+    server: MCPServer, monkeypatch: pytest.MonkeyPatch, filler: str
+) -> None:
+    hits = [MemoryItem(item_id=f"m{i}", content=f"rank {i} " + filler * 40000, category="c") for i in range(1, 6)]
+    seen: dict[str, Any] = {}
+
+    def search(self: Any, query: str, **kwargs: Any) -> list[MemoryItem]:
+        seen.update(kwargs, query=query)
+        return hits
+
+    skills = [{"name": f"s{i}", "description": "d", "path": "p", "instructions": "y" * 30000} for i in range(1, 6)]
+    monkeypatch.setattr(SemanticMemory, "search", search)
+    monkeypatch.setattr(CognitiveToolsDispatcher, "_match_skills", lambda *a, **k: [dict(s) for s in skills])
+    goal = filler.join("g" * 30000)
+    text = _ok(server, "agent_context_prepare", {"goal": goal})
+    assert len(text.encode("utf-8")) <= EXPANDED_BUDGET
+    payload = json.loads(text)
+    assert set(payload) == CTX_KEYS  # the generic truncator did not run
+    assert seen["query"] == goal and seen["max_bytes"] == sys.maxsize
+    assert [m["item_id"] for m in payload["memories"]] == ["m1", "m3", "m4", "m5", "m2"]
+    assert [s["name"] for s in payload["matched_skills"]] == ["s1", "s2", "s3", "s4", "s5"]
+    texts = [m["content"] for m in payload["memories"]] + [s["instructions"] for s in payload["matched_skills"]]
+    assert all("[TRUNCATED]" in t for t in texts)
+    assert len(text.encode("utf-8")) > EXPANDED_BUDGET * 0.9  # the room is used
+    content = {k: v for k, v in payload.items() if k != "budget_info"}
+    assert payload["budget_info"]["bytes_used"] == len(json.dumps(content, ensure_ascii=False).encode("utf-8"))
+
+
+def _prepare(
+    server: MCPServer, monkeypatch: pytest.MonkeyPatch, hits: list[MemoryItem], skills: list[dict[str, str]], goal: str = "g"
+) -> dict[str, Any]:
+    """agent_context_prepare over scripted search and skill results, with the invariants of every payload."""
+    monkeypatch.setattr(SemanticMemory, "search", lambda *a, **k: hits)
+    monkeypatch.setattr(CognitiveToolsDispatcher, "_match_skills", lambda *a, **k: [dict(x) for x in skills])
+    text = _ok(server, "agent_context_prepare", {"goal": goal})
+    assert len(text.encode("utf-8")) <= EXPANDED_BUDGET
+    payload = json.loads(text)
+    assert set(payload) == CTX_KEYS
+    content = {k: v for k, v in payload.items() if k != "budget_info"}
+    assert payload["budget_info"]["bytes_used"] == len(json.dumps(content, ensure_ascii=False).encode("utf-8"))
+    return payload
+
+
+def _hit(i: int, content: str, **fields: Any) -> MemoryItem:
+    return MemoryItem(item_id=f"m{i}", content=content, category="c", **fields)
+
+
+def _skill(i: int, instructions: str, description: str = "d") -> dict[str, str]:
+    return {"name": f"s{i}", "description": description, "path": "p", "instructions": instructions}
+
+
+def test_context_memories_of_escapes_are_cut_not_dropped(server: MCPServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    hits = [_hit(i, "charlie " + "\x1b[0m\x01\x02" * 3000) for i in (1, 2, 3)]
+    memories = _prepare(server, monkeypatch, hits, [])["memories"]
+    assert [m["item_id"] for m in memories] == ["m1", "m3", "m2"]
+    assert all(m["content"].startswith("charlie ") and m["content"].endswith("[TRUNCATED]") for m in memories)
+
+
+def test_context_payload_that_fits_is_not_cut(server: MCPServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    lint = "\n".join(json.dumps({"code": "E501", "line": n, "msg": "line too long"}) for n in range(120))
+    hits = [_hit(i, f"note {i}\n\n[PARENT TRACE t]\n{lint}") for i in range(1, 6)]
+    memories = _prepare(server, monkeypatch, hits, [])["memories"]
+    assert [m["content"] for m in memories] == [hits[i].content for i in (0, 2, 3, 4, 1)]
+
+
+def test_context_oversize_issue_key_removes_no_memory(server: MCPServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    hits = [_hit(1, "a " * 20000, source_issue_key="k" * 60000), _hit(2, "b"), _hit(3, "c")]
+    memories = _prepare(server, monkeypatch, hits, [])["memories"]
+    assert [m["item_id"] for m in memories] == ["m1", "m3", "m2"]
+    assert memories[0]["content"].endswith("[TRUNCATED]")
+    assert memories[0]["source_issue_key"].endswith("[TRUNCATED]") and "_omitted" not in memories[0]
+    assert [m["content"] for m in memories[1:]] == ["c", "b"]
+
+
+@pytest.mark.parametrize(
+    "skills",
+    [
+        [_skill(1, "y" * 15000), *(_skill(i, "y" * 500) for i in range(2, 6))],
+        [_skill(i, "y", "d" * 6000) for i in range(1, 6)],
+    ],
+    ids=["one-big-instructions", "big-descriptions"],
+)
+def test_context_skills_that_fit_are_not_cut(
+    server: MCPServer, monkeypatch: pytest.MonkeyPatch, skills: list[dict[str, str]]
+) -> None:
+    assert _prepare(server, monkeypatch, [], skills)["matched_skills"] == skills
+
+
+def test_context_what_small_items_do_not_use_goes_to_the_big_one(
+    server: MCPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skills = [_skill(1, "y" * 90000), *(_skill(i, "y" * 500) for i in range(2, 6))]
+    payload = _prepare(server, monkeypatch, [], skills)
+    assert payload["matched_skills"][1:] == skills[1:]
+    assert payload["matched_skills"][0]["instructions"].endswith("[TRUNCATED]")
+    assert payload["budget_info"]["bytes_used"] > EXPANDED_BUDGET - 500
+
+
+def test_context_long_ids_beside_content_cut_every_field_and_keep_it(
+    server: MCPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hits = [_hit(i, "a" * 4014, source_task_id="t" * 1501, source_issue_key="k" * 1501) for i in range(1, 6)]
+    payload = _prepare(server, monkeypatch, hits, [_skill(i, "y" * 9216) for i in range(1, 6)])
+    for m in payload["memories"]:
+        assert m["content"].startswith("a") and m["content"].endswith("[TRUNCATED]")
+        assert (m["source_task_id"], m["source_issue_key"]) == ("t" * 1501, "k" * 1501)  # smaller than a share
+    assert payload["budget_info"]["bytes_used"] > EXPANDED_BUDGET - 500
+
+
+def test_context_cut_uses_the_room_when_only_the_tail_escapes(
+    server: MCPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = _prepare(server, monkeypatch, [_hit(1, "x" * 30000 + "\x01" * 30000)], [])
+    assert payload["memories"][0]["content"].endswith("[TRUNCATED]")
+    assert payload["budget_info"]["bytes_used"] > EXPANDED_BUDGET - 500
+
+
+def test_context_fuzz_sizes_and_escapes_drops_no_item(server: MCPServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = random.Random(6)
+
+    def text() -> str:
+        unit = rng.choice(["x", "line\n", "\x01", '"\\', "é", "```\n"])
+        return unit * rng.choice([0, 1, 50, 300, 2000, 20000])
+
+    def long_id(prefix: str) -> str:
+        return prefix + "-" + "i" * rng.choice([0, 1500, 20000])
+
+    for _ in range(40):
+        hits = [
+            MemoryItem(item_id=long_id(f"m{i}"), content=text(), category="c",
+                       source_task_id=rng.choice([None, "t", long_id("t")]),
+                       source_issue_key=rng.choice([None, "k", text()]))
+            for i in range(1, rng.randint(1, 6))
+        ]
+        skills = [_skill(i, text(), text()) for i in range(rng.randint(0, 5))]
+        payload = _prepare(server, monkeypatch, hits, skills, goal="g" + text())
+        by_id = {m["item_id"].split("-")[0]: m for m in payload["memories"]}
+        assert sorted(by_id) == [h.item_id.split("-")[0] for h in hits]
+        assert all(by_id[h.item_id.split("-")[0]]["content"] for h in hits if h.content)
+        assert [x["name"] for x in payload["matched_skills"]] == [x["name"] for x in skills]
+        assert all(x["instructions"] for x, y in zip(payload["matched_skills"], skills) if y["instructions"])
+        if "[TRUNCATED]" in json.dumps([payload["memories"], payload["matched_skills"]]):
+            assert payload["budget_info"]["bytes_used"] > EXPANDED_BUDGET * 0.9
 
 
 def test_context_summary_budget_is_also_48k(server: MCPServer) -> None:
