@@ -285,6 +285,7 @@ class Fake(_wclaude.Claude):
 @pytest.fixture
 def conv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_winlive.Live]:
     monkeypatch.setattr("agent_system.observe._wtrans.live_elsewhere", lambda sid, own=(): "")
+    monkeypatch.setattr("agent_system.observe._wteam.egg", lambda cfg: None)  # Dr. Eggbot has tests of his own
     script = tmp_path / "fake.py"
     script.write_text(FAKE)
     c = _winlive.Live(1, Fake(script), str(tmp_path), [], lambda *a: None)

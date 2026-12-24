@@ -9,10 +9,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- agent-top: Dr. Eggbot prepares every prompt for a sub-agent in a Claude session of agent-top, also in playbooks, in a conversation without a team, and follow-ups to a sub-agent. Each one costs one more run (at most 180 s and $0.50); switch him off in BINDING.
+- agent-top: sub-agents of Claude sessions without a team share the pool. Their results are kept there, and a prompt names the newest ones without their text. With two hooks in the settings of Claude (see README) this and Dr. Eggbot hold for every Claude session, also outside of agent-top.
+- agent-top, BINDING: typing searches the models of the platform. The first one found is marked, Enter takes it, Esc clears the search.
 - `agent-top` rings the terminal bell and shows a short status line when an agent or session needs you, finishes or fails, once per event and not for what was there at the start. `--no-bell` turns the bell off.
 - agent-top on Windows, Flow: each row shows the tokens in the context of its agent, where known, and the titles of sub-agents are coloured by depth.
 - agent-top: `own git worktree` in the BINDING of the Builder (off by default) gives each of its jobs a new git worktree and branch, so that builders do not overwrite each other. Its result names both; agent-top never merges or removes them.
 ### Fixed
+- agent-top: Dr. Eggbot on Claude gave no answer, and every job went on without him, where `verbose` is on in the settings of Claude.
 - `agent-top` in Windows Terminal: after `/open` (or a CLI of PLATFORMS) gave the screen back, the top rows kept the terminal's own background until the window was resized.
 - Windows: `agent-system`, `python -m agent_system.memory.approved` and the forwarder dry run write UTF-8 to a pipe. Before, Vietnamese text ended them with `UnicodeEncodeError`.
 - Windows: the setup wizard, `agent_plugin.json` and merged client configs are written with LF line endings; a config that already uses CRLF keeps it.

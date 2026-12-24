@@ -83,7 +83,7 @@ def opened(a: _wintop.App, name: str) -> None:
 def test_a_platform_opens_at_once_in_the_folder_of_the_hub(app: _wintop.App, tmp_path: Path, name: str) -> None:
     mark(app, name)
     app.feed(["\r"])
-    assert app.open == ([name], str(tmp_path), chat.private_env())
+    assert app.open == ([name], str(tmp_path), {**chat.private_env(), "AGENT_TOP_EGG": "1"})
     assert app.open[2]["AGENT_EVENTS_DIR"] == os.devnull
     app.feed(["\r"])  # nothing starts twice
     assert len(app.m.roots) == 1 and "just being opened" in app.v.msg

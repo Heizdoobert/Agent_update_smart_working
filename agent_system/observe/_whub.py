@@ -563,6 +563,7 @@ class Hub:
         self.role = KINDS.index("builder")  # whose binding is shown
         self.only = False  # the middle shows that role alone
         self._mark = ("start", "")  # the marked entry of BINDING
+        self.find = ""  # what was typed there: only the models with all its words are listed
         self.scan, self.repo = Scan(app.v.cwd), Repo()
         self.cfg, self.bad, self.seen = _wteam.read()
         self.small = False  # the window is too small to show anything
@@ -612,7 +613,7 @@ class Hub:
 
     def show_team(self) -> None:
         self.cfg, self.bad, self.seen = _wteam.read()
-        self.area, self.app.v.msg = "binding", self.bad
+        self.area, self.app.v.msg, self.find = "binding", self.bad, ""
 
     def recommend(self) -> None:
         cfg = {k: dict(own) for k, own in self.cfg.items()}
@@ -691,18 +692,50 @@ class Hub:
         name = _wteam.platform(own)
         out = [("start", "", False, "")]
         out += [("platform", f"{p.label} ({p.tag})", p.name == name, self._no_role(p)) for p in scan.rows if p is not scan.github]
-        names = _wteam.models(name, self.app.m.backends)  # the chosen one is there also when the list is not
-        out += [("model", m, m == own["model"], "") for m in ([] if own["model"] in names else [own["model"]]) + names]
+        found = [("find", "", False, ""), *(("model", m, m == own["model"], "") for m in self.models() if self._found(m))]
+        if self.find:  # the rest is back when the search is over
+            return found
+        out += found
         out += [("constraints", "", False, ""), ("prompt", "", False, "")]
         rows = [(key, text) for key, text in ROWS.items() if key != "tree" or _wteam.can_apart(self.kind)]
         return [*out, *(("team", text, False, self.no_claude if key == "start" else "") for key, text in rows)]
+
+    def models(self) -> list[str]:
+        own = self.cfg[self.kind]
+        names = _wteam.models(_wteam.platform(own), self.app.m.backends)  # the chosen one is there also when the list is not
+        return ([] if own["model"] in names else [own["model"]]) + names
+
+    def _found(self, model: str) -> bool:
+        return all(word in model.lower() for word in self.find.lower().split())
+
+    def search(self, k: str) -> bool:
+        """A typed character in BINDING looks for a model; False if it is text for the box at the bottom, or a command."""
+        if self.area != "binding" or self.app.v.chat or (not self.find and k in "/@? "):
+            return False
+        self._look_for((self.find + k)[:100])
+        return True
+
+    def _look_for(self, text: str) -> None:
+        """The first model found is marked, so that Enter takes it."""
+        self.find = text
+        found = [e[:2] for e in self.entries() if e[0] == "model" and (text or e[2])]
+        self._mark = found[0] if found else ("find", "")
+
+    def search_key(self, k: str) -> bool:
+        """The keys that change what was typed in BINDING. They never reach a draft in the box at the bottom."""
+        if self.area != "binding" or self.app.v.chat or k not in ("BACKSPACE", "WORD", "CLEAR", *(["ESC"] if self.find else [])):
+            return False
+        if self.find:
+            rest = {"BACKSPACE": self.find[:-1], "WORD": self.find.rstrip().rpartition(" ")[0]}
+            self._look_for(rest.get(k, ""))
+        return True
 
     @property
     def bind(self) -> int:
         """Where the marked entry stands now: its list may have come late or be another one. Gone, it is the model in use."""
         entries = self.entries()
         at = [i for i, e in enumerate(entries) if e[:2] == self._mark]
-        return at[0] if at else next(i for i, e in enumerate(entries) if e[0] == "model" and e[2])
+        return at[0] if at else next((i for i, e in enumerate(entries) if e[0] == "model" and e[2]), entries.index(("find", "", False, "")))
 
     @bind.setter
     def bind(self, at: int) -> None:
@@ -727,6 +760,7 @@ class Hub:
         if name != _wteam.platform(own):
             model = _wteam.ROLES[self.kind].model if name == "claude" else _wteam.models(name, self.app.m.backends)[0]
             self.save({**self.cfg, self.kind: _wteam.bound(own, name, model)})
+            self.find = ""
 
     # -- keys --
 
@@ -870,8 +904,11 @@ class Hub:
                 self.start_role()
             elif kind == "platform":
                 self._platform(text)
+            elif kind == "find":
+                v.msg = f"no model here has {self.find.strip()} in its name" if self.find else "type a part of the name of a model"
             elif kind == "model":
                 self.change(model=text)
+                self.find = ""
             elif text == ROWS["best"]:
                 self.recommend()
             elif text == ROWS["start"]:
@@ -1136,6 +1173,11 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     end, gap, on = x + width, int(height >= 27), own["active"]
     tight = height < 14  # what can be chosen needs the rows
     who: Line = [(TEAM[hub.kind][0], "orange"), ("  on" if on else "  off", "green" if on else "comment")]
+    if mine and hub.find:  # here it is on the screen in every window, wherever the list stands
+        names = hub.models()
+        count = f"  {sum(map(hub._found, names))} of {len(names)}"
+        typed = hub.find[-max(1, width - 9 - len(count) - 11 * tight) :]
+        who = [("Find: ", "cyan"), (typed + "_", "bold"), (count, "comment")]
     c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb"), ("BINDING", "orangeb"), *([("  ", ""), *who] if tight else [])], end)
     if not tight:
         c.put(y + 1, x + 1, who, end)
@@ -1164,9 +1206,17 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     for i, (kind, text, chosen, why) in enumerate(hub.entries()):
         me = i == marked
         bg = "_sel" if me else "_row" if chosen else ""
+        if kind == "model":
+            before = "model"  # `find` has its heading
         if kind != before:
             lines += [([], "")] * (gap if before else 0)
-        if kind in ("platform", "model"):
+        if kind == "find":
+            at = len(lines) if me else at
+            lines.append(([("MODEL", "comment"), ("" if hub.find else "  type to search", "cyan" + bg)], bg))
+            if hub.find and me:
+                lines.append(([("  none found, Esc clears", "comment")], ""))
+                at += 1
+        elif kind in ("platform", "model"):
             if kind != before:
                 lines.append(([(kind.upper(), "comment")], ""))
             at = len(lines) if me else at
@@ -1643,12 +1693,14 @@ def _hints(app: Any) -> Line:
         keys = ["[Enter] Start it", "[Esc Esc] Clear"]
     else:
         act = "" if hub.area == "platforms" and hub.closed(hub.scan.rows[hub.platform]) else "[Enter] Open"
-        starts = hub.area == "binding" and hub.entries()[hub.bind][:2] in (("start", ""), ("team", ROWS["start"]))
+        entry = hub.entries()[hub.bind][:2] if hub.area == "binding" else ("", "")
+        starts = entry in (("start", ""), ("team", ROWS["start"]))
+        does = "" if entry[0] == "find" else "[Enter] Start it" if starts else "[Enter] Change"
         keys = {
             "platforms": ["[↑↓] Choose", act, "[→] Back to the list"],
             "roles": ["[↑↓] Choose", "[→] BINDING: model, prompt", "[Esc] Back to the list"],
             "tabs": ["[←→] View", "[↓] Into it"],
-            "binding": ["[↑↓] Choose", "[Enter] Start it" if starts else "[Enter] Change", "[Esc] Back"],
+            "binding": ["[↑↓] Choose", does, "[Esc] Clear the search" if hub.find else "[Esc] Back"],
             "gate": ["[↑↓] Choose", "[Enter] Do it", "[Esc] Back"],
         }.get(hub.area) or [
             "[↑↓] Scroll" if hub.tab == 1 or hub.pool else "[↑↓] Choose",

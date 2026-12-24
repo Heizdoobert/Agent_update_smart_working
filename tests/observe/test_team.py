@@ -568,6 +568,49 @@ def test_start_opens_a_conversation_with_the_role(app: _wintop.App, name: str, m
     assert app.v.buf == "for later" and app.v.sel == conv.id and app.v.target != conv.id
 
 
+def test_typing_in_binding_finds_a_model(config: Path, app: _wintop.App) -> None:
+    app.m.backends["codex"] = Fake("codex", [f"openai/gpt-{n}" for n in range(60)] + ["openai/gpt-7-Mini"])
+    app.v.buf = "draft"
+    bind(app, "builder", "Codex CLI (CLI)")
+    press(app, "\r")
+    assert "type to search" in screen(app)
+
+    def models() -> list[str]:
+        return [e[1] for e in app.hub.entries() if e[0] == "model"]
+
+    press(app, *"mini openai/")  # in any order and case; a slash inside of a name is no command
+    assert models() == ["openai/gpt-7-Mini"] and "Find: mini openai/_  1 of 61" in screen(app)
+    press(app, "\r")
+    assert json.loads(config.read_text())["builder"]["model"] == "openai/gpt-7-Mini"
+    assert not app.hub.find and len(models()) == 61 and app.v.buf == "draft"
+
+    press(app, *"nothing", "\r")
+    assert not models() and "no model here has nothing" in app.v.msg and "0 of 61" in screen(app)
+    assert json.loads(config.read_text())["builder"]["model"] == "openai/gpt-7-Mini"
+    press(app, "\x1b")
+    assert app.hub.area == "binding" and app.hub.entries()[app.hub.bind][1] == "openai/gpt-7-Mini"
+    press(app, "5", "\x7f", "\x7f")  # one more than was typed does not reach the draft
+    assert app.hub.area == "binding" and app.v.buf == "draft" and len(models()) == 61
+    press(app, "5", "\x1b", "\x1b")
+    assert app.hub.area == "roles"
+    app.v.buf, app.v.pos = "", 0
+    bind(app, "builder")
+    press(app, "/")
+    assert app.v.buf == "/" and app.hub.area == "input" and not app.hub.find
+
+
+@pytest.mark.parametrize(("h", "w"), [(45, 160), (30, 100), (24, 80), (14, 60)])
+def test_a_search_is_on_the_screen_at_every_size(app: _wintop.App, h: int, w: int) -> None:
+    app.m.backends["codex"] = Fake("codex", [f"gpt-{n}" for n in range(60)])
+    bind(app, "builder", "Codex CLI (CLI)")
+    press(app, "\r")
+    for typed in ("gpt-5", "x" * 120):
+        press(app, *typed)
+        for y, x, text, _ in app.draw(h, w):
+            assert 0 <= y < h and x >= 0 and x + chat.wid(text) <= w
+        assert "Find: " in screen(app, h, w) and typed[-3:] + "_" in screen(app, h, w)
+
+
 def test_a_role_goes_to_codex_and_starts_with_arrows_and_enter_only(app: _wintop.App) -> None:
     app.m.backends["codex"] = Fake("codex", [f"gpt-{n}" for n in range(40)])
 
