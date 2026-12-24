@@ -85,6 +85,8 @@ def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
     """(answer, the model that did it, what it cost)."""
     try:
         d = json.loads(out)
+        if isinstance(d, list):  # with `verbose` in the settings of the user: all messages, the result among them
+            d = next((m for m in reversed(d) if m.get("type") == "result"), {})
         cost = d.get("total_cost_usd")
         model = max(d.get("modelUsage") or {"": {}}, key=lambda m: (d.get("modelUsage") or {}).get(m, {}).get("costUSD", 0))
         return str(d.get("result") or d.get("subtype") or "").strip(), model, f"${cost:.4f}" if cost is not None else "cost unknown"

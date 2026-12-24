@@ -222,3 +222,5 @@ def test_claude_as_one_run() -> None:
     assert "--safe-mode" in argv and "--max-budget-usd" in argv and not any("dangerous" in a or "bypass" in a for a in argv)
     raw = json.dumps({"result": " hi ", "total_cost_usd": 0.05, "modelUsage": {"claude-opus-5-6": {"costUSD": 0.05}}})
     assert _wclaude.worked(raw, "", False) == ("hi", "claude-opus-5-6", "$0.0500") and _wclaude.worked("", "", False)[0] == ""
+    many = json.dumps([{"type": "system"}, {"type": "result", **json.loads(raw)}])  # `verbose` is on for this user
+    assert _wclaude.worked(many, "", False) == _wclaude.worked(raw, "", False) and _wclaude.worked("[]", "", False)[0] == ""
