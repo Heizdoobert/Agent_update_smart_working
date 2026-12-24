@@ -14,6 +14,7 @@ from agent_system import __version__
 from agent_system.core import events
 from agent_system.core.session import SessionManager
 from agent_system.mcp.tools import CognitiveToolsDispatcher
+from agent_system.observe import redact
 
 PROTOCOL_VERSION = "2024-11-05"
 # ponytail: tool_error fields capped at 256 chars (worst-case escaped line ~3.2 KB). Raise if real errors get cut.
@@ -121,11 +122,15 @@ class MCPServer:
                     {"content": [{"type": "text", "text": content_text}], "isError": False},
                 )
             except Exception as exc:
+                # Mask before cutting, so that a cut secret cannot slip past the patterns.
+                msg = redact.mask_text(str(exc))
+                if len(msg) > 2000:
+                    msg = f"{msg[:1500]}\n...[{len(msg) - 2000} characters cut]...\n{msg[-500:]}"
                 return _json_result(
                     req_id,
                     {
                         "content": [
-                            {"type": "text", "text": f"Error executing tool '{tool_name}': {exc!s}"}
+                            {"type": "text", "text": f"Error executing tool '{tool_name!s:.1000}': {msg}"}
                         ],
                         "isError": True,
                     },
