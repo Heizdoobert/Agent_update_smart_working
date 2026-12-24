@@ -478,12 +478,21 @@ def test_reflect_llm_disabled_by_default_current_behaviour(server: MCPServer) ->
 
 
 def test_reflect_big_artifact_collapses_to_omitted_marker_current_behaviour(server: MCPServer) -> None:
-    # Current behaviour: a 3000-line artifact exceeds the 16 KB egress budget. The structural
-    # truncator keeps the three small scalar keys and omits the five large or text keys.
+    # A 3000-line artifact exceeds the 16 KB egress budget: the handler says that it left it out.
     code = "def f(:\n" * 3000
     text = _ok(server, "agent_reflect", {"code": code})
     assert len(text.encode("utf-8")) <= 16384
-    assert json.loads(text) == {"success": False, "status": "REJECT", "score": 0.0, "_omitted": "5 keys"}
+    assert json.loads(text) == {
+        "success": False,
+        "status": "REJECT",
+        "score": 0.0,
+        "message": "Unresolvable diagnostics: deterministic patcher cannot fix remaining violations.",
+        "recipe_recorded": False,
+        "llm_patched": False,
+        "requires_review": False,
+        "artifact": "[ARTIFACT LEFT OUT: its 23999 bytes do not fit in the result. It differs from the input. "
+                    "Send the code in smaller parts.]",
+    }
 
 
 # ══════════════════════════════════════════════════════════════════════════

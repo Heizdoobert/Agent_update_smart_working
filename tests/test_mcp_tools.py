@@ -1325,3 +1325,18 @@ def test_run_stdio_emits_lf_when_stream_translates_newlines():
 def test_init_auto_payload_uses_two_space_indent(env):
     raw = env["dispatcher"].dispatch("agent_init_auto", {"root": str(env["tmp"])})
     assert raw == json.dumps(json.loads(raw), indent=2)
+
+
+@pytest.mark.parametrize(
+    "head, verdict",
+    [("x = 1\n", "is the same as"), ("try:\n    pass\nexcept:\n    pass\n", "differs from")],
+)
+def test_reflect_oversize_artifact_is_said_to_be_left_out(env, head, verdict):
+    code = head + "y = 1\n" * 6000
+    out = env["dispatcher"].dispatch("agent_reflect", {"code": code})
+    assert len(out.encode("utf-8")) <= ContextBudget.MCP_DEFAULT_BYTES
+    payload = json.loads(out)
+    assert "_omitted" not in payload
+    assert payload["artifact"].startswith("[ARTIFACT LEFT OUT: its ")
+    assert f"It {verdict} the input. Send the code in smaller parts.]" in payload["artifact"]
+    assert "y = 1" not in payload["artifact"]
