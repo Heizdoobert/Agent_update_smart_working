@@ -76,10 +76,41 @@ def test_the_hook_is_set_for_every_job_of_the_lead_unless_eggbot_is_off() -> Non
     args = _wteam.launch_args(cfg)
     more = json.loads(args[args.index("--settings") + 1])
     (rule,) = more["hooks"]["PreToolUse"]
-    assert more.keys() == {"hooks"} and rule["matcher"] == "Agent|mcp__agent-top-team__.*" and "--include-hook-events" in args
+    assert more.keys() == {"hooks"} and rule["matcher"] == "Agent|SendMessage|mcp__agent-top-team__.*" and "--include-hook-events" in args
     assert rule["hooks"][0]["timeout"] > _wteam.EGG_SECS  # he is ended, and says so, before claude would go on without a word
     cfg["eggbot"]["active"] = False
     assert "--settings" not in (off := _wteam.launch_args(cfg)) and "Nobody prepares the jobs" in off[-1]
+
+
+def test_every_claude_session_has_the_hook_unless_eggbot_is_off(monkeypatch: Any, tmp_path: Path) -> None:
+    _, c, be = lead(monkeypatch, tmp_path)
+    assert be.extra(c) == []  # a team has it in its own arguments
+    c.team, c.egg, c.extra = False, None, ["--agents", "{}"]
+    args = be.extra(c)
+    assert args[:3] == ["--agents", "{}", "--include-hook-events"] and json.loads(args[-1]) == _wteam.egg_hook()
+    assert c.egg == ("claude", _wteam.defaults()["eggbot"]["model"]) and c.extra == ["--agents", "{}"]
+    c.sid = "s"
+    assert be.own_window(c, "")[-2:] == ["--settings", args[-1]]
+    cfg = _wteam.defaults()
+    cfg["eggbot"]["active"] = False
+    _wteam.save(cfg, None)
+    assert be.extra(c) == c.extra and c.egg is None and "--settings" not in be.own_window(c, "")
+
+
+def test_a_follow_up_to_a_sub_agent_is_prepared_too(monkeypatch: Any, capsys: Any, tmp_path: Path) -> None:
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
+    for inp in ({"to": "main", "message": "done"}, {"to": "a1", "message": {"type": "shutdown_request"}}):
+        assert hook(monkeypatch, capsys, "SendMessage", inp) == {}
+    out = hook(monkeypatch, capsys, "SendMessage", {"to": "a1", "message": BRIEF})
+    new = out["hookSpecificOutput"]["updatedInput"]
+    assert new["to"] == "a1" and new["message"].startswith(BRIEF + "\n\n<eggbot>") and "Check line 5." in new["message"]
+    _, c, be = lead(monkeypatch, tmp_path)
+    call(be, c, "t0", "SendMessage", to="main", message="done")
+    assert not c.kids
+    call(be, c, "t1", "SendMessage", to="a1", message=BRIEF)
+    be._system(c, {"subtype": "hook_response", "hook_event": "PreToolUse", "stdout": json.dumps(out)})
+    egg = c.kids["egg:t1"]
+    assert egg.state == "done" and [i.text for i in egg.items if i.kind == "text"] == ["Check line 5."]
 
 
 def lead(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[_wintop.App, Live, _wclaude.Claude]:

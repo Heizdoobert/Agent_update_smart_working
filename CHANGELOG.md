@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- agent-top: Dr. Eggbot prepares every prompt for a sub-agent in a Claude session of agent-top, also in playbooks, in a conversation without a team, and follow-ups to a sub-agent. Each one costs one more run (at most 180 s and $0.50); switch him off in BINDING.
 - agent-top, BINDING: typing searches the models of the platform. The first one found is marked, Enter takes it, Esc clears the search.
 - `agent-top` rings the terminal bell and shows a short status line when an agent or session needs you, finishes or fails, once per event and not for what was there at the start. `--no-bell` turns the bell off.
 - agent-top on Windows, Flow: each row shows the tokens in the context of its agent, where known, and the titles of sub-agents are coloured by depth.

@@ -678,15 +678,16 @@ def test_a_command_of_the_real_cli_opens_it(tmp_path: Path, monkeypatch: pytest.
 
 
 def test_claude_opens_on_the_command_and_nothing_else() -> None:
+    from agent_system.observe import _wteam
     from agent_system.observe._wclaude import Claude
 
-    be = Claude()
+    be, egg = Claude(), ["--settings", json.dumps(_wteam.egg_hook())]  # but Dr. Eggbot is there too
     conv = Live(1, be, "/w", ["--model", "haiku", "--agents", "{}"], lambda *_: None, sid=SESSION)
-    assert be.own_window(conv, "hooks") == ["claude", "--resume", SESSION, "/hooks"]
-    assert be.own_window(conv, "nosuch") == ["claude", "--resume", SESSION]
+    assert be.own_window(conv, "hooks") == ["claude", "--resume", SESSION, *egg, "/hooks"]
+    assert be.own_window(conv, "nosuch") == ["claude", "--resume", SESSION, *egg]
     conv.sid = ""
     argv = be.own_window(conv, "memory")
-    assert argv == ["claude", "--session-id", conv.sid, "--model", "haiku", "/memory"] and len(conv.sid) == 36
+    assert argv == ["claude", "--session-id", conv.sid, "--model", "haiku", *egg, "/memory"] and len(conv.sid) == 36
 
 
 def wait_for_files(a: _wintop.App) -> None:

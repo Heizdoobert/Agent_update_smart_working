@@ -338,6 +338,14 @@ def egg(cfg: Config) -> tuple[str, str] | None:
     return (platform(cfg["eggbot"]), cfg["eggbot"]["model"]) if cfg["eggbot"]["active"] else None
 
 
+def egg_hook() -> dict[str, Any]:
+    """Settings of claude with which Dr. Eggbot gets every prompt for a sub-agent first."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    # it reads the team itself, so that nothing of it stands here; it decides nothing: claude asks as before
+    hook = {"type": "command", "command": sys.executable, "args": ["-I", "-c", EGG, root], "timeout": EGG_SECS + 60}
+    return {"hooks": {"PreToolUse": [{"matcher": f"Agent|SendMessage|mcp__{SERVER}__.*", "hooks": [hook]}]}}
+
+
 def duty(cfg: Config, kind: str) -> Duty:
     tools = set(ROLES[kind].tools)
     return Duty(kind, _text(cfg[kind]) + ("" if kind == "eggbot" else FINISH), bool(tools & set(EDIT)), bool(tools & set(SHELL)))
@@ -471,10 +479,7 @@ def launch_args(cfg: Config, pool: str = "") -> list[str]:
     if any(cfg[k].get("worktree") for k in near):
         more["worktree"] = {"baseRef": "head"}  # claude would take the default branch of the remote
     if egg(cfg) and on != ["eggbot"]:
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        # it reads the team itself, so that nothing of it stands here; it decides nothing: claude asks as before
-        hook = {"type": "command", "command": sys.executable, "args": ["-I", "-c", EGG, root], "timeout": EGG_SECS + 60}
-        more["hooks"] = {"PreToolUse": [{"matcher": f"Agent|mcp__{SERVER}__.*", "hooks": [hook]}]}
+        more |= egg_hook()
         args.append("--include-hook-events")
     args += ["--settings", json.dumps(more)] if more else []
     return [*args, "--append-system-prompt", brief(cfg, pool)]

@@ -1,6 +1,6 @@
-"""Dr. Eggbot goes first: he prepares every job before a role of the team gets it.
+"""Dr. Eggbot goes first: he prepares every job before a role of the team or another sub-agent gets it.
 
-For what the Chief of Staff hands out this runs as a hook of claude (`PreToolUse`, set by `_wteam.launch_args`), so it does not
+For what a claude session of agent-top hands out this runs as a hook of claude (`PreToolUse`, `_wteam.egg_hook`), so it does not
 depend on what the model does. It decides nothing about permissions. For a role that the user started alone, `_winlive.Live`
 runs it before it sends the message. The role gets the request word for word, and below it what Dr. Eggbot wrote.
 """
@@ -94,8 +94,13 @@ def main() -> int:
     """The hook: a call that hands out a job comes in, the same call with the prepared job goes out."""
     d: dict[str, Any] = json.loads(sys.stdin.buffer.read())
     inp = d["tool_input"]
-    field = "brief" if "brief" in inp else "prompt"
-    role = str(d["tool_name"]).rpartition("__")[2] if field == "brief" else str(inp.get("subagent_type") or "general-purpose")
+    if follow := d["tool_name"] == "SendMessage":
+        field, role = "message", "sub-agent"
+    else:
+        field = "brief" if "brief" in inp else "prompt"
+        role = str(d["tool_name"]).rpartition("__")[2] if field == "brief" else str(inp.get("subagent_type") or "general-purpose")
+    if follow and inp.get("to") == "main":  # a sub-agent reports
+        return 0
     if role == "eggbot" or not isinstance(inp.get(field), str):  # he does not prepare himself
         return 0
     text, ok = prepare(role, inp[field], _wteamrun.Job())

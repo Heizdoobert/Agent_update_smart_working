@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Any
 
-from agent_system.observe import _winlive, _wrole, _wusage, chat
+from agent_system.observe import _winlive, _wrole, _wteam, _wusage, chat
 
 _ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}  # task status -> kid state
 _BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
@@ -110,6 +110,13 @@ class Claude(_winlive.Driver):
         """Newer models get no task list tools without this, and then nothing tells how far they are."""
         return {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", **super().env(conv)}
 
+    def extra(self, conv: _winlive.Live) -> list[str]:
+        """With Dr. Eggbot before every sub-agent, as the team stands now. A team has him already, a role has no sub-agents."""
+        if conv.team or conv.duty:
+            return conv.extra
+        conv.egg = _wteam.egg(_wteam.read()[0])
+        return [*conv.extra, *(["--include-hook-events", "--settings", json.dumps(_wteam.egg_hook())] if conv.egg else [])]
+
     def interactive(self, sid: str) -> list[str]:
         return ["claude", "--resume", sid]
 
@@ -121,7 +128,10 @@ class Claude(_winlive.Driver):
             argv = ["claude", "--session-id", conv.sid]
             if "--model" in conv.extra and not conv.duty:
                 argv += conv.extra[(at := conv.extra.index("--model")) : at + 2]
-        argv += conv.extra if conv.duty else []  # its role, and with it its tools
+        if conv.duty:
+            argv += conv.extra  # its role, and with it its tools
+        elif _wteam.egg(_wteam.read()[0]):
+            argv += ["--settings", json.dumps(_wteam.egg_hook())]
         return [*argv, *([f"/{command}"] if command in _OPENS else [])]
 
     def reread(self, conv: _winlive.Live) -> bool:
@@ -482,11 +492,13 @@ class Claude(_winlive.Driver):
         """Dr. Eggbot prepares that job first, as a hook of the call (`_wegg`): he has a row before that of the role."""
         far, inp, key = str(b["name"]).removeprefix(TOOL), b["input"], f"egg:{b['id']}"
         role = far if far in conv.away else str(inp.get("subagent_type") or "general-purpose") if b["name"] == "Agent" else ""
+        if b["name"] == "SendMessage" and isinstance(inp.get("message"), str) and inp.get("to") != "main":
+            role = "sub-agent"
         if not conv.egg or role in ("", "eggbot") or key in conv.kids:
             return
-        what = chat.clean(str(inp.get("title") or inp.get("description") or "")[:200])
+        what = chat.clean(str(inp.get("title") or inp.get("description") or inp.get("summary") or inp.get("to") or "")[:200])
         kid = conv.kid(key, who, "eggbot", f"prepares {_wrole.SHORT.get(role, role)}: {what}")
-        kid.show_egg(conv.egg, role, str(inp.get("brief") or inp.get("prompt") or ""))
+        kid.show_egg(conv.egg, role, str(inp.get("brief") or inp.get("prompt") or inp.get("message") or ""))
         conv.mem.setdefault("away", set()).add(key)
 
     @staticmethod
@@ -502,7 +514,7 @@ class Claude(_winlive.Driver):
             return
         new = json.loads(out)["hookSpecificOutput"]["updatedInput"]
         given = next(i.text for i in egg.items if i.kind == "user")
-        text = str(new.get("brief") or new.get("prompt"))
+        text = str(new.get("brief") or new.get("prompt") or new.get("message"))
         egg.egg_done(text[len(given) :].strip(), m[1] == "prepared")
         if role := conv.kids.get(m[2]):  # its row stands since the call: it shows what the role really gets
             next(i for i in role.items if i.kind == "user").text = text
