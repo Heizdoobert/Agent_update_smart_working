@@ -172,10 +172,10 @@ They mean the same as in Claude Code. Press `?` in the empty input to see them.
 
 | Key | Action |
 |---|---|
-| Enter | send the text; with an empty input open the marked row |
+| Enter | send the text; with an empty input open the conversation of the marked row |
 | Up, Down | choose a row; with a text: its lines, then what you sent before |
 | Left | from a session back to the list; from the list to the roles, then Up to the platforms |
-| Right | open the row; from the roles back to the list |
+| Right | open the conversation of the row; from the roles back to the list |
 | Esc | close a list; interrupt the running turn of the session on the screen; twice: clear the text |
 | Ctrl+C | interrupt the turn or clear the text; a second press within 2 seconds goes back to the list, and from the list quits |
 | `/`, `@`, `?` | commands; files, sub-agents and platforms; the shortcuts |
@@ -193,7 +193,7 @@ Editing the line: Ctrl+A and Ctrl+E go to its start and end, Ctrl+U, Ctrl+K and 
 |---|---|
 | `/start` | new conversation: platform, model, folder, playbook; or switch to an open one |
 | `/stop` | stop the marked row, or what is on the screen. It asks before it stops a background session of claude |
-| `/open` | open the CLI itself on this session, from a sub-agent on its main conversation (Windows: it takes this terminal); only when the conversation is not running |
+| `/open` | open the CLI itself on this session, from a sub-agent on its main conversation (Windows: it takes this terminal). A conversation started here must not be running; a background session of claude may |
 | `/team` | the roles, with their platforms, models and prompts |
 | `/pool` | the results of all roles, and whether the Chief of Staff has them |
 | `/steps` | in a session: its steps, or its text |
@@ -285,9 +285,11 @@ Each role of [the team](#the-team) can run on Claude, Codex or OpenCode. Choose 
 - **Conversations started here** run as one persistent CLI process each (`claude -p` with stream-json, `codex app-server`, opencode over JSON-RPC). A message sent while Claude works goes out at once: Claude reads it when the running tool ends, or right after the text it is writing. Until then the last line says `sent`; Esc takes it back. Slash commands, and all messages for Codex and OpenCode, wait for the end of the turn (`queued`). Sub-agents are nested and shown with their full text. The process gets `AGENT_EVENTS_DIR` set to the null device, so the observe hook does not spool it.
 - **Messages to a sub-agent** go directly when the CLI accepts direct input for it (codex: its thread reports `canAcceptDirectInput`). Otherwise they are relayed through the parent, and the header says `(relay)`. Claude and opencode always relay. Commands that act on the conversation (`/plan`, `/model`, `/diff`, `/rename`, `/effort`, `/btw`, `/help`) are not relayed: agent-top says that they are for the main conversation. `/status`, `/resume`, `/hooks` and `/open` open the main conversation, and say so.
 - **A session that cannot take text** says why in the input box and what you can do, for example that it runs in another terminal. The text is never sent anywhere else.
-- **A session that runs in the background** opens itself: Enter or a click puts you inside it, in the whole window. Leaving only detaches, and you are back at its row in Flow.
+- **A background session of claude**, running or stopped, opens in the conversation view like every other: you read its transcript and write to it there. agent-top types the message into the session's own prompt, on a screen it does not show (`claude attach`), and presses Enter only when that prompt was empty, shows exactly your text and no turn runs. A stopped session is woken by it, under the same id. While a turn or a sub-agent runs, the message is `queued` in agent-top; Esc takes it back, and it is lost if you quit. What was not delivered comes back into the input with the reason.
+  - Nothing is sent while the session waits for your answer to a permission request or a question: the input says so, and `/open` shows it. Nor when another text already stands in its prompt, or for a message that starts with `/`, `!` or `&`, which are commands of claude.
+  - On Windows, which has no pty in the stdlib, you can read it, but only its own screen (`/open`) takes text.
 - **Agents started elsewhere** appear from their events. When selected, their text is read from transcripts under `~/.claude/projects` (`%USERPROFILE%` on Windows), own account only: read-only, links on the way and files with a second hard link are refused, nothing is written. Agents of other accounts show events only. Input works only by resuming a session that has ended and runs in no other process; the next message resumes it.
-- **Enter on an agent from elsewhere** leads into its session, for a sub-agent into that of its lead. A background session, running or stopped, opens in the whole window (`claude attach`) and keeps running until `/stop`. Any other that ended is resumed by the message you type. Inside, Ctrl+C belongs to claude: it interrupts the turn, twice in an idle session leaves it.
+- **Enter on an agent from elsewhere** leads into its session, for a sub-agent into that of its lead. Any that ended is resumed by the message you type. The screen of the CLI opens only with `/open`: a background session then takes the whole window (`claude attach`), Ctrl+] leaves it, and it keeps running until `/stop`. Inside, Ctrl+C belongs to claude: it interrupts the turn, twice in an idle session leaves it.
 - **Where the data comes from:** on Linux the observe spools (`~/.local/state/agent-events`, `/var/lib/agent-events/*`, `/var/lib/agent-bridge/events/*`), the flow_engine logs and the agent-bridge ledgers. Sources that cannot be read are shown as `unavailable`.
 - **Other agents in `--once` and in n8n:** metadata only (event type, tool name, Agent `description`, ids, cwd).
 - **Stale:** the agent's session ended or restarted without it, or it sent nothing for 30 minutes and has no live child. Its next

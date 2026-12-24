@@ -277,9 +277,8 @@ def test_in_the_window_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     a.feed([*"/open", "\r"])
     assert a.focus
     a.feed(["\x1d"])
-    a.feed(["\r"])  # its row is still selected: this session is that CLI
-    assert a.focus
-    a.feed(["\x1d"])
+    a.feed(["\r"])  # its row is still selected: what was said there, never the screen of the CLI
+    assert a.v.chat and a.v.target == conv.id and not a.focus and "/open goes back to it" in screen()
     a.v.chat, a.v.target = True, conv.id
     # a message never ends it, however long it has been silent: a tool of it may be at work
     time.sleep(0.1)
@@ -625,13 +624,11 @@ def test_leaving_an_attached_session_says_so_and_goes_to_the_next(tmp_path: Path
     assert a.attach(first)
     a.start_pane(30, 120)
     assert a.focus and a.attached
-    a.feed(["\x1d"])
-    assert not a.focus and a.attach(first) and a.focus and not a.open  # back into the same one, no second client
-    a.feed(["\x1d"])
     assert a.attach(second)
     wait(lambda: a.pump() and bool(a.open))
     assert a.open and a.open[0][2] == "11112222" and a.pane is None
     a.start_pane(30, 120)
-    a._end_pane()
+    a.feed(["\x1d"])  # only the view of it ends
+    assert not a.focus and not a.v.chat and a.v.sel == second
     wait(lambda: a.pump() and a.pane is None)
     assert "keeps running" in a.v.msg and not a.attached and not a.open

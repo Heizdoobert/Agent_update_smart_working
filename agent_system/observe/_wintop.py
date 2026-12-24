@@ -31,7 +31,7 @@ Live.preparer = _wegg.Prep
 # one line per backend: (module, class)
 DRIVERS = (("_wclaude", "Claude"), ("_wcodex", "Codex"), ("_wopencode", "OpenCode"))
 MODELS = {"claude": ["opus", "sonnet", "haiku"]}  # for drivers without models()
-IN_TERMINAL = "it runs in another terminal: type /bg there, then press Enter here"
+IN_TERMINAL = "it runs in another terminal: type /bg there, then you can write to it here"
 JUST_NOW = 60  # an unended session that reported something so recently may still be starting, or run without being registered
 FRESH = 600  # a result of a helper that nobody opened is folded away after this many seconds; a failed one stays
 TOGETHER = 10  # parallel calls of one message start within so many seconds (at most 5.4 in 362 recorded ones)
@@ -42,6 +42,8 @@ MIN_SHOWN = 0.5  # a request is this long on the screen before Enter counts
 TRANSCRIPTS = 8
 HELD = 1.0  # an Enter so soon after another one may be a held key: the first repeat comes after up to 0.7 s
 PANEL_STEP = 4
+PTY = sys.platform != "win32"  # there is none in the stdlib of Windows
+NEEDS_YOU = "it waits for your answer: /open shows the question"
 AWAY = "open in another terminal: type there, or end it there first"
 LAST_WORDS = 12  # rows kept of the screen of a CLI that ended by itself
 AGAIN = 2.0  # seconds in which a second Ctrl+C, Ctrl+D or Esc does what the first one announced
@@ -821,6 +823,7 @@ class App(top.App):
         self.attached = False  # the pane shows a session that runs on without it
         self._next: Callable[[], Any] | None = None  # what to open once an attached session is left
         self._open_ids: list[str] = []
+        self.posts: dict[str, Any] = {}  # session -> `_wpost.Post`, on its way to a background session
         self._polled = self._waited = 0.0
         self._resume: dict[str, tuple[float, tuple[str, str, str]]] = {}
 
@@ -857,15 +860,13 @@ class App(top.App):
         v.sel, v.scroll = job_id, 0
 
     def enter(self, job_id: str) -> None:
-        """Go into that session: its screen, and a text box that writes to it only. "" = back to Flow, where it writes to a new one.
-        A background one, running or stopped, is opened itself, in the pane. For a sub-agent it is the session of its lead."""
+        """Go into that session: what was said there, and a text box that writes to it only; never the screen of its CLI.
+        "" = back to Flow, where it writes to a new one. For a sub-agent it is the session of its lead, if that takes text."""
         v, hub = self.v, self.hub
         own = any(c.id == job_id for c in self.m.convs)
-        if job_id and not own and (self._look_running(job_id)[1] or self._look_ended(job_id)[1]) and self.attach(job_id):
-            return
         lead = job_id if own else self._lead(job_id)
-        if lead != job_id and not self._check(job_id)[0]:
-            job_id, v.msg = lead, "this is the lead of that sub-agent: a message resumes it"
+        if lead != job_id and (self._background(job_id) or not self._check(job_id)[0]):
+            job_id, v.msg = lead, "this is the lead of that sub-agent: a message goes to it"
         if v.buf:
             self.drafts[v.target if v.chat else ""] = v.buf, v.pos
         if not v.chat:
@@ -874,7 +875,7 @@ class App(top.App):
         v.sel = job_id or v.sel
         (v.buf, v.pos), self.hidx = self.drafts.pop(job_id, ("", 0)), len(self.hist)
         hub.area, hub.tab, hub.kanban = "input", 0, False
-        self.focus = bool(self.pane and self.pane_job == job_id and not self.pane.stop_at)  # its CLI is the session then
+        self.focus = False
 
     def refusal(self, job_id: str) -> str:
         """Why no text can go to it now, and what helps, in a few words; "" = it can."""
@@ -885,10 +886,10 @@ class App(top.App):
             root = c.root if isinstance(c, Kid) else cast(Live, c)
             be = root.backend
             return f"{be.name} is unavailable: {be.why}" if be.why and be.why != "checking" else self._pane_has(root)
-        if self.running(job_id)[1]:
-            return "it runs in the background: Enter opens it"
-        if self.ended(job_id)[1]:
-            return "it is stopped: Enter opens it again"
+        if self._background(job_id):
+            if not PTY:
+                return "on Windows only its own screen takes text: /open opens it"
+            return NEEDS_YOU if self._session(job_id).lower() in self.m.waits else ""
         why, r = self.resumable(job_id)[0], self.m.rows.get(job_id)
         if why == IN_TERMINAL:
             return why
@@ -977,6 +978,10 @@ class App(top.App):
             got = self._resume[f"ended {job_id}"] = (time.monotonic(), self._look_ended(job_id))
         return got[1]
 
+    def _background(self, job_id: str) -> bool:
+        """Is it, or its lead, a background session of claude, running or stopped?"""
+        return bool(self.running(job_id)[1] or self.ended(job_id)[1])
+
     def _look_ended(self, job_id: str) -> tuple[str, str, str]:
         from agent_system.observe import _wtrans
 
@@ -1025,8 +1030,10 @@ class App(top.App):
         if self._pending or self.open:
             v.msg = "another CLI is just being opened: try again in a moment"
             return True
+        if (post := self.posts.get(sid.lower())) and post.pane:
+            v.msg = "a message is just being typed there: try again in a moment"
+            return True
         self.why = f"claude in the {word} session{' of this sub-agent' if main != job_id else ''}; Ctrl+C there interrupts its turn"
-        self.why += "; your text is kept in agent-top" if v.buf.strip() else ""
         if main in self.m.rows:
             self._select(main)
             job_id = main
@@ -1089,11 +1096,11 @@ class App(top.App):
             rest = self.pane.keys("".join(k for k in keys if len(k) == 1))
             if rest is None:
                 return
-            left = self.attached
-            self.enter("")  # the CLI goes on
-            if left:
-                self._select(self.pane_job)
-                self.v.msg = "the session stays open: Enter goes back to it, /stop ends it"
+            if self.attached:  # only this view of it ends
+                self._to_list()
+                self._end_pane()
+            else:
+                self.enter("")  # the CLI goes on
             keys = list(rest)
         if keys and self._seen and self._seen.new:  # somebody is there and saw the result
             self.m.looked[self._seen.id] = self._seen.token
@@ -1215,6 +1222,9 @@ class App(top.App):
             self.enter("")
         elif k == "ESC" and v.chat and (self._asks_here() or getattr(self._target(), "state", "") == "running"):
             self._stop()
+        elif k == "ESC" and not v.buf and (post := self._post_here()) and not post.pane:
+            del self.posts[post.sid.lower()]
+            self._give_back(post)
         elif k == "ESC" and v.buf:
             if self._again(k):
                 self._drop_text()
@@ -1252,6 +1262,7 @@ class App(top.App):
                 self.quit = True
             return
         ends = f"quit; this ends the {len(self.m.roots)} started here" if self.m.roots else "quit"
+        ends += "; a message not sent yet is lost" if self.posts else ""
         then = "close this without saving" if self.team else "go back to Flow" if v.chat else ends
         did = ""
         if self.help or self.picker or self.bar.state:
@@ -1337,8 +1348,6 @@ class App(top.App):
                 v.msg = "this is a question: type the answer. Esc interrupts the turn"
             elif not v.chat:
                 self.hub.open_row()
-            elif self.running(v.target)[1] or self.ended(v.target)[1]:
-                self.enter(v.target)
             elif v.chat:
                 v.msg = "another CLI is just being opened: try again in a moment" if self._pending or self.open else self.refusal(v.target)
         elif ask and ask.question:
@@ -1952,7 +1961,7 @@ class App(top.App):
             own = self._own(self._session(v.target))
             if own:
                 return own
-            if self.attach(v.target):  # the text stays in the input
+            if self._post(v.target, v.buf.strip()):
                 return None
             why, sid, cwd = got = self._check(v.target)  # not the cached answer: a second process must never start
             self._resume[v.target] = (time.monotonic(), got)
@@ -2008,6 +2017,69 @@ class App(top.App):
         v.msg = bad
         return conv
 
+    # -- messages to background sessions --
+
+    def _post(self, row: str, text: str) -> bool:
+        """Put a message for that row's background session on its way; False if it is none. What is refused stays in the input."""
+        v, sid = self.v, self._session(row)
+        why, job, cwd = self._look_running(row)  # not the cached answer
+        if not job and not why:
+            why, job, cwd = self._look_ended(row)
+        if not job:
+            return False
+        from agent_system.observe import _wtrans
+
+        self.m.waits = _wtrans.waiting()
+        text = "".join(c for c in text if c.isprintable() or c in "\n\t")  # nothing in it may end the paste
+        old = self.posts.get(sid.lower())
+        if why := self.refusal(row):
+            v.msg = f"not sent: {why}"
+        elif text[:1] in ("/", "!", "&"):
+            v.msg = f"not sent: at the start of a message {text[0]} is a command of claude. /open takes you to its screen for that"
+        elif old and old.pane:
+            v.msg = "not sent: the message before it is just being typed there. Press Enter again in a moment"
+        elif text:
+            from agent_system.observe import _wpost
+
+            if old:
+                old.text += f"\n\n{text}"
+            else:
+                self.posts[sid.lower()] = _wpost.Post(row, sid, job, cwd, text)
+            self._drop_text()
+            v.scroll = 0
+        return True
+
+    def _post_here(self) -> Any:
+        """The message on its way to the session on the screen, or None."""
+        return self.posts.get(self._session(self.v.target).lower()) if self.v.chat else None
+
+    def _posts(self) -> bool:
+        """Bring the messages forward. What was not delivered comes back into the input."""
+        v, changed = self.v, False
+        for sid, post in list(self.posts.items()):
+            if self.pane and self.pane_sid.lower() == sid:  # the user is in it
+                continue
+            why = post.pump()
+            if why is None:
+                continue
+            del self.posts[sid]
+            changed = True
+            self._resume.clear()
+            if why:
+                self._give_back(post)
+                v.msg = f"not sent: {why}. /open shows it" if not post.entered else f"perhaps not sent: {why}. /open shows it"
+        return changed
+
+    def _give_back(self, post: Any) -> None:
+        v = self.v
+        if post.entered:  # Up has it: in the input it would soon be sent twice
+            return
+        if v.chat and v.target == post.row:
+            if not v.buf:
+                v.buf, v.pos = post.text, len(post.text)
+        else:
+            self.drafts.setdefault(post.row, (post.text, len(post.text)))
+
     # -- the real CLI --
 
     def start_pane(self, h: int, w: int) -> None:
@@ -2047,7 +2119,7 @@ class App(top.App):
             conv.state, conv.error = "failed", self.v.msg
         if self.attached and not failed:
             runs = self._look_running(self.pane_job)[1]
-            self.v.msg = "you left the session: it keeps running, Enter opens it again" if runs else "the session has ended"
+            self.v.msg = "you left the session: it keeps running, /open opens it again" if runs else "the session has ended"
         then, self._next, self.attached = self._next, None, False
         if then:
             then()
@@ -2123,8 +2195,9 @@ class App(top.App):
                 v.msg = f"{self.pane_hint.split(' ')[0]} in the pane is still closing: try again in a moment"
             elif there and there.backend.name == be.name:
                 self.enter(self.pane_job)
+                self.focus = True
             else:
-                v.msg = f"{self.pane_hint.split(' ')[0]} is still open: end it first. Enter on its row goes back to it"
+                v.msg = f"{self.pane_hint.split(' ')[0]} is still open: end it first. /open on its row goes back to it"
             return
         if self._pending or self.open:
             v.msg = "another CLI is just being opened: try again in a moment"
@@ -2234,7 +2307,7 @@ class App(top.App):
             if self.pane.ended():
                 self._pane_gone()
                 changed = True
-        changed |= self._stopped()
+        changed |= self._stopped() | self._posts()
         return self._send_early() or self._open_pending() or changed
 
     def _news(self) -> list[str]:
@@ -2291,14 +2364,16 @@ class App(top.App):
         for r in self.m.roots:
             r.quit()
         self.m.pool.save()
-        if self.pane:
-            self.pane.stop(EXIT_SECS)
+        panes = [p for p in (self.pane, *(post.pane for post in self.posts.values())) if p]
+        for p in panes:
+            p.stop(EXIT_SECS)
 
         def pane_left() -> bool:
-            if self.pane:
-                self.pane.pump()  # it may wait until somebody reads
-                self.pane = None if self.pane.ended() else self.pane
-            return self.pane is not None
+            for p in panes:
+                p.pump()  # it may wait until somebody reads
+            panes[:] = [p for p in panes if not p.ended()]
+            self.pane = self.pane if self.pane in panes else None
+            return bool(panes)
 
         left = sum(r.proc is not None for r in self.m.roots) + pane_left()
         if not left:
@@ -2311,8 +2386,8 @@ class App(top.App):
                 any([r.pump() for r in self.m.roots])
                 time.sleep(0.05)
             except KeyboardInterrupt:
-                if self.pane:
-                    self.pane.stop(0)
+                for p in panes:
+                    p.stop(0)
                 for r in self.m.roots:
                     r.kills = max(r.kills, 2)
                     r._signal()
@@ -2364,10 +2439,9 @@ class App(top.App):
             return f"@{c.backend.name}#{c.n}"
         if self._elsewhere():
             main = t.startswith("main:")
-            if self.running(t)[1]:
-                return f"@claude ({'running' if main else 'its lead runs'}: Enter opens it)"
-            if self.ended(t)[1]:
-                return f"@claude ({'stopped' if main else 'its lead stopped'}: Enter opens it)"
+            if self._background(t):
+                runs = self.running(t)[1]
+                return f"@claude ({'running' if runs else 'stopped'})" if main else f"@claude (its lead {'runs' if runs else 'stopped'})"
             return "view only" if self.resumable(t)[0] else "@claude (resume)" if main else "@claude (resume its lead)"
         return f"new {t if t in self.m.backends else next(iter(self.m.backends), 'nobody')} conversation"
 
@@ -2435,8 +2509,9 @@ class App(top.App):
         if job.conv:
             return ""
         lead = "" if job.id.startswith("main:") else " of its lead"
-        if self.running(job.id)[1] or self.ended(job.id)[1]:
-            return f"Enter opens the {'running' if self.running(job.id)[1] else 'stopped'} session{lead}"
+        if self._background(job.id):
+            word = "running" if self.running(job.id)[1] else "stopped"
+            return self.refusal(job.id) or f"a message goes to the {word} session{lead}"
         why = self.resumable(job.id)[0]
         if why or lead:
             return f"view only: {why}" if why else f"sending resumes the session{lead}"
@@ -2507,7 +2582,8 @@ class App(top.App):
         c = self._target()
         root = c.root if isinstance(c, Kid) else cast("Live | None", c)
         if not root:
-            return ""
+            post = self._post_here()
+            return "" if not post else "sending…" if post.pane else "queued: it is sent when the running turn ends. Esc takes it back"
         n, said = len(root.waiting), []
         if sent := len(root.unread):
             many, it = (f"{sent} ", "them") if sent > 1 else ("", "it")

@@ -103,16 +103,14 @@ def test_there_and_back_and_there_again(app: _wintop.App, name: str) -> None:
     assert app.focus and app.pane is pane and not app.open
     app.feed(["\x1d", "\r"])
     app.feed(["\r"])  # its row in the list
-    assert app.focus and app.pane is pane and not app.open
-    app.feed(["\x1d", *"/open", "\r"])
-    assert app.pane is pane
+    assert app.v.chat and app.v.target == app.pane_job and not app.focus and app.pane is pane and not app.open
     app.feed([*"/open", "\r"])
-    assert app.focus
+    assert app.focus and app.pane is pane
     app.feed(["\x1d"])
     other = "codex" if name != "codex" else "claude"
     mark(app, other)
     app.feed(["\r"])
-    assert not app.open and not app.focus and app.v.msg == f"{name} is still open: end it first. Enter on its row goes back to it"
+    assert not app.open and not app.focus and app.v.msg == f"{name} is still open: end it first. /open on its row goes back to it"
     app.feed([*"/stop", "\r"])
     mark(app, other)
     app.feed(["\r"])
@@ -272,7 +270,7 @@ def test_a_platform_takes_the_place_of_an_attached_session(app: _wintop.App, tmp
     until(lambda: "CLAUDE SCREEN attach 0f8b6c1e" in screen(app))
     app.hub.tab = 1
     app.feed(["\x1d"])
-    assert app.hub.tab == 0 and app.v.sel == f"main:{sid}" and "stays open" in app.v.msg
+    assert app.hub.tab == 0 and app.v.sel == f"main:{sid}"
     mark(app, "opencode")
     app.feed(["\r"])
     assert "end it first" not in app.v.msg
