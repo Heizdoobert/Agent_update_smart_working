@@ -1,0 +1,18 @@
+{
+ "head": "b8ad254",
+ "check_static_rc": 0,
+ "test_files": 180,
+ "test_loc": 57851,
+ "results": {
+  "total": 5685,
+  "PASSED": 5644,
+  "SKIPPED": 40,
+  "XFAIL": 1
+ },
+ "coverage": {
+  "covered_lines": 16928,
+  "num_statements": 18383,
+  "covered_branches": 6024,
+  "num_branches": 6844
+ }
+}
