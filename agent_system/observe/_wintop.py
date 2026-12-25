@@ -655,7 +655,9 @@ class Model(top.Model):
         j.old = j.state in ("idle", "stale") and wall - n.active > OLD
         ended = _epoch(r.get("ended_at"))
         fresh = ended >= self.born and (j.state == "failed" or wall - ended < FRESH) and not key.startswith("main:")
-        j.new = j.token is not None and fresh and self.looked.get(key) != j.token
+        run = self.pool.alerts.get(key) if n.said in _winboard.FINISHED else None
+        j.alert, j.alert_id, j.brief = (run.alert, run.alert_id, run.brief) if run else ("", "", "")
+        j.new = j.token is not None and (fresh or bool(run)) and self.looked.get(key) != j.token
         return n
 
     def _doing(self, key: str, wall: float) -> str:

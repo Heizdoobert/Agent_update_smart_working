@@ -6,6 +6,7 @@ with a real second uid is not tested here.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -1023,3 +1024,72 @@ def test_a_plain_helper_that_is_done_is_no_pushback(hub: _wintop.App) -> None:  
     assert not j.alert and not j.new and _winboard._sign(j)[2] == "done" and not _whub.lanes(hub.m.jobs())[2]
     assert j.id not in [x.id for x in hub.m.live(hub.m.jobs())] and _whub.state_of("builder", hub.m.jobs()) == "done"
     assert "PUSHBACK" not in top.plain(hub.draw(45, 200), 45, 200)
+
+
+# -- the pushback in the Supervisor session -------------------------------------
+
+
+def alerts(hub: _wintop.App, sup: _winlive.Live) -> list[str]:  # noqa: F811
+    return [t for t in got(hub, sup) if t.startswith("[agent-top] PUSHBACK_ALERT")]
+
+
+def test_a_pushback_goes_to_the_open_supervisor_once(hub: _wintop.App) -> None:  # noqa: F811
+    helper(hub, f"PUSHBACK_ALERT\nno, {KEY}")
+    (run,) = hub.m.pool.runs.values()
+    hub.pump()
+    assert not [r for r in hub.m.roots if r.supervisor]  # none is started for it
+    sup = hub.supervisor()
+    assert sup
+    hub.pump()
+    (said,) = alerts(hub, sup)
+    assert f"alert_id={run.alert_id} brief_id=SB-7 role=builder job=build it\n" in said
+    assert "no, [REDACTED]" in said and KEY not in said
+    end(sup, OWN)
+    hub.pump()
+    hub.pump()
+    assert len(alerts(hub, sup)) == 1 and [a.body for a in asked(hub)] == [OWN]
+    assert all(OWN not in got(hub, r) for r in hub.m.roots if r.team)  # asked, not sent
+
+
+@pytest.mark.parametrize("why", ["stopped", "asks", "running"])
+def test_a_pushback_waits_until_the_supervisor_is_free(hub: _wintop.App, why: str) -> None:  # noqa: F811
+    if why == "asks":
+        sup = told(hub, OWN)
+    else:
+        found = hub.supervisor()
+        assert found
+        sup = found
+        say(hub, sup, "hello")
+        if why == "stopped":
+            sup.stop_at = 1.0
+            end(sup)
+    helper(hub, "PUSHBACK_ALERT\nno")
+    hub.pump()
+    assert not alerts(hub, sup)
+    if why == "asks":
+        choose(hub, "ENTER")
+        hub.pump()
+        assert len(alerts(hub, sup)) == 1
+
+
+def test_a_pushback_of_a_session_outside_agent_top(hub: _wintop.App) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    d = {"agent_type": "builder", "session_id": "ab12", "cwd": hub.v.cwd, "agent_id": "a1"}
+    hub.m.born -= 1
+    _wpool.keep(d | {"last_assistant_message": f"PUSHBACK_ALERT\nno {KEY}"})
+    hub.m.pool._watched = 0.0
+    hub.pump()
+    (run,) = hub.m.pool.alerts.values()
+    (said,) = alerts(hub, sup)
+    assert f"alert_id={run.alert_id} " in said and "role=builder" in said and KEY not in said
+    ev = {"uid": os.getuid(), "session_id": "ab12", "agent_id": "a1", "agent_type": "builder"}
+    for event, ago in (("SubagentStart", 2), ("SubagentStop", 0)):
+        ts = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=ago)
+        hub.m.ingest(ev | {"event": event, "ts": ts.isoformat()})
+    j = next(j for j in hub.m.jobs() if j.id == "a1")
+    assert j.alert_id == run.alert_id and j.new and _winboard._sign(j)[2] == "pushback"  # type: ignore[attr-defined, arg-type]
+    end(sup, "noted")
+    hub.m.pool._watched, hub.m.pool._stamps = 0.0, {}
+    hub.pump()
+    assert len(alerts(hub, sup)) == 1

@@ -24,6 +24,13 @@ refused, as claude's own window would give it tools. A brief is read only from w
 that starts with `START_BRIEF`, to the end of the answer, at most 50 lines and 8192 bytes, one per answer. It is not saved: after
 a restart, ask again. Resuming that session from `/history` gives an ordinary session with tools, and nothing of it is offered.
 
+## Pushbacks
+
+A job that ends with `PUSHBACK_ALERT` is red on the board and counted at the top until it is opened. The open Supervisor of
+agent-top gets it as a message with `alert_id`, `brief_id`, `role` and job, masked, once, when it is idle and no request waits;
+also those that the hook wrote for claude sessions outside agent-top (ended since agent-top started). None is ever started for
+it. What it answers can hold a brief, which is asked for like any other.
+
 ## Brief files
 
 - `<pool>/inbox/*.md`: UTF-8, begins with `START_BRIEF`, at most 50 lines and 8192 bytes. It is asked for as above; once approved

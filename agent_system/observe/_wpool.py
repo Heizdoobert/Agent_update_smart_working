@@ -317,6 +317,11 @@ class Pool:
         self._dirty: set[str] = set()
         self._written = 0.0
         self._cleaned: set[str] = set()
+        self.alerts: dict[str, Run] = {}  # row id -> the pushback of a sub-agent of a session outside agent-top
+        self._push: dict[str, Run] = {}  # alert id -> a pushback that the Supervisor has not been told yet
+        self._queued: set[str] = set()  # alert ids, so that it is told once
+        self._stamps: dict[str, int] = {}  # pool folder -> its mtime when it was read for those
+        self._watched = 0.0
         self.inbox = _wsuper.Inbox()  # reads who the Supervisor is once, now
         # brief sent, not yet taken: key -> (folder, chief, text, name); folder "" = written by the Supervisor of this window
         self._flying: dict[str, tuple[str, Live, str, str]] = {}
@@ -464,6 +469,7 @@ class Pool:
         if not isinstance(conv, Kid):
             said = f"{said}\n\n{_wtree.note(conv.cwd)}".strip()
         run.state, run.ended, run.result, run.needs = conv.state, time.time(), said, ""
+        self._queue(run)
         if isinstance(conv, Kid) and conv.prepares:
             run.chief = "role"
         elif isinstance(conv, Kid):
@@ -474,6 +480,46 @@ class Pool:
         else:
             run.chief = "no" if conv.state == "stopped" else "waiting"
         self._dirty.add(run.folder)
+
+    def _queue(self, run: Run) -> None:
+        key = run.alert_id or run.key
+        if run.alert and key not in self._queued:
+            self._queued.add(key)
+            self._push[key] = run
+
+    def _watch(self, app: Any) -> bool:
+        """The pushbacks that the hook wrote for sessions outside agent-top, ended since it started. True = one is new or gone."""
+        if time.monotonic() - self._watched < 1:
+            return False
+        self._watched, changed = time.monotonic(), False
+        for folder in {where(app.v.cwd), *(where(r.cwd) for r in app.m.roots if not r.supervisor)}:
+            try:
+                stamp = os.stat(folder).st_mtime_ns
+            except OSError:
+                continue
+            if stamp == self._stamps.get(folder):
+                continue
+            self._stamps[folder] = stamp
+            for run in read(folder, self.name):
+                if not run.key.startswith(ALONE) or run.ended < app.m.born:
+                    continue
+                if run.alert:
+                    changed |= self.alerts.get(run.conv) != run
+                    self.alerts[run.conv] = run
+                    self._queue(run)
+                elif self.alerts.pop(run.conv, None):
+                    changed = True
+        return changed
+
+    def _tell(self, app: Any) -> bool:
+        """The oldest pushback that waits goes to the Supervisor, if one is open and idle. None is ever started for it."""
+        sup = next((r for r in app.m.roots if r.supervisor and not r.closing), None)
+        if not (self._push and sup) or sup.state not in ("new", "done") or sup.asks or sup.waiting or self._elsewhere(app, sup):
+            return False
+        run = self._push.pop(next(iter(self._push)))
+        ids = f"alert_id={run.alert_id} brief_id={run.brief} role={run.role} job={chat.clean(run.title)}"
+        sup.send(f"[agent-top] {_wsuper.ALERT} {ids}\n{run.alert}", f"[agent-top] {_wsuper.ALERT} {ids}")
+        return True
 
     # -- who gets what --
 
@@ -540,6 +586,8 @@ class Pool:
                 if (runs := self._for(chief, app.m.roots)) and not self.held(app, chief):
                     self._ping(app, chief, runs)
         took = self._intake(app)
+        took |= self._watch(app)
+        took |= self._tell(app)
         offers, self._offers = self._offers, []
         for sup, text, is_brief in offers:
             took = True
