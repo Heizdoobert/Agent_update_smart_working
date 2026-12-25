@@ -249,6 +249,7 @@ class Live(chat.Conv):
         super().__init__(n, backend, cwd, extra, emit)
         self.sid = sid
         self.model = ""
+        self.effort = extra[extra.index("--effort") + 1] if "--effort" in extra[:-1] else ""
         self.supervisor = False  # it has no tools and writes briefs; never give it a `team` or a `duty`
         self.team = False  # its main agent is the Chief of Staff of _wteam
         self.away: dict[str, tuple[str, str]] = {}  # roles of that team on another CLI -> (platform, model)

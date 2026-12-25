@@ -6,7 +6,7 @@ from typing import Any
 
 from test_hub_gate import app, press, screen  # noqa: F401  (app is a fixture)
 
-from agent_system.observe import _wintop
+from agent_system.observe import _wintop, _wteam
 from agent_system.observe._winlive import Ask
 
 ALT_P = ["\x1b", "p"]
@@ -52,14 +52,16 @@ def test_no_picker_while_a_request_waits(app: _wintop.App) -> None:  # noqa: F81
     assert app.picker is None and root.asks and not answered
 
 
-def test_a_new_conversation_has_a_model_only(app: _wintop.App) -> None:  # noqa: F811
+def test_a_new_conversation_takes_model_and_effort(app: _wintop.App) -> None:  # noqa: F811
     app.v.sel = None
     app.m.rows.clear()
     app.m.roots.clear()
+    app.m.backends["claude"].efforts = ("low", "high")
     app.feed(ALT_P)
-    assert app.picker and not app.picker.efforts
-    press(app, "RIGHT", "DOWN", "ENTER")
-    assert app.choice["claude"][0]
+    press(app, "DOWN")
+    app.feed(["\x1b", "O", "C"])  # an arrow as a terminal in application mode sends it
+    press(app, "ENTER")
+    assert app.choice["claude"][0] and app._new_args("claude", "")[-2:] == ["--effort", "low"]
 
 
 def test_a_role_without_a_conversation_saves_its_model(app: _wintop.App, monkeypatch: Any) -> None:  # noqa: F811
@@ -68,3 +70,17 @@ def test_a_role_without_a_conversation_saves_its_model(app: _wintop.App, monkeyp
     app._tune_role("builder")
     press(app, "DOWN", "ENTER")
     assert saved and saved[0].startswith("builder ")
+
+
+def test_a_role_saves_its_effort_and_claude_gets_it(app: _wintop.App) -> None:  # noqa: F811
+    app.m.rows.clear()
+    app.m.roots.clear()
+    app._tune_role("builder")
+    press(app, "RIGHT", "ENTER")
+    cfg = _wteam.read()[0]
+    assert cfg["builder"]["effort"] == "low" and app.hub.role_setup("builder")[1] == "low"
+    args = _wteam.solo_args(cfg, "builder")
+    assert args[args.index("--effort") + 1] == "low" and '"effort": "low"' in args[args.index("--agents") + 1]
+    app._tune_role("builder")
+    press(app, "LEFT", "ENTER")
+    assert "effort" not in _wteam.read()[0]["builder"]

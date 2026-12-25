@@ -134,6 +134,8 @@ def run(kind: str, r: dict[str, Any], brief: str, job: Job, beat: Any) -> tuple[
     cli, name = CLIS[r["platform"]], _wteam.PLATFORMS[r["platform"]]
     duty = Duty(kind, r["text"], r["writes"], r["shell"])
     argv, more = cli.work(duty, r["model"])
+    if r.get("effort"):  # of a role on claude
+        argv = [*argv, "--effort", r["effort"]]
     text = brief
     if r["platform"] != "opencode":  # it has no other place for them that a .cmd shim could take
         text = f"Your role in a team:\n{duty.text}\n\nYour job, from the lead of the team:\n{brief}"

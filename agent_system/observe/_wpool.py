@@ -767,7 +767,8 @@ def cos_lines(app: Any, cwd: str) -> list[str]:
     else:  # as `App.start_cos` would start it
         own = _wteam.read()[0][_wteam.CHIEF]
         asked = own["model"] if own["active"] else app.choice.get("claude", ("", ""))[0]
-        name, model, effort = "none open yet, Approve starts one", short_model(asked), ""
+        effort = own.get("effort", "") if own["active"] else app.efforts.get("claude", "")
+        name, model = "none open yet, Approve starts one", short_model(asked)
     return [f"CoS: {name}", setup_of(model, effort), f"folder: {tail(cos_folder(app, cwd), 40)}"]
 
 

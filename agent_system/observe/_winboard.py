@@ -1056,13 +1056,15 @@ def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     if p.tab == "tune":
         hint = "   ".join(["Esc close", "Enter apply", "↑↓ model", *(["←→ effort"] if p.efforts else [])])
         c.box(y, 0, height, w, "purple", [(_cut(f"model of {p.who}", w - 8), "pinkb")], [(hint, "comment")])
-        body = height - 2 - bool(p.efforts)
+        body = height - 3  # the last line is for the effort, or says that there is none
         first = max(0, min(p.row - body // 2, len(p.models) - body))
         for i, name in enumerate(p.models[first : first + body], first):
             arrow = ("> " if i == p.row else "  ", "pinkb")
             c.put(y + 1 + i - first, 2, [arrow, (clean(name), "cyanb" if i == p.row else "")], w - 2)
         if p.efforts:
             c.put(y + height - 2, 2, [("effort   ", "purple"), (f"< {p.efforts[p.effort]} >", "cyanb")], w - 2)
+        else:
+            c.put(y + height - 2, 2, [("effort   ", "purple"), ("this platform has none: model only", "comment")], w - 2)
         return
     keys = ["↑↓ field", "←→ change", "type to edit", "↑ to the tabs"] if p.tab == "new" else ["↑↓ select", "↑ to the tabs"]
     entries = ["Esc close", "Enter choose", *keys, "/team: the roles"]

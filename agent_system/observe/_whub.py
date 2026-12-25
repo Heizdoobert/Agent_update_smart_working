@@ -658,7 +658,8 @@ class Hub:
         return True
 
     def change(self, kind: str = "", **own: Any) -> bool:
-        return self.save({k: {**old, **own} if k == (kind or self.kind) else old for k, old in self.cfg.items()})
+        new = {k: {**old, **own} if k == (kind or self.kind) else old for k, old in self.cfg.items()}
+        return self.save({k: {f: v for f, v in own.items() if f != "effort" or v} for k, own in new.items()})  # "" = default
 
     def show_team(self) -> None:
         self.cfg, self.bad, self.seen = _wteam.read()
@@ -711,7 +712,7 @@ class Hub:
                 roots.append(root)
             root.backend, root.extra, root.cwd, root.duty = be, extra, cwd, _wteam.duty(cfg, self.kind)
             root.egg = _wteam.egg(self.cfg) if self.kind != "eggbot" else None
-            root.model = own["model"]
+            root.model, root.effort = own["model"], own.get("effort", "")
             v.only_run = self.only = False  # else its row may be hidden on the way back
             app.enter(root.id)
             v.msg = f"{TEAM[self.kind][0]} on {_wteam.PLATFORMS[name]} {own['model']}: type its task, Enter sends it"
@@ -750,7 +751,7 @@ class Hub:
             apart = root is not None and root.trees and _wteam.can_apart(kind)
             return wb.model_of(conv), conv.effort, "" if apart else str(conv.cwd)
         own = self.cfg[kind]
-        return wb.short_model(str(own["model"])), "", "" if own.get("worktree") else self.app.v.cwd
+        return wb.short_model(str(own["model"])), str(own.get("effort", "")), "" if own.get("worktree") else self.app.v.cwd
 
     def entries(self) -> list[tuple[str, str, bool, str]]:
         """(kind, text, chosen, why it cannot be used) of what BINDING lets one choose."""

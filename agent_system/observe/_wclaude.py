@@ -27,7 +27,7 @@ _SLASH = re.compile(r"/([\w:.-]+)(?:\s+(.*))?\Z", re.S)  # "/usr/bin is broken" 
 TOOL = "mcp__agent-top-team__"  # of `_wteamrun`, and then the role
 _USED = re.compile(r"\[[^\]\n·]+ · (\S+) · ")  # the first line of its answers
 _HIDDEN = ("workflow-launch-exec", "agents")  # and names that start with "__"
-_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_EFFORTS = _wteam.EFFORTS
 _MAPPED = {  # the CLI refuses these as text ("isn't available in this environment"): each has a control request
     "plan": "[off] plan mode",
     "effort": "|".join(_EFFORTS),
@@ -132,8 +132,9 @@ class Claude(_winlive.Driver):
         else:
             conv.sid = str(uuid.uuid4())
             argv = ["claude", "--session-id", conv.sid]
-            if "--model" in conv.extra and not conv.duty:
-                argv += conv.extra[(at := conv.extra.index("--model")) : at + 2]
+            for flag in () if conv.duty else ("--model", "--effort"):
+                if flag in conv.extra:
+                    argv += conv.extra[(at := conv.extra.index(flag)) : at + 2]
         if conv.duty:
             argv += conv.extra  # its role, and with it its tools
         else:

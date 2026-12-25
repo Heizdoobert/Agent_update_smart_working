@@ -129,6 +129,7 @@ def prepare(role: str, request: str, job: _wteamrun.Job, known: str = "", cwd: s
         else:
             duty = _wteam.ROLES[role].duty if role in _wteam.ROLES else "a helper"
             r = {"platform": _wteam.platform(own), "model": own["model"], **_wteam.duty(cfg, "eggbot")._asdict()}
+            r["effort"] = own.get("effort", "")
             work = job.cwd or cwd or os.getcwd()
             results, read, left = _results(work)
             task = TASK.format(

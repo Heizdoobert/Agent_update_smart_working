@@ -831,6 +831,7 @@ class App(top.App):
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
         self.header_width = 200  # set by who draws the header
         self.choice: dict[str, tuple[str, str]] = {}  # backend -> (model, playbook) picked for new conversations
+        self.efforts: dict[str, str] = {}  # backend -> the effort picked for them
         self.beep: Any = lambda: None
         self.told: dict[str, tuple[str, bool]] = {}  # job id -> (how it stood, it needed the user), at the last look
         self._heard = False  # what was there at the start has been taken note of, without a word
@@ -1154,7 +1155,8 @@ class App(top.App):
             if seq:
                 i += seq.end()
                 self.paste = {"[200~": True, "[201~": False}.get(seq.group()[1:], self.paste)
-                name = {"[A": "UP", "[B": "DOWN", "[C": "RIGHT", "[D": "LEFT"}.get(seq.group()[1:])  # as typed while a CLI had the keys
+                arrows = {"A": "UP", "B": "DOWN", "C": "RIGHT", "D": "LEFT"}  # as typed while a CLI had the keys, also ESC O
+                name = arrows.get(seq.group()[2:]) if seq.group()[1] in "[O" else None
                 self._key(name or {"H": "HOME", "F": "END"}.get(seq.group()[-1], "NONE"))
                 continue
             i += 1
@@ -1797,19 +1799,23 @@ class App(top.App):
         self.picker = Picker(tab="tune", who=who, models=models, row=row, efforts=efforts, effort=at, apply=apply)
 
     def _tune_role(self, kind: str) -> None:
-        """No conversation yet: the model of the role, saved as /team saves it. A role has no effort."""
+        """No conversation yet: model and effort of the role, saved as /team saves them."""
         own = self.hub.cfg[kind]
         models = _wteam.models(_wteam.platform(own), self.m.backends) or [str(own["model"])]
         row = models.index(own["model"]) if own["model"] in models else 0
+        efforts = ["default", *_wteam.EFFORTS] if _wteam.platform(own) == "claude" else []
+        at = efforts.index(own.get("effort", "default")) if efforts else 0
 
-        def apply(new: int, _: int) -> None:
-            if models[new] != self.hub.cfg[kind]["model"]:
-                self.hub.change(kind, model=models[new])
+        def apply(new: int, level: int) -> None:
+            more = {"effort": "" if level == 0 else efforts[level]} if level != at else {}
+            if models[new] != self.hub.cfg[kind]["model"] or more:
+                self.hub.change(kind, model=models[new], **more)
 
-        self.picker = Picker(tab="tune", who=f"new {_wrole.SHORT[kind]}", models=models, row=row, apply=apply)
+        who = f"new {_wrole.SHORT[kind]}"
+        self.picker = Picker(tab="tune", who=who, models=models, row=row, efforts=efforts, effort=at, apply=apply)
 
     def _tune_new(self) -> None:
-        """The next new conversation: what /start would set, without the effort that no start takes."""
+        """The next new conversation: what /start would set, and its effort where the platform has one."""
         v = self.v
         name = v.target if v.target in self.m.backends else next(iter(self.m.backends), "")
         be = self.m.backends.get(name)
@@ -1826,10 +1832,15 @@ class App(top.App):
         if model and model not in models:
             models.append(model)
 
-        def apply(new: int, _: int) -> None:
-            self.choice[name] = ("" if models[new] == "default" else models[new], playbook)
+        efforts = ["default", *getattr(be, "efforts", ())] if getattr(be, "efforts", ()) else []
+        row, at = models.index(model or "default"), efforts.index(self.efforts.get(name) or "default") if efforts else 0
 
-        self.picker = Picker(tab="tune", who=f"new {name}", models=models, row=models.index(model or "default"), apply=apply)
+        def apply(new: int, level: int) -> None:
+            self.choice[name] = ("" if models[new] == "default" else models[new], playbook)
+            self.efforts[name] = efforts[level] if level else ""
+
+        who = f"new {name}"
+        self.picker = Picker(tab="tune", who=who, models=models, row=row, efforts=efforts, effort=at, apply=apply)
 
     def _pick_platform(self, at: int) -> None:
         p = self.picker
@@ -2269,6 +2280,11 @@ class App(top.App):
             self.send()
         return True
 
+    def _new_args(self, name: str, model: str) -> list[str]:
+        """Arguments for a new conversation of that backend, by what was picked for it."""
+        extra = ["--model", model] if model else list(self.extra.get(name, []))
+        return extra + (["--effort", self.efforts[name]] if self.efforts.get(name) else [])
+
     def _open_conversation(self) -> Live | None:
         """A new conversation of the target backend, or one that resumes the selected session; None = not possible."""
         v = self.v
@@ -2302,7 +2318,7 @@ class App(top.App):
         if self._unusable(be):
             return None
         model, playbook = self.choice.get(name, ("", ""))
-        extra = ["--model", model] if model else list(self.extra.get(name, []))
+        extra = self._new_args(name, model)
         bad = ""
         if playbook == _wteam.NAME:
             cfg, bad, seen = _wteam.read()
@@ -2544,7 +2560,7 @@ class App(top.App):
         root = next(old, None)
         if not root:
             model = self.choice.get(be.name, ("", ""))[0]
-            extra = ["--model", model] if model else list(self.extra.get(be.name, []))
+            extra = self._new_args(be.name, model)
             root = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
         root.backend = be  # of ollama it may be another model now
         self._open_window(root, "")
@@ -2939,14 +2955,14 @@ class App(top.App):
         else:
             name = v.target if v.target in self.m.backends else next(iter(self.m.backends), "")
             be = self.m.backends.get(name)
-            model, playbook = self.choice.get(name, ("", ""))
+            (model, playbook), effort = self.choice.get(name, ("", "")), self.efforts.get(name, "")
             if playbook == _wteam.NAME:  # that of the Chief of Staff
                 own = self.hub.cfg[_wteam.CHIEF]
-                model = own["model"] if own["active"] else model
+                model, effort = (own["model"], own.get("effort", "")) if own["active"] else (model, effort)
             elif not model:
                 model = (self.extra.get(name) or [""])[-1]
             off = f"unavailable: {be.why}" if be and be.why and be.why != "checking" else ""
-            setup = _winboard.setup_of(_winboard.short_model(model), "")
+            setup = _winboard.setup_of(_winboard.short_model(model), effort)
             return fit(" · ".join(filter(None, (f"new {name}", playbook, off))), setup, v.cwd)
         return chat.clean(self.m.scrub(text))
 

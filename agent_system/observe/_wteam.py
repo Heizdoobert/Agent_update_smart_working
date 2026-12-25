@@ -43,6 +43,7 @@ _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,99}")  # it goes into a co
 NAME = "team"  # in the playbook field of the picker
 CHIEF = "chief-of-staff"
 MODELS = ("opus", "sonnet", "haiku")  # aliases: claude picks the newest version the account may use
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # of claude --effort; no other platform of a role has it
 LIMIT = 4000  # characters of one text
 # for a role with "worktree" on
 APART = """
@@ -187,7 +188,7 @@ def refusal(kind: str, name: str, backends: Mapping[str, Any]) -> str:
 def bound(own: Mapping[str, Any], name: str, model: str) -> dict[str, Any]:
     """The role on that platform. Claude is not written down: a file without other platforms is as it always was."""
     out = {**{k: v for k, v in own.items() if k != "platform"}, "model": model}
-    return out if name == "claude" else {**out, "platform": name}
+    return out if name == "claude" else {**{k: v for k, v in out.items() if k != "effort"}, "platform": name}
 
 
 def can_apart(kind: str) -> bool:
@@ -235,7 +236,7 @@ def problem(d: Any) -> str:
             return f"unknown role {clip(clean(k), 30)}"
     for k in ROLES:
         own = d.get(k)
-        if not isinstance(own, dict) or own.keys() - {"platform", "worktree"} != {"model", "active", "prompt", "constraints"}:
+        if not isinstance(own, dict) or own.keys() - {"platform", "worktree", "effort"} != {"model", "active", "prompt", "constraints"}:
             return f"{k} needs model, active, prompt and constraints"
         where = own.get("platform", "claude")
         if not isinstance(where, str) or where not in PLATFORMS:
@@ -244,6 +245,8 @@ def problem(d: Any) -> str:
             return f"{k} runs on claude only"
         if own["model"] not in MODELS if where == "claude" else not (isinstance(own["model"], str) and _MODEL.fullmatch(own["model"])):
             return f"unknown model for {k}"
+        if "effort" in own and (where != "claude" or own["effort"] not in EFFORTS):
+            return f"unknown effort for {k}"
         if not isinstance(own["active"], bool):
             return f"active of {k} is not true or false"
         if "worktree" in own and (not isinstance(own["worktree"], bool) or not can_apart(k)):
@@ -393,15 +396,23 @@ def agents_json(cfg: Config, kinds: Iterable[str], pool: str = "", team: bool = 
             "tools": r.tools,
             "model": cfg[k]["model"],
         }
+        if "effort" in cfg[k]:
+            out[k]["effort"] = cfg[k]["effort"]
         if team and cfg[k].get("worktree"):
             out[k]["isolation"] = "worktree"
     return json.dumps(out, ensure_ascii=False)
 
 
+def _effort_args(own: Mapping[str, Any]) -> list[str]:
+    return ["--effort", own["effort"]] if "effort" in own else []
+
+
 def solo_args(cfg: Config, kind: str) -> list[str]:
     """Extra arguments for a conversation that has one role itself, on the platform of that role."""
     model = ["--model", cfg[kind]["model"]]
-    return model if platform(cfg[kind]) != "claude" else [*model, "--agents", agents_json(cfg, [kind]), "--agent", kind]
+    if platform(cfg[kind]) != "claude":
+        return model
+    return [*model, *_effort_args(cfg[kind]), "--agents", agents_json(cfg, [kind]), "--agent", kind]
 
 
 def again(name: str) -> Config | None:
@@ -499,7 +510,7 @@ def launch_args(cfg: Config, pool: str = "") -> list[str]:
     near = [k for k in on if k not in far]
     if not on and not chief["active"]:
         return []
-    args = ["--model", chief["model"]] if chief["active"] else []
+    args = ["--model", chief["model"], *_effort_args(chief)] if chief["active"] else []
     args += ["--agents", agents_json(cfg, near, pool, True)] if near else []
     args += ["--mcp-config", _server(cfg, pool)] if far else []
     # mode "auto" judges a call by its title and brief, not by what the other CLI may do: for one that writes, the user is asked
