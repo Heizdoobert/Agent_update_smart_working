@@ -174,6 +174,7 @@ class Ask:
     held: bool = False  # only a key press answers it: Esc, quit and a dead CLI leave it
     since: float = dataclasses.field(default_factory=time.monotonic)
     detail: Callable[[], list[str]] | None = None  # lines that are read anew each time the request is drawn
+    inbox: tuple[str, str, str] | None = None  # (pool folder, file name, key) of a brief that came as a file
 
 
 def _never_headless(state: str) -> str:

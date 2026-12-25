@@ -45,6 +45,8 @@ it. What it answers can hold a brief, which is asked for like any other.
 
 - `<pool>/inbox/*.md`: UTF-8, begins with `START_BRIEF`, at most 50 lines and 8192 bytes. It is asked for as above; once approved
   it goes to the CoS, into its queue while that works. Without a CoS it stays. Anything else is refused and said once, never cut.
+- A new version of a brief id in an inbox withdraws the older one that waits, which is then written to the ledger. Approve
+  of a file that is gone or was changed since it was asked for sends nothing.
 - Taken only if the folder `inbox` and the file belong to the Supervisor uid, neither is writable by group or others, the file
   is a regular file with one name, and no symlink is followed.
 - No part of the path from `/` to `inbox` may be a symlink: a symlinked config dir (or home) disables intake, said once.
@@ -84,11 +86,12 @@ What is enforced:
   without an answer. Updates queued before the start are discarded.
 - Each request has a random single-use nonce bound to its exact text. A brief that was answered, denied, sent or replaced by
   a new version of its id cannot be approved. Approve does what the key in the dialog does (`Live.answer`), and the dialog
-  closes. Different briefs that wait at the same time can each be approved, as on the screen.
+  closes. Hidden and blank characters (also variation selectors, so also in emoji) are named. Different briefs that wait at the same time can each be approved, as on the screen.
 - The whole text is sent, hidden characters named as in the dialog, in as many messages as needed, buttons on the last one.
   There is **only Deny** if masking changed the text (what you read is not what the CoS gets; this can be a false alarm on
   words like `token=`) or if a part failed to send. Then approve on agent-top.
-- Pushbacks are sent once, without buttons, at most 64 KiB (the outbox has the whole text).
+- Pushbacks are sent once, without buttons, at most 64 KiB (the outbox has the whole text), and stop at the first part
+  that fails.
 
 Limits:
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import socket
 import sys
 import urllib.error
@@ -13,9 +14,10 @@ from typing import Any
 
 import pytest
 from test_wpool import add, app, chief, config, end, got, hub, job, press  # noqa: F401
-from test_wsupervisor import OWN, asked, choose, told
+from test_wsupervisor import OWN, asked, choose, drop, linux, peek, told
+from test_wsupervisor import link as inbox
 
-from agent_system.observe import _wintop, _wsuper, _wtele
+from agent_system.observe import _winboard, _wintop, _wpool, _wsuper, _wtele
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
@@ -326,3 +328,80 @@ def test_supervisor_help_says_whether_it_is_on_and_how_to_set_it_up(hub: _wintop
     hub.tele = _wtele.Bridge(TOKEN, ME)
     hub.telegram_help()
     assert "Telegram is ON" in sup.items[-1].text and TOKEN not in sup.items[-1].text
+
+
+@pytest.mark.parametrize("hidden", ["\ufe0f", "\U000e0101", "\u3164", "\u115f", "\u1160", "\uffa0", "\u034f", "\u2800", "\u200d"])
+def test_a_character_that_is_not_seen_is_named_and_hides_no_secret(hidden: str) -> None:
+    named = f"<U+{ord(hidden):04X}>"
+    assert _winboard._reveal(f"a{hidden}b") == f"a{named}b"  # the dialog
+    bridge = _wtele.Bridge(TOKEN, ME)
+    assert bridge.shown(f"a{hidden}b") == (f"a{named}b", False)
+    out, masked = bridge.shown(f"pass{hidden}word=hunter2")
+    assert masked and "hunter2" not in out
+
+
+@linux
+def test_a_replaced_inbox_brief_cannot_be_approved(hub: _wintop.App) -> None:  # noqa: F811
+    box = inbox(hub)
+    chief(hub)
+    bridge, api = link(hub)
+    drop(box, "1.md", OWN)
+    peek(hub)
+    flush(bridge)
+    old = api.buttons()["Approve"]
+    drop(box, "2.md", f"{_wsuper.BRIEF} SB-7\nthe new one\n")
+    drop(box, "3.md", f"{_wsuper.BRIEF} SB-8\nanother\n")
+    peek(hub)
+    flush(bridge)
+    assert sorted(a.body.split("\n")[1] for a in asked(hub)) == ["another", "the new one"]
+    assert len(hub.m.pool.inbox.locks) == 2
+    api.press(old)
+    round_(hub, bridge)
+    peek(hub)
+    assert len(cos_got(hub)) == 1 and len(asked(hub)) == 2  # only the goal; the old one does not come back
+
+
+@linux
+@pytest.mark.parametrize("change", ["overwritten", "deleted"])
+def test_a_file_that_changed_cannot_be_approved(hub: _wintop.App, change: str) -> None:  # noqa: F811
+    box = inbox(hub)
+    chief(hub)
+    bridge, api = link(hub)
+    file = drop(box, "1.md", OWN)
+    peek(hub)
+    flush(bridge)
+    if change == "deleted":
+        file.unlink()
+    else:
+        drop(box, "1.md", f"{_wsuper.BRIEF} SB-7\nthe new one\n")
+    api.press(api.buttons()["Approve"])
+    round_(hub, bridge)  # no look at the inbox in between
+    assert len(cos_got(hub)) == 1 and not asked(hub) and not hub.m.pool.inbox.locks
+    assert "gone or was changed" in [d["text"] for m, d in api.calls if m == "answerCallbackQuery"][-1]
+
+
+@pytest.mark.parametrize("kind", ["fifo", "symlink"])
+def test_only_a_regular_file_of_the_outbox_is_read(hub: _wintop.App, tmp_path: Path, kind: str) -> None:  # noqa: F811
+    bridge = _wtele.Bridge(TOKEN, ME)
+    out = Path(_wpool.where(hub.v.cwd), "outbox")
+    out.mkdir(parents=True)
+    if kind == "fifo":
+        os.mkfifo(out / "A.md")
+    else:
+        (tmp_path / "elsewhere").write_text("not for the phone")
+        (out / "A.md").symlink_to(tmp_path / "elsewhere")
+    signal.signal(signal.SIGALRM, lambda *_: pytest.fail("it blocks"))
+    signal.alarm(5)
+    try:
+        bridge._alert(_wpool.Run("k", "c", "", "builder", hub.v.cwd, 0.0, alert="cut text", alert_id="A"))
+    finally:
+        signal.alarm(0)
+    text = bridge.out.get_nowait()[1][0]
+    assert "cut text" in text and "not for the phone" not in text
+
+
+def test_a_pushback_stops_at_its_first_failed_part(hub: _wintop.App) -> None:  # noqa: F811
+    bridge, api = link(hub)
+    api.fails = list(range(100))
+    bridge.say("x\n" * 9000)
+    assert api.sends == len(_wtele.WAITS) + 1  # the tries of the first part only

@@ -628,7 +628,7 @@ class Pool:
             if self._elsewhere(app, chief) or chief.backend.why or chief.state in ("stopped", "failed"):
                 continue  # it stays where it is
             briefs, bad = self.inbox.read(folder)
-            for name, text, key in briefs:
+            for name, text, key in sorted(briefs, key=lambda b: json.loads(b[2])[1]):  # by mtime: a newer version is last
                 if not (sup := app.supervisor()):  # nowhere to ask: it stays where it is, untaken
                     break
                 try:
@@ -671,14 +671,32 @@ class Pool:
                     except OSError as e:
                         self.why = e.strerror or type(e).__name__
                 return
+            if folder and not self.inbox.has(folder, key):  # not what the file says any more
+                self.inbox.release(key)
+                app.v.msg = f"not sent: the brief file {name} is gone or was changed"
+                return
             if bad := self._deliver(app, text, name, folder, cwd, key):
                 sup.ask(dataclasses.replace(ask, since=time.monotonic()))  # a new one: the choice starts over
                 app.v.msg = f"not sent: {bad}"
 
         ask = Ask(f"inbox:{key}" if folder else key, sup, f"{_wsuper.BRIEF} {brief}", text, reply, why, held=True)
         ask.detail = functools.partial(cos_lines, app, cwd)
+        if folder:
+            ask.inbox = (folder, name, key)
+            self._replaced(app, folder, brief, key)
         sup.drop_ask(ask.id)
         sup.ask(ask)
+
+    def _replaced(self, app: Any, folder: str, brief: str, key: str) -> None:
+        """A new version of an inbox brief: the older one that waits is withdrawn and is never asked for again."""
+        for root in app.m.roots:
+            for old in list(root.asks):
+                if old.inbox and old.inbox[0] == folder and old.inbox[2] != key and _wsuper.brief_id(old.body) == brief:
+                    root.drop_ask(old.id)
+                    try:
+                        self.inbox.consume(folder, old.inbox[2], "replaced")  # also gives up its lock
+                    except OSError as e:
+                        self.why = e.strerror or type(e).__name__
 
     def _deliver(self, app: Any, text: str, name: str, folder: str, cwd: str, key: str) -> str:
         """Send an approved brief; the only way one reaches a Chief of Staff. "" = it is on its way, else why it is not."""

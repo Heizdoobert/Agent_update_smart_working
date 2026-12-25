@@ -178,12 +178,12 @@ class Bridge:
         parts = split(text)
         if len(parts) > 1:
             parts = [f"[{n}/{len(parts)}]\n{p}" for n, p in enumerate(parts, 1)]
-        *first, last = parts
-        whole = all([self._message(p) for p in first])  # all are tried
         p = self.pending.get(nonce)
-        if not p:
-            self._message(last)
+        if not p:  # a pushback: it stops at the first part that fails, so that a brief behind it does not wait for the rest
+            all(map(self._message, parts))
             return
+        *first, last = parts
+        whole = all([self._message(x) for x in first])  # all are tried
         deny = ("Deny", f"d:{nonce}")
         if whole and not masked:
             p.allow = True
@@ -274,7 +274,7 @@ class Bridge:
     def shown(self, text: str) -> tuple[str, bool]:
         """(the text for the phone, whether masking changed it). Hidden characters are named as the dialog names them."""
         seen = "\n".join(_winboard._reveal(_winboard._visible(x)) for x in text.split("\n"))
-        clean = "\n".join(chat.clean(x) for x in re.split(r"\r\n?|\n", text))
+        clean = "\n".join(_winboard._UNSEEN.sub("", chat.clean(x)) for x in re.split(r"\r\n?|\n", text))
         # first without the hidden characters: one in the middle of a secret would hide it from the patterns
         for s in (clean, seen):
             out = redact.mask_text(s).replace(self._token, redact.REDACTED)
@@ -292,10 +292,13 @@ class Bridge:
     def _alert(self, run: Any) -> None:
         text = run.alert  # cut; the outbox has the whole of it
         with contextlib.suppress(OSError, ValueError):
-            with open(os.path.join(_wpool.where(run.folder), "outbox", f"{run.alert_id}.md"), "rb") as f:
-                raw = f.read(ALERT_BYTES + 1)
-            text = raw[:ALERT_BYTES].decode("utf-8", "replace")
+            file = os.path.join(_wpool.where(run.folder), "outbox", f"{run.alert_id}.md")
+            flags = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            with open(os.open(file, os.O_RDONLY | flags), "rb") as f:  # this is the thread of the screen
+                raw = f.read(ALERT_BYTES + 1) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else b""
+            if raw:
+                text = raw[:ALERT_BYTES].decode("utf-8", "replace")
             if len(raw) > ALERT_BYTES:
-                text += f"\n[cut: the whole text is in {f.name}]"
+                text += f"\n[cut: the whole text is in {file}]"
         head = f"PUSHBACK_ALERT alert_id={run.alert_id} brief_id={run.brief} role={run.role} job={run.title}"
         self.out.put(("say", (self.shown(f"{head}\n\n{text}")[0],)))

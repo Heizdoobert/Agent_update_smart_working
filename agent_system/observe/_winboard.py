@@ -1030,10 +1030,16 @@ def _visible(line: str) -> str:
     return line.removesuffix("\r").replace("\x1b", "␛").replace("\r", "␍")
 
 
+# default-ignorable or blank, yet "printable" for Python: variation selectors, fillers, the empty Braille pattern
+_UNSEEN = re.compile(r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+
+
 def _reveal(line: str) -> str:
     """A permission request hides nothing: what `clean` would drop is named instead."""
     return "".join(
-        "    " if ch == "\t" else ch if ch.isprintable() or unicodedata.category(ch) == "Zs" else f"<U+{ord(ch):04X}>" for ch in line
+        "    " if ch == "\t"
+        else ch if (ch.isprintable() or unicodedata.category(ch) == "Zs") and not _UNSEEN.match(ch) else f"<U+{ord(ch):04X}>"
+        for ch in line
     )
 
 

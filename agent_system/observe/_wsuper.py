@@ -178,6 +178,22 @@ class Inbox:
             os.close(box)
         return briefs, refused
 
+    def has(self, folder: str, key: str) -> bool:
+        """Whether the inbox still has the file of this key, as it was, and would still take it."""
+        with contextlib.suppress(OSError):
+            box = _open_inbox(folder)
+            try:
+                if _on_mount(box) or self._foreign(os.fstat(box)):
+                    return False
+                for name in os.listdir(box):
+                    if name.endswith(".md"):
+                        with contextlib.suppress(BriefError, OSError):
+                            if self._brief(box, name)[1] == key:
+                                return True
+            finally:
+                os.close(box)
+        return False
+
     def _foreign(self, st: os.stat_result) -> str:
         if st.st_uid != self.uid:
             return f"its owner is uid {st.st_uid}, not the Supervisor"

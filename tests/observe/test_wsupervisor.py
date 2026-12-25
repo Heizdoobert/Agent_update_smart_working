@@ -938,14 +938,14 @@ def test_a_new_version_of_a_brief_replaces_the_old_one(hub: _wintop.App) -> None
 
 
 @linux
-def test_the_text_that_was_shown_is_sent(hub: _wintop.App) -> None:  # noqa: F811
+def test_the_text_that_was_shown_is_not_sent_once_the_file_is_changed(hub: _wintop.App) -> None:  # noqa: F811
     cos = chief(hub)
     box = link(hub)
     drop(box)
     peek(hub)
     drop(box, text="START_BRIEF\nsomething else\n")
     choose(hub, "DOWN", "ENTER")
-    assert got(hub, cos) == ["the goal", BRIEF]
+    assert got(hub, cos) == ["the goal"] and "gone or was changed" in hub.v.msg  # neither text
 
 
 def test_approve_starts_a_chief_of_staff_with_the_brief_alone(hub: _wintop.App) -> None:  # noqa: F811
