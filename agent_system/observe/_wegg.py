@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from agent_system.observe._winlive import Live
 
 MARKS = (_wtail.HEAD_END, _wtail.TAIL_START)
+DEFAULT_SKILLS = {"builder": "code-mutation", "researcher": "deep-recon", "reviewer": "review-gate"}  # and every `worker*`
 TASK = """Another agent, the role "{role}" of the team ({duty}), is about to get the request below. Prepare that job for it.
 Write in at most 250 words and 30 lines, as bullet points, \
 what helps it: what counts as done, how to check that, what is unclear or missing, what to watch for.
@@ -73,6 +74,9 @@ def _tail(role: str, request: str, said: str, known: str, read: list[str], left:
             continue  # what he says he used is not taken: the footer has what he was handed
         picks = picks and (not line.strip() or line.startswith("["))  # the line that says who did it comes first
         data.append(line)
+    default = DEFAULT_SKILLS.get("builder" if role.startswith("worker") else role)
+    if skill is None and default in _wtail.skills(_wtail.HUB):
+        skill = default
     # names of the pool whose title is a marker line are dropped: they are in `left`
     names = [ln for ln in known.splitlines() if not any(m in ln for m in MARKS)]
     gave = ["notes", *(["pool names"] if names else []), *(["skill"] if skill else [])]

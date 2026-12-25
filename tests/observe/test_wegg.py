@@ -49,6 +49,35 @@ def test_the_hook_keeps_the_request_and_adds_what_eggbot_wrote(monkeypatch: Any,
     assert len(asked) == 1 and BRIEF in asked[0] and '"researcher"' in asked[0]
 
 
+@pytest.mark.parametrize(
+    ("role", "said", "skill"),
+    [
+        ("builder", "Check line 5.", "code-mutation"),
+        ("worker", "Check line 5.", "code-mutation"),
+        ("worker-sonnet", "SKILL: none\nCheck line 5.", "code-mutation"),
+        ("researcher", "Check line 5.", "deep-recon"),
+        ("reviewer", "Check line 5.", "review-gate"),
+        ("engineering-lead", "Check line 5.", None),
+        ("builder", "SKILL: rag-graph-ops\nCheck line 5.", "rag-graph-ops"),
+        ("engineering-lead", "SKILL: review-gate\nCheck line 5.", "review-gate"),
+    ],
+)
+def test_the_skill_of_the_job_goes_below_the_marker(monkeypatch: Any, role: str, said: str, skill: str | None) -> None:
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: (said, True))
+    text, ok = _wegg.prepare(role, BRIEF, _wteamrun.Job())
+    head, tail = text.split(f"{_wtail.TAIL_START}\n")
+    assert ok and head == f"{BRIEF}\n\n<eggbot>\n{EGG_HEAD}\n{_wtail.HEAD_END}\n"
+    body = (_wtail.HUB / f"{skill}.md").read_text(encoding="utf-8") if skill else ""
+    assert tail.startswith(f"{body}Check line 5.\n[TRACE_FOOTER]\nskill: {skill or 'none'}\n")
+
+
+def test_a_default_skill_that_is_not_in_the_hub_is_left_out(monkeypatch: Any, tmp_path: Path) -> None:
+    monkeypatch.setattr(_wtail, "HUB", tmp_path)
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
+    text, ok = _wegg.prepare("builder", BRIEF, _wteamrun.Job())
+    assert ok and "\nskill: none\n" in text
+
+
 def test_a_failure_is_said_and_the_role_still_gets_its_brief(monkeypatch: Any, capsys: Any) -> None:
     monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Claude did not start: no such file", False))
     d = hook(monkeypatch, capsys, "Agent", {"prompt": BRIEF, "subagent_type": "builder"})
