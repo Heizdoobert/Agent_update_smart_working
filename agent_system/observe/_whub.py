@@ -157,6 +157,7 @@ class Scan:
         self.vram: tuple[int, int] | None = None  # MiB used, MiB of the card
         self.trees: int | None = None  # what `git worktree list` names, the main one too
         self.repo = self.branch = ""  # of the folder; "" = not known
+        self.top = ""  # the root of its repository, "" without one
         self.dirty = False
         self._again = threading.Event()
 
@@ -198,11 +199,14 @@ class Scan:
         cwd = self.cwd
         code, said = _call([*GIT, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], cwd, secs=5)
         top, _, branch = said.strip().partition("\n")
-        self.repo, self.branch = (clean(os.path.basename(top)), clean(branch)) if code == 0 else ("", "")
+        if code != 0:  # no repository: the folder is still the one that work is done in
+            top, branch = "", ""
+        name = "~" if cwd == os.path.expanduser("~") else os.path.basename(top or cwd) or cwd
+        self.top, self.repo, self.branch = top, clean(name) if os.path.isdir(cwd) else "", clean(branch)
         code, said = _call([*GIT, "worktree", "list", "--porcelain"], cwd, secs=5)
         self.trees = sum(ln.startswith("worktree ") for ln in said.split("\n")) if code == 0 else None
         if cwd != self.cwd:  # asked after writing: the folder may change at any moment before
-            self.repo, self.branch, self.trees = "", "", None
+            self.top, self.repo, self.branch, self.trees = "", "", "", None
 
     def _gpu(self) -> None:
         code, said = _call(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"], secs=5)
@@ -637,6 +641,7 @@ class Hub:
     def pump(self) -> bool:
         if self.scan.cwd != self.app.v.cwd:  # another folder was chosen: what was read is not about it
             self.scan.cwd, self.scan.repo, self.scan.branch, self.scan.trees = self.app.v.cwd, "", "", None
+            self.scan.top = ""
         dirty = self.scan.dirty or self.repo.dirty
         self.scan.dirty = self.repo.dirty = False
         if self.repo.said:
@@ -1367,8 +1372,32 @@ def _clock(secs: float | None) -> str:
     return f"{s // 60:02d}:{s % 60:02d}" if s < 3600 else f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
+PIPE_FRESH = 3600  # seconds; work of the top line that ended earlier is not the current one
+
+
+@lru_cache(maxsize=1024)
+def _place(folder: str) -> str:
+    return os.path.normcase(_wtree.home(os.path.realpath(folder)))
+
+
+def here(app: Any, job: Any) -> bool:
+    """Does that job work in the folder of the top line: in its repository, without one in exactly it. Unknown is no."""
+    if job.conv:
+        folder = str(job.conv.cwd)
+    else:  # only compared, never looked into, so that of another user counts too
+        info, main = app.m.info, f"main:{(job.row or {}).get('session_id')}"
+        folder = str((info.get(job.id) or info.get(main) or {}).get("cwd") or "")
+    if not folder:
+        return False
+    top = app.hub.scan.top
+    root, at = _place(top or app.v.cwd), _place(folder)
+    return at == root or bool(top) and at.startswith(root.rstrip(os.sep) + os.sep)
+
+
 def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
     bar: Line = [("  │  " if c.w >= 120 else " │ ", "dark")]
+    old = time.time() - PIPE_FRESH
+    jobs = [j for j in jobs if here(app, j) and (j.state not in wb.FINISHED or j.new or j.active > old)]
     pipe: Line = []
     for i, (kind, name, style) in enumerate(PIPELINE):
         state = state_of(kind, jobs)
@@ -1380,10 +1409,10 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
     pushed = sum(bool(getattr(j, "alert", "")) and j.new for j in jobs)
     # sessions that ended their turn and that nobody opened since; the results of helpers are for their lead
     turns = sum(j.new and (wb._own(j) or bool(getattr(j, "turn", ""))) for j in jobs)
-    steps = [p for j in jobs if (p := getattr(j, "progress", None)) and p[1]]
+    steps = [p for j in jobs if not j.old and (p := getattr(j, "progress", None)) and p[1]]
     done = f"{sum(p[0] for p in steps)}/{sum(p[1] for p in steps)}" if steps else "—"
     cost = app.cost()
-    took = _clock(wb._secs(job, dt.datetime.now(dt.UTC))) if job else ""
+    took = _clock(wb._secs(job, dt.datetime.now(dt.UTC))) if job and here(app, job) else ""
     scan = app.hub.scan
     repo, branch = wb._cut(scan.repo or "—", 24), wb._cut(scan.branch or "—", 24)
     parts: dict[str, Line] = {
@@ -1392,11 +1421,11 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
         "branch": [(f" ({branch})", "comment")],
         "push": [(f"{pushed} PUSHBACK", "redb")] if pushed else [],
         "pipe": pipe,
-        "need": [(f"{needs} NEED YOU", "goldb") if needs else ("0 need you", "dim")],
+        "need": [(f"{needs} NEED YOU", "goldb") if needs else ("0 need you" if app.m.loaded else "— need you", "dim")],
         "turn": [(f"{turns} your turn", "purpleb")] if turns else [],
         "tasks": [("Tasks ", "comment"), (done, "")],
         "cost": [("$—" if cost is None else f"${cost:.2f}", "green")],
-        "took": [(took or "—", "")],
+        "took": [("selected ", "comment"), (took, "")] if took else [("—", "")],
     }
 
     def line() -> Line:

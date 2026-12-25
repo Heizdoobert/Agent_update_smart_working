@@ -2981,7 +2981,9 @@ class App(top.App):
         return " · ".join(said)
 
     def cost(self) -> float | None:
-        costs = [r.cost for r in self.m.roots if r.cost is not None]
+        """Of the conversations of this window in the folder of the top line."""
+        mine = (r for r in self.m.roots if _whub.here(self, top.Job(r.id, "", "", conv=r)))
+        costs = [r.cost for r in mine if r.cost is not None]
         return sum(costs) if costs else None
 
 

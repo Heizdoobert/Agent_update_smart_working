@@ -61,6 +61,7 @@ def make(tmp_path: Path, jobs: list[_wintop.Job]) -> _wintop.App:
     m.backends = {"claude": Fake("claude"), "codex": Fake("codex", "not on PATH")}
     m.poll()
     m.jobs = lambda only_run=False: list(jobs)  # type: ignore[assignment, misc, return-value]
+    m.info.update({j.id: {"cwd": str(tmp_path)} for j in jobs})  # the top line counts only the work of its folder
     a = _wintop.App(m, str(tmp_path))
     for p in a.hub.scan.rows:
         p.ok, p.about = True, "1.2.3"
