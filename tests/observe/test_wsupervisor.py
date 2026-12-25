@@ -6,6 +6,7 @@ with a real second uid is not tested here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -21,7 +22,7 @@ if sys.platform != "win32":
     import fcntl
 from test_wpool import KEY, add, app, chief, config, end, got, hub, job, say  # noqa: F401
 
-from agent_system.observe import _wclaude, _winlive, _wintop, _wpool, _wsuper, chat
+from agent_system.observe import _wclaude, _winlive, _wintop, _wpool, _wsuper, _wteam, _wteamrun, chat
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: intake is off on Windows")
 linux = pytest.mark.skipif(sys.platform != "linux", reason="intake needs /proc to see the mount of a file")
@@ -327,7 +328,7 @@ def test_a_brief_that_was_not_received_is_sent_again(hub: _wintop.App, monkeypat
     queued = [p for _, p in cos.waiting]
     assert queued == [BRIEF]  # once
     if how == "quit":
-        cos.waiting.clear()
+        cos._unqueue()  # as `quit` does; `quit` itself would close this one for good
         quit_(hub)
         end(cos)
     else:  # Esc
@@ -479,6 +480,7 @@ def test_a_brief_that_a_hook_refuses_is_recorded_as_refused(hub: _wintop.App, st
     be._system(cos, {"subtype": "informational", "prompt_submit_outcome": {"kind": "blocked_by_hook"}, "content": said})
     result(be, cos)
     assert ledger(hub).endswith("\trefused\n") and "1.md refused by a hook" in notes(cos)
+    assert not marks(hub)
     quit_(hub)
     look(hub)
     assert not cos.waiting and "1.md skipped: refused by a hook" in notes(cos)
@@ -545,6 +547,99 @@ def test_a_brief_whose_process_ended_without_naming_it_is_unconfirmed(hub: _wint
     quit_(hub)
     look(hub)
     assert not cos.waiting and not hub.m.pool._flying and "1.md skipped: unconfirmed" in notes(cos)
+
+
+def marks(hub: _wintop.App) -> list[Path]:  # noqa: F811
+    return list(Path(_wpool.where(hub.v.cwd)).glob("unconfirmed-*"))
+
+
+@linux
+def test_a_hard_kill_after_the_send_does_not_send_a_brief_again(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    look(hub)
+    assert got(hub, cos) == ["the goal", BRIEF] and len(marks(hub)) == 1
+    quit_(hub)  # killed: no event for what was written
+    end(cos)
+    look(hub)
+    look(hub)
+    assert got(hub, cos).count(BRIEF) == 1 and notes(cos).count("1.md skipped: unconfirmed") == 1
+    assert ledger(hub).count("\n") == 1 and not hub.m.pool.inbox.locks
+    quit_(hub)
+    look(hub)
+    assert notes(cos).count("1.md skipped: unconfirmed") == 2
+
+
+@linux
+def test_a_brief_that_was_taken_leaves_no_mark(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    look(hub)
+    taken(hub, cos)
+    assert not marks(hub)
+
+
+@pytest.mark.parametrize(
+    ("line", "want"), [("START_BRIEF SB-20261225-03 — Việt", "SB-20261225-03"), ("START_BRIEF", None)]
+)
+def test_the_id_of_a_brief(line: str, want: str | None) -> None:
+    text = f"{line}\nsee SB-1\n"
+    assert _wsuper.brief_id(text) == (want or "B-" + hashlib.sha256(text.encode()).hexdigest()[:8])
+
+
+@linux
+def test_an_alert_has_its_ids_until_the_next_turn(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box, text="START_BRIEF SB-7\nship\n")
+    look(hub)
+    taken(hub, cos)
+    kid = cos.kid("k", role="builder", desc="build it")
+    kid.add(chat.Item("text", f"PUSHBACK_ALERT\nno, {KEY}"))
+    kid.end()
+    (path,) = out(hub)
+    (run,) = hub.m.pool.runs.values()
+    assert (run.brief, run.role, run.title, run.alert_id) == ("SB-7", "builder", "build it", path.stem)
+    assert run.alert == "PUSHBACK_ALERT\nno, [REDACTED]"
+    assert (kid.brief, kid.alert_id, kid.alert) == (run.brief, run.alert_id, run.alert)
+    hub.m.pool.save()
+    assert [(r.alert_id, r.brief) for r in _wpool.read(_wpool.where(hub.v.cwd))] == [(path.stem, "SB-7")]
+    kid.wake()
+    assert not kid.alert and not kid.alert_id and kid.brief == "SB-7"
+
+
+def test_an_alert_that_the_hook_brings_has_its_id(hub: _wintop.App) -> None:  # noqa: F811
+    d = {"agent_type": "builder", "session_id": "ab12", "cwd": hub.v.cwd, "agent_id": "a1", "last_assistant_message": "PUSHBACK_ALERT\nno"}
+    _wpool.keep(d)
+    (path,) = out(hub)
+    (run,) = _wpool.read(_wpool.where(hub.v.cwd))
+    assert (run.alert_id, run.alert, run.role) == (path.stem, "PUSHBACK_ALERT\nno", "builder")
+
+
+def test_a_failed_job_with_a_long_pushback_shows_its_exit_code(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    class Cli:
+        def work(self, duty: object, model: str) -> tuple[list[str], dict[str, str]]:
+            dump = "print('PUSHBACK_ALERT'); print('x\\n' * 40); raise SystemExit(3)"
+            return [sys.executable, "-c", dump], {}
+
+        def worked(self, said: str, err: str, writes: bool) -> tuple[str, str, str]:
+            return said.strip(), "", "no cost"
+
+    monkeypatch.setitem(_wteamrun.CLIS, "codex", Cli())
+    r = _wteam.duty(_wteam.defaults(), "builder")
+    assert r
+    role = {"platform": "codex", "model": "m", "text": r.text, "writes": r.writes, "shell": r.shell}
+    text, ok = _wteamrun.run("builder", role, "build", _wteamrun.Job(), lambda: None)
+    assert not ok and "failed (exit code 3)" in text
+    cos = add(hub)
+    say(hub, cos, "the goal")
+    kid = cos.kid("k", role="builder", desc="build")
+    kid.add(chat.Item("text", text))
+    kid.end("failed", text.split("\n")[2])
+    (path,) = out(hub)
+    (run,) = hub.m.pool.runs.values()
+    assert path.name.startswith("too-long-") and path.read_text() == text
+    assert "exit code 3" in run.result and "PushbackTooLong" not in run.result + notes(kid)
+    assert run.alert_id == path.stem
 
 
 @pytest.mark.parametrize(

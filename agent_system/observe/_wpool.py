@@ -74,17 +74,15 @@ class Run:
     # | role: Dr. Eggbot prepared a job, and the role has it
     chief: str = ""
     to: str = ""  # the conversation it was sent to
+    alert: str = ""  # its PUSHBACK_ALERT, masked; "" = none. With it go `brief`, `role` and, as the job, `title`
+    alert_id: str = ""  # the stem of its file in the outbox, "" = it could not be written
+    brief: str = ""  # the id of the brief of the Supervisor it works for (`_wsuper.brief_id`), "" = none
 
 
 # alone on its line, dressed up with anything but letters; a mention within a sentence is none. No part crosses a line: linear
 _DECORATED = re.compile(rf"^(?:[^\w\n]|[\d_])*{_wsuper.ALERT}(?:[^\w\n]|[\d_])*$", re.M)
 _NOTE = re.compile(r"\n\n\[agent-top\] Its files are in the git worktree [^\n]* Nothing was merged\.\s*$")  # `_wtree.note`
 LOST = "[agent-top] the report that was handed over is too long to be kept here and no transcript has it: it did not reach the outbox"
-
-
-def _unconfirmed(folder: str, key: str) -> str:
-    """The mark of a brief that was written to a CLI which ended without naming it."""
-    return os.path.join(folder, f"unconfirmed-{hashlib.sha256(key.encode()).hexdigest()[:16]}")
 
 
 def _alert(text: str) -> bool:
@@ -207,16 +205,23 @@ def known(cwd: str) -> str:
     return "\n".join([f"[agent-top] Results of other agents are in {folder}. {ONLY} The newest:", *names])
 
 
-def _pushback(folder: str, report: str) -> Exception | None:
-    """A PUSHBACK_ALERT goes to the outbox as it is, before anything is added to it or cut; what went wrong, to be shown."""
+def _pushback(folder: str, report: str) -> tuple[Exception | None, str]:
+    """A PUSHBACK_ALERT goes to the outbox as it is, before anything is added to it or cut.
+
+    (what went wrong, to be shown; the id of the alert).
+    """
     if not _alert(report):
-        return None
+        return None, ""
+    bad: Exception | None = None
+    path = ""
     try:
         _private(folder)
-        _wsuper.push(folder, report, masked(report))
-    except (_wsuper.PushbackTooLong, OSError) as e:
-        return e
-    return None
+        path = _wsuper.push(folder, report, masked(report))
+    except _wsuper.PushbackTooLong as e:
+        bad, path = e, e.path
+    except OSError as e:
+        bad = e
+    return bad, os.path.splitext(os.path.basename(path))[0]
 
 
 def keep(d: dict[str, Any]) -> None:
@@ -244,7 +249,8 @@ def keep(d: dict[str, Any]) -> None:
     run = Run(name, agent, sid, who, cwd, began, "claude", model, chat.clip(masked(title), 100), "done", "", time.time())
     folder = where(cwd)
     _private(folder)
-    bad = _pushback(folder, report)
+    bad, run.alert_id = _pushback(folder, report)
+    run.alert = _cut(masked(report)) if _alert(report) else ""
     run.result, run.chief = f"[{bad}]\n{_cut(said)}" if bad else _cut(said), "received"
     _clean(folder)
     _write(folder, name, cwd, [run])
@@ -336,7 +342,8 @@ class Pool:
         key = self._key(conv)
         if key not in self.runs:
             began = time.time() - (time.monotonic() - conv.started)
-            self.runs[key] = Run(key, conv.id, lead, role, conv.cwd, began)
+            brief = (conv.root if isinstance(conv, Kid) else conv).brief
+            self.runs[key] = Run(key, conv.id, lead, role, conv.cwd, began, brief=brief)
             self._dirty.add(conv.cwd)
             over = [k for k, r in self.runs.items() if r.state in OVER and r.chief not in ("waiting", "sent")]
             for old in over[: max(0, len(self.runs) - MEMORY)]:
@@ -362,6 +369,7 @@ class Pool:
     def event(self, conv: chat.Conv, name: str) -> None:
         """From `Model.conv_event`: the end is caught here, since the next turn can begin before anybody looks."""
         if name in ("Start", "SubagentStart"):  # a sub-agent is new, or (`Kid.wake`) goes on
+            conv.alert = conv.alert_id = ""
             if name == "Start":
                 self._run(conv)
             self._begin[self._key(conv)] = conv.items[-1] if conv.items else None
@@ -379,17 +387,17 @@ class Pool:
             return
         folder, _, _, name = self._flying.pop(key)
         if what == "dropped":
-            self.inbox.release(key)
+            self.inbox.drop(folder, key)
             return
+        if what == "taken":
+            chief.brief = _wsuper.brief_id(text)
         if what == "refused":
             chief.add(chat.Item("note", f"Brief {name} refused by a hook: it is not sent again", status="fail"))
         elif what == "unconfirmed":
             why = f"Brief {name} is unconfirmed: the CLI ended without naming it. It is not sent again by itself"
             chief.add(chat.Item("note", why, status="fail"))
         try:
-            if what == "unconfirmed":  # for the note of a later agent-top: the ledger only says that it is consumed
-                open(_unconfirmed(folder, key), "w").close()
-            self.inbox.consume(folder, key, what == "refused")
+            self.inbox.consume(folder, key, what)
         except OSError as e:
             self.why = e.strerror or type(e).__name__
 
@@ -413,7 +421,14 @@ class Pool:
             conv.add(chat.Item("note", LOST, status="fail"))
         # for a job on another CLI `_wteamrun` put its note under the answer: that is not a part of what the role said
         report = _NOTE.sub("", said) if isinstance(conv, Kid) else said
-        if bad := None if isinstance(conv, Kid) and conv.prepares else _pushback(where(run.folder), report):
+        bad = None
+        if not (isinstance(conv, Kid) and conv.prepares) and _alert(report):
+            bad, run.alert_id = _pushback(where(run.folder), report)
+            run.alert = _cut(masked(report))
+            conv.alert, conv.alert_id, conv.brief = run.alert, run.alert_id, run.brief
+        if conv.state == "failed" and isinstance(bad, _wsuper.PushbackTooLong):
+            bad = None  # the job failed, and that is the error to show: what it dumped is kept whole all the same
+        if bad:
             conv.add(chat.Item("note", str(bad), status="fail"))
         if conv.error and conv.error not in said:
             said = f"{conv.error}\n{said}".strip()
@@ -517,10 +532,10 @@ class Pool:
             self.inbox.settle()
         except OSError as e:
             self.why = e.strerror or type(e).__name__
-        for key, (_, chief, _, _) in list(self._flying.items()):
+        for key, (folder, chief, _, _) in list(self._flying.items()):
             if chief not in app.m.roots:  # the conversation is gone, with no event any more
                 del self._flying[key]
-                self.inbox.release(key)
+                self.inbox.drop(folder, key)
         chiefs = {where(r.cwd): r for r in sorted(app.m.roots, key=lambda r: r.started) if r.team and not r.closing}
         for folder, chief in chiefs.items():
             # not after Esc or a failure: it goes with the next turn, never again and again
@@ -529,10 +544,7 @@ class Pool:
             briefs, bad = self.inbox.read(folder)
             for name, text, key in briefs:
                 try:
-                    n = len(bad)
                     if not self.inbox.claim(folder, name, key, bad):
-                        if bad[n:] and os.path.exists(_unconfirmed(folder, key)):
-                            bad[n:] = [f"Brief {name} skipped: unconfirmed, it may or may not have been received; not sent again"]
                         continue
                 except _wsuper.BriefError as e:  # what was taken is not known: nothing more is, or it would be replayed
                     self.inbox.uid = None
@@ -542,6 +554,12 @@ class Pool:
                     continue
                 except OSError as e:  # the ledger cannot be written = not sent, or it would be sent for ever
                     self.why = e.strerror or type(e).__name__
+                    continue
+                try:  # before it is sent: if agent-top is killed now, it is not sent a second time
+                    open(_wsuper.unconfirmed(folder, key), "w").close()
+                except OSError as e:
+                    self.why = e.strerror or type(e).__name__
+                    self.inbox.release(key)
                     continue
                 shown = f"[from the Supervisor: {name}]\n{text}"
                 self._flying[key] = (folder, chief, text, name)  # before it is sent: a process that does not start fails at once

@@ -9,10 +9,12 @@ of the way to the inbox may be a symlink that leads elsewhere.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import time
@@ -31,7 +33,22 @@ class BriefError(ValueError):
 
 
 class PushbackTooLong(ValueError):
-    """A pushback over `PUSHBACK_LINES`; its whole text is in the outbox all the same."""
+    """A pushback over `PUSHBACK_LINES`; its whole text is in the outbox all the same, at `path`."""
+
+    def __init__(self, why: str, path: str) -> None:
+        super().__init__(why)
+        self.path = path
+
+
+def brief_id(text: str) -> str:
+    """The SB-... token of the first line of a brief, else one made of its text."""
+    named = re.search(r"\bSB-[\w-]+", text.split("\n", 1)[0])
+    return named[0] if named else f"B-{hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()[:8]}"
+
+
+def unconfirmed(folder: str, key: str) -> str:
+    """The mark of a brief that is being sent, or was written to a CLI which never named it. It is not sent again."""
+    return os.path.join(folder, f"unconfirmed-{hashlib.sha256(key.encode()).hexdigest()[:16]}")
 
 
 def supervisor_uid(path: str = CONFIG, owner: int = 0) -> int | None:
@@ -89,7 +106,7 @@ class Inbox:
         self._mine: set[tuple[str, str, str]] = set()  # (folder, name, key) taken or said to be consumed
         self.locks: dict[str, IO[str]] = {}  # key -> the lock of a brief that was sent and is not yet received
         self._got: set[str] = set()  # received, also if the ledger could not take it
-        self._owed: dict[str, tuple[str, bool]] = {}  # received while the ledger was locked: key -> (folder, refused)
+        self._owed: dict[str, tuple[str, str]] = {}  # to be written down, the ledger was locked: key -> (folder, how)
 
     def read(self, folder: str) -> tuple[list[tuple[str, str, str]], list[str]]:
         """((name, text, key) of the briefs of a pool, why others are refused: each reason once)."""
@@ -157,8 +174,9 @@ class Inbox:
         return text, json.dumps([st.st_ino, st.st_mtime_ns, hashlib.sha256(raw).hexdigest()])
 
     def claim(self, folder: str, name: str, key: str, said: list[str]) -> bool:
-        """Whether this brief is to be sent; if so it is locked until `consume` or `release`, so that it is sent once. A brief
-        that was taken before this agent-top started, or under another name, is put into `said` once. `BriefError`: the ledger
+        """Whether this brief is to be sent; if so it is locked until `consume` or `drop`, so that it is sent once. A brief
+        that was taken before this agent-top started, or under another name, is put into `said` once; so is one that has the
+        mark of `unconfirmed`, which is consumed here: an agent-top was killed while it sent it. `BriefError`: the ledger
         is damaged. `BlockingIOError`: the ledger or the brief is locked, so it is for a later look.
 
         ponytail: the ledger is a file of our uid, so who can delete it can replay a brief that is still in the inbox. Only
@@ -183,27 +201,39 @@ class Inbox:
                     lock.close()
                     raise
                 self.locks[key] = lock
+        marker = unconfirmed(folder, key)
+        if new and os.path.exists(marker):  # we have its lock: whoever made the mark is gone
+            self.consume(folder, key, "unconfirmed")
+            new = False
         # the name is part of this: a file that was renamed after it was taken is said too
         if not new and (folder, name, key) not in self._mine:
-            said.append(f"Brief {name} skipped: {'refused by a hook' if refused else 'already consumed'}")
+            why = "already consumed"
+            if refused:
+                why = "refused by a hook"
+            elif os.path.exists(marker):
+                why = "unconfirmed, it may or may not have been received; not sent again"
+            said.append(f"Brief {name} skipped: {why}")
         self._mine.add((folder, name, key))
         return new
 
-    def consume(self, folder: str, key: str, refused: bool = False) -> None:
-        """The brief was received, or a hook refused it: it is written down and never sent again."""
+    def consume(self, folder: str, key: str, how: str = "taken") -> None:
+        """It was taken, refused by a hook, or is unconfirmed: it is written down and never sent again."""
         self._got.add(key)
-        self._owed[key] = (folder, refused)
+        self._owed[key] = (folder, how)
         self.settle()
 
     def settle(self) -> None:
         """Write down what is owed. While another agent-top has the ledger, the brief stays locked and a later look tries again."""
         import fcntl  # POSIX only
 
-        for key, (folder, refused) in list(self._owed.items()):
+        for key, (folder, how) in list(self._owed.items()):
             try:
                 with _ledger(os.path.join(os.path.dirname(folder), LEDGER), os.O_WRONLY) as f:
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # never wait on the thread of the screen
-                    f.write(f"{key}\trefused\n" if refused else f"{key}\n")
+                    f.write(f"{key}\trefused\n" if how == "refused" else f"{key}\n")
+                if how != "unconfirmed":  # only after the line is written; that mark stays for the note of a later agent-top
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(unconfirmed(folder, key))
                 os.unlink(_lock_path(folder, key))
             except BlockingIOError:
                 continue
@@ -213,6 +243,12 @@ class Inbox:
                 raise
             del self._owed[key]
             self.release(key)
+
+    def drop(self, folder: str, key: str) -> None:
+        """It was not received: it stays eligible."""
+        with contextlib.suppress(OSError):  # if the mark stays it is not sent again, which is the safe side
+            os.unlink(unconfirmed(folder, key))
+        self.release(key)
 
     def release(self, key: str) -> None:
         """It is no longer on its way."""
@@ -229,8 +265,8 @@ def _lock_path(folder: str, key: str) -> str:
     return os.path.join(os.path.dirname(folder), f"{LEDGER}.{hashlib.sha256(key.encode()).hexdigest()[:16]}")
 
 
-def push(folder: str, report: str, said: str) -> None:
-    """`said`, the masked `report`, as a new file of `<pool>/outbox`. Raises `PushbackTooLong` after it is written."""
+def push(folder: str, report: str, said: str) -> str:
+    """`said`, the masked `report`, as a new file of `<pool>/outbox`: its path. Raises `PushbackTooLong` after it is written."""
     box = os.path.join(folder, "outbox")
     os.makedirs(box, mode=0o700, exist_ok=True)
     n = len(report.splitlines())
@@ -242,7 +278,8 @@ def push(folder: str, report: str, said: str) -> None:
     path = os.path.join(box, f"{kind}-{time.time_ns()}-{os.path.basename(tmp)[5:]}.md")
     os.replace(tmp, path)
     if n > PUSHBACK_LINES:
-        raise PushbackTooLong(f"PushbackTooLong: {n} lines, at most {PUSHBACK_LINES}; the whole text is in {path}")
+        raise PushbackTooLong(f"PushbackTooLong: {n} lines, at most {PUSHBACK_LINES}; the whole text is in {path}", path)
+    return path
 
 
 def handback(path: str) -> str:
