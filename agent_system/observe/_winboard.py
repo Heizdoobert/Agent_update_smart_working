@@ -404,6 +404,8 @@ def _sign(j: Job) -> tuple[str, str, str]:
     """Sign, colour and word of a job's state; the sign always repeats the colour."""
     if j.needs_you:
         return "!", "orange", "needs you"
+    if getattr(j, "alert", ""):  # before "done": a pushback is no good end. Not `needs_you`, which offers [Y] Merge
+        return "!", "red", "pushback"
     if j.state == "failed":
         return "-", "red", "failed"
     if j.state == "stale" or (j.state == "running" and j.quiet is not None):
@@ -535,6 +537,10 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
         left = c.put(y, left, [(f" · {row.where}", "comment" + bg)], tx)
     if j.needs_you:
         what: Line = [(f"needs you: {j.needs_you if isinstance(j.needs_you, str) else j.now}", "orange")]
+    elif alert := getattr(j, "alert", ""):
+        ids = " ".join(filter(None, (getattr(j, "alert_id", ""), getattr(j, "brief", ""))))
+        reason = next((ln.strip() for ln in alert.split("\n") if ln.strip() and "PUSHBACK_ALERT" not in ln), "")
+        what = [(f"PUSHBACK_ALERT {ids} ", "red"), (reason, "red")]
     elif j.state in FINISHED:
         what = [("result: " if j.result else word, "comment"), (j.result, "red" if j.state == "failed" else "")]
     elif turn:
@@ -551,7 +557,8 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     if lines < 2:
         said = "".join(t for t, _ in what).split("\n")[0].removeprefix("now: ").removeprefix("result: ")
         if said and tx - left >= ROOM:
-            c.put(y, left, [(f" · {said}", ("orange" if j.needs_you else "comment") + bg)], tx)
+            tint = "orange" if j.needs_you else "red" if getattr(j, "alert", "") else "comment"
+            c.put(y, left, [(f" · {said}", tint + bg)], tx)
         return
     if ctx and width < 100:
         c.put(y + 1, end - len(ctx), [(ctx, "comment" + bg)], end)

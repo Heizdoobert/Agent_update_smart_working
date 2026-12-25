@@ -1315,7 +1315,7 @@ def lanes(jobs: Sequence[Any]) -> tuple[list[Any], ...]:
     """The columns of the Kanban view; what waits for long is left out."""
     out: tuple[list[Any], ...] = ([], [], [], [])
     for j in jobs:
-        if j.needs_you:
+        if j.needs_you or (getattr(j, "alert", "") and j.new):
             out[2].append(j)
         elif j.state == "running":
             out[1].append(j)
@@ -1330,6 +1330,8 @@ def lanes(jobs: Sequence[Any]) -> tuple[list[Any], ...]:
 def state_of(kind: str, jobs: Sequence[Any]) -> str:
     """What a role is doing: what needs you goes before what runs, and that before what is done."""
     mine = [j for j in jobs if getattr(j, "group", "") == TEAM[kind][0]]
+    if any(getattr(j, "alert", "") and j.new for j in mine):
+        return "failed"
     if any(j.needs_you for j in mine):
         return "needs"
     if any(j.state == "running" for j in mine):
@@ -1361,6 +1363,7 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
             pipe.append((" ➔ " if c.w >= 90 else "➔", "purple" if i == len(PIPELINE) - 1 else "cyan"))
         pipe += [(name + " ", style), (sign, colour if state != "running" else style)]
     needs = sum(bool(j.needs_you) for j in jobs)
+    pushed = sum(bool(getattr(j, "alert", "")) and j.new for j in jobs)
     # sessions that ended their turn and that nobody opened since; the results of helpers are for their lead
     turns = sum(j.new and (wb._own(j) or bool(getattr(j, "turn", ""))) for j in jobs)
     steps = [p for j in jobs if (p := getattr(j, "progress", None)) and p[1]]
@@ -1373,6 +1376,7 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
         "title": [("⚡", "gold"), (" AGENT HUB", "cyanb")],
         "repo": [("📁 " + repo, "")],
         "branch": [(f" ({branch})", "comment")],
+        "push": [(f"{pushed} PUSHBACK", "redb")] if pushed else [],
         "pipe": pipe,
         "need": [(f"{needs} NEED YOU", "goldb") if needs else ("0 need you", "dim")],
         "turn": [(f"{turns} your turn", "purpleb")] if turns else [],
@@ -1883,6 +1887,8 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
         if bg:
             c.raw(y, x, " " * width, "base_row")
         kind = "needs" if j.needs_you else j.state if j.state in SIGNS else "done" if j.state in wb.FINISHED else "idle"
+        if getattr(j, "alert", "") and not j.needs_you:
+            kind = "failed"
         sign, style = SIGNS[kind]
         secs = wb._secs(j, dt.datetime.now(dt.UTC))
         tail = f" {wb._ago(secs) if secs is not None else '':>6}"

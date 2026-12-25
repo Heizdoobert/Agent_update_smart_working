@@ -22,7 +22,7 @@ if sys.platform != "win32":
     import fcntl
 from test_wpool import KEY, add, app, chief, config, end, got, hub, job, press, say  # noqa: F401
 
-from agent_system.observe import _wclaude, _winlive, _wintop, _wpool, _wsuper, _wteam, _wteamrun, _wtrans, chat
+from agent_system.observe import _wclaude, _whub, _winboard, _winlive, _wintop, _wpool, _wsuper, _wteam, _wteamrun, _wtrans, chat, top
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: intake is off on Windows")
 linux = pytest.mark.skipif(sys.platform != "linux", reason="intake needs /proc to see the mount of a file")
@@ -975,3 +975,51 @@ def test_a_brief_of_the_supervisor_that_is_not_received_is_said(hub: _wintop.App
     cos._unqueue()
     assert "ask the Supervisor again" in notes(cos) and not hub.m.pool._flying
     assert not list(Path().glob("unconfirmed-*"))
+
+
+# -- the pushback on the board -------------------------------------------------
+
+
+def helper(hub: _wintop.App, said: str, role: str = "builder") -> _winlive.Live:  # noqa: F811
+    """A Chief of Staff with the brief SB-7 and a helper that ended with that answer, long ago enough to be folded."""
+    cos = add(hub)
+    say(hub, cos, "the goal")
+    cos.brief = "SB-7"
+    kid = cos.kid("k", role=role, desc="build it")
+    kid.add(chat.Item("text", said))
+    kid.end()
+    hub.enter("")
+    hub.pump()
+    hub.m.active[kid.id] = (hub.m.active[kid.id][0], time.monotonic() - _wintop.FRESH - 1)
+    return cos
+
+
+def job_of(hub: _wintop.App, title: str = "build it") -> _wintop.Job:  # noqa: F811
+    return next(j for j in hub.m.jobs() if j.description == title)  # type: ignore[return-value]
+
+
+def test_a_pushback_is_red_on_the_board(hub: _wintop.App) -> None:  # noqa: F811
+    helper(hub, "PUSHBACK_ALERT\nthe spec is wrong")
+    j = job_of(hub)
+    (run,) = hub.m.pool.runs.values()
+    assert j.new and not j.needs_you and (j.alert_id, j.brief) == (run.alert_id, "SB-7")
+    assert _winboard._sign(j) == ("!", "red", "pushback") and j.id in [x.id for x in hub.m.live(hub.m.jobs())]
+    assert j.id in [x.id for x in _whub.lanes(hub.m.jobs())[2]]
+    assert _whub.state_of("builder", hub.m.jobs()) == "failed"
+    text = top.plain(hub.draw(45, 200), 45, 200)
+    assert f"PUSHBACK_ALERT {run.alert_id} SB-7 the spec is wrong" in text and "1 PUSHBACK" in text
+    assert "1 PUSHBACK" in top.plain(hub.draw(24, 60), 24, 60)
+    hub.hub.kanban, hub.v.sel = True, j.id
+    card = top.plain(hub.draw(45, 160), 45, 160)
+    assert not hub.hub._card() and "Y" not in hub.hub.keys() and "N" not in hub.hub.keys() and "Merge" not in card
+    hub.m.looked[j.id] = j.token  # opened
+    assert not job_of(hub).new and _winboard._sign(job_of(hub))[1] == "red"
+    assert "PUSHBACK" not in top.plain(hub.draw(45, 200), 45, 200).split("\n")[0]
+
+
+def test_a_plain_helper_that_is_done_is_no_pushback(hub: _wintop.App) -> None:  # noqa: F811
+    helper(hub, "done, all green")
+    j = job_of(hub)
+    assert not j.alert and not j.new and _winboard._sign(j)[2] == "done" and not _whub.lanes(hub.m.jobs())[2]
+    assert j.id not in [x.id for x in hub.m.live(hub.m.jobs())] and _whub.state_of("builder", hub.m.jobs()) == "done"
+    assert "PUSHBACK" not in top.plain(hub.draw(45, 200), 45, 200)

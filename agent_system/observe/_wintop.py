@@ -214,6 +214,9 @@ class Job(top.Job):
     result: str = ""
     new: bool = False  # finished and not looked at yet
     needs_you: str = ""
+    alert: str = ""  # its PUSHBACK_ALERT, masked; with it `alert_id` and `brief`, as `_wpool.Run` has them
+    alert_id: str = ""
+    brief: str = ""
     used: int = 0  # tokens in its context; 0 = not known
     turn: str = ""  # a session from elsewhere whose turn ended: what it said last
     old: bool = False  # idle or stale for long
@@ -458,7 +461,8 @@ class Model(top.Model):
         depth = 0  # of the job last taken: what stands above it with a smaller one is its lead
         for j in cast("list[Job]", reversed(jobs)):
             own = j.conv is not None and not isinstance(j.conv, Kid)
-            if j.depth < depth or own or j.state == "running" or j.needs_you or j.id == keep or self.background(j.row):
+            alerted = bool(j.alert) and j.new  # a pushback that nobody has seen
+            if j.depth < depth or own or j.state == "running" or j.needs_you or alerted or j.id == keep or self.background(j.row):
                 out.append(j)
                 depth = j.depth
         return out[::-1]
@@ -519,7 +523,10 @@ class Model(top.Model):
             quiet=silent if silent > limit and not asks else None,
             idle=0.0 if running else silent,
             result=result,
-            new=done and fresh and self.looked.get(c.id) != token,
+            new=done and (fresh or bool(c.alert)) and self.looked.get(c.id) != token,
+            alert=c.alert,
+            alert_id=c.alert_id,
+            brief=c.brief,
             needs_you=chat.clean(needs),
             platform=c.backend.name,
             tools=len(tools),
@@ -2496,7 +2503,8 @@ class App(top.App):
                     row = cast(dict[str, Any], j.row)
                     fresh = _epoch(row.get("ended_at") or row.get("updated_at")) >= self.m.born
                 if fresh:
-                    news.append(f"{j.description[:40]}: {'finished' if end == 'done' else 'failed'}")
+                    how = "pushback" if j.alert else "finished" if end == "done" else "failed"
+                    news.append(f"{j.description[:40]}: {how}")
             told[j.id] = end, False
         self.told = told
         quiet, self._heard = not self._heard, self.m.loaded
