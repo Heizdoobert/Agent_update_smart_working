@@ -1501,11 +1501,6 @@ class App(top.App):
             else:
                 self.v.msg = "/steps works in a session: Enter on a row opens one"
 
-        def supervisor() -> None:
-            if sup := self.supervisor():
-                self.v.only_run = self.hub.only = False  # else its row may be hidden on the way back
-                self.enter(sup.id)
-
         return {
             "cd": ("folder of new conversations", lambda: None),
             "changes": ("Flow: the changes in the folder of the marked row", flow(1)),
@@ -1520,7 +1515,7 @@ class App(top.App):
             "start": ("new conversation: platform, model, folder, playbook", self._pick_open),
             "steps": ("the steps of this session, or its text", steps),
             "stop": ("stop this session or the marked row", self.stop_row),
-            "supervisor": ("talk to the Supervisor: no tools, its briefs wait for your Approve", supervisor),
+            "supervisor": ("talk to the Supervisor: no tools, its briefs wait for your Approve", self.hub.open_supervisor),
             "team": ("the roles of the team, their models and prompts", team),
             "trace": ("Flow: what the reviewer checked", flow(2)),
         }
@@ -1740,6 +1735,10 @@ class App(top.App):
         v = self.v
         if self.current_ask():
             v.msg = "a request waits: answer it first"
+            return
+        if self.hub.area == "supervisor" and not v.chat:
+            if sup := self.supervisor():
+                self._tune_conv(sup)
             return
         if self.hub.chatting and not v.chat:
             job = self.selected()

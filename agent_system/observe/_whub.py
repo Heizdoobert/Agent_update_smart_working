@@ -38,7 +38,7 @@ PIPELINE = (
 )
 KINDS = tuple(SHORT)
 # who has the keys; "input" is the text box and, while it is empty, the list above it
-AREAS = ("input", "platforms", "roles", "tabs", "binding", "gate")
+AREAS = ("input", "platforms", "supervisor", "roles", "tabs", "binding", "gate")
 TABS = ("Flow", "Diff/Term", "QA Trace", "Kanban")
 ROWS = {
     "switch": "on or off",
@@ -607,6 +607,7 @@ class Hub:
         self.pool = False  # its results are shown in place of the list
         self.scroll = 0  # of the tabs 2 and 3
         self.platform = 0
+        self.sup_shown = False  # the left panel of the last frame had the whole row of the Supervisor
         self.role = KINDS.index("builder")  # whose binding is shown
         self.only = False  # the middle shows that role alone
         self.face = 0  # of the chat of that role: 0 = Chat, 1 = Diff
@@ -1124,11 +1125,13 @@ class Hub:
         """Up and Down: inside a panel, and from its first or last row to the next one."""
         if self.area == "platforms":
             if self.platform + step >= len(self.scan.rows):
-                self.area = "roles"
+                self.area = "supervisor"
             self.platform = max(0, min(len(self.scan.rows) - 1, self.platform + step))
+        elif self.area == "supervisor":
+            self.area = "platforms" if step < 0 else "roles"
         elif self.area == "roles":
             if self.role + step < 0:
-                self.area = "platforms"
+                self.area = "supervisor"
             elif self.role + step < len(KINDS):
                 self.role, self.only = self.role + step, True
                 self.scroll = self.app.v.scroll = 0
@@ -1176,7 +1179,7 @@ class Hub:
             self.area = "roles" if step < 0 else "binding"
         elif self.area == "roles" and step > 0:
             self.show_team()
-        elif self.area in ("platforms", "roles"):
+        elif self.area in ("platforms", "supervisor", "roles"):
             self.area = "input" if step > 0 else self.area
         elif self.area == "input":
             before = self._marked()
@@ -1201,6 +1204,8 @@ class Hub:
         app, v = self.app, self.app.v
         if self.area == "platforms":
             self.open(self.scan.rows[self.platform].name)
+        elif self.area == "supervisor":
+            self.open_supervisor()
         elif self.area == "roles":
             self.show_team()
         elif self.area == "tabs":
@@ -1234,6 +1239,15 @@ class Hub:
                     v.msg += ". Nobody checks the work now"
             else:
                 app.team = _wteam.Editor(app, self.cfg, self.kind, kind)
+
+    def open_supervisor(self) -> None:
+        """Its conversation, the one with the oldest brief that waits first. It answers no request."""
+        app = self.app
+        roots = getattr(app.m, "roots", ())
+        held = [ask for root in roots for ask in root.asks if ask.held]
+        if target := min(held, key=lambda ask: ask.since).who if held else app.supervisor():
+            app.v.only_run = self.only = False  # else its row may be hidden on the way back
+            app.enter(target.id)
 
     def open_row(self) -> None:
         app = self.app
@@ -1501,8 +1515,70 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
     return y - at
 
 
-def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> None:
+def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> int:
+    """The Supervisor, outside the team, above the roles; the rows used. A low window cuts it before a role."""
     y, x, height, width = r
+    app, mine, end = hub.app, hub.area == "supervisor", x + width
+    for per in (3, 2, 1):
+        used = 1 + gap + per + gap
+        if height - used - 1 - gap >= per * len(KINDS) + 1:
+            break
+    else:
+        if not mine:
+            return 0
+        gap, per, used = 0, 1, 2  # it has the keys: it has to be seen
+    roots = getattr(app.m, "roots", ())
+    sup = next((root for root in roots if root.supervisor and not root.closing), None)
+    if any(getattr(j, "alert", "") and j.new for j in jobs):
+        sign, word, style = "failed", "pushback", "red"
+    elif any(ask.held for root in roots for ask in root.asks):
+        sign, word, style = "needs", "brief waiting", "gold"
+    elif not sup:
+        sign, word, style = "idle", "not open", "comment"
+    elif sup.state == "failed":
+        sign, word, style = "failed", "failed", "red"
+    elif sup.state == "running":
+        sign, word, style = "running", "working", ""
+    else:
+        sign, word, style = "idle", "idle", "comment"
+    c.put(y, x + 1, _title("SUPERVISOR", "purple", mine), end)
+    y += 1 + gap
+    bg = "_sel" if mine else ""
+    if mine:
+        c.raw(y, x, " " * width, "base" + bg)
+    mark, colour = SIGNS[sign]
+    tag = "[Claude]"
+    at = c.put(
+        y,
+        x + 1,
+        [(mark + " ", (colour if not mine or colour != "dim" else "comment") + bg), (word, style + bg)],
+        end - len(tag) - 1,
+    )
+    c.put(y, end - len(tag) - 1, [(tag, "comment" + bg)], end)
+    model, effort = wb.model_of(sup), sup.effort if sup else ""
+    folder = _wpool.cos_folder(app, app.v.cwd)
+    if per == 3:
+        below = [wb.setup_of(model, effort), wb.tail(folder, width - 4)]
+    elif per == 2:
+        what = f"{model or 'default'}/{clean(effort) or 'default'}"
+        below = [f"{what} {wb.tail(folder, max(6, width - 5 - wid(what)))}"]
+    else:
+        below = []
+        if model and at + wid(model) + 1 < end - len(tag) - 1:
+            c.put(y, at + 1, [(model, "comment" + bg)], end)
+    for text in below:
+        y += 1
+        if mine:
+            c.raw(y, x, " " * width, "base" + bg)
+        c.put(y, x + 3, [(wb._cut(text, width - 4), "comment" + bg)], end)
+    hub.sup_shown = per > 1
+    return used
+
+
+def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> None:
+    used = _sup_row(c, hub, r, gap, jobs)
+    y, x, height, width = r
+    y, height = y + used, height - used
     mine, end = hub.area == "roles", x + width
     c.put(y, x + 1, _title("TEAM ROLES (PLAYBOOK)", "purple", mine), end)
     y += 1 + gap
@@ -1515,7 +1591,7 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
     per = 3 if room >= 3 * len(KINDS) else 2 if room >= 2 * len(KINDS) else 1  # rows of a role
     first = _first(hub.role, len(KINDS), room)
     for i, kind in enumerate(KINDS[first : first + room], first):
-        me, on = i == hub.role, hub.cfg[kind]["active"]
+        me, on = i == hub.role and hub.area != "supervisor", hub.cfg[kind]["active"]
         bg = "_sel" if me else ""
         if me:
             c.raw(y, x, " " * width, "base" + bg)
@@ -1546,7 +1622,7 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
 
 def _left(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any], one: bool) -> None:
     y, x, height, width = r
-    c.box(y, x, height, width, "active" if hub.area in ("platforms", "roles") else "border", [], [])
+    c.box(y, x, height, width, "active" if hub.area in ("platforms", "supervisor", "roles") else "border", [], [])
     y, x, height, width = y + 1, x + 1, height - 2, width - 2
     if one or height < len(hub.scan.rows) + len(KINDS) + 3:  # not both: the one that has the keys
         inner, gap = (y, x, height, width), int(height >= 12)
@@ -2302,6 +2378,7 @@ def _hints(app: Any) -> Line:
         does = "" if entry[0] == "find" else "[Enter] Start it" if starts else "[Enter] Change"
         keys = {
             "platforms": ["[↑↓] Choose", act, "[→] Back to the list"],
+            "supervisor": ["[↑↓] Choose", "[Enter] Open", "[Esc] Back to the list"],
             "roles": ["[↑↓] Choose", "[→] BINDING: model, prompt", "[Esc] Back to the list"],
             "tabs": ["[←→] View", "[↓] Into it"],
             "binding": ["[↑↓] Choose", does, "[Esc] Clear the search" if hub.find else "[Esc] Back"],
@@ -2325,6 +2402,7 @@ def _hints(app: Any) -> Line:
 def draw(app: Any, h: int, w: int) -> list[Any]:
     v, hub = app.v, app.hub
     v.cursor, v.caret, v.spots = (0, 0), False, []
+    hub.sup_shown = False
     hub.small = h < 14 or w < 60
     if hub.small:
         small = clip(f"terminal too small ({w}x{h}), need 60x14. Ctrl+C twice quits", w)
@@ -2431,6 +2509,7 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
 
 def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
     """The area of the Supervisor, on top of the middle: the link, the brief that waits or runs, the newest pushback not seen.
+    The link is left out while the left panel has it.
     Each row leads to its conversation. Returns the rows it took; 0 if there is nothing to tell of or the window is low."""
     y, x, height, width = r
     roots = getattr(app.m, "roots", ())
@@ -2440,15 +2519,16 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
     if height < 12 or not (sup or getattr(inbox, "uid", None) is not None or alerted):
         return 0
     rows: list[tuple[str, Line]] = []
-    state: Line = [("○ not started: /supervisor", "comment")]
-    if sup and sup.state == "failed":
-        state = [("✖ failed", "red")]
-    elif sup:
-        state = [(f"● {sup.backend.name} #{sup.n} {sup.state}", "")]
-    rows.append((sup.id if sup else "", [("SUPERVISOR ", "purpleb"), *state]))
-    setup = wb.setup_of(wb.model_of(sup), sup.effort if sup else "")
-    folder = wb.tail(_wpool.cos_folder(app, app.v.cwd), width - wid(setup) - 5)
-    rows.append((sup.id if sup else "", [(f"  {setup} · {folder}", "comment")]))
+    if not app.hub.sup_shown:
+        state: Line = [("○ not started: /supervisor", "comment")]
+        if sup and sup.state == "failed":
+            state = [("✖ failed", "red")]
+        elif sup:
+            state = [(f"● {sup.backend.name} #{sup.n} {sup.state}", "")]
+        rows.append((sup.id if sup else "", [("SUPERVISOR ", "purpleb"), *state]))
+        setup = wb.setup_of(wb.model_of(sup), sup.effort if sup else "")
+        folder = wb.tail(_wpool.cos_folder(app, app.v.cwd), width - wid(setup) - 5)
+        rows.append((sup.id if sup else "", [(f"  {setup} · {folder}", "comment")]))
     held = [ask for root in roots for ask in root.asks if ask.held]
     running = next((root for root in roots if root.team and root.brief and root.state == "running"), None)
     if held:

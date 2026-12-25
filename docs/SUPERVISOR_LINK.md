@@ -26,6 +26,10 @@ a restart, ask again. Resuming that session from `/history` gives an ordinary se
 
 ## The area on the board
 
+The left panel always has a `SUPERVISOR` row above the team roles: its state, model, effort and the folder whose CoS gets its
+briefs. Enter opens its conversation or the brief that waits, Alt+P sets model and effort; a low window leaves it out before a
+role. While that row is whole, the area above the list leaves out the Supervisor session.
+
 Flow shows up to three rows above the list, once there is a Supervisor, a Supervisor uid or a pushback, and the window is high
 enough: the Supervisor session, the brief that waits (`WAITING_HUMAN_APPROVAL`) or runs, and the newest pushback not seen. A
 click on a row opens its conversation.

@@ -1105,16 +1105,16 @@ def test_the_area_of_the_supervisor(hub: _wintop.App, h: int, w: int) -> None:  
 
     hub.m.pool.inbox.uid = None
     add(hub)
-    assert "SUPERVISOR" not in shot()  # nothing to tell of
+    assert "SUPERVISOR ●" not in shot() and "PUSHBACK_ALERT" not in shot()  # nothing to tell of
     told(hub, OWN)
     helper(hub, "PUSHBACK_ALERT\nno")
     hub.enter("")
     (run,) = hub.m.pool.runs.values()
     text = shot()
     if h < 20:
-        assert "SUPERVISOR" not in text
+        assert "SUPERVISOR ●" not in text
         return
-    assert "SUPERVISOR ● claude #" in text and "WAITING_HUMAN_APPROVAL SB-7" in text
+    assert ("SUPERVISOR ● claude #" in text) != hub.hub.sup_shown and "WAITING_HUMAN_APPROVAL SB-7" in text
     assert f"PUSHBACK_ALERT {run.alert_id} · SB-7" in text
     sup = hub.supervisor()
     assert sup
@@ -1133,7 +1133,7 @@ def test_the_area_names_a_brief_that_runs_and_a_link_from_outside(hub: _wintop.A
     assert "brief SB-9" not in top.plain(hub.draw(45, 160), 45, 160)  # no Supervisor, no uid, no alert: nothing
     hub.m.pool.inbox.uid = os.getuid() + 1
     text = top.plain(hub.draw(45, 160), 45, 160)
-    assert "○ not started: /supervisor" in text and f"brief SB-9 running · CoS #{cos.n}" in text
+    assert "○ not open" in text and "not started" not in text and f"brief SB-9 running · CoS #{cos.n}" in text
 
 
 # -- model, effort and folder of each role --------------------------------------
@@ -1176,3 +1176,45 @@ def test_every_role_shows_its_model_effort_and_folder(hub: _wintop.App) -> None:
     text = top.plain(hub.draw(45, 60), 45, 60)
     assert "haiku-5-5 · effort low" in text and "sonnet · effort default" in text
     assert "agent-top/super" not in text  # the Supervisor is no role of the team
+
+
+# -- the row of the Supervisor in the left panel --------------------------------
+
+
+def test_the_supervisor_row_stands_above_the_roles_and_opens(hub: _wintop.App) -> None:  # noqa: F811
+    def shot() -> str:
+        return top.plain(hub.draw(45, 160), 45, 160)
+
+    for own in hub.hub.cfg.values():
+        own["active"] = False
+    text = shot()
+    assert text.index("SUPERVISOR") < text.index("○ not open") < text.index("TEAM ROLES")
+    hub.hub.area, hub.hub.role = "roles", 0
+    hub.feed(["UP"])
+    assert hub.hub.area == "supervisor"
+    hub.supervisor().backend.efforts = ("low", "high")  # type: ignore[union-attr]  # as claude has
+    hub.feed(["\x1b", "p"])
+    assert hub.picker and hub.picker.who.startswith("claude #"), hub.v.msg  # Alt+P, as on a role
+    hub.picker = None
+    told(hub, OWN)
+    cos = add(hub)
+    hub.enter("")
+    assert "◈ brief waiting" in shot()
+    hub.hub.area = "supervisor"
+    hub._entered = 0.0
+    press(hub, "\r")
+    sup = hub.supervisor()
+    assert sup and hub.v.chat and hub.v.target == sup.id and asked(hub) and not got(hub, cos)
+
+
+def test_a_low_window_cuts_the_supervisor_before_a_role(hub: _wintop.App) -> None:  # noqa: F811
+    hub.hub.area = "roles"
+    seen = set()
+    for n in range(len(_whub.KINDS)):
+        hub.hub.role = n
+        text = top.plain(hub.draw(14, 160), 14, 160)
+        assert "SUPERVISOR" not in text
+        seen |= {kind for kind in _whub.KINDS if _whub.SHORT[kind] in text.split("TEAM ROLES", 1)[1]}
+    assert seen == set(_whub.KINDS)
+    hub.hub.area = "supervisor"
+    assert "○ not open" in top.plain(hub.draw(14, 160), 14, 160)  # it has the keys
