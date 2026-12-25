@@ -33,6 +33,7 @@ from agent_system.observe import (
     _wrole,
     _wsuper,
     _wteam,
+    _wtele,
     _wusage,
     chat,
     redact,
@@ -173,11 +174,6 @@ def _first_line(text: str) -> str:
 def _tally(todos: chat.Todos | None) -> tuple[int, int] | None:
     """(finished, all) of an agent's own task list."""
     return (sum(s == "completed" for s, _ in todos.values()), len(todos)) if todos else None
-
-
-def _visible(line: str) -> str:
-    """A request is shown as it will run: what `chat.clean` would swallow whole (escape sequences) stays readable."""
-    return line.removesuffix("\r").replace("\x1b", "␛").replace("\r", "␍")
 
 
 @functools.lru_cache(maxsize=4096)
@@ -814,6 +810,8 @@ class App(top.App):
         self.hub = _whub.Hub(self)
         self.bar = _wbar.Bar(self)
         self.usage = _wusage.Usage(m)
+        self.tele: _wtele.Bridge | None = None  # `run` starts it
+        self.tele_why = ""
         self.armed: tuple[Any, float] | None = None  # what a second press does: (key, screen), and when it was announced
         self.begun = ""  # the row that was marked when the text in Flow was begun
         self.killed = ""  # what Ctrl+K, U or W took last
@@ -1515,7 +1513,7 @@ class App(top.App):
             "start": ("new conversation: platform, model, folder, playbook", self._pick_open),
             "steps": ("the steps of this session, or its text", steps),
             "stop": ("stop this session or the marked row", self.stop_row),
-            "supervisor": ("talk to the Supervisor: no tools, its briefs wait for your Approve", self.hub.open_supervisor),
+            "supervisor": ("talk to the Supervisor: no tools, its briefs wait for your Approve; help = Telegram", self.hub.open_supervisor),
             "team": ("the roles of the team, their models and prompts", team),
             "trace": ("Flow: what the reviewer checked", flow(2)),
         }
@@ -1536,12 +1534,23 @@ class App(top.App):
         if name == "cd":
             v.buf = text = "/cd " + text[m.end() :]
             super().send()
+        elif name == "supervisor" and text[m.end() :].strip() == "help":
+            self._drop_text()
+            self.telegram_help()
         elif text[m.end() :].strip():
             v.msg = f"/{m[1]} takes nothing after its name"
         else:
             self._drop_text()
             own[name][1]()
         return True
+
+    def telegram_help(self) -> None:
+        """`/supervisor help`: whether Telegram is on and how to set it up, as a note in the Supervisor conversation."""
+        said = _wtele.help_text(self.tele, self.tele_why)
+        if sup := self.supervisor():
+            sup.add(chat.Item("note", said))
+            self.hub.open_supervisor()
+        self.v.msg = said.split("\n")[0]
 
     def stop_row(self) -> None:
         """`/stop`: the turn of a conversation started here; a background session as a whole, after a question."""
@@ -1676,7 +1685,7 @@ class App(top.App):
         text = [*about, *([""] if about else []), *ask.body.split("\n")]
         choices = () if ask.question else ("Deny", "Approve" if ask.held else "Allow once")
         keys = "type the answer, Enter sends it   Esc interrupts" if ask.question else "↑/↓ to choose, then Enter"
-        return _winboard.Panel(title, [_visible(x) for x in text], keys, len(self._asks_here()), choices, self.ask_row)
+        return _winboard.Panel(title, [_winboard._visible(x) for x in text], keys, len(self._asks_here()), choices, self.ask_row)
 
     def panel_drawn(self, first: int, stop: int, total: int, width: int) -> None:
         """The board drew these rows of `panel()`. The request counts as shown once every row was drawn, wrapped at one width."""
@@ -2628,6 +2637,8 @@ class App(top.App):
         changed |= self.usage.dirty
         self.usage.dirty = False
         changed |= self.m.pool.pump(self)
+        if self.tele:
+            changed |= self.tele.pump(self)
         self._stamp()
         for r in self.m.roots:
             if r.commands:
@@ -3001,5 +3012,7 @@ def run(args: argparse.Namespace) -> int:
         app.beep = curses.beep
     app.hub.start()
     app.usage.start()
+    app.tele, app.tele_why = _wtele.start()
+    app.v.msg = app.tele_why or app.v.msg
     top.run_tui(app)
     return 0

@@ -1025,6 +1025,11 @@ def _row_text(para: str, a: int, b: int) -> str:
     return clean(para[a:b].replace("\t", " "))
 
 
+def _visible(line: str) -> str:
+    """A request is shown as it will run: what `chat.clean` would swallow whole (escape sequences) stays readable."""
+    return line.removesuffix("\r").replace("\x1b", "␛").replace("\r", "␍")
+
+
 def _reveal(line: str) -> str:
     """A permission request hides nothing: what `clean` would drop is named instead."""
     return "".join(

@@ -65,6 +65,40 @@ it. What it answers can hold a brief, which is asked for like any other.
 - `<pool>` is `~/.config/agent-top/pool/<first 16 hex of sha256 of the real path of the work folder>` (under
   `$XDG_CONFIG_HOME` if set).
 
+## Telegram
+
+Optional, `agent_system/observe/_wtele.py`, stdlib only, no inbound port (long polling). It runs only while agent-top is open.
+Every waiting brief and every `PUSHBACK_ALERT` goes to your own bot; a brief has Approve and Deny. `/supervisor help` says
+whether it is on and shows these steps.
+
+1. Message `@BotFather`: `/newbot`, and take the token. Open the new bot, press Start and send it one message.
+2. `install -m 600 /dev/null ~/.config/agent-top/telegram.json` (under `$XDG_CONFIG_HOME` if set), and write into it with an
+   editor `{"token": "<the token>", "chat_id": <your id>}`. `/supervisor help` shows a command that prints the id and keeps
+   the token out of the command line.
+3. Restart agent-top. Without the file it is off. A file that is a symlink, not yours, or readable by group or others is
+   refused and said once.
+
+What is enforced:
+
+- Only a button pressed by `chat_id` in its private chat with the bot counts. Everything else, all text included, is dropped
+  without an answer. Updates queued before the start are discarded.
+- Each request has a random single-use nonce bound to its exact text. A brief that was answered, denied, sent or replaced by
+  a new version of its id cannot be approved. Approve does what the key in the dialog does (`Live.answer`), and the dialog
+  closes. Different briefs that wait at the same time can each be approved, as on the screen.
+- The whole text is sent, hidden characters named as in the dialog, in as many messages as needed, buttons on the last one.
+  There is **only Deny** if masking changed the text (what you read is not what the CoS gets; this can be a false alarm on
+  words like `token=`) or if a part failed to send. Then approve on agent-top.
+- Pushbacks are sent once, without buttons, at most 64 KiB (the outbox has the whole text).
+
+Limits:
+
+- Telegram and its servers see the masked text. Masking knows common secret shapes only.
+- A process of your uid, also a role that runs a shell, can read `telegram.json` (and with the token read the messages, send
+  you false ones or edit a sent one so that it no longer shows what its button approves) or replace it (your briefs then go
+  to another bot, and its owner can approve them). The checks of the file do not stop that.
+- One agent-top per bot: two of them take each other's button presses.
+- After a long network failure a brief may not reach the phone; it still waits on agent-top.
+
 ## Setup, by the operator (agent-top never does this)
 
 ```sh

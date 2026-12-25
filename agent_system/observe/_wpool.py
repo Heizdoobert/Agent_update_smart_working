@@ -321,6 +321,7 @@ class Pool:
         self.alerts: dict[str, Run] = {}  # row id -> the pushback of a sub-agent of a session outside agent-top
         self._push: dict[str, Run] = {}  # alert id -> a pushback that the Supervisor has not been told yet
         self._queued: set[str] = set()  # alert ids, so that it is told once
+        self.alerted: list[Run] = []  # those that Telegram has not been given yet (`_wtele`)
         self._stamps: dict[str, int] = {}  # pool folder -> its mtime when it was read for those
         self._watched = 0.0
         self.inbox = _wsuper.Inbox()  # reads who the Supervisor is once, now
@@ -487,6 +488,7 @@ class Pool:
         if run.alert and key not in self._queued:
             self._queued.add(key)
             self._push[key] = run
+            self.alerted.append(run)
 
     def _watch(self, app: Any) -> bool:
         """The pushbacks that the hook wrote for sessions outside agent-top, ended since it started. True = one is new or gone."""
