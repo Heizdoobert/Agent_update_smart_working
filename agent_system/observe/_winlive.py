@@ -173,6 +173,7 @@ class Ask:
     question: bool = False  # it wants typed text, not only a yes or no
     held: bool = False  # only a key press answers it: Esc, quit and a dead CLI leave it
     since: float = dataclasses.field(default_factory=time.monotonic)
+    detail: Callable[[], list[str]] | None = None  # lines that are read anew each time the request is drawn
 
 
 def _never_headless(state: str) -> str:

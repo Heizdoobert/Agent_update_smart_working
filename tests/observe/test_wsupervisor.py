@@ -1134,3 +1134,45 @@ def test_the_area_names_a_brief_that_runs_and_a_link_from_outside(hub: _wintop.A
     hub.m.pool.inbox.uid = os.getuid() + 1
     text = top.plain(hub.draw(45, 160), 45, 160)
     assert "○ not started: /supervisor" in text and f"brief SB-9 running · CoS #{cos.n}" in text
+
+
+# -- model, effort and folder of each role --------------------------------------
+
+
+def test_every_role_shows_its_model_effort_and_folder(hub: _wintop.App) -> None:  # noqa: F811
+    cos = add(hub)
+    hub.enter(cos.id)
+    assert "claude #1 · CoS · model default · effort default · " in hub.header()
+    cos.model, cos.effort, cos.extra = "claude-opus-4-8-20260101", "high", ["--model", "sonnet"]
+    cos.cwd = "/srv/a/very/long/way/to/the/project"
+    hub.header_width = 52
+    line = hub.header()
+    hub.header_width = 200
+    assert chat.wid(line) <= 52 and "opus-4-8 · effort high · …" in line and line.endswith("project")  # reported wins
+    cos.model, cos.effort, cos.cwd = "", "", hub.v.cwd
+    assert "sonnet · effort default" in hub.header()  # asked for
+
+    hub.enter("")
+    told(hub, OWN)
+    sup = hub.supervisor()
+    assert sup
+    hub.enter("")
+    assert _winboard.tail(cos.cwd, 12)[1:] in top.plain(hub.draw(45, 60), 45, 60).split("SUPERVISOR", 1)[1]
+    hub.enter(sup.id)
+    hub.header_width = 52
+    assert "Supervisor · default · effort default · …" in hub.header()
+    hub.header_width = 200
+    assert "Supervisor" in hub.header() and hub.header().endswith(top._tilde(cos.cwd))  # not its own empty folder
+    show(hub)
+    panel = hub.panel()
+    assert panel
+    assert panel.lines[1:4] == [f"CoS: claude #{cos.n}", "sonnet · effort default", f"folder: {_winboard.tail(cos.cwd, 40)}"]
+    cos.model, cos.effort = "claude-haiku-5-5", "low"  # read anew, also while the brief waits
+    assert "haiku-5-5 · effort low" in hub.panel().lines  # type: ignore[union-attr]
+    assert not got(hub, cos)  # nothing went without the key
+
+    hub.enter("")
+    hub.hub.area = "roles"
+    text = top.plain(hub.draw(45, 60), 45, 60)
+    assert "haiku-5-5 · effort low" in text and "sonnet · effort default" in text
+    assert "agent-top/super" not in text  # the Supervisor is no role of the team

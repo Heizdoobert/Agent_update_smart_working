@@ -6,6 +6,7 @@ the cursor position, the page size and, when nothing is selected, the automatic 
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import json
@@ -17,7 +18,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
-from agent_system.observe import _wrole, chat
+from agent_system.observe import _wrole, chat, top
 from agent_system.observe._wrole import GROUPS, TIERS
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -101,6 +102,7 @@ class Job(Protocol):
 
 
 class App(Protocol):
+    header_width: int  # columns that `header` may take
     v: View
     page: int
     panel_scroll: int
@@ -378,6 +380,41 @@ class _Canvas:
 def _cut(text: str, width: int) -> str:
     text = clean(text)
     return text if wid(text) <= width else clip(text, width - 1) + "…"
+
+
+def _arg(args: Sequence[str], name: str) -> str:
+    return args[args.index(name) + 1] if name in args[:-1] else ""
+
+
+def model_of(conv: object) -> str:
+    """What the CLI reports, else what was asked for, else "default"."""
+    said = str(getattr(conv, "model", "") or "")
+    if not said:
+        if root := getattr(conv, "root", None):  # a sub-agent: its definition names its model
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                said = str(json.loads(_arg(root.extra, "--agents"))[getattr(conv, "role", "")]["model"])
+        else:
+            said = _arg(getattr(conv, "extra", []), "--model")
+    return short_model(said)
+
+
+def short_model(name: str) -> str:
+    """Without "claude-" and the date: the version stays, and a narrow line has room for the folder."""
+    return re.sub(r"^claude-|-20\d{6}$", "", clean(name)) or "default"
+
+
+def setup_of(model: str, effort: str) -> str:
+    return f"{'model default' if model == 'default' else model} · effort {clean(effort) or 'default'}"
+
+
+def tail(path: str, width: int) -> str:
+    """A folder cut from the left, so that its last parts stay."""
+    path = clean(top._tilde(path)) if path else "default"
+    if wid(path) <= width:
+        return path
+    while path and wid(path) >= width:
+        path = path[1:]
+    return "…" + path
 
 
 def _width(segs: Line) -> int:

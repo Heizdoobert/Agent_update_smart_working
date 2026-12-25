@@ -739,6 +739,19 @@ class Hub:
                 v.msg = f"type the goal, but {SHORT[kind]} cannot work on {_wteam.PLATFORMS[name]} now: {why}"
         return True
 
+    def role_setup(self, kind: str) -> tuple[str, str, str]:
+        """(model, effort, folder) of the newest conversation of that role, else what one would start with; "" folder =
+        not known."""
+        mine = [j for j in self.app.everyone() if j.conv and j.group == TEAM[kind][0]]
+        mine = [j for j in mine if not getattr(j.conv, "supervisor", False)]  # it is no role of the team
+        if mine:
+            conv = max(mine, key=lambda j: j.began).conv
+            root = getattr(conv, "root", None)
+            apart = root is not None and root.trees and _wteam.can_apart(kind)
+            return wb.model_of(conv), conv.effort, "" if apart else str(conv.cwd)
+        own = self.cfg[kind]
+        return wb.short_model(str(own["model"])), "", "" if own.get("worktree") else self.app.v.cwd
+
     def entries(self) -> list[tuple[str, str, bool, str]]:
         """(kind, text, chosen, why it cannot be used) of what BINDING lets one choose."""
         own, scan = self.cfg[self.kind], self.scan
@@ -1469,7 +1482,7 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
         row = y + room
         c.put(row, x + 1, [("[0] Global Flow View", "cyan")], end)
         hub.app.v.spots.append((row, x, end, "flow"))
-    two = room >= 2 * len(KINDS)  # the model has its own row
+    per = 3 if room >= 3 * len(KINDS) else 2 if room >= 2 * len(KINDS) else 1  # rows of a role
     first = _first(hub.role, len(KINDS), room)
     for i, kind in enumerate(KINDS[first : first + room], first):
         me, on = i == hub.role, hub.cfg[kind]["active"]
@@ -1484,12 +1497,18 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
         name += [(" PIP", "red" + bg)] if kind in hub.pip else []
         at = c.put(y, x + 1, name, end)
         c.put(y, end - len(tag) - 1, [(tag, ("gold" if state == "needs" else "comment") + bg)], end)
-        model = str(hub.cfg[kind]["model"])
-        if two:
-            y += 1
-            if me:
-                c.raw(y, x, " " * width, "base" + bg)
-            c.put(y, x + 3, [(wb._cut(model, width - 4), "comment" + bg)], end)
+        model, effort, folder = hub.role_setup(kind)
+        if per > 1:
+            if per == 3:
+                below = [wb.setup_of(model, effort), wb.tail(folder, width - 4)]
+            else:  # model/effort folder
+                what = f"{model}/{clean(effort) or 'default'}"
+                below = [f"{what} {wb.tail(folder, max(6, width - 5 - wid(what)))}"]
+            for text in below:
+                y += 1
+                if me:
+                    c.raw(y, x, " " * width, "base" + bg)
+                c.put(y, x + 3, [(wb._cut(text, width - 4), "comment" + bg)], end)
         elif at + wid(model) + 1 < end - len(tag) - 1:
             c.put(y, at + 1, [(model, "comment" + bg)], end)
         y += 1
@@ -2162,7 +2181,8 @@ def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], 
     keys = _fit(_box_keys(app), w - 8)
     armed = hub.armed
     c.box(y, 0, height, w, "gold" if armed else "cyan" if mine else "border", [], [(keys, "dim")] if keys else [])
-    info: Line = [(wb._cut(app.header(), w - 30), "dim")]
+    app.header_width = w - 8
+    info: Line = [(wb._cut(app.header(), w - 8), "dim")]
     c.put(y, w - 4 - wb._width(info), [(" ", ""), *info, (" ", "")], w - 1)
     x = 5 + wid(who)
     body = height - 2
@@ -2392,6 +2412,9 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
     elif sup:
         state = [(f"● {sup.backend.name} #{sup.n} {sup.state}", "")]
     rows.append((sup.id if sup else "", [("SUPERVISOR ", "purpleb"), *state]))
+    setup = wb.setup_of(wb.model_of(sup), sup.effort if sup else "")
+    folder = wb.tail(_wpool.cos_folder(app, app.v.cwd), width - wid(setup) - 5)
+    rows.append((sup.id if sup else "", [(f"  {setup} · {folder}", "comment")]))
     held = [ask for root in roots for ask in root.asks if ask.held]
     running = next((root for root in roots if root.team and root.brief and root.state == "running"), None)
     if held:

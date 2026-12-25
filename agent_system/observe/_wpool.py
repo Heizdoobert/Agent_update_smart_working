@@ -24,6 +24,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from agent_system.observe import _wsuper, _wteam, _wtrans, _wtree, chat, redact
+from agent_system.observe._winboard import model_of, setup_of, short_model, tail
 from agent_system.observe._winlive import Ask, Kid, Live
 from agent_system.observe._wrole import SHORT, role
 
@@ -673,6 +674,7 @@ class Pool:
                 app.v.msg = f"not sent: {bad}"
 
         ask = Ask(f"inbox:{key}" if folder else key, sup, f"{_wsuper.BRIEF} {brief}", text, reply, why, held=True)
+        ask.detail = functools.partial(cos_lines, app, cwd)
         sup.drop_ask(ask.id)
         sup.ask(ask)
 
@@ -750,6 +752,23 @@ class Pool:
 def _chiefs(app: Any) -> dict[str, Live]:
     """The pool folder -> the Chief of Staff of it that started last."""
     return {where(r.cwd): r for r in sorted(app.m.roots, key=lambda r: r.started) if r.team and not r.closing}
+
+
+def cos_folder(app: Any, cwd: str) -> str:
+    """Where a brief for that folder is worked in: that of its Chief of Staff, else the one in which Approve starts one."""
+    cos = _chiefs(app).get(where(cwd))
+    return str(cos.cwd if cos else cwd)
+
+
+def cos_lines(app: Any, cwd: str) -> list[str]:
+    """Which Chief of Staff gets a brief, on what and where."""
+    if cos := _chiefs(app).get(where(cwd)):
+        name, model, effort = f"{cos.backend.name} #{cos.n}", model_of(cos), cos.effort
+    else:  # as `App.start_cos` would start it
+        own = _wteam.read()[0][_wteam.CHIEF]
+        asked = own["model"] if own["active"] else app.choice.get("claude", ("", ""))[0]
+        name, model, effort = "none open yet, Approve starts one", short_model(asked), ""
+    return [f"CoS: {name}", setup_of(model, effort), f"folder: {tail(cos_folder(app, cwd), 40)}"]
 
 
 def _count(runs: Sequence[Run]) -> str:

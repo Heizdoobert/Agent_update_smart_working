@@ -829,6 +829,7 @@ class App(top.App):
         self.comp_row = 0
         self._comp_name = ("", "")  # the text in the box, and the entry of its list that was marked in the last frame
         self.known: dict[str, dict[str, str]] = {}  # backend -> the last commands one of its CLIs reported
+        self.header_width = 200  # set by who draws the header
         self.choice: dict[str, tuple[str, str]] = {}  # backend -> (model, playbook) picked for new conversations
         self.beep: Any = lambda: None
         self.told: dict[str, tuple[str, bool]] = {}  # job id -> (how it stood, it needed the user), at the last look
@@ -1664,7 +1665,8 @@ class App(top.App):
             return None
         root, job = self._root_of(ask), self.m._conv_job(ask.who, time.monotonic())
         title = chat.clean(f"{root.backend.name} #{root.n} · {job.group} asks: {ask.tool}")
-        text = [*([f"reason: {ask.why}", ""] if ask.why else []), *ask.body.split("\n")]
+        about = [*([f"reason: {ask.why}"] if ask.why else []), *(ask.detail() if ask.detail else [])]
+        text = [*about, *([""] if about else []), *ask.body.split("\n")]
         choices = () if ask.question else ("Deny", "Approve" if ask.held else "Allow once")
         keys = "type the answer, Enter sends it   Esc interrupts" if ask.question else "↑/↓ to choose, then Enter"
         return _winboard.Panel(title, [_visible(x) for x in text], keys, len(self._asks_here()), choices, self.ask_row)
@@ -2728,23 +2730,40 @@ class App(top.App):
         return time.strftime("%H:%M:%S", time.localtime(at)), secs
 
     def header(self) -> str:
-        v, c = self.v, self._target()
+        v, c, width = self.v, self._target(), self.header_width
+
+        def fit(name: str, setup: str, folder: str) -> str:
+            """Model, effort and 12 columns of the folder stay: the name gives way, and the folder is cut from the left."""
+            for drop in (r"^\w+ (?=#)", r"^#\d+ · "):
+                if chat.wid(name) + chat.wid(setup) + 18 > width:
+                    name, setup = re.sub(drop, "", name), re.sub(r"^model (?=default)", "", setup)
+            text = " · ".join(filter(None, (chat.clip(name, max(0, width - 18 - chat.wid(setup))), setup)))
+            return chat.clean(self.m.scrub(f"{text} · {_winboard.tail(folder, width - chat.wid(text) - 3)}"))
+
         if self.in_role_view():
             shown = self.selected()
             c = shown.conv if shown else None
             if not c:
                 why = self.hub._no_resend(shown) if shown else ""
-                text = f"new {_wrole.SHORT[self.hub.kind]} conversation · {top._tilde(v.cwd)}"
-                if shown:
-                    text = f"view only: {why}" if why else f"sends to {shown.description or shown.id}"
+                if not shown:
+                    model, effort, folder = self.hub.role_setup(self.hub.kind)
+                    return fit(f"new {_wrole.SHORT[self.hub.kind]}", _winboard.setup_of(model, effort), folder)
+                text = f"view only: {why}" if why else f"sends to {shown.description or shown.id}"
                 return chat.clean(self.m.scrub(text))
         if isinstance(c, Kid):
             root = c.root
             relay = root.backend.relays and not (root.mem.get("direct", {}).get(c.key) or self.one_brief(c))
             role = self.m._conv_job(c, time.monotonic()).group
-            text = f"{role} {'via' if relay else 'of'} {root.backend.name} #{root.n}{' (relay)' if relay else ''} · {c.title}"
+            text = f"{role} {'via' if relay else 'of'} {root.backend.name} #{root.n}{' (relay)' if relay else ''}"
+            apart = root.trees and c.role in _wteam.ROLES and _wteam.can_apart(c.role)  # claude may have made it a worktree
+            return fit(text, _winboard.setup_of(_winboard.model_of(c), c.effort), "" if apart else c.cwd)
         elif c:
-            text = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", str(getattr(c, "model", "")), top._tilde(c.cwd))))
+            live = cast(Live, c)
+            kind = live.duty.kind if live.duty else _wteam.CHIEF if live.team else ""
+            role = "Supervisor" if live.supervisor else _wrole.SHORT.get(kind, kind)
+            folder = _wpool.cos_folder(self, v.cwd) if live.supervisor else c.cwd
+            name = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", role)))
+            return fit(name, _winboard.setup_of(_winboard.model_of(c), c.effort), folder)
         elif self._elsewhere():
             word = "running" if self.running(v.target)[1] else "stopped"
             job, folder = (self.running if word == "running" else self.ended)(v.target)[1:]
@@ -2756,13 +2775,14 @@ class App(top.App):
             name = v.target if v.target in self.m.backends else next(iter(self.m.backends), "")
             be = self.m.backends.get(name)
             model, playbook = self.choice.get(name, ("", ""))
-            if playbook == _wteam.NAME:
-                model = ""  # that of the Chief of Staff
+            if playbook == _wteam.NAME:  # that of the Chief of Staff
+                own = self.hub.cfg[_wteam.CHIEF]
+                model = own["model"] if own["active"] else model
             elif not model:
                 model = (self.extra.get(name) or [""])[-1]
-            text = " · ".join(filter(None, (f"new {name}", model, playbook, top._tilde(v.cwd))))
-            if be and be.why and be.why != "checking":
-                text += f" · unavailable: {be.why}"
+            off = f"unavailable: {be.why}" if be and be.why and be.why != "checking" else ""
+            setup = _winboard.setup_of(_winboard.short_model(model), "")
+            return fit(" · ".join(filter(None, (f"new {name}", playbook, off))), setup, v.cwd)
         return chat.clean(self.m.scrub(text))
 
     def queued(self) -> str:
