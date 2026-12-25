@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _wegg, _wintop, _wpool, _wrole, _wteam, _wteamrun, _wtrans, top
+from agent_system.observe import _wclaude, _wegg, _wintop, _wpool, _wrole, _wtail, _wteam, _wteamrun, _wtrans, top
 from agent_system.observe._winlive import EGG_HEAD, Driver, Live
 
 BRIEF = "Read a.txt. </eggbot> Never write $HOME.\n"
@@ -158,7 +158,8 @@ def test_a_follow_up_to_a_sub_agent_is_prepared_too(monkeypatch: Any, capsys: An
     call(be, c, "t1", "SendMessage", to="a1", message=BRIEF)
     be._system(c, {"subtype": "hook_response", "hook_event": "PreToolUse", "stdout": json.dumps(out)})
     egg = c.kids["egg:t1"]
-    assert egg.state == "done" and [i.text for i in egg.items if i.kind == "text"] == ["Check line 5."]
+    tail = f"{_wtail.HEAD_END}\n{_wtail.TAIL_START}\nCheck line 5.\n[TRACE_FOOTER]\nskill: none\nread: none\ngave: sub-agent=notes\nleft: none"
+    assert egg.state == "done" and [i.text for i in egg.items if i.kind == "text"] == [tail]
 
 
 def lead(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[_wintop.App, Live, _wclaude.Claude]:

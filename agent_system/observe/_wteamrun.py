@@ -17,7 +17,7 @@ import sys
 import threading
 from typing import Any
 
-from agent_system.observe import _wclaude, _wcodex, _whold, _wopencode, _wpool, _wteam, _wtree, chat, redact
+from agent_system.observe import _wclaude, _wcodex, _whold, _wopencode, _wpool, _wtail, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Duty
 from agent_system.observe._wrole import TEAM
 
@@ -187,11 +187,20 @@ def main(raw: str, pool: str = '""') -> int:
                 why = ""
                 if r.get("worktree"):
                     job.cwd, why = _wtree.make(os.getcwd(), str(kind))
-                known = _wpool.digest(_wpool.read(folder), POOL)[0] if folder else ""
+                # nothing goes below the tail of Dr. Eggbot: he had the results, and wrote what of them this job needs
+                tailed = f"\n{_wtail.TAIL_START}\n" in brief and brief.rstrip().endswith("</eggbot>")
+                known = _wpool.digest(_wpool.read(folder), POOL)[0] if folder and not tailed else ""
+                # the hook says in a field of its own that the pair is there: marker lines in the text may be quoted ones
+                if not known:
+                    given = brief
+                elif p["arguments"].get("tailed") is True:
+                    given = f"{brief}\n\n{_wtail.unmarked(known)}"
+                else:
+                    given = _wtail.below(brief, known)
                 if why:  # never in the shared folder instead
                     text, ok = f"the job was not started, no git worktree for it: {why}", False
                 else:
-                    text, ok = run(str(kind), r, f"{brief}\n\n{known}".strip(), job, beat)
+                    text, ok = run(str(kind), r, given, job, beat)
             except Exception as e:  # unanswered, the lead would wait for ever
                 text, ok = f"the job could not be run: {type(e).__name__}", False
             text = f"{text}\n\n{_wtree.note(job.cwd or '')}".strip()

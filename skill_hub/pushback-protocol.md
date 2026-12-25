@@ -1,0 +1,12 @@
+# pushback-protocol (mọi role)
+- Kích hoạt: lỗi, data sai, thiếu context, brief mâu thuẫn code/DB (lệch path, thiếu vector, xung đột schema).
+- Dừng ngay: không làm tiếp, không đoán, không dùng `--confirm`, `--force`.
+- KHÔNG tự ghi file vào `outbox/`: chỉ trả báo cáo cuối (hoặc `SubagentHandback`).
+- agent-top ghi báo cáo đã che secret vào `<pool>/outbox/pushback-*.md`; Supervisor đọc từ đó.
+- Chỉ hoạt động khi agent-top chạy role đó hoặc hook `SubagentStop` của nó bắt được báo cáo.
+- Điều kiện nhận: chuỗi `PUSHBACK_ALERT` đứng một mình trên một dòng (không chữ nào khác; nhắc giữa câu không tính).
+- Cả báo cáo tối đa 39 dòng; quá thì file thành `too-long-*.md` và agent-top báo `PushbackTooLong`.
+- Sau dòng đó, mỗi vấn đề một dòng:
+  - `[nguồn sai] -> [bằng chứng file:line hoặc log] -> [đề xuất]`
+- Bằng chứng lấy từ code, DB, log thật; chưa kiểm được thì ghi `[VERIFY]`.
+- Không đưa secret, dump biến môi trường vào báo cáo.

@@ -20,7 +20,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
 from agent_system.observe import _winboard as wb
-from agent_system.observe import _wtree, top
+from agent_system.observe import _wsuper, _wtree, top
 from agent_system.observe._winlive import Duty
 from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, READ, SHELL
 from agent_system.observe._wrole import TEAM
@@ -50,6 +50,16 @@ APART = """
 You work in a git worktree of your own, on a branch of your own. Stay in it: the main folder belongs to others.
 If you can run git, commit your work on that branch when it is done. Never push, merge or remove a worktree.
 End your report with the folder, the branch, and whether the work is committed."""
+# for builder and researcher. Constant text, like all of a prompt: it is cached. `_wpool` sends a PUSHBACK_ALERT on
+PROTOCOL = f"""
+
+Execution protocol:
+- A job that was prepared for you needs no role-play ceremony: go straight to the technical work.
+- If the prepared notes or the data of the pool are wrong, lack context or conflict with the real code or database \
+(path mismatch, missing vector, schema conflict), STOP: do not continue or guess, and never use --confirm or --force.
+- Then report, in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
+reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [proposed fix]."""
+REPORT = "\n\nReport to your lead in at most 50 lines, technical bullet points only."
 MAX_FILE = 256 * 1024
 MAX_ARG = 130_000  # bytes: Linux takes 131072 for one argument
 MAX_LINE = 30_000  # UTF-16 units: Windows takes 32767 for the whole command
@@ -354,9 +364,14 @@ def egg_hook(mode: str = "") -> dict[str, Any]:
     return {"hooks": hooks}
 
 
+def _protocol(kind: str) -> str:
+    return (PROTOCOL if kind in ("builder", "researcher") else "") + REPORT
+
+
 def duty(cfg: Config, kind: str) -> Duty:
     tools = set(ROLES[kind].tools)
-    return Duty(kind, _text(cfg[kind]) + ("" if kind == "eggbot" else FINISH), bool(tools & set(EDIT)), bool(tools & set(SHELL)))
+    text = _text(cfg[kind]) + ("" if kind == "eggbot" else FINISH) + _protocol(kind)
+    return Duty(kind, text, bool(tools & set(EDIT)), bool(tools & set(SHELL)))
 
 
 def agents_json(cfg: Config, kinds: Iterable[str], pool: str = "", team: bool = False) -> str:
@@ -368,7 +383,7 @@ def agents_json(cfg: Config, kinds: Iterable[str], pool: str = "", team: bool = 
         r = ROLES[k]
         out[k] = {
             "description": f"{TEAM[k][0]}. {r.duty}",
-            "prompt": _text(cfg[k]) + FINISH + know,
+            "prompt": _text(cfg[k]) + FINISH + _protocol(k) + know,
             "tools": r.tools,
             "model": cfg[k]["model"],
         }

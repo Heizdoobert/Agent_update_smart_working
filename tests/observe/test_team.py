@@ -260,7 +260,7 @@ def test_launch_args_follow_the_config() -> None:
     cfg["reviewer"]["active"] = False
     flags, agents = args_of(cfg)
     assert flags["--model"] == "sonnet" and agents["builder"]["model"] == "haiku"
-    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files." + _wplaybook.FINISH
+    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files." + _wplaybook.FINISH + _wteam.PROTOCOL + _wteam.REPORT
     assert "reviewer" not in " ".join(flags.values()).lower() and "Nobody checks the work" in flags["--append-system-prompt"]
 
 

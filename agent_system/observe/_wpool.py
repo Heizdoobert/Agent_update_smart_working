@@ -4,6 +4,7 @@ One folder on disk for each work folder, with one file for each running agent-to
 file. Only agent-top writes it. A result is masked before it is kept, and goes to an agent as data between two marks.
 A job that the Chief of Staff hands out returns to it by itself, as the result of its tool; a role that the user started
 alone reports to nobody, so agent-top sends its result to the Chief of Staff of that folder: `Pool.pump`.
+`Pool.pump` also hands that one what a Supervisor put into the inbox of the pool (`_wsuper`).
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -21,7 +23,7 @@ import time
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from agent_system.observe import _wteam, _wtree, chat, redact
+from agent_system.observe import _wsuper, _wteam, _wtrans, _wtree, chat, redact
 from agent_system.observe._winlive import Kid, Live
 from agent_system.observe._wrole import SHORT, role
 
@@ -72,6 +74,67 @@ class Run:
     # | role: Dr. Eggbot prepared a job, and the role has it
     chief: str = ""
     to: str = ""  # the conversation it was sent to
+
+
+# alone on its line, dressed up with anything but letters; a mention within a sentence is none. No part crosses a line: linear
+_DECORATED = re.compile(rf"^(?:[^\w\n]|[\d_])*{_wsuper.ALERT}(?:[^\w\n]|[\d_])*$", re.M)
+_NOTE = re.compile(r"\n\n\[agent-top\] Its files are in the git worktree [^\n]* Nothing was merged\.\s*$")  # `_wtree.note`
+LOST = "[agent-top] the report that was handed over is too long to be kept here and no transcript has it: it did not reach the outbox"
+
+
+def _unconfirmed(folder: str, key: str) -> str:
+    """The mark of a brief that was written to a CLI which ended without naming it."""
+    return os.path.join(folder, f"unconfirmed-{hashlib.sha256(key.encode()).hexdigest()[:16]}")
+
+
+def _alert(text: str) -> bool:
+    return bool(_DECORATED.search(text))
+
+
+def _handback(path: str, spoke: str = "") -> str:
+    """The handback of the turn that ends now, "" if none: one from before a message that the sub-agent answered is old.
+
+    A line to it alone ends no turn: a notification can come before the stop hook. `spoke` is the last message that the
+    hook names; the transcript may not have it yet.
+    """
+    said, asked, texts = "", False, set[str]()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    content = d["message"]["content"]
+                    blocks = content if isinstance(content, list) else []
+                    if d["type"] == "user" and not any(b.get("type") == "tool_result" for b in blocks):
+                        asked = True
+                    elif d["type"] == "assistant":
+                        if asked:
+                            said, asked = "", False
+                        texts.update(str(b.get("text", "")).strip() for b in blocks)
+                    for b in blocks:
+                        if b.get("type") == "tool_use" and b.get("name") == "SubagentHandback":
+                            said = str(b["input"]["message"])
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        return ""
+    return "" if asked and spoke and spoke not in texts else said
+
+
+def _handed(conv: chat.Conv, i: chat.Item) -> str | None:
+    """The report of a handback; None if its input was cut (`chat.TOOL_CAP`) and no transcript has the whole of it."""
+    try:
+        return str(json.loads(i.inp)["message"]).strip()
+    except (KeyError, TypeError):
+        return ""
+    except ValueError:
+        pass
+    if isinstance(conv, Kid) and (path := _wtrans.find(conv.root.sid, conv.key)):
+        whole = _wsuper.handback(path)
+        # the same call, not an earlier one of a sub-agent that went on
+        if json.dumps({"message": whole}, ensure_ascii=False, indent=1)[: chat.TOOL_CAP] == i.inp:
+            return whole.strip()
+    return None
 
 
 def _said(i: chat.Item) -> str:
@@ -144,6 +207,18 @@ def known(cwd: str) -> str:
     return "\n".join([f"[agent-top] Results of other agents are in {folder}. {ONLY} The newest:", *names])
 
 
+def _pushback(folder: str, report: str) -> Exception | None:
+    """A PUSHBACK_ALERT goes to the outbox as it is, before anything is added to it or cut; what went wrong, to be shown."""
+    if not _alert(report):
+        return None
+    try:
+        _private(folder)
+        _wsuper.push(folder, report, masked(report))
+    except (_wsuper.PushbackTooLong, OSError) as e:
+        return e
+    return None
+
+
 def keep(d: dict[str, Any]) -> None:
     """A sub-agent of a claude session that agent-top does not lead has ended (`SubagentStop`): its result goes into the pool too.
 
@@ -162,13 +237,19 @@ def keep(d: dict[str, Any]) -> None:
     if (who := role(kind, title)) == "eggbot":
         return
     name = f"{ALONE}{re.sub(r'[^0-9a-f]', '', sid)[:8]}-{agent}.json"
-    said, model = masked(str(d.get("last_assistant_message") or "")), chat.clean(str(d.get("model") or ""))
+    report, model = str(d.get("last_assistant_message") or "").strip(), chat.clean(str(d.get("model") or ""))
+    if not _alert(report) and _alert(back := _handback(path, report).strip()):
+        report = back
+    said = masked(str(d.get("last_assistant_message") or ""))
     run = Run(name, agent, sid, who, cwd, began, "claude", model, chat.clip(masked(title), 100), "done", "", time.time())
-    run.result, run.chief = _cut(said), "received"
     folder = where(cwd)
     _private(folder)
+    bad = _pushback(folder, report)
+    run.result, run.chief = f"[{bad}]\n{_cut(said)}" if bad else _cut(said), "received"
     _clean(folder)
     _write(folder, name, cwd, [run])
+    if bad:
+        raise bad  # the hook fails, and claude shows it
 
 
 def _cut(said: str) -> str:
@@ -230,6 +311,9 @@ class Pool:
         self._dirty: set[str] = set()
         self._written = 0.0
         self._cleaned: set[str] = set()
+        self.inbox = _wsuper.Inbox()  # reads who the Supervisor is once, now
+        # brief sent, not yet taken: key -> (folder, chief, text, name)
+        self._flying: dict[str, tuple[str, Live, str, str]] = {}
 
     def file(self, cwd: str) -> str:
         """The file of this agent-top for a work folder."""
@@ -277,9 +361,10 @@ class Pool:
 
     def event(self, conv: chat.Conv, name: str) -> None:
         """From `Model.conv_event`: the end is caught here, since the next turn can begin before anybody looks."""
-        if name == "Start":
-            if self._run(conv):
-                self._begin[self._key(conv)] = conv.items[-1] if conv.items else None
+        if name in ("Start", "SubagentStart"):  # a sub-agent is new, or (`Kid.wake`) goes on
+            if name == "Start":
+                self._run(conv)
+            self._begin[self._key(conv)] = conv.items[-1] if conv.items else None
         elif name in ("Stop", "StopFailure"):
             self._over(conv)
             for r in self.runs.values():  # what was sent to it: read, or to be sent again with the next message
@@ -287,20 +372,57 @@ class Pool:
                     r.chief = "received" if conv.state == "done" else "waiting"
                     self._dirty.add(r.folder)
 
+    def _fate(self, chief: Live, text: str, what: str) -> None:
+        """An event named a message of this Chief of Staff; only that moves a brief out of `_flying`, never how a turn ended."""
+        key = next((k for k, (_, c, t, _) in self._flying.items() if c is chief and t == text), "")
+        if not key:
+            return
+        folder, _, _, name = self._flying.pop(key)
+        if what == "dropped":
+            self.inbox.release(key)
+            return
+        if what == "refused":
+            chief.add(chat.Item("note", f"Brief {name} refused by a hook: it is not sent again", status="fail"))
+        elif what == "unconfirmed":
+            why = f"Brief {name} is unconfirmed: the CLI ended without naming it. It is not sent again by itself"
+            chief.add(chat.Item("note", why, status="fail"))
+        try:
+            if what == "unconfirmed":  # for the note of a later agent-top: the ledger only says that it is consumed
+                open(_unconfirmed(folder, key), "w").close()
+            self.inbox.consume(folder, key, what == "refused")
+        except OSError as e:
+            self.why = e.strerror or type(e).__name__
+
     def _over(self, conv: chat.Conv) -> None:
         run = self._run(conv)
         if not run or run.state in OVER:
             return
-        items, first = conv.items, self._begin.pop(run.key, None)
-        at = next((n for n, i in enumerate(items) if i is first), -1) + 1
+        items, started = conv.items, run.key in self._begin
+        first = self._begin.pop(run.key, None)
+        # no recorded start = nothing is of this turn, never the whole history
+        at = next((n for n, i in enumerate(items) if i is first), -1) + 1 if started else len(items)
         if not isinstance(conv, Kid) and items[at - 1 if at else 0].text.startswith("/") and all(i.kind != "tool" for i in items[at:]):
             del self.runs[run.key]  # a command like /model or /cost: no work
             return
-        said = next((s for i in reversed(items[at:]) if (s := _said(i))), "")
+        back = next((i for i in reversed(items[at:]) if i.kind == "tool" and i.name == "SubagentHandback"), None)
+        handed = _handed(conv, back) if back else ""
+        said = next((s for i in reversed(items[at:]) if (s := handed if i is back else _said(i))), "")
+        if handed and _alert(handed):  # whatever it wrote after it
+            said = handed
+        elif handed is None:
+            conv.add(chat.Item("note", LOST, status="fail"))
+        # for a job on another CLI `_wteamrun` put its note under the answer: that is not a part of what the role said
+        report = _NOTE.sub("", said) if isinstance(conv, Kid) else said
+        if bad := None if isinstance(conv, Kid) and conv.prepares else _pushback(where(run.folder), report):
+            conv.add(chat.Item("note", str(bad), status="fail"))
         if conv.error and conv.error not in said:
             said = f"{conv.error}\n{said}".strip()
         said = masked(said)
         said = _cut(said)
+        if handed is None:
+            said = f"{LOST}\n{said}".strip()
+        if bad:
+            said = f"[{bad}]\n{said}"
         if not isinstance(conv, Kid):
             said = f"{said}\n\n{_wtree.note(conv.cwd)}".strip()
         run.state, run.ended, run.result, run.needs = conv.state, time.time(), said, ""
@@ -362,8 +484,10 @@ class Pool:
             return f"it has {chief.state}: with your next message" if chief.state == "failed" else "with your next message to it"
         if self.auto.get(chief.id, 0) >= MOST:
             return f"it went on by itself {MOST} times: with your next message"
-        busy = chief.leaving or chief.closing or app.open or app._opened is chief or app._pending is chief or app._pane_has(chief)
-        return "it is open in its own CLI" if busy else str(chief.backend.why or "")
+        return "it is open in its own CLI" if self._elsewhere(app, chief) else str(chief.backend.why or "")
+
+    def _elsewhere(self, app: Any, chief: Live) -> bool:
+        return bool(chief.leaving or chief.closing or app.open or app._opened is chief or app._pending is chief or app._pane_has(chief))
 
     def pump(self, app: Any) -> bool:
         """Take over what changed, and let a Chief of Staff go on with what has ended without it."""
@@ -377,10 +501,60 @@ class Pool:
             for chief in [r for r in app.m.roots if r.team]:
                 if (runs := self._for(chief, app.m.roots)) and not self.held(app, chief):
                     self._ping(app, chief, runs)
+        took = self._intake(app)
         changed = bool(self._dirty)
         if changed and time.monotonic() - self._written >= 0.5:
             self.save()
-        return changed
+        return changed or took
+
+    def _intake(self, app: Any) -> bool:
+        """What the Supervisor put into an inbox goes to the Chief of Staff of that folder at once; while it works, into its queue."""
+        if self.inbox.uid is None or time.monotonic() - self.inbox.looked < 1:
+            return False
+        self.inbox.looked = time.monotonic()
+        took = False
+        try:
+            self.inbox.settle()
+        except OSError as e:
+            self.why = e.strerror or type(e).__name__
+        for key, (_, chief, _, _) in list(self._flying.items()):
+            if chief not in app.m.roots:  # the conversation is gone, with no event any more
+                del self._flying[key]
+                self.inbox.release(key)
+        chiefs = {where(r.cwd): r for r in sorted(app.m.roots, key=lambda r: r.started) if r.team and not r.closing}
+        for folder, chief in chiefs.items():
+            # not after Esc or a failure: it goes with the next turn, never again and again
+            if self._elsewhere(app, chief) or chief.backend.why or chief.state in ("stopped", "failed"):
+                continue  # it stays where it is
+            briefs, bad = self.inbox.read(folder)
+            for name, text, key in briefs:
+                try:
+                    n = len(bad)
+                    if not self.inbox.claim(folder, name, key, bad):
+                        if bad[n:] and os.path.exists(_unconfirmed(folder, key)):
+                            bad[n:] = [f"Brief {name} skipped: unconfirmed, it may or may not have been received; not sent again"]
+                        continue
+                except _wsuper.BriefError as e:  # what was taken is not known: nothing more is, or it would be replayed
+                    self.inbox.uid = None
+                    bad.append(str(e))
+                    break
+                except BlockingIOError:  # locked: on its way already, or another agent-top has the ledger
+                    continue
+                except OSError as e:  # the ledger cannot be written = not sent, or it would be sent for ever
+                    self.why = e.strerror or type(e).__name__
+                    continue
+                shown = f"[from the Supervisor: {name}]\n{text}"
+                self._flying[key] = (folder, chief, text, name)  # before it is sent: a process that does not start fails at once
+                chief.fate = functools.partial(self._fate, chief)
+                chief.send(text, shown)
+                took = True
+            for why in bad:
+                chief.add(chat.Item("note", why, status="fail"))
+                app.v.msg = why
+                took = True
+            if self.inbox.uid is None:
+                break
+        return took
 
     def _ping(self, app: Any, chief: Live, runs: list[Run]) -> None:
         more, used = digest(runs)

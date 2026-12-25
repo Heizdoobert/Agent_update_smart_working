@@ -169,21 +169,22 @@ class Claude(_winlive.Driver):
                 return
             if (m := _SLASH.match(text)) and self._command(conv, m.group(1), (m.group(2) or "").strip()):
                 return
-        conv.mem["user"] = self._say(conv, text)  # until the CLI echoes it: then a turn has taken it
+        conv.mem["user"] = uid = self._say(conv, text)  # until the CLI echoes it: then a turn has taken it
+        conv.mem.setdefault("sent", {})[uid] = text
 
     def steer(self, conv: _winlive.Live, text: str) -> str:
         """The CLI takes it when the running tool ends; if only text is still written, it starts a turn for it afterwards."""
         if text.lstrip().startswith("/") or "cmd" in conv.mem or "held" in conv.mem:  # a command, or no turn of the CLI runs
             return ""
-        uid = self._say(conv, text)
-        conv.mem.setdefault("sent", {})[uid] = text
-        return uid
+        return self._say(conv, text)
 
-    def _taken(self, conv: _winlive.Live, uids: list[Any]) -> None:
-        """The CLI is done with these: a turn has them, or a hook refused them."""
+    def _taken(self, conv: _winlive.Live, uids: list[Any], what: str = "taken") -> None:
+        """The CLI is done with these: a turn has them, or (`what` "refused") a hook refused them."""
         for uid in uids:
             if conv.unread.pop(str(uid), None) is not None:
                 conv.mem.pop("between", None)
+            if (text := conv.mem.get("sent", {}).pop(str(uid), None)) is not None:
+                conv.fate(text, what)
 
     def _say(self, conv: _winlive.Live, text: str) -> str:
         uid, msg = str(uuid.uuid4()), {"role": "user", "content": text}
@@ -254,8 +255,9 @@ class Claude(_winlive.Driver):
             conv.turn_done()
             return
         for uid in conv.unread:  # an interrupt alone would make the CLI start a turn for them
-            self._request(conv, {"subtype": "cancel_async_message", "message_uuid": uid})
-        conv.drop_unread()
+            rid = self._request(conv, {"subtype": "cancel_async_message", "message_uuid": uid})
+            conv.mem.setdefault("cancels", {})[rid] = uid
+        conv.note_unread()  # not dropped: only the answer to the cancel says that
         self._request(conv, {"subtype": "interrupt"})
         if conv.mem.pop("between", None):  # no turn runs that would end with a result
             conv.turn_done()
@@ -319,6 +321,11 @@ class Claude(_winlive.Driver):
         if task := conv.mem.get("peeks", {}).pop(r.get("request_id"), None):
             if r.get("subtype") == "success":
                 task.out = str(r["response"].get("output") or "")[-_OUT:]
+            return
+        if uid := conv.mem.get("cancels", {}).pop(r.get("request_id"), None):
+            # false = a turn has it or gets it: the CLI names it later
+            if (r.get("response") or {}).get("cancelled") and (text := conv.mem.get("sent", {}).pop(uid, None)) is not None:
+                conv.fate(text, "dropped")
             return
         cmd = conv.mem.get("cmd")
         if cmd and r.get("request_id") == cmd[0]:
@@ -564,9 +571,9 @@ class Claude(_winlive.Driver):
             self._woke(conv)
         elif sub == "informational" and (d.get("prompt_submit_outcome") or {}).get("kind") == "blocked_by_hook":
             said, sent = str(d.get("content")), conv.mem.get("sent", {})  # it names the message only by its text
-            if uid := next((u for u in conv.unread if said.endswith(sent[u])), ""):
+            if uid := next((u for u in sent if said.endswith(sent[u])), ""):
                 conv.add(chat.Item("note", said, status="fail"))
-                self._taken(conv, [uid])
+                self._taken(conv, [uid], "refused")
         elif sub == "hook_response":
             self._hook(conv, d)
         elif sub == "permission_denied":

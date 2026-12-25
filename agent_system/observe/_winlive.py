@@ -229,6 +229,7 @@ class Kid(chat.Conv):
     def wake(self) -> None:
         if self.state != "running":
             self.state, self.error, self.started = "running", "", time.monotonic()
+            self.emit(self, "Start", "")
 
     def finish(self, state: str, error: str = "") -> None:
         super().finish(_never_headless(state), error)
@@ -260,7 +261,9 @@ class Live(chat.Conv):
         self.tasks: dict[str, Task] | None = None  # in the background; None = this CLI does not tell
         self.waiting: list[tuple[str, str]] = []  # (what is shown, what is sent), one turn each
         self.unread: dict[str, str] = {}  # sent into the running turn, not yet taken by the CLI: id -> what is shown
-        self.mem: dict[str, Any] = {}  # the driver's own state for the current process; empty after each start
+        # state of the current process; empty after each start. "sent": id -> text of each message the CLI has not taken yet
+        self.mem: dict[str, Any] = {}
+        self.fate: Callable[[str, str], None] = lambda text, what: None  # a message was taken | dropped | refused | unconfirmed
         self._outbox: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
         self.leaving = False  # this process was told to exit
         self.closing = False  # and no other may start
@@ -274,6 +277,7 @@ class Live(chat.Conv):
         if self.proc and self.state == "running" and not (self.waiting or self.leaving or self.stop_at or self.prep):
             if uid := self.backend.steer(self, prompt):
                 self.unread[uid] = shown or prompt
+                self.mem.setdefault("sent", {})[uid] = prompt
                 self.add(chat.Item("user", shown or prompt))
                 return True
         self.waiting.append((shown or prompt, prompt))
@@ -300,7 +304,7 @@ class Live(chat.Conv):
     def stop(self) -> None:
         """End the turn and the sub-agents. The process stays for the next message unless it does not react."""
         self._deny_all()
-        self.waiting.clear()
+        self._unqueue()
         if self._unprepared() or not self.proc:
             return
         if self.stop_at:  # asked twice
@@ -342,7 +346,7 @@ class Live(chat.Conv):
         The next message starts a new process that resumes the session.
         """
         self._deny_all()
-        self.waiting.clear()
+        self._unqueue()
         self._unprepared()
         if self.proc and not self.leaving:
             self.leaving = True
@@ -387,6 +391,7 @@ class Live(chat.Conv):
         """The CLI started a turn by itself, e.g. because a background sub-agent finished."""
         if self.state != "running":
             self.state, self.error, self.started = "running", "", time.monotonic()
+            self.emit(self, "Start", "")
 
     def turn_done(self, error: str = "") -> None:
         if self.state == "running":
@@ -395,11 +400,22 @@ class Live(chat.Conv):
             self.stop_at, self.kills = 0.0, 0
             self._next()
 
-    def drop_unread(self) -> None:
-        """What was sent into the turn will not be read any more."""
+    def note_unread(self) -> None:
+        """Say what was sent into the turn and not read. What becomes of it the CLI says later."""
         for text in self.unread.values():
             self.add(chat.Item("note", f"{self.backend.name} had not read this yet: {chat.clip(chat.clean(text), 200)}", status="hint"))
         self.unread.clear()
+
+    def drop_unread(self) -> None:
+        """The process is gone. What was written to it and it never named may have been received, or not."""
+        self.note_unread()
+        for text in self.mem.pop("sent", {}).values():
+            self.fate(text, "unconfirmed")
+
+    def _unqueue(self) -> None:
+        queued, self.waiting = self.waiting, []
+        for _, text in queued:
+            self.fate(text, "dropped")
 
     # -- process --
 
@@ -419,6 +435,8 @@ class Live(chat.Conv):
             self.prep = self.preparer(self, prompt)  # `pump` goes on
         elif self.proc or self._start():
             self.backend.prompt(self, prompt)
+        else:
+            self.fate(prompt, "dropped")
 
     def _start(self) -> bool:
         why = self.backend.refuse(self)
@@ -434,7 +452,7 @@ class Live(chat.Conv):
             except OSError as e:
                 why = f"cannot start {self.backend.name}: {e.strerror}"
         if why or not self.proc:
-            self.waiting.clear()
+            self._unqueue()
             self.finish("failed", why)
             return False
         self.out, self.err, self.skip, self.mem, self._outbox = b"", b"", False, {}, queue.SimpleQueue()

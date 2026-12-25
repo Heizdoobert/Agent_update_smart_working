@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from test_team import Fake, abroad, app, config, press, screen  # noqa: F401
 
-from agent_system.observe import _winlive, _wintop, _wpool, _wteam, chat
+from agent_system.observe import _winlive, _wintop, _wpool, _wsuper, _wteam, _wtrans, _wtree, chat
 
 KEY = "sk-ant-api03-" + "a1B2" * 24
 
@@ -312,3 +312,135 @@ def test_old_results_go(hub: _wintop.App) -> None:
     os.utime(folder / "old.json", (past, past))
     hub.m.pool.save()
     assert [p.name for p in folder.iterdir()] == [hub.m.pool.name]
+
+
+def outbox(cwd: str) -> list[str]:
+    return [p.read_text() for p in sorted(Path(_wpool.where(cwd), "outbox").glob("*.md"))]
+
+
+def handed(hub: _wintop.App) -> _winlive.Kid:
+    cos = add(hub)
+    say(hub, cos, "the goal")
+    cos.sid = "11111111-2222-3333-4444-555555555555"
+    return cos.kid("a1", role="builder", desc="build")
+
+
+def notes(conv: chat.Conv) -> str:
+    return " ".join(i.text for i in conv.items if i.kind == "note")
+
+
+def test_the_worktree_note_is_not_part_of_a_pushback(hub: _wintop.App, tmp_path: Path) -> None:
+    note = _wtree.note(str(tmp_path / "agent-top-worktrees" / "x" / "agent-top-builder-1"))
+    note = note or "[agent-top] Its files are in the git worktree /w (branch b). Nothing was merged."
+    report = "PUSHBACK_ALERT\n" + "\n".join(f"line {n}" for n in range(_wsuper.PUSHBACK_LINES - 1))
+    kid = handed(hub)
+    kid.add(chat.Item("text", f"{report}\n\n{note}"))
+    kid.end()
+    assert outbox(hub.v.cwd) == [report]
+    (run,) = hub.m.pool.runs.values()
+    assert note in run.result and "PushbackTooLong" not in run.result
+
+
+@pytest.mark.parametrize("length", [10, 30_000])
+def test_a_handback_is_forwarded_whole_also_with_text_after_it(
+    hub: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length: int
+) -> None:
+    monkeypatch.setattr(_wtrans, "ROOT", str(tmp_path / "projects"))
+    report = "PUSHBACK_ALERT\n" + "z" * length
+    kid = handed(hub)
+    log = tmp_path / "projects" / "p" / kid.root.sid / "subagents" / "agent-a1.jsonl"
+    log.parent.mkdir(parents=True)
+    use = {"type": "tool_use", "name": "SubagentHandback", "input": {"message": report}}
+    log.write_text(json.dumps({"type": "assistant", "message": {"content": [use]}}) + "\n")
+    kid.tool("h", "SubagentHandback", inp={"message": report}, out="delivered", status="ok")
+    kid.add(chat.Item("text", "Report delivered."))
+    kid.end()
+    assert outbox(hub.v.cwd) == [report]
+
+
+def test_a_cut_handback_without_a_transcript_is_said(hub: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_wtrans, "ROOT", str(tmp_path / "none"))
+    kid = handed(hub)
+    kid.tool("h", "SubagentHandback", inp={"message": "PUSHBACK_ALERT\n" + "z" * 30_000}, out="ok", status="ok")
+    kid.end()
+    (run,) = hub.m.pool.runs.values()
+    assert not outbox(hub.v.cwd) and "did not reach the outbox" in notes(kid) and "did not reach the outbox" in run.result
+
+
+@pytest.mark.parametrize("first", ["# PUSHBACK_ALERT", "**PUSHBACK_ALERT**", "> `PUSHBACK_ALERT`", "• PUSHBACK_ALERT", "❗ __PUSHBACK_ALERT__"])
+def test_a_decorated_pushback_is_forwarded_as_it_is(hub: _wintop.App, first: str) -> None:
+    kid = handed(hub)
+    kid.add(chat.Item("text", f"{first}\nno"))
+    kid.end()
+    assert outbox(hub.v.cwd) == [f"{first}\nno"]
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "[PUSHBACK_ALERT]\nno",
+        "⚠️ PUSHBACK_ALERT\nno",
+        "I stopped here.\nPUSHBACK_ALERT\nno",
+        "[Codex · m · sandbox read-only]\n\nPUSHBACK_ALERT\nno",
+        "\ncodex failed (exit code 1).\nPUSHBACK_ALERT\nno\nsome log",
+    ],
+)
+def test_a_pushback_that_does_not_start_the_report_is_forwarded(hub: _wintop.App, report: str) -> None:
+    kid = handed(hub)
+    kid.add(chat.Item("text", report.strip("\n")))
+    failed = "exit code" in report
+    kid.end("failed" if failed else "done", "codex failed (exit code 1)." if failed else "")
+    assert outbox(hub.v.cwd) == [_wpool.masked(report.strip())]  # as ever: without control characters
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "I saw no need for a PUSHBACK_ALERT.",
+        "- Then report, in at most 39 lines: the first line is PUSHBACK_ALERT, then why",
+        '"PUSHBACK_ALERT" is the first line of a pushback.',
+        "PUSHBACK_ALERT was not needed\nall fine",
+        "- PUSHBACK_ALERT: none",
+        "I found no problem, so no\nPUSHBACK_ALERT is needed.",
+    ],
+)
+def test_a_mention_of_a_pushback_is_none(hub: _wintop.App, report: str) -> None:
+    kid = handed(hub)
+    kid.add(chat.Item("text", report))
+    kid.end()
+    assert outbox(hub.v.cwd) == []
+
+
+def test_a_resumed_sub_agent_reports_only_its_new_turn(hub: _wintop.App) -> None:
+    kid = handed(hub)
+    kid.tool("h", "SubagentHandback", inp={"message": "PUSHBACK_ALERT\nold"}, out="ok", status="ok")
+    kid.end()
+    kid.wake()
+    kid.add(chat.Item("user", "fix it"))
+    kid.add(chat.Item("text", "fixed"))
+    kid.end()
+    assert max(hub.m.pool.runs.values(), key=lambda r: r.ended).result == "fixed"
+    assert outbox(hub.v.cwd) == ["PUSHBACK_ALERT\nold"]
+
+
+def test_a_turn_without_a_recorded_start_has_no_result(hub: _wintop.App) -> None:
+    kid = handed(hub)
+    kid.add(chat.Item("text", "PUSHBACK_ALERT\nold"))
+    hub.m.pool._begin.clear()
+    kid.end()
+    (run,) = hub.m.pool.runs.values()
+    assert run.result == "" and outbox(hub.v.cwd) == []
+
+
+@pytest.mark.parametrize(("answered", "kept"), [(False, "the report"), (True, "")])
+def test_a_line_to_a_sub_agent_ends_its_turn_only_once_it_is_answered(tmp_path: Path, answered: bool, kept: str) -> None:
+    use = {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "the report"}}
+    lines = [
+        {"type": "assistant", "message": {"content": [use]}},
+        {"type": "user", "isMeta": True, "message": {"content": "<task-notification>x</task-notification>"}},
+    ]
+    if answered:
+        lines.append({"type": "assistant", "message": {"content": [{"type": "text", "text": "fixed"}]}})
+    log = tmp_path / "agent.jsonl"
+    log.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    assert _wpool._handback(str(log)) == kept
