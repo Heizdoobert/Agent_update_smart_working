@@ -74,29 +74,33 @@ def forget_colours(scr: Any, other: int, base: int) -> None:
     scr.bkgd(" ", base)
 
 
-# Catppuccin Mocha (catppuccin.com), with the two backgrounds of the hub: a selected row and the gate
+# Catppuccin Mocha (catppuccin.com) with brighter text for WCAG AAA, and the two backgrounds of the hub: a selected row
+# and the gate. "comment" is the secondary text, "gold" the amber, "accent" is for frames only.
 PALETTE = {
     "bg": 0x1E1E2E,
     "line": 0x313244,
-    "fg": 0xCDD6F4,
-    "comment": 0x9399B2,
+    "fg": 0xF8F8F2,
+    "comment": 0xBAC2DE,
     "cyan": 0x89DCEB,
-    "green": 0xA6E3A1,
-    "orange": 0xFAB387,
+    "green": 0x50FA7B,
+    "orange": 0xFFC49C,
     "pink": 0xF5C2E7,
     "purple": 0xCBA6F7,
-    "red": 0xF38BA8,
+    "red": 0xFFB4B4,
     "yellow": 0xF9E2AF,
     "dark": 0x585B70,
     "border": 0x7F849C,
-    "gold": 0xF5CB7B,
-    "sel": 0x494D7C,
-    "gate": 0x3B3632,
+    "gold": 0xF1FA8C,
+    "sel": 0x383A59,
+    "gate": 0x35302C,
+    "accent": 0xBD93F9,
 }
+# where the closest of the 256 colours would be below 7:1: a lighter cyan, a darker gate
+_X256 = {"cyan": 159, "gate": 235}
 # style name -> colour, bold; every name also comes as name_row and name_bar
 _STYLES = {
     "": ("fg", False),
-    "dim": ("border", False),
+    "dim": ("comment", False),
     "dark": ("dark", False),
     "border": ("border", False),
     "b": ("fg", True),
@@ -108,6 +112,7 @@ _STYLES = {
     "hi": ("yellow", True),
     "fail": ("red", True),
     "code": ("cyan", False),
+    "active": ("accent", True),  # the frame of the active card; bold, so it shows without colour
     **{n + b: (n, bool(b)) for n in ("green", "orange", "purple", "cyan", "red", "comment", "gold") for b in ("", "b")},
 }
 _ON_SEL = ("", "bold", "comment", "green", "purple", "cyan", "gold", "orange", "red")  # what is drawn on a selected row
@@ -231,7 +236,7 @@ def _numbers(curses: Any) -> dict[str, int]:
                 return {name: n for n, name in enumerate(PALETTE, 16)}
             except curses.error:
                 pass
-        return {name: _nearest(rgb) for name, rgb in PALETTE.items()}
+        return {name: _X256.get(name) or _nearest(rgb) for name, rgb in PALETTE.items()}
     blue, red, green = curses.COLOR_BLUE, curses.COLOR_RED, curses.COLOR_GREEN
     cyan, magenta, yellow, white = curses.COLOR_CYAN, curses.COLOR_MAGENTA, curses.COLOR_YELLOW, curses.COLOR_WHITE
     eight: tuple[int, ...] = (
@@ -251,7 +256,7 @@ def _numbers(curses: Any) -> dict[str, int]:
         yellow,
         blue,
     )
-    eight += (curses.COLOR_BLACK,)
+    eight += (curses.COLOR_BLACK, magenta)
     return dict(zip(PALETTE, eight, strict=True))
 
 
@@ -271,6 +276,8 @@ def theme(curses: Any) -> dict[str, int]:
 
     def pair(fg: str, bg: str) -> int:
         if curses.COLORS < 256 and bg in ("line", "sel"):  # a blue row: cyan and magenta cannot be read on it
+            fg = "fg"
+        if fg in ("comment", "red", "purple") and bg in ("line", "sel"):  # the sub-line, a tag or a role on a selected row
             fg = "fg"
         key = number[fg], number[bg]
         if key not in pairs:

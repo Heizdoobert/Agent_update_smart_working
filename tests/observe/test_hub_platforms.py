@@ -297,3 +297,23 @@ def test_an_attached_session_that_is_left_from_inside_goes_back_to_the_list(
     app.feed(["\r"])
     until(lambda: app.pump() and app.pane is None)
     assert said in app.v.msg and app.hub.tab == 0 and app.v.sel == row and not app.focus and not app.m.roots
+
+
+def test_no_gpu_memory_for_an_ollama_that_is_not_installed(app: _wintop.App) -> None:  # noqa: F811
+    scan = app.hub.scan
+    scan.vram, scan.ollama.about = (1024, 8192), "not installed"
+    assert _whub._count(app.hub, scan.ollama) == "—"
+    scan.ollama.about = "its server is off"
+    assert _whub._count(app.hub, scan.ollama) == "1.0/8GB"
+
+
+def test_a_late_scan_does_not_bring_back_the_old_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    scan = _whub.Scan("/old")
+
+    def call(argv: list[str], cwd: str | None = None, secs: float = 20) -> tuple[int, str]:
+        scan.cwd = "/new"  # chosen while git was at work
+        return 0, "worktree /old\n" if "worktree" in argv else "/old\nmain\n"
+
+    monkeypatch.setattr(_whub, "_call", call)
+    scan._git()
+    assert (scan.repo, scan.branch, scan.trees) == ("", "", None)

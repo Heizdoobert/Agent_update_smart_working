@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
 
 from agent_system.observe import _winboard as wb
@@ -537,6 +537,7 @@ class Editor:
         self.cfg: Config = {k: dict(v) for k, v in cfg.items()}
         self.kept = app.v.buf, app.v.pos  # what stood in the text box
         self.refused = False  # the last key was Esc, and the team could not be saved
+        self.closed: Callable[[], None] = lambda: None  # called when it has closed
         self._open(field)
 
     def _open(self, field: str) -> None:
@@ -572,6 +573,7 @@ class Editor:
             if again or self.app.hub.save(self.cfg):
                 (v.buf, v.pos), self.app.team = self.kept, None
                 v.msg = "closed without saving" if again else said or v.msg
+                self.closed()
             else:
                 self.refused = True
                 v.msg = v.msg.replace("/team reads it again", "Enter reads it again and keeps this text") + "; Esc again drops it"

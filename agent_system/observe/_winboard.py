@@ -748,10 +748,13 @@ def _prompt(text: str, width: int, who: str) -> list[Line]:
     return [[], *([(f"{who} > " if i == 0 else " " * (len(who) + 3), "pinkb"), *ln] for i, ln in enumerate(body)), []]
 
 
-def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str) -> list[list[Line]]:
-    """Line lists in order, mostly the cached ones: only what is visible gets copied."""
+def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str, role: str = "") -> list[list[Line]]:
+    """Line lists in order, mostly the cached ones: only what is visible gets copied.
+
+    With a `role`, what was said at a known time has `[HH:MM] sender ➔ receiver:` above it."""
     out: list[list[Line]] = []
     run: list[chat.Item] = []
+    said = ""  # the last of those headers
 
     def flush() -> None:
         if run:
@@ -769,7 +772,15 @@ def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str)
             continue  # a block that has not streamed yet
         else:
             flush()
-            out.append(_prompt(it.text, width, who) if it.kind == "user" else it.lines(width, False))
+            block = _prompt(it.text, width, who) if it.kind == "user" else it.lines(width, False)
+            if role and it.kind in ("user", "text") and (at := it.__dict__.get("at")):
+                asks = "lead" if who == "task" else who
+                sender, to = (asks, role) if it.kind == "user" else (role, asks)
+                head = f"[{time.strftime('%H:%M', time.localtime(at))}] {sender} ➔ {to}:"
+                if head != said:
+                    said, cut = head, int(it.kind == "user")  # below the empty row of a prompt
+                    block = [*block[:cut], [(head, "cyanb")], *block[cut:]]
+            out.append(block)
     flush()
     return out
 
@@ -843,8 +854,12 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     return min(len(parts), 7) + 2
 
 
-def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: int, height: int) -> None:
-    """The screen of one session: a line that names it, what was said, and at the end what is said now."""
+def _conversation(
+    c: _Canvas, app: App, job: Job | None, y: int, x: int, width: int, height: int, role: str = "", extra: Sequence[Line] = ()
+) -> None:
+    """The screen of one session: a line that names it, what was said, and at the end what is said now.
+
+    With a `role` it is its chat in the hub: the lines `extra` stand at the end, and Esc is not for the session."""
     v = app.v
     end = x + width
     if not job:
@@ -886,12 +901,16 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
         if not tools:
             blocks.append([[("no tool calls yet", "comment")]])
     else:
-        blocks = _chat_blocks(items, width, v.expand, "task" if job.depth else "you")  # a helper's prompt is its parent's
+        who = "task" if job.depth else "you"  # a helper's prompt is its parent's
+        blocks = _chat_blocks(items, width, v.expand, who, role)
         if not items:
-            blocks.append([[("Nothing said yet. Type below and press Enter.", "comment")]])
+            blocks.append([[("Nothing said yet." + ("" if role else " Type below and press Enter."), "comment")]])
+        if extra:
+            blocks.append(list(extra))
         if conv and conv.state == "running" and conv.started:
             spin = "|/-\\"[frame_of(v.tick) % 4]  # the console fonts lack the round ones
-            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}  (Esc interrupts)", "green")]])
+            esc = "" if role else "  (Esc interrupts)"
+            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}{esc}", "green")]])
     fixed = sum(map(len, blocks))
     total = fixed + len(tools)
     key = (job.id, app.steps_view, width, v.expand)
@@ -1083,8 +1102,8 @@ def columns(w: int, low: bool = False) -> tuple[int, int, int]:
     BINDING does not fit beside the rest in a low window."""
     if w < WIDE:
         return 0, w, 0
-    left, right = (36, 32) if w >= 150 else (31, 28 if w >= 120 else 0)
-    right = 0 if low else right
+    left = max(26, w * 20 // 100)  # 20% and 22%, but never less than their rows need
+    right = max(28, w * 22 // 100) if w >= 120 and not low else 0
     return left + 1, w - left - 1 - (right + 1 if right else 0), right
 
 
