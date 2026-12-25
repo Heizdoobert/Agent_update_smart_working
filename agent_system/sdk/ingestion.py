@@ -36,7 +36,7 @@ from pathlib import Path
 
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
-from agent_system.memory.semantic import SemanticMemory, checkout_of
+from agent_system.memory.semantic import SemanticMemory, checkout_of, resolve_db_path
 from agent_system.sdk.scanner import MAX_DOC_FILES, MAX_DOC_READ_BYTES, ProjectManifest
 from agent_system.storage.sqlite_store import SQLiteStore
 
@@ -85,13 +85,7 @@ class KnowledgeIngester:
     * ``max_doc_files``  — cap applied to the documentation file list (mirrors
                            ``CodebaseScanner.max_doc_files``).
 
-    ``db_path`` resolution (v0.5.1):
-        * Explicit ``db_path`` provided            → use it.
-        * ``memory_only=False`` and ``db_path=None`` → ``root/.agent/memory.db``
-          (legacy behavior — kept for back-compat with existing tests/callers).
-        * ``memory_only=True``  and ``db_path=None`` → ``None`` → ``SQLiteStore``
-          default (honours ``AGENT_SYSTEM_DB_DIR`` / ``~/.agent_system/agent_system.db``).
-          This avoids creating a stray ``.agent/`` directory in a memory-only run.
+    ``db_path``: see :func:`resolve_db_path`, shared with the CLI and MCP readers.
     """
 
     def __init__(
@@ -105,17 +99,8 @@ class KnowledgeIngester:
         max_doc_files: int = MAX_DOC_FILES,
     ) -> None:
         self.root_path = Path(root_path).resolve()
-        # v0.5.1 db_path resolution:
-        #   - explicit db_path  → use it
-        #   - memory_only + None → None (let SQLiteStore pick default; honors
-        #     AGENT_SYSTEM_DB_DIR / ~/.agent_system/agent_system.db)
-        #   - legacy (memory_only=False + None) → root/.agent/memory.db
-        if db_path is not None:
-            self.db_path: Path | None = Path(db_path).resolve()
-        elif memory_only:
-            self.db_path = None
-        else:
-            self.db_path = self.root_path / ".agent" / "memory.db"
+        # explicit path: pinned now, a later chdir must not move it; None -> resolved at ingest time
+        self.db_path = None if db_path is None else Path(db_path).resolve()
         self.max_rules_bytes = max_rules_bytes
         self.force = force
         self.memory_only = memory_only
@@ -263,7 +248,7 @@ class KnowledgeIngester:
         return data, f"{hashlib.sha256(data).hexdigest()}:{size}"
 
     def _ingest_documentation_to_memory(self, manifest: ProjectManifest) -> tuple[int, int, int]:
-        store = SQLiteStore(db_path=self.db_path)
+        store = SQLiteStore(db_path=resolve_db_path(self.root_path, self.db_path))  # after rules.md is written
         memory = SemanticMemory(store=store)
         checkout = checkout_of(self.root_path)  # git checkout of the root: subdir ingests match repo-root searches
         # Keep parent links already used by readers of checkout-private databases.
@@ -328,6 +313,14 @@ class KnowledgeIngester:
         return indexed, skipped, failed
 
     @staticmethod
+    def _metadata(meta_json: str | None) -> dict[str, object]:
+        try:
+            meta = json.loads(meta_json or "{}")
+        except ValueError:
+            return {}
+        return meta if isinstance(meta, dict) else {}
+
+    @staticmethod
     def _write_document(
         cur: sqlite3.Cursor,
         parent: str,
@@ -367,12 +360,50 @@ class KnowledgeIngester:
 
     @staticmethod
     def _clear_document(cur: sqlite3.Cursor, parent: str, has_fts: bool) -> None:
-        items = "SELECT item_id FROM semantic_memories WHERE source_task_id=?"
-        for table in ("memories", "memory_vectors"):
-            cur.execute(f"DELETE FROM {table} WHERE item_id IN ({items})", (parent,))
-        if has_fts:
-            cur.execute(f"DELETE FROM semantic_fts WHERE item_id IN ({items})", (parent,))
-        cur.execute("DELETE FROM semantic_memories WHERE source_task_id=?", (parent,))
+        # Dedup may have merged an insight into a chunk row, replacing source_task_id: match chunk ids too.
+        doc = parent.removeprefix("doc_parent:")
+        stem = f"doc:{doc}:"
+        rows = cur.execute(
+            "SELECT s.item_id, s.source_task_id, s.metadata_json, m.category FROM semantic_memories s "
+            "LEFT JOIN memories m ON m.item_id=s.item_id WHERE s.source_task_id=? OR (s.item_id>=? AND s.item_id<?)",
+            (parent, stem, stem[:-1] + ";"),  # ";" sorts right after ":"
+        ).fetchall()
+        tables = ["semantic_memories", "memories", "memory_vectors", *(["semantic_fts"] if has_fts else [])]
+        for item, source_task_id, meta_json, category in rows:
+            # ASCII digits only: "doc:a.md:" also prefixes the chunks of a file named "a.md:b.md"
+            chunk_id = item.startswith(stem) and re.fullmatch("[0-9]+", item.removeprefix(stem)) is not None
+            if source_task_id != parent and not chunk_id:
+                continue
+            meta = KnowledgeIngester._metadata(meta_json)
+            source = meta.get("source")
+            # `doc` is the source, after the checkout hash in a shared DB. Any other source is an insight's own.
+            ours = isinstance(source, str) and (doc == source or re.fullmatch("[0-9a-f]{64}:" + re.escape(source), doc) is not None)
+            # memories.category: v0.3.0-v0.4.4 chunks have none in metadata; a dedup merge overwrites both.
+            if chunk_id and category == "brownfield_doc" and ours:
+                for table in tables:
+                    cur.execute(f"DELETE FROM {table} WHERE item_id=?", (item,))
+                continue
+            # Not a chunk, so an insight: unlink it from the document and move it off a chunk id.
+            kept = f"ins-{item}" if chunk_id else item
+            while kept != item and cur.execute("SELECT 1 FROM memories WHERE item_id=?", (kept,)).fetchone():
+                kept = f"ins-{kept}"
+            kept_meta = json.dumps({k: v for k, v in meta.items() if not (k in ("task_id", "source_task_id") and v == parent)})
+            # A merge left the chunk's embedding on the row; the insight's own is in memory_vectors.
+            # Beside a NULL embedding that vector may be of older content: drop it.
+            cur.execute(
+                "UPDATE semantic_memories SET embedding=CASE WHEN embedding IS NOT NULL THEN "
+                "COALESCE((SELECT vec FROM memory_vectors WHERE item_id=?),embedding) END,"
+                "source_task_id=NULLIF(source_task_id,?) WHERE item_id=?",
+                (item, parent, item),
+            )
+            cur.execute(
+                "DELETE FROM memory_vectors WHERE item_id IN (SELECT item_id FROM semantic_memories WHERE item_id=? AND embedding IS NULL)",
+                (item,),
+            )
+            for table in ("semantic_memories", "memories"):
+                cur.execute(f"UPDATE {table} SET metadata_json=? WHERE item_id=?", (kept_meta, item))
+            for table in tables:
+                cur.execute(f"UPDATE {table} SET item_id=? WHERE item_id=?", (kept, item))
         cur.execute("DELETE FROM traces WHERE task_id=?", (parent,))
 
     def _chunk_markdown(self, content: str) -> list[tuple[str, str]]:

@@ -128,6 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     m_search.add_argument("--category", default=None, help="Filter category")
     m_search.add_argument("--top-k", type=int, default=3, help="Max results")
     m_search.add_argument("--expand-parents", action="store_true", help="Expand top-3 with parent trace/recipe context")
+    m_search.add_argument("--deep", action="store_true", help="Also return graph neighbours of the top 3 (slower)")
     m_search.add_argument("--root", default=".", help="Search this checkout (default: cwd)")
     m_search.add_argument(
         "--all",
@@ -143,6 +144,9 @@ def build_parser() -> argparse.ArgumentParser:
     m_rec_get = mem_sub.add_parser("recipe-get", help="Lookup recovery recipe")
     m_rec_get.add_argument("--key", required=True, help="Error or issue key")
     m_rec_get.add_argument("--root", default=".", help="Checkout to read (default: cwd)")
+
+    m_graph = mem_sub.add_parser("rebuild-graph", help="Rebuild similarity edges from stored embeddings (offline)")
+    m_graph.add_argument("--root", default=".", help="Workspace whose memory DB is rebuilt (default: cwd)")
 
     # Inbox (F-7, GAP-10): screened agent proposals, written only to inbox.db, never to agent_system.db
     m_inbox_add = mem_sub.add_parser("inbox-add", help="Screen one memory proposal and add it to the inbox")

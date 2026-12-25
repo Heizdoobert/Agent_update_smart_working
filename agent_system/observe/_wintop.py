@@ -74,6 +74,9 @@ _SESSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]{35}")
 _TELLING = ("command", "file_path", "pattern", "path", "url", "query", "description")
 _FIELD = re.compile(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)')
 _SLASH = re.compile(r"/([\w:.-]+)(?:\s|\Z)")
+# "@builder#1 text" at the start of a message is for that role; `_wrole` has the other names of the roles
+_AT = re.compile(r"@([\w.-]+)(?:#(\d+))?(?=\s|\Z)")
+_AT_SHORT = {"qa": "reviewer", "lead": "engineering-lead", "cos": "chief-of-staff", "research": "researcher"}
 _WORDS = {"new": "idle", "queued": "idle", "permission": "done", "partial": "failed", "skipped": "stopped"}
 # prompts nobody typed; the last one is <task-notification after the hook masked "sk-notification" as a key
 _MACHINE = ("<agent-message", "<cross-session-message", "<system-reminder", "<task-notification", "<ta[REDACTED]")
@@ -174,6 +177,12 @@ def _lead(desc: str, helpers: bool) -> str:
         return "lead"
     word = _wrole.role("main", desc)
     return "chat" if word == "helper" else word
+
+
+def _team(role: str, sub: bool) -> str:
+    """The heading of a role. A sub-agent that none fits counts as a builder, running or finished."""
+    name = _wrole.group(role)
+    return _wrole.TEAM["builder"][0] if sub and name == "other" else name
 
 
 @dataclasses.dataclass
@@ -402,10 +411,8 @@ class Model(top.Model):
         if not got or (got[0] != sig and not got[2]):
             word = _wrole.role(kind, desc)
             sure = word != "helper"  # said by its type or description: it stays
-            if not sure:  # guessed from its tools: it only ever gets more precise
-                word = _wrole.role(kind, desc, tools)
-                if got and (got[1] not in ("helper", "searcher") or word == "helper"):
-                    word = got[1]
+            if not sure:  # guessed from its tools: the first guess that names a job stays
+                word = got[1] if got and got[1] != "helper" else _wrole.role(kind, desc, tools)
             got = self._roles[key] = (sig, word, sure)
         return got[1]
 
@@ -503,7 +510,7 @@ class Model(top.Model):
             token=token,
             progress=progress,
             unit="",
-            group=_wrole.group("lead" if root.playbook and c is root else role),
+            group=_team("lead" if root.playbook and c is root else role, isinstance(c, Kid)),
             prepares=prepares,
             under=under,
             session=root.id,
@@ -698,7 +705,7 @@ class Model(top.Model):
             tools=int(r.get("tool_calls") or 0),
             token=token,
             unit="steps" if flow else "",
-            group="other" if flow else _wrole.group(role),
+            group="other" if flow else _team(role, not main),
             session="flow" if flow else str(r.get("session_id") or key),
             session_title="task engine" if flow else self._session(r),
         )
@@ -833,6 +840,9 @@ class App(top.App):
         v, jobs = self.v, self.m.jobs()
         if v.only_run and (self.hub.kanban or self.hub.tab != 2):  # QA Trace is about finished reviews
             shown = self.m.live(jobs, v.sel or v.auto)  # the marked one stays: a key must not mean another one all at once
+            if self.hub.chatting:  # the chat of a role keeps what its sub-agents here said, when they are done too
+                alive = {j.id for j in shown}
+                shown = [j for j in jobs if j.id in alive or cast(Job, j).conv]
             self.hidden, jobs = len(jobs) - len(shown), shown
         name = _wrole.TEAM[self.hub.kind][0]
         return [j for j in jobs if cast(Job, j).group == name] if self.hub.only else jobs
@@ -1127,7 +1137,8 @@ class App(top.App):
 
     def _insert(self, k: str) -> None:
         p, self.armed, self.cleared = self.picker, None, False
-        self.bar.state = ""
+        listed, self.bar.state = self.bar.state, ""
+        acting, self.hub.acting = self.hub.acting, False  # one key, and nothing of it is left
         if self.confirm:
             self._refuse()
             return
@@ -1136,6 +1147,8 @@ class App(top.App):
         if self.team:
             self.team.insert(k)
         elif not p and not self.paste and not self.current_ask() and (self.hub.alone or self.hub.find) and self.hub.search(k):
+            pass
+        elif acting and not p and not listed and not self.paste and self.hub.alone and self.hub.press(k):
             pass
         elif not p:
             if k == "?" and not self.v.buf and not self.paste and not self.current_ask():
@@ -1165,6 +1178,7 @@ class App(top.App):
         if k in ("REDRAW", "NONE", "BACKTAB"):
             super()._key("NONE" if k == "BACKTAB" else k)
             return
+        acting, self.hub.acting = self.hub.acting, False
         cleared, self.cleared = self.cleared, False
         if self.confirm:
             self._confirm_key(k)
@@ -1197,6 +1211,8 @@ class App(top.App):
         elif k == "UP" and cleared:  # in Flow too, where an arrow on an empty line moves in the list
             self._recall(k)
         elif self.hub.search_key(k):
+            pass
+        elif k == "ESC" and not v.buf and not acting and self.hub.arm():  # the second Esc does what one did before
             pass
         elif self._edit(k):
             self.hub.area, self.ask_row, self._ask_moved, self._ask_shown = "input", 0, False, False
@@ -1316,7 +1332,7 @@ class App(top.App):
         assert c
         if k in ("UP", "DOWN"):
             if self.hub.alone:
-                c.row, c.drawn = int(k == "DOWN"), False
+                c.row, c.drawn = max(0, min(c.row + (1 if k == "DOWN" else -1), 1 + len(c.more))), False
         elif k.startswith("WHEEL"):
             pass
         elif k != "ENTER":
@@ -1325,7 +1341,7 @@ class App(top.App):
             self.v.msg = "not yet: this has only just appeared. Press Enter again"
         elif c.row and now - c.since <= _whub.CONFIRM[1] and c.holds():
             self.confirm = None
-            c.run()
+            (c.run, *(run for _, run in c.more))[c.row - 1]()
         else:
             self._refuse()
 
@@ -1362,7 +1378,11 @@ class App(top.App):
     def _click(self, y: int, x: int) -> None:
         """On a row of the board: as if it was chosen with the arrows and Enter."""
         hit = next((i for row, a, b, i in self.v.spots if row == y and a <= x < b), "")
-        if _winboard.is_fold(hit):
+        if hit.startswith("face:"):  # the tabs of the chat of a role
+            self.hub.show_face(int(hit[5:]))
+        elif hit == "flow":  # the last row of the roles
+            self.hub.flow()
+        elif _winboard.is_fold(hit):
             self._select(hit)
             self.toggle_fold()
         elif hit:
@@ -1880,11 +1900,89 @@ class App(top.App):
         if self.open:  # the loop starts that CLI right after these keys: a second process now would share its session
             v.msg = "a CLI is just being opened: press Enter again when it has ended"
             return
-        conv = self._target()
-        if conv is None:
-            conv = self._open_conversation()
-            if conv is None:
+        if m := _AT.match(text):
+            name = m[1].lower()
+            kind = _AT_SHORT.get(name) or _wrole._alias(name) or (name if name in _wrole.TEAM else "")
+            if kind:
+                self._route(kind, m[2], text[m.end() :].strip())
                 return
+        if self.in_role_view():  # the view of one role: it is for what is on the screen
+            if job := self.selected():
+                self._to_shown(job, text)
+            else:
+                self._fresh(self.hub.kind, text)
+            return
+        conv = self._target() or self._open_conversation()
+        if conv:
+            self._say(conv, text)
+
+    def _route(self, kind: str, n: str | None, text: str) -> None:
+        """Send the text to the newest conversation of that role, or #n of it; with none and no number, start one.
+        What is refused stays in the input."""
+        v, hub, clock = self.v, self.hub, time.monotonic()
+        heading = _wrole.TEAM[kind][0]  # the number is compared as text: no int() of what was typed
+        word = f"@{_wrole.SHORT[kind]}" + (f"#{n}" if n else "")
+        if not text:
+            v.msg = f"nothing sent: type the message after {word}"
+            return
+        found = [
+            c
+            for c in self.m.convs
+            if self.m._conv_job(c, clock).group == heading and (not n or n.lstrip("0") == str(cast(Live, getattr(c, "root", c)).n))
+        ]
+        if found:
+            open_ = [c for c in found if not self.refusal(c.id)]
+            if not open_:
+                v.msg = f"not sent to {word}: {self.refusal(found[-1].id)}"
+                return
+            self._say(open_[-1], text)
+        elif n:
+            v.msg = f"not sent: there is no {word}"
+            return
+        else:
+            self._fresh(kind, text)
+        if not v.buf:
+            hub.role = _whub.KINDS.index(kind)  # else a view of one role may hide the conversation
+
+    def in_role_view(self) -> bool:
+        """The chat of one role is on the screen, not a session: the box writes to what it shows."""
+        return self.hub.chatting and not self.v.chat
+
+    def _to_shown(self, job: Job, text: str) -> None:
+        """Send the text to the conversation that the view of a role shows. What is refused stays in the input."""
+        v = self.v
+        if conv := next((c for c in self.m.convs if c.id == job.id), None):
+            self._say(conv, text)
+            return
+        why = self.hub._no_resend(job) or ("its own box holds a draft: Enter opens it" if job.id in self.drafts else "")
+        if why:
+            v.msg = f"not sent: {why}"
+            return
+        typed = v.buf, v.pos
+        v.buf, v.pos = "", 0
+        self.enter(job.id)  # a session from elsewhere that takes text: it is resumed
+        v.buf, v.pos = typed
+        self.send()
+
+    def _fresh(self, kind: str, text: str) -> None:
+        """Start a new conversation of that role and send it the text. If none starts, the input stays as it is."""
+        v, hub = self.v, self.hub
+        typed, role = (v.buf, v.pos), hub.role
+        v.buf, v.pos, hub.role = "", 0, _whub.KINDS.index(kind)  # starting it must not take the text along as a draft
+        started = hub.start_role()
+        v.buf, v.pos = typed
+        if not started:
+            hub.role = role
+            return
+        if kind == _wteam.CHIEF:  # the team starts with its first message, from no chat
+            v.chat = False
+        conv = self._target() or self._open_conversation()
+        if conv:
+            self._say(conv, text)
+
+    def _say(self, conv: chat.Conv, text: str) -> None:
+        """Send the text to that conversation; the input, which may hold more than the text, is emptied if it went."""
+        v = self.v
         if why := self.one_brief(conv):  # also a command: it would open the CLI of its lead
             v.msg = f"not sent: {why}"
             return
@@ -2431,6 +2529,13 @@ class App(top.App):
     def short_target(self) -> str:
         """Who gets the text, as it stands before it."""
         c, t = self._target(), self.v.target
+        if self.in_role_view():
+            job, name = self.selected(), f"@{_wrole.SHORT[self.hub.kind]}"
+            if not job:
+                return name
+            if conv := job.conv:
+                return "view only" if self.one_brief(conv) else f"{name}#{getattr(conv, 'root', conv).n}"
+            return "view only" if self.hub._no_resend(job) else f"{name} (resume)"
         if self.one_brief(c):
             return "view only"
         if isinstance(c, Kid):
@@ -2551,6 +2656,15 @@ class App(top.App):
 
     def header(self) -> str:
         v, c = self.v, self._target()
+        if self.in_role_view():
+            shown = self.selected()
+            c = shown.conv if shown else None
+            if not c:
+                why = self.hub._no_resend(shown) if shown else ""
+                text = f"new {_wrole.SHORT[self.hub.kind]} conversation · {top._tilde(v.cwd)}"
+                if shown:
+                    text = f"view only: {why}" if why else f"sends to {shown.description or shown.id}"
+                return chat.clean(self.m.scrub(text))
         if isinstance(c, Kid):
             root = c.root
             relay = root.backend.relays and not (root.mem.get("direct", {}).get(c.key) or self.one_brief(c))

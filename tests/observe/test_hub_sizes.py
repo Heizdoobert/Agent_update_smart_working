@@ -168,13 +168,13 @@ def test_the_note_about_the_filter_is_only_where_it_filters(tmp_path: Path) -> N
         assert ("only Builder" in drawn(a, 45, 160)) is there
         assert ("Esc shows all" in drawn(a, 45, 160)) is (view == "flow")  # elsewhere Esc closes the view first
     show(a, "input", "flow")
-    a.feed(["\x1b"])
+    a.feed(["\x1b", "\x1b"])
     assert "only Builder" not in drawn(a, 45, 160) and not a.hub.only
 
 
 # -- keys --
 
-SEQ = {"↑↓": "DOWN", "↑": "UP", "↓": "DOWN", "←": "LEFT", "→": "RIGHT", "←→": "RIGHT", "Enter": "\r", "Esc": "\x1b"}
+SEQ = {"↑/↓": "DOWN", "↑↓": "DOWN", "↑": "UP", "↓": "DOWN", "←": "LEFT", "→": "RIGHT", "←→": "RIGHT", "Enter": "\r", "Esc": "\x1b", **{k: k for k in "012DERXYN"}}
 
 
 def does(a: _wintop.App, hint: str, area: str, was: Any) -> bool:
@@ -195,6 +195,17 @@ def does(a: _wintop.App, hint: str, area: str, was: Any) -> bool:
         "[Esc] Close this view": lambda: not hub.kanban and not hub.tab,
         "[←→] Column": lambda: v.sel != was[1][3],
         "[↑↓] Scroll": lambda: v.chat or hub.tab == 1,
+        "[↑/↓] Switch Chat": lambda: v.sel != was[1][3],
+        "[0] Global Flow": lambda: not (hub.only or hub.kanban or hub.tab or hub.pool),
+        "[1] Chat": lambda: hub.face == 0,
+        "[2] Diff": lambda: hub.face == 1,
+        "[D] Full Diff": lambda: hub.face == 1,
+        "[E] Prompt": lambda: a.team is not None,
+        "[R] Re-run": lambda: a.confirm is not None and a.confirm.row == 0,
+        "[X] Reset": lambda: a.confirm is not None and a.confirm.row == 0,
+        "[Y] Confirm & Pass": lambda: a.confirm is not None and a.confirm.row == 0,
+        "[N] Flag PIP": lambda: a.confirm is not None and a.confirm.row == 0,
+        "[Esc] Actions": lambda: hub.armed,
     }
     if hint in what:
         return bool(what[hint]())

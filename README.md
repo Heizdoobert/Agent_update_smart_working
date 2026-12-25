@@ -187,6 +187,20 @@ They mean the same as in Claude Code. Press `?` in the empty input to see them.
 
 Editing the line: Ctrl+A and Ctrl+E go to its start and end, Ctrl+U, Ctrl+K and Ctrl+W cut, Ctrl+Y pastes, Ctrl+L redraws. Ctrl+P and Ctrl+N are Up and Down. Ctrl+D deletes the next character; with an empty input it leaves like Ctrl+C, but interrupts nothing.
 
+**Keys of the hub.** What you type is always text. Press Esc with an empty input for action mode: the input turns amber, the footer names the keys, and the next key acts. Any other key leaves action mode and does what it always does, so a letter is typed. A second Esc leaves it and does what Esc did before (closes the view, so Esc Esc goes back). Where Esc already has something to do (close a list or question, interrupt a turn, clear a text, leave a panel) it does that first. Action mode exists outside a session while no request, list, question or editor is open; pasted text never acts. Capital or small is the same.
+
+| Esc, then | Where | Action |
+|---|---|---|
+| 0 | a role's chat, Kanban, the other tabs, the pool | back to the list of all roles |
+| 1, 2 or D | chat of a role | Chat; Diff |
+| E | chat of a role | edit the role's prompt |
+| R | chat of a role | send your last message there again (asks first); to a new session if the role is on a PIP and its rules or model changed |
+| X | chat of a role | start the role in a new conversation (asks first) |
+| Y | chat of a role, a marked `needs you` card | merge the pull request shown below, after two questions; only when it is ready |
+| N | chat of a role, a marked `needs you` card | PIP, see below |
+
+**To one role:** `@eggbot`, `@cos`, `@lead`, `@researcher`, `@builder` or `@qa`, then the text. It goes to the newest conversation of that role that takes text, `@builder#2` to number 2; without a number and without a conversation, one is started.
+
 ### Commands
 
 | Command | Action |
@@ -245,8 +259,10 @@ Each role of [the team](#the-team) can run on Claude, Codex or OpenCode. Choose 
 <details>
 <summary><b>What is on the screen</b></summary>
 
-- **Top bar:** what the Chief of Staff, the Engineering Lead, the Builder and the Reviewer are doing (`○` idle, `◐` running, `◈` needs you, `✔` done, `✖` failed), how many agents need you, how full the context of the selected session is, its cost and its time. What is not known is left out.
-- **Left, platforms and roles.** PLATFORMS is what this PC has, looked up in the background: a filled dot can be used, a hollow one cannot, and the reason stands there when it is selected. Selecting one of the TEAM ROLES shows only its agents in the middle; Esc in the list shows all again.
+- **Top bar:** `⚡ AGENT HUB`, the repository and branch of the folder, what the Chief of Staff, the Engineering Lead, the Builder and QA are doing (`○` idle, `◐` running, `◈` needs you, `✓` done, `✖` failed), how many agents need you and how many sessions are your turn, the tasks done of all, the cost, and the time of the selected session. What is not known shows `—`. A narrow window drops the branch first, then the time, the tasks, the repository, the cost and your turn.
+- **Left, platforms and roles.** PLATFORMS is what this PC has, looked up in the background: a filled dot can be used, a hollow one cannot, and the reason stands there when it is selected. Selecting one of the TEAM ROLES shows the chat of that role in the middle; Esc Esc in the list shows all again. Text typed there goes to the conversation on the screen, named above the input with its number (`@Builder#1`); a session that only another terminal can write to refuses it and the text stays. `@builder#2 text` names a conversation, `@builder text` takes the newest one.
+- **The chat of a role** has two views. `[1] Chat`: the conversation, the start of the first change, and below it PROOF (changed files and the checks of the pull request; lint, types and dependencies are not measured and show `—`). `[2] Diff`: what is not committed in its folder.
+- **PIP (`N`).** Press Esc, then `N`. Dr. Eggbot asks, with Cancel chosen. *Add a guardrail rule* opens the role's hard constraints for you to type it. *Escalate the model* (Claude only: haiku to sonnet to opus; nothing above opus) saves it in BINDING. Neither changes the session that runs, and nothing is run again by itself. Esc then `X` starts a new session with them. So does Esc then `R` while the role shows `PIP`, if its rules or model differ from those the session started with: it asks first, sends your last message there and deletes nothing; if no session starts, the message stays in the box. A session that does not tell what it started with (one of another terminal) gets the message as before. The role shows `PIP` in the list until you close agent-top. There is no option to enforce a static check: a role's settings hold text rules only.
 - **Right, BINDING** of the selected role: platform, model, rules, prompt and what its tools allow. See *Team* below.
 - **Middle, four tabs.** `Flow`: the agents. `Diff/Term`: the CLI that is open for the selected agent, else what is not committed in its folder, or the changes of the pull request. `QA Trace`: the reviewers' jobs, and of the selected one the result and the commands it ran with the end of their output. In the changes and in QA Trace known secret patterns are masked, which is best effort only; a CLI shows what it prints. `Kanban` shows the agents of Flow in the columns waiting, running, needs you and done.
 - **Moving with the arrows** while the input is empty: Left goes from the list to the roles, Up from there to the platforms, Right from the roles to BINDING, Esc back to the list. Up from the first row goes to the tabs, Left and Right change them, Down goes back in. Down from the last row goes to the gate box, if there is one, then to `tasks`. The panel with the keys has a cyan frame. Esc goes back to the list.
@@ -255,7 +271,7 @@ Each role of [the team](#the-team) can run on Claude, Codex or OpenCode. Choose 
 - **When the list is too long** every job gets one line (what it does now follows its title), a session with one job shares its line with it, and `▼ 6 running, 9 more` counts what is hidden. A helper's result folds into `+ N old` after 10 minutes even if nobody opened it; a failed one stays until it is opened.
 - **Needs you** also covers Claude sessions in other terminals: agent-top reads the word `waiting` (a permission prompt, a question) from the CLI's own list in `~/.claude/sessions`, once a second, own account only, and never answers for them. It shows this only when it can check that the session's process is still running; macOS has no `/proc` to check with, so there these sessions never show `needs you`. **Your turn** counts sessions that ended their turn and that you have not opened since. Codex and OpenCode in other terminals keep no such list, so they never show it. After Esc in the other terminal the CLI sends no event, so its last action stays until the next prompt. An agent's own description of a shell command is shown as the agent wrote it.
 - **A session** fills the window: one line names it, its platform and its state, below stand the conversation and one input box. Text that is half typed stays with its session. A permission request is shown inside the session it belongs to; in Flow its row says `needs you`. `/steps` switches to the steps view (tool calls as steps).
-- **Bottom, the input box.** It names who gets the text: `new claude conversation` in Flow, `@name` in a session.
+- **Bottom, the input box.** It names who gets the text: `new claude conversation` in Flow, the role in the chat of a role (what you type goes there, as with `@role`), `@name` in a session.
 - **Below 120 columns** BINDING is shown when Right or Enter on a role or `/team` leads to it, **below 90** one panel at a time. Where the locale is not UTF-8 all signs are ASCII.
 
 </details>

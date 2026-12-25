@@ -154,6 +154,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
                     "type": "boolean",
                     "description": "Expand top-3 results with parent trace/recipe context (default false).",
                 },
+                "deep": {
+                    "type": "boolean",
+                    "description": "Also return graph neighbours of the top 3 memories (slower; default false).",
+                },
                 "all": {
                     "type": "boolean",
                     "description": "Search every checkout, not only the current git checkout (default false).",
@@ -205,13 +209,14 @@ TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
     },
     {
         "name": "flow_task_submit",
-        "description": "Queue a task for the FLOW task engine listener (gated, logged to Grafana). HUMAN GATE: first ask the user which model to use and get their OK, THEN call this with confirmed=true (pass the user's model id). Without confirmed=true this tool refuses. Returns a task id.",
+        "description": "Queue a task for the FLOW task engine listener (gated, logged to Grafana). HUMAN GATE: first ask the user which model to use (pass their model id). The client's permission dialog is where the user approves or denies the call. Returns a task id.",
+        # Human gate of the two flow tools: Claude Code asks before every call; other clients ignore it.
+        "_meta": {"anthropic/requiresUserInteraction": True},
         "inputSchema": {
             "type": "object",
             "properties": {
                 "message": {"type": "string", "description": "Task description."},
                 "model": {"type": "string", "description": "The model the user confirmed (e.g. qwen3.8:27B-256K, gemini-3.8-flash-high)."},
-                "confirmed": {"type": "boolean", "description": "true only AFTER the user asked was answered and the user said OK. Never set it without that user OK."},
             },
             "required": ["message"],
         },
@@ -239,12 +244,12 @@ TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
     },
     {
         "name": "flow_plan_approve",
-        "description": "Run an approved plan in the background: parallel sub-agents in isolated git worktrees, retries on 503, evidence report. HUMAN GATE: show the plan to the user, get their explicit OK, THEN call with confirmed=true. Without confirmed=true this tool refuses.",
+        "description": "Run an approved plan in the background: parallel sub-agents in isolated git worktrees, retries on 503, evidence report. HUMAN GATE: show the plan to the user first. The client's permission dialog is where the user approves or denies the call.",
+        "_meta": {"anthropic/requiresUserInteraction": True},
         "inputSchema": {
             "type": "object",
             "properties": {
                 "plan_id": {"type": "string"},
-                "confirmed": {"type": "boolean", "description": "true only AFTER the user saw the plan and said OK. Never set it without that user OK."},
             },
             "required": ["plan_id"],
         },
@@ -270,6 +275,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
                     "type": "string",
                     "enum": ["summary", "expanded"],
                     "description": "'expanded' (default) returns full parent context; 'summary' returns clamped insights.",
+                },
+                "deep": {
+                    "type": "boolean",
+                    "description": "Also return graph neighbours of the top 3 memories (slower; default false).",
                 },
                 "all": {
                     "type": "boolean",

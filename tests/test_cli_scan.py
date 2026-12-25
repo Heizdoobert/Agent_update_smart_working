@@ -53,7 +53,8 @@ def test_cli_scan_human_readable_output():
         assert "TypeScript" in res.stdout or "JavaScript" in res.stdout
 
 
-def test_cli_init_auto_non_interactive():
+def test_cli_init_auto_non_interactive(monkeypatch):
+    monkeypatch.delenv("AGENT_SYSTEM_DB_DIR")  # workspace default, not the env override
     with tempfile.TemporaryDirectory() as tmpdir:
         tmppath = Path(tmpdir)
         (tmppath / "pyproject.toml").write_text('[project]\nname = "auto_svc"\n')

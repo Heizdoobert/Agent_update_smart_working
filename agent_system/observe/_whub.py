@@ -32,7 +32,6 @@ from agent_system.observe.chat import Line, clean, clip, wid
 
 PIPELINE = (
     (_wteam.CHIEF, "CoS", "cyan"),
-    ("eggbot", "Egg", "cyan"),
     ("engineering-lead", "Lead", "cyan"),
     ("builder", "Build", "purple"),
     ("reviewer", "QA", "purple"),
@@ -48,10 +47,21 @@ ROWS = {
     "start": "start a conversation with the team",
 }
 # (sign, style) of a role's state, the same on top and in the list
+BADGES = {  # the single keys as they are named under PROOF and in the status line
+    "Y": "[Y] Confirm & Pass",
+    "R": "[R] Re-run",
+    "N": "[N] Flag PIP",
+    "D": "[D] Full Diff",
+    "1": "[1] Chat",
+    "2": "[2] Diff",
+    "0": "[0] Global Flow",
+    "E": "[E] Prompt",
+    "X": "[X] Reset",
+}
 SIGNS = {
     "idle": ("○", "dim"),
     "running": ("◐", ""),
-    "done": ("✔", "green"),
+    "done": ("✓", "green"),
     "needs": ("◈", "gold"),
     "failed": ("✖", "red"),
 }
@@ -63,7 +73,8 @@ ASCII = str.maketrans(
     {"●": "*", "○": "o", "◐": "%", "◓": "%", "◑": "%", "◒": "%", "◈": "#", "✔": "+", "✖": "x", "▶": ">", "❯": ">", "•": "-", "·": "-"}
     | {"▒": "#", "░": ".", "⚙": "*", "─": "-", "│": "|", "├": "|", "└": "`", "┌": "+", "┐": "+", "┘": "+", "╭": "+", "╮": "+"}
     | {"╰": "+", "╯": "+", "▲": "^", "▼": "v", "…": "~", "⇧": "S", "↑": "^", "↓": "v", "←": "<", "→": ">", "⚡": "# "}
-    | {"↳": ">", "␍": "<", "␛": "^", "┤": "|", "┬": "+", "┴": "+", "┼": "+", "◆": "#"}
+    | {"📁": "[]", "➔": ">", "—": "-", "✓": "+", "▓": "#"}
+    | {"↳": ">", "␍": "<", "␛": "^", "┤": "|", "┬": "+", "┴": "+", "┼": "+", "◆": "#", "▣": "#"}
 )
 
 
@@ -143,6 +154,9 @@ class Scan:
         self.rows = [self.claude, self.ollama, self.codex, self.opencode, self.agy, self.cursor, self.github]
         self.models: list[str] = []  # of ollama
         self.gpu: int | None = None  # percent
+        self.vram: tuple[int, int] | None = None  # MiB used, MiB of the card
+        self.trees: int | None = None  # what `git worktree list` names, the main one too
+        self.repo = self.branch = ""  # of the folder; "" = not known
         self.dirty = False
         self._again = threading.Event()
 
@@ -156,10 +170,11 @@ class Scan:
         for look in (self._clis, self._system):
             threading.Thread(target=look, daemon=True).start()
         while True:
-            before = self.gpu, self.ollama.ok
+            before = self.gpu, self.vram, self.ollama.ok, self.repo, self.branch, self.trees
             self._gpu()
             self._ollama()
-            self.dirty |= before != (self.gpu, self.ollama.ok)
+            self._git()
+            self.dirty |= before != (self.gpu, self.vram, self.ollama.ok, self.repo, self.branch, self.trees)
             if self._again.wait(5):
                 self._again.clear()
                 self._clis()
@@ -179,10 +194,21 @@ class Scan:
         self.github.about = f"gh {version}, {mcp}" if logged_in else f"gh is {'not logged in' if version else 'not installed'}; {mcp}"
         self.dirty = True
 
+    def _git(self) -> None:
+        cwd = self.cwd
+        code, said = _call([*GIT, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"], cwd, secs=5)
+        top, _, branch = said.strip().partition("\n")
+        self.repo, self.branch = (clean(os.path.basename(top)), clean(branch)) if code == 0 else ("", "")
+        code, said = _call([*GIT, "worktree", "list", "--porcelain"], cwd, secs=5)
+        self.trees = sum(ln.startswith("worktree ") for ln in said.split("\n")) if code == 0 else None
+        if cwd != self.cwd:  # asked after writing: the folder may change at any moment before
+            self.repo, self.branch, self.trees = "", "", None
+
     def _gpu(self) -> None:
-        code, said = _call(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], secs=5)
-        first = said.strip().split("\n")[0].strip()
-        self.gpu = int(first) if code == 0 and first.isdecimal() else None
+        code, said = _call(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"], secs=5)
+        first = [v.strip() for v in said.strip().split("\n")[0].split(",")] if code == 0 else []  # of the first card
+        self.gpu = int(first[0]) if first and first[0].isdecimal() else None
+        self.vram = (int(first[1]), int(first[2])) if len(first) == 3 and first[1].isdecimal() and first[2].isdecimal() else None
         self.ollama.tag = "GPU" if self.gpu is not None else "CPU"
 
     def _ollama(self) -> None:
@@ -393,6 +419,16 @@ class Repo:
             said = os.fsdecode(out.read(BYTES)) if args[0] == "config" else out.read(BYTES).decode("utf-8", "replace")
             return code, why or said or ("" if code == 0 else err.read(4096).decode("utf-8", "replace"))
 
+    def _fork(self, folder: str) -> str:
+        """The commit at which the branch of a worktree left that of the main folder, "" if git does not say."""
+        code, said = self._git(folder, "worktree", "list", "--porcelain")
+        first = said.split("\n\n")[0].split("\n")  # the main folder comes first
+        main = next((ln[5:] for ln in first if ln.startswith("HEAD ")), "")
+        if code or not main:
+            return ""
+        code, said = self._git(folder, "merge-base", "HEAD", main)
+        return "" if code else said.strip()
+
     def read_changes(self, folder: str) -> None:
         code, status = self._git(folder, *STATUS)
         lines: list[str] | None = None
@@ -407,9 +443,12 @@ class Repo:
             elif branch.startswith("No commits yet on "):  # compared with the empty tree, which each hash function names differently
                 base = self._git(folder, "hash-object", "-t", "tree", "--stdin")[1].strip()
             head = f"{branch} · {len(rest) - len(new)} changed, {len(new)} new"
+            fork = self._fork(folder) if base == "HEAD" and _wtree.note(folder) else ""
+            if fork:  # a role commits its work: against HEAD that would be gone
+                base, head = fork, f"{head} · diff from {fork[:7]}"
             lines = [f"new file  {redact.mask_text(n)}" for n in new[:20]]
             lines += [f"new file  … and {len(new) - 20} more"] if len(new) > 20 else []
-            if len(rest) > len(new):
+            if fork or len(rest) > len(new):
                 if folder not in self.changes:
                     self.head[folder], self.dirty = redact.mask_text(head), True
                 code, diff = self._git(folder, *DIFF, base, "--")
@@ -547,10 +586,14 @@ class Confirm:
     row: int = 0  # 0 = No
     drawn: bool = False  # as a whole, with this row chosen
     since: float | None = None  # when that was first so
+    keep: str = "No"  # the name of row 0
+    more: tuple[tuple[str, Callable[[], None]], ...] = ()  # the rows below `yes`
+    centred: bool = False  # in the middle of the window, not over its bottom
 
 
 class Hub:
-    """Which panel has the keys, and what they do there. Whoever has them, letters and digits are text for the text box."""
+    """Which panel has the keys, and what they do there. Whoever has them, letters and digits are text for the text box;
+    after Esc on an empty box the next key is an action."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -562,6 +605,10 @@ class Hub:
         self.platform = 0
         self.role = KINDS.index("builder")  # whose binding is shown
         self.only = False  # the middle shows that role alone
+        self.face = 0  # of the chat of that role: 0 = Chat, 1 = Diff
+        self.jump = True  # the diff of that chat is to start where its changed lines are on the screen
+        self.acting = False  # Esc was pressed on an empty box: the next key may be one of `keys`
+        self.pip: set[str] = set()  # kinds of roles that are flagged; only as long as this window
         self._mark = ("start", "")  # the marked entry of BINDING
         self.find = ""  # what was typed there: only the models with all its words are listed
         self.scan, self.repo = Scan(app.v.cwd), Repo()
@@ -588,6 +635,8 @@ class Hub:
         self.repo.start()
 
     def pump(self) -> bool:
+        if self.scan.cwd != self.app.v.cwd:  # another folder was chosen: what was read is not about it
+            self.scan.cwd, self.scan.repo, self.scan.branch, self.scan.trees = self.app.v.cwd, "", "", None
         dirty = self.scan.dirty or self.repo.dirty
         self.scan.dirty = self.repo.dirty = False
         if self.repo.said:
@@ -608,8 +657,8 @@ class Hub:
         v.msg = f"saved; the old file is now {moved}" if moved else "saved: the next session with the team gets it (/start, playbook team)"
         return True
 
-    def change(self, **own: Any) -> None:
-        self.save({k: {**old, **own} if k == self.kind else old for k, old in self.cfg.items()})
+    def change(self, kind: str = "", **own: Any) -> bool:
+        return self.save({k: {**old, **own} if k == (kind or self.kind) else old for k, old in self.cfg.items()})
 
     def show_team(self) -> None:
         self.cfg, self.bad, self.seen = _wteam.read()
@@ -634,12 +683,13 @@ class Hub:
             return True
         return False
 
-    def start_role(self) -> None:
-        """A conversation that has the role of BINDING itself, on its platform. The first message goes into the text box."""
+    def start_role(self) -> bool:
+        """A conversation that has the role of BINDING itself, on its platform. The first message goes into the text box.
+        False if it did not start; the status line says why."""
         app, v, own = self.app, self.app.v, self.cfg[self.kind]
         name = _wteam.platform(own)
         if self.kind == _wteam.CHIEF:  # it is the lead: with it the team starts
-            self.start_team()
+            return self.start_team()
         elif why := _wteam.refusal(self.kind, name, app.m.backends):
             v.msg = f"{_wteam.PLATFORMS[name]} cannot run this role: {why}"
         elif not self._stale():
@@ -655,7 +705,7 @@ class Hub:
                     cwd, bad = _wtree.make(v.cwd, self.kind)
                 if not cwd:  # never in the shared folder instead
                     v.msg = f"not started, no git worktree for it: {bad}"
-                    return
+                    return False
             if not root:
                 root = Live(len(roots) + 1, be, cwd, extra, app.m.conv_event)
                 roots.append(root)
@@ -668,23 +718,26 @@ class Hub:
             v.msg += _wteam.BEYOND.get(name, "")
             if said := f"in the git worktree {cwd}" if cwd != v.cwd else bad:
                 v.msg = f"{said}. {v.msg}"
+            return True
+        return False
 
-    def start_team(self) -> None:
+    def start_team(self) -> bool:
         app, v = self.app, self.app.v
         if self.no_claude:
             v.msg = f"claude is not available: {self.no_claude}"
-            return
+            return False
         if self._stale():
-            return
+            return False
         if not _wteam.launch_args(self.cfg):
             v.msg = "every role of the team is off: switch one on first"
-            return
+            return False
         app.choice["claude"] = app.choice.get("claude", ("", ""))[0], _wteam.NAME
         v.target, v.sel, v.scroll, self.area = "claude", None, 0, "input"
         v.msg = "type the goal: a new claude conversation starts with the team"
         for kind, (name, _) in _wteam.away(self.cfg).items():
             if why := _wteam.refusal(kind, name, app.m.backends):
                 v.msg = f"type the goal, but {SHORT[kind]} cannot work on {_wteam.PLATFORMS[name]} now: {why}"
+        return True
 
     def entries(self) -> list[tuple[str, str, bool, str]]:
         """(kind, text, chosen, why it cannot be used) of what BINDING lets one choose."""
@@ -696,7 +749,7 @@ class Hub:
         if self.find:  # the rest is back when the search is over
             return found
         out += found
-        out += [("constraints", "", False, ""), ("prompt", "", False, "")]
+        out += [("constraints", "", False, ""), ("prompt", "", False, ""), ("reset", "", False, "")]
         rows = [(key, text) for key, text in ROWS.items() if key != "tree" or _wteam.can_apart(self.kind)]
         return [*out, *(("team", text, False, self.no_claude if key == "start" else "") for key, text in rows)]
 
@@ -769,6 +822,237 @@ class Hub:
         if keys:
             self.alone = len(keys) == 1
 
+    @property
+    def chatting(self) -> bool:
+        """The middle is the chat of one role."""
+        return self.only and not (self.kanban or self.tab or self.pool)
+
+    def show_face(self, face: int) -> None:
+        self.face, self.scroll, self.app.v.scroll, self.area, self.jump = face, 0, 0, "input", True
+
+    # -- single keys --
+
+    def ready(self) -> bool:
+        """A letter or digit can be a key: nothing is typed and nothing else has the keys."""
+        app, v = self.app, self.app.v
+        busy = app.picker or app.team or app.confirm or app.bar.state or app.focus or app.panel()
+        busy = busy or any(r.asks for r in getattr(app.m, "roots", ()))  # a request that waits, shown or not
+        return not (v.chat or v.buf or self.find or self.small or self.area == "binding" or busy)
+
+    def keys(self) -> list[str]:
+        """The single keys that change or do something now."""
+        if not self.ready():
+            return []
+        out = ["0"] if self.only or self.kanban or self.tab or self.pool else []
+        if not self.chatting:
+            return out + ["Y"] * bool(self._card() and not self._no_pass()[1]) + ["N"] * bool(self._flaggable())
+        out += ["2", "D"] if not self.face else ["1"]
+        out += ["E", "X"]
+        job = self.app.selected()
+        if job and self._said(job) and not self._no_resend(job):
+            out.append("R")
+        if not self._no_pass()[1]:
+            out.append("Y")
+        return [*out, "N"]
+
+    def arm(self) -> bool:
+        """Esc on an empty box: action mode, if a key would act now. A panel that has the keys is left first. Where 0 is
+        the only key, Esc closes that view itself."""
+        self.acting = self.area == "input" and self.armable
+        return self.acting
+
+    @property
+    def armable(self) -> bool:
+        return any(k != "0" for k in self.keys())
+
+    @property
+    def armed(self) -> bool:
+        """Action mode, and there is still a key for it: the keys are named as such."""
+        return self.acting and self.armable
+
+    def press(self, k: str) -> bool:
+        """Do what the key `k` stands for in action mode; False if it is text."""
+        k = k.upper()
+        if not (len(k) == 1 and k in "012DERXYN" and self.ready() and (k == "0" or self.chatting or k in "YN" and self._card())):
+            return False
+        if k == "N" and not self._flaggable():
+            return False
+        if k == "0":
+            self.flow()
+        elif k in "12D":
+            self.show_face(int(k != "1"))
+        elif k == "E":
+            self.app.team = _wteam.Editor(self.app, self.cfg, self.kind, "prompt")
+        else:
+            {"R": self.rerun, "X": self.reset, "Y": self.confirm_pass, "N": self.flag}[k]()
+        return True
+
+    def _card(self) -> bool:
+        """The selected card of the Kanban view waits for the user: [Y] is a key there too."""
+        job = self.app.selected()
+        return bool(self.kanban and not self.pool and job and job.needs_you)
+
+    def _flaggable(self) -> str:
+        """The kind of role that [N] would flag, "" if it is no key here."""
+        if self.chatting:
+            return self.kind
+        job = self.app.selected()
+        if not (self._card() and (job.conv or self.app.m.transcript(job))):  # a card with nothing to read has nothing to reject
+            return ""
+        return next((k for k in KINDS if TEAM[k][0] == job.group), "")
+
+    def flag(self) -> None:
+        """[N], Dr. Eggbot's PIP: a new rule for the role, or a stronger model. Nothing is run again from here."""
+        app, kind = self.app, self._flaggable()
+        model = str(self.cfg[kind]["model"])
+        up = {"haiku": "sonnet", "sonnet": "opus"}.get(model) if _wteam.platform(self.cfg[kind]) == "claude" else None
+
+        def rule() -> None:
+            was, before = kind in self.pip, self.cfg[kind]["constraints"]
+
+            def closed() -> None:  # no rule was saved: no flag
+                if not was and self.cfg[kind]["constraints"] == before:
+                    self.pip.discard(kind)
+
+            self.pip.add(kind)
+            app.team = _wteam.Editor(app, self.cfg, kind, "constraints")
+            app.team.closed = closed
+
+        def escalate() -> None:
+            if self.change(kind, model=up):
+                self.pip.add(kind)
+
+        app.confirm = Confirm(
+            [f"Dr. Eggbot: put {SHORT[kind]} ({model}) on a PIP?", "It counts from a new session [X]; nothing runs again by itself."],
+            "Add a guardrail rule",
+            "not flagged",
+            lambda: self._flaggable() == kind and self.cfg[kind]["model"] == model,
+            rule,
+            app._asks(),
+            keep="Cancel",
+            more=((f"Escalate the model to {up}", escalate),) if up else (),
+            centred=True,
+        )
+
+    def flow(self) -> None:
+        """The list of all roles."""
+        self.view(0)
+        self.only = False
+
+    def _said(self, job: Any) -> str:
+        """The last message of the user in that conversation; not what was only relayed for a sub-agent."""
+        said = (i.text for i in reversed(self.app.items(job)) if i.kind == "user" and not i.text.startswith("[relay to "))
+        return str(next(said, ""))
+
+    def _no_resend(self, job: Any) -> str:
+        app = self.app
+        if not any(c.id == job.id for c in app.m.convs) and app._lead(job.id) != job.id:
+            return "it is a sub-agent of a session elsewhere: only its lead takes text"
+        return str(app.refusal(job.id))
+
+    def _outdated(self, conv: Any) -> bool:
+        """Its role is flagged, and that session started with other rules or another model than BINDING has now.
+        What it started with is in its duty and its arguments; a session that tells neither counts as current."""
+        kind, root = self.kind, getattr(conv, "root", conv)
+        if kind not in self.pip or root is None:
+            return False
+        own, duty, extra = self.cfg[kind], getattr(root, "duty", None), list(getattr(root, "extra", ()))
+        args = dict(zip(extra, extra[1:], strict=False))
+        nows: set[str] = set()  # the text as BINDING builds it now, in each way it is handed to a session
+        if duty and duty.kind == kind:  # without the note on a worktree: a folder without git has none
+            was, model = duty.text, args.get("--model")
+            nows = {_wteam.duty(self.cfg, kind).text}
+        elif not getattr(root, "team", False):
+            return False
+        elif kind == _wteam.CHIEF:  # it is the lead: its text is a part of what it was told
+            head = f"You are the {TEAM[kind][0]}.\n"
+            _, found, told = args.get("--append-system-prompt", "").replace(_wteam.APART, "").partition(head)
+            # what `brief` puts after the text of the lead; to its end, not only as a part: a removed rule counts too
+            marks = ("\n\nYour team, by subagent_type:", "\n\nThese run on another platform", "\n\nRules:")
+            told = told[: min((i for m in marks if (i := told.rfind(m)) >= 0), default=len(told))]
+            text = _wteam._text(own).replace(_wteam.APART, "")
+            return bool(found) and bool(told != text or args.get("--model", own["model"]) != own["model"])
+        else:  # a role of a team: with claude in --agents, on another CLI in the server of those
+            roles = json.loads(args.get("--agents", "{}"))
+            if kind in roles:  # `launch_args` names the pool file in the prompt, if it was given one
+                pools = ("", self.app.m.pool.file(root.cwd))
+                nows = {json.loads(_wteam.agents_json(self.cfg, [kind], p))[kind]["prompt"] for p in pools}
+            elif "--mcp-config" in args:
+                roles = json.loads(json.loads(args["--mcp-config"])["mcpServers"][_wteam.SERVER]["args"][4])
+                nows = {_wteam.duty(self.cfg, kind).text}
+            if kind not in roles:
+                return False
+            was, model = roles[kind].get("prompt", roles[kind].get("text", "")), roles[kind]["model"]
+        return bool(model != own["model"]) or was.replace(_wteam.APART, "") not in {t.replace(_wteam.APART, "") for t in nows}
+
+    def rerun(self) -> None:
+        app, v, job = self.app, self.app.v, self.app.selected()
+        said = self._said(job) if job else ""
+        why = self._no_resend(job) if job and said else "it has no message from you to send again"
+        if not job or why:
+            v.msg = f"nothing to re-run: {why if job else 'this role has no conversation yet'}"
+            return
+
+        kind, fresh = self.kind, self._outdated(job.conv)
+
+        def holds() -> bool:
+            now = app.selected()
+            same = bool(self.chatting and now and now.id == job.id and self._said(now) == said)
+            return same and self._outdated(job.conv) == fresh
+
+        def run() -> None:
+            if fresh:
+                if v.buf:
+                    v.msg = "not sent: there is text in the box already, send or clear it first"
+                    return
+                v.buf, v.pos = said, len(said)  # it stays there if nothing starts
+                app._fresh(kind, said)
+                return
+            app.enter(job.id)
+            if v.buf:
+                v.msg = "not sent: there is text in its box already, send or clear it first"
+                return
+            v.buf, v.pos = said, len(said)
+            app.send()
+
+        ask = [f"Send your last message to {SHORT[kind]} again?", f'"{wb._cut(_masked(said).split(chr(10))[0], 200)}"']
+        yes = "Yes, send it again"
+        if fresh:
+            ask[0] = f"Start a fresh {SHORT[kind]} session and send your last message there?"
+            ask.append("Its rules or model changed. Nothing is deleted.")
+            yes = "Yes, start it fresh"
+        app.confirm = Confirm(ask, yes, "not sent", holds, run, app._asks())
+
+    def reset(self) -> None:
+        app, kind = self.app, self.kind
+
+        def run() -> None:
+            if kind == _wteam.CHIEF:  # its goal is typed in Flow: the letters of it are no keys
+                self.only = False
+            self.start_role()
+
+        ask = [f"Start {SHORT[kind]} with a fresh context, in a new conversation?", "Nothing is deleted: the old one stays listed."]
+        app.confirm = Confirm(ask, "Yes, start it fresh", "not reset", lambda: self.kind == kind, run, app._asks())
+
+    def _no_pass(self) -> tuple[Pull | None, str]:
+        """The pull request that [Y] would merge, and why it cannot be, "" if it can."""
+        app, pull, job = self.app, self.gate, self.app.selected()
+        if not job:
+            return None, "this role has no conversation yet"
+        if not pull or self.gate_job != job.id or pull.folder != app.folder(job):
+            return None, "no pull request of its folder with finished checks is on the screen"
+        if pull.why:
+            return pull, f"PR #{pull.number}: {pull.why}"
+        return pull, "a merge is under way" if self.repo.merging else ""
+
+    def confirm_pass(self) -> None:
+        """[Y]: the user passes the work, so its pull request is merged, after the two questions of every merge."""
+        pull, why = self._no_pass()
+        if pull and not why:
+            self._merge(pull)
+        else:
+            self.app.v.msg = f"nothing to pass: {why}"
+
     def view(self, tab: int) -> None:
         """One of `TABS`."""
         self.tab, self.kanban, self.scroll, self.repo.preview = tab % 3, tab == 3, 0, None
@@ -781,12 +1065,14 @@ class Hub:
 
     def key(self, k: str) -> bool:
         """A named key in Flow; False if it means here what it always does."""
-        app, v, reads = self.app, self.app.v, self.pool or bool(self.tab) and not self.kanban
+        app, v, reads = self.app, self.app.v, self.pool or bool(self.tab) and not self.kanban or self.chatting and self.face == 1
         if v.chat or (v.buf and self.area == "input"):
             return False
         pages = {"PGUP": -app.page, "PGDN": app.page, "HOME": -(1 << 30), "END": 1 << 30}
         if reads and k in (*pages, "WHEELUP", "WHEELDOWN"):
             self.scroll = max(0, min(self.most, self.scroll + pages.get(k, -3 if k == "WHEELUP" else 3)))
+        elif self.chatting and k in (*pages, "WHEELUP", "WHEELDOWN"):  # its scroll counts from the end
+            v.scroll = max(0, min(1 << 30, v.scroll - pages.get(k, -3 if k == "WHEELUP" else 3)))
         elif k in pages:
             app._move(pages[k])
         elif k == "ESC" and self.area != "input":
@@ -826,6 +1112,9 @@ class Hub:
                 self.area = "platforms"
             elif self.role + step < len(KINDS):
                 self.role, self.only = self.role + step, True
+                self.scroll = self.app.v.scroll = 0
+                if wb.is_fold(self.app.v.sel):  # a line of the list that the chat does not have
+                    self.app.v.sel = None
         elif self.area == "binding":
             self.bind = (self.bind + step) % len(self.entries())  # a list of models can be long: up from the top is the end
         elif self.area == "tabs":
@@ -845,8 +1134,11 @@ class Hub:
         app = self.app
         if self.pool:
             self.scroll = max(0, min(self.most, self.scroll + step))
-        elif self.kanban or self.tab == 2:
-            jobs = [j for column in lanes(app.jobs()) for j in column] if self.kanban else reviews(app.everyone())
+        elif self.kanban or self.tab == 2 or self.chatting:
+            if self.chatting:  # from one conversation of the role to the next
+                jobs = app.jobs()
+            else:
+                jobs = [j for column in lanes(app.jobs()) for j in column] if self.kanban else reviews(app.everyone())
             ids, job = [j.id for j in jobs], app.selected()
             if ids:
                 at = ids.index(job.id) + step if job and job.id in ids else 0
@@ -902,6 +1194,8 @@ class Hub:
                 v.msg = why
             elif kind == "start":
                 self.start_role()
+            elif kind == "reset":
+                self.reset()
             elif kind == "platform":
                 self._platform(text)
             elif kind == "find":
@@ -1006,6 +1300,17 @@ def reviews(jobs: Sequence[Any]) -> list[Any]:
 LANES = (("WAITING", "comment"), ("RUNNING", "green"), ("NEEDS YOU", "gold"), ("DONE", "purple"))
 
 
+# the name of its role on a card of the Kanban view
+LABELS = {
+    "eggbot": "EGGBOT",
+    "chief-of-staff": "COS",
+    "engineering-lead": "ENG LEAD",
+    "researcher": "RESEARCH",
+    "builder": "BUILDER",
+    "reviewer": "QA REVIEW",
+}
+
+
 def lanes(jobs: Sequence[Any]) -> tuple[list[Any], ...]:
     """The columns of the Kanban view; what waits for long is left out."""
     out: tuple[list[Any], ...] = ([], [], [], [])
@@ -1047,41 +1352,48 @@ def _clock(secs: float | None) -> str:
 
 
 def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
-    roomy = c.w >= 120
-    bar: Line = [("  │  " if roomy else " │ ", "dark")]
-    left: Line = [("⚡", "gold"), (" AGENT HUB", "cyanb"), *bar]
+    bar: Line = [("  │  " if c.w >= 120 else " │ ", "dark")]
+    pipe: Line = []
     for i, (kind, name, style) in enumerate(PIPELINE):
         state = state_of(kind, jobs)
         sign, colour = SIGNS[state]
         if i:
-            left.append(("  ──▶  " if roomy else " ▶ " if c.w >= 90 else " ", "purple" if i == 4 else "cyan"))
-        left += [(name + " ", style), (sign, colour if state != "running" else style)]
+            pipe.append((" ➔ " if c.w >= 90 else "➔", "purple" if i == len(PIPELINE) - 1 else "cyan"))
+        pipe += [(name + " ", style), (sign, colour if state != "running" else style)]
     needs = sum(bool(j.needs_you) for j in jobs)
-    left += [*bar, (f"{needs} NEED YOU", "goldb") if needs else ("0 need you", "dim")]
     # sessions that ended their turn and that nobody opened since; the results of helpers are for their lead
     turns = sum(j.new and (wb._own(j) or bool(getattr(j, "turn", ""))) for j in jobs)
-    turn: Line = [*bar, (f"{turns} your turn", "purpleb")] if turns else []
-    right: list[Line] = []  # what goes first in a narrow window is first
-    ctx = app.context(job)
-    if ctx:
-        cells, part = 16 if roomy else 6, min(1.0, ctx[0] / ctx[1])
-        full = max(1, round(cells * part))
-        tint = "green" if part < 0.7 else "gold" if part < 0.9 else "red"
-        right.append([("CTX ", "comment"), ("▒" * full, tint), ("░" * (cells - full), "dark"), (f" {100 * part:.0f}%", tint)])
+    steps = [p for j in jobs if (p := getattr(j, "progress", None)) and p[1]]
+    done = f"{sum(p[0] for p in steps)}/{sum(p[1] for p in steps)}" if steps else "—"
     cost = app.cost()
-    if cost is not None:
-        right.append([(f"${cost:.2f}", "green")])
     took = _clock(wb._secs(job, dt.datetime.now(dt.UTC))) if job else ""
-    if took:
-        right.append([(took, "")])
-    free = c.w - 2 - wb._width(left)
-    if wb._width(turn) > free:
-        turn = []
-    while right and sum(wb._width([*bar, *ln]) for ln in right) > free - wb._width(turn):
-        del right[0]
-    c.put(0, 1, [*left, *turn], c.w)
-    tail = [seg for ln in right for seg in (*bar, *ln)]
-    c.put(0, c.w - 1 - wb._width(tail), tail, c.w)
+    scan = app.hub.scan
+    repo, branch = wb._cut(scan.repo or "—", 24), wb._cut(scan.branch or "—", 24)
+    parts: dict[str, Line] = {
+        "title": [("⚡", "gold"), (" AGENT HUB", "cyanb")],
+        "repo": [("📁 " + repo, "")],
+        "branch": [(f" ({branch})", "comment")],
+        "pipe": pipe,
+        "need": [(f"{needs} NEED YOU", "goldb") if needs else ("0 need you", "dim")],
+        "turn": [(f"{turns} your turn", "purpleb")] if turns else [],
+        "tasks": [("Tasks ", "comment"), (done, "")],
+        "cost": [("$—" if cost is None else f"${cost:.2f}", "green")],
+        "took": [(took or "—", "")],
+    }
+
+    def line() -> Line:
+        out: Line = []
+        for key, part in parts.items():
+            if part:
+                out += [*(bar if out and key != "branch" else []), *part]
+        return out
+
+    # in a narrow window these go, the first first; the team and who needs you stay
+    for gone in ("branch", "took", "tasks", "repo", "cost", "turn"):
+        if wb._width(line()) <= c.w - 2:
+            break
+        parts[gone] = []
+    c.put(0, 1, line(), c.w - 1)
     c.raw(1, 1, "─" * (c.w - 2), "dark")
 
 
@@ -1094,11 +1406,24 @@ def _title(text: str, style: str, mine: bool) -> Line:
     return [("▶ " if mine else "◈ ", style + "b"), (text, style + "b")]
 
 
+def _count(hub: Hub, p: Platform) -> str:
+    """What of a platform is at work or in use on this PC, "—" if that is not known."""
+    scan, m = hub.scan, hub.app.m
+    if p is scan.ollama:
+        return f"{scan.vram[0] / 1024:.1f}/{scan.vram[1] / 1024:.0f}GB" if scan.vram and p.about != "not installed" else "—"
+    if p is scan.github:
+        return f"{scan.trees} wt" if scan.trees is not None else "—"
+    # claude: the registry of its processes. The others: only what was started here, so none is not "0"
+    ours = (r for r in getattr(m, "roots", ()) if r.proc and r.backend.name == p.name)
+    n = len(getattr(m, "alive", ())) if p is scan.claude else sum(1 for _ in ours)
+    return f"{n} proc{'s' if n != 1 else ''}" if n else "—"
+
+
 def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
     """The list from row r[0] on; the rows used."""
     y, x, height, width = r
     mine, end, at = hub.area == "platforms", x + width, y
-    c.put(y, x + 1, _title("PLATFORMS (LOCAL/API)", "cyan", mine), end)
+    c.put(y, x + 1, _title("PLATFORMS (PC LOCAL)", "cyan", mine), end)
     y += 1 + gap
     rows, room = hub.scan.rows, max(0, height - 1 - gap)
     first = _first(hub.platform, len(rows), room)
@@ -1114,7 +1439,10 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
             end,
             "",
         )
-        c.put(y, end - len(p.tag) - 3, [(f"[{p.tag}]", "comment" + bg)], end)
+        count, tag = _count(hub, p), f"[{p.tag}]"
+        both = f"{count} {tag}"
+        right = both if wid(p.label) + wid(both) + 5 <= width else count if count != "—" else tag  # a narrow card: the count
+        c.put(y, end - wid(right) - 1, [(right, "comment" + bg)], end)
         y += 1
     p = hub.scan.rows[hub.platform]
     if mine and gap:
@@ -1132,6 +1460,12 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
     c.put(y, x + 1, _title("TEAM ROLES (PLAYBOOK)", "purple", mine), end)
     y += 1 + gap
     room = max(0, height - 1 - gap)
+    if room > len(KINDS):
+        room -= 1
+        row = y + room
+        c.put(row, x + 1, [("[0] Global Flow View", "cyan")], end)
+        hub.app.v.spots.append((row, x, end, "flow"))
+    two = room >= 2 * len(KINDS)  # the model has its own row
     first = _first(hub.role, len(KINDS), room)
     for i, kind in enumerate(KINDS[first : first + room], first):
         me, on = i == hub.role, hub.cfg[kind]["active"]
@@ -1142,14 +1476,24 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
         sign, style = SIGNS[state]
         text = "gold" if state == "needs" else "" if on else "comment"
         tag = f"[{_wteam.PLATFORMS[_wteam.platform(hub.cfg[kind])]}]" if on else "[off]"
-        c.put(y, x + 1, [(sign + " ", (style if bg != "_sel" or style != "dim" else "comment") + bg), (SHORT[kind], text + bg)], end)
+        name: Line = [(sign + " ", (style if bg != "_sel" or style != "dim" else "comment") + bg), (SHORT[kind], text + bg)]
+        name += [(" PIP", "red" + bg)] if kind in hub.pip else []
+        at = c.put(y, x + 1, name, end)
         c.put(y, end - len(tag) - 1, [(tag, ("gold" if state == "needs" else "comment") + bg)], end)
+        model = str(hub.cfg[kind]["model"])
+        if two:
+            y += 1
+            if me:
+                c.raw(y, x, " " * width, "base" + bg)
+            c.put(y, x + 3, [(wb._cut(model, width - 4), "comment" + bg)], end)
+        elif at + wid(model) + 1 < end - len(tag) - 1:
+            c.put(y, at + 1, [(model, "comment" + bg)], end)
         y += 1
 
 
 def _left(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any], one: bool) -> None:
     y, x, height, width = r
-    c.box(y, x, height, width, "cyan" if hub.area in ("platforms", "roles") else "border", [], [])
+    c.box(y, x, height, width, "active" if hub.area in ("platforms", "roles") else "border", [], [])
     y, x, height, width = y + 1, x + 1, height - 2, width - 2
     if one or height < len(hub.scan.rows) + len(KINDS) + 3:  # not both: the one that has the keys
         inner, gap = (y, x, height, width), int(height >= 12)
@@ -1165,10 +1509,37 @@ def _left(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any], one: bool) -> N
     _roles(c, hub, (line + 1 + gap, x, y + height - line - 1 - gap, width), gap, jobs)
 
 
+def _telemetry(hub: Hub, width: int) -> list[Line]:
+    """Where the role of BINDING works and what its conversation holds: of the selected job if it is that role's, else its newest."""
+    app = hub.app
+    mine = [j for j in app.everyone() if getattr(j, "group", "") == TEAM[hub.kind][0]]
+    chosen = app.selected()
+    job = next((j for j in mine if chosen and j.id == chosen.id), max(mine, key=lambda j: getattr(j, "began", 0.0), default=None))
+    folder = app.folder(job) if job else ""
+    tree = os.path.basename(folder.rstrip("/\\")) if folder else "—"
+    conv = (job.conv or app.m.transcript(job)) if job else None
+    fits = context(job, conv)
+    bar = "—"
+    if fits:
+        share = min(1.0, fits[0] / fits[1])
+        full = round(share * 10)
+        bar = f"{'▓' * full}{'░' * (10 - full)} {share:.0%}"
+    used = conv.used if conv else 0
+    tokens = f"{used / 1000:.1f}k tk" if used >= 1000 else f"{used} tk" if used else "—"
+    cost = job.conv.cost if job and job.conv else None  # only a conversation started here has one
+    place = "Worktree: " if folder and _wtree.note(folder) else "Folder: "
+    return [
+        [(place, "comment"), (wb._cut(tree, width - len(place) - 2), "")],
+        [("Ctx: ", "comment"), (bar, "")],
+        [("Tokens: ", "comment"), (tokens, "")],
+        [("Cost: ", "comment"), ("—" if cost is None else f"${cost:.2f}", "green")],
+    ]
+
+
 def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     y, x, height, width = r
     mine, own = hub.area == "binding", hub.cfg[hub.kind]
-    c.box(y, x, height, width, "cyan" if mine else "border", [], [])
+    c.box(y, x, height, width, "active" if mine else "border", [], [])
     y, x, width, stop = y + 1, x + 1, width - 2, y + height - 1
     end, gap, on = x + width, int(height >= 27), own["active"]
     tight = height < 14  # what can be chosen needs the rows
@@ -1178,7 +1549,8 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         count = f"  {sum(map(hub._found, names))} of {len(names)}"
         typed = hub.find[-max(1, width - 9 - len(count) - 11 * tight) :]
         who = [("Find: ", "cyan"), (typed + "_", "bold"), (count, "comment")]
-    c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb"), ("BINDING", "orangeb"), *([("  ", ""), *who] if tight else [])], end)
+    title = "BINDING" if tight else "BINDING & TELEMETRY"
+    c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb"), (title, "orangeb"), *([("  ", ""), *who] if tight else [])], end)
     if not tight:
         c.put(y + 1, x + 1, who, end)
     # what the role can do is always there as a whole: one with a shell must not look as if it could only read
@@ -1200,7 +1572,8 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     for a, b in wb._layout(hub.bad, width - 2) if hub.bad else ():
         c.put(y, x + 1, [(hub.bad[a:b], "gold")], end)
         y += 1
-    lines: list[tuple[Line, str]] = []  # and the background of its row
+    lines: list[tuple[Line, str]] = [(ln, "") for ln in _telemetry(hub, width)]  # and the background of its row
+    lines += [([], "")] * gap
     at, before = 0, ""
     marked = hub.bind if mine else -1
     for i, (kind, text, chosen, why) in enumerate(hub.entries()):
@@ -1229,8 +1602,14 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
             lines.append(([("  " + text, ("comment" if why else "bold" if me else "") + bg)], bg))
         else:
             at = len(lines) if me else at
-            name = {"start": "START", "constraints": "RULES"}.get(kind, "PROMPT")
-            does = f"  Enter: on {_wteam.PLATFORMS[where]}" if kind == "start" else "  Enter edits" if me else ""
+            if kind == "constraints":
+                lines.append(([("ACTIONS & RULES", "comment")], ""))
+                at = len(lines) if me else at
+            name = {"start": "START", "constraints": "RULES", "reset": "Reset Role Context"}.get(kind, "PROMPT")
+            if hub.chatting and hub.armed and kind in ("prompt", "reset"):
+                name = f"[{'E' if kind == 'prompt' else 'X'}] {name}"
+            edits = "  Enter asks first" if kind == "reset" else "  Enter edits"
+            does = f"  Enter: on {_wteam.PLATFORMS[where]}" if kind == "start" else edits if me else ""
             lines.append(([(name, ("bold" if me else "comment") + bg), (does, "cyan" + bg)], bg))
             mark = "• " if kind == "constraints" else "  "
             for rule in own.get(kind, "").split("\n"):
@@ -1268,7 +1647,8 @@ def _tabs(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any]) -> None:
     running = sum(wb._sign(j)[0] == "*" for j in jobs)  # not one that is quiet
     notes = [(f"  {running} running", "green")] if running else []
     if hub.only and (hub.kanban or not hub.tab):
-        notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in ("" if hub.kanban else ", Esc shows all", "")]
+        twice = " (2x)" if hub.armable and not hub.armed else ""  # the first Esc arms the actions
+        notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in ("" if hub.kanban else f", Esc shows all{twice}", "")]
     note: Line = next(([n] for n in notes if at + wid(n[0]) <= x + width), [])
     c.put(y, x + width - wb._width(note), note, x + width)
     c.raw(y + 1, x, "─" * width, "dark")
@@ -1294,7 +1674,7 @@ def _coloured(ln: str) -> Line:
     return [(ln, style)]
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=8)
 def _diff_rows(lines: tuple[str, ...], width: int) -> list[Line]:
     """The rows of a diff. A long line goes on in the next row; what cannot be seen in a file is named."""
     out: list[Line] = []
@@ -1337,6 +1717,127 @@ def _changes(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
     if not rows and not repo.preview and folder in repo.changes:
         c.put(y + 2, x, [("Nothing here that is not committed. /open shows the real CLI of a finished session.", "comment")], x + width)
     _lines(c, app.hub, rows, (y + 1, x, height - 1, width))
+
+
+SNIPPET = 8  # rows of a diff in the chat of a role
+TALK = 9  # rows the conversation or the diff of a role keeps before PROOF and the keys get any
+
+
+@lru_cache(maxsize=4)
+def _proof(lines: tuple[str, ...]) -> tuple[list[str], int, int, int, tuple[str, ...]]:
+    """(changed files, lines added, deleted, how many of the files are new and not counted, the first hunk) of `read_changes`."""
+    files: list[str] = []
+    new: list[str] = []
+    added = gone = hunks = 0
+    inside = False
+    first: list[str] = []
+    for ln in lines:
+        if ln.startswith("new file  "):
+            new.append(ln[10:])
+        elif ln.startswith("diff --git "):
+            files.append(ln.rpartition(" b/")[2])
+            inside = False
+        elif ln.startswith("@@"):
+            inside, hunks = True, hunks + 1
+        elif inside:
+            added += ln.startswith("+")
+            gone += ln.startswith("-")
+        if inside and hunks == 1 and len(first) < SNIPPET:
+            first.append(ln)
+    return files + new, added, gone, len(new), tuple(first)
+
+
+def _checks(pull: Pull | None) -> Line:
+    """What the checks of the pull request of this very commit say, "—" without one."""
+    if not pull or pull.note:
+        return [("—", "comment")]
+    good = pull.passed + pull.skipped == pull.total
+    return [(f"{pull.passed}/{pull.total} {'✔' if good else '✖'}", "green" if good else "red")]
+
+
+def _proofs(lines: tuple[str, ...] | None, pull: Pull | None, width: int) -> list[Line]:
+    """The PROOF line of the chat of a role, in as many rows as it needs."""
+    files, added, gone, new, _ = _proof(lines or ())
+    what: Line = [("—", "comment")]
+    if files:
+        cut = any(ln.startswith("… the diff is longer") for ln in lines or ())
+        count = "new, not counted" if new == len(files) else f"+{added} -{gone}{'…' if cut else ''}"
+        more = f" +{len(files) - 1} more" if len(files) > 1 else ""
+        what = [(wb._cut(files[0], max(8, width - 32)) + more, "bold"), (f" ({count})", "")]
+    parts: list[Line] = [
+        [("PROOF: ", "purpleb"), *what],
+        [("Tests: ", "comment"), *_checks(pull)],
+        [("Guardrails: Lint — · Types — · Dep —", "comment")],
+    ]
+    rows: list[Line] = [parts[0]]
+    for part in parts[1:]:
+        if wb._width(rows[-1]) + 3 + wb._width(part) <= width:
+            rows[-1] = [*rows[-1], (" │ ", "dark"), *part]
+        else:
+            rows.append(part)
+    return rows
+
+
+def _role_chat(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
+    """The chat of the role that was chosen, or the diff of its folder, above what proves its work."""
+    y, x, height, width = r
+    hub, repo, end = app.hub, app.hub.repo, x + width
+    if height < 1:
+        return
+    role, folder = SHORT[hub.kind], app.folder(job) if job else ""
+    at = max(x, end - 17)  # both tabs
+    c.put(y, x, [(wb._cut(f"▣ {role.upper()} CHAT & VERIFY", at - x - 1), "cyanb")], at)
+    for face, name in enumerate(("[1] Chat", "[2] Diff")):
+        stop = c.put(y, at, [(name, "bold_row" if face == hub.face else "comment")], end)
+        app.v.spots.append((y, at, stop, f"face:{face}"))
+        at = stop + 1
+    lines = repo.changes.get(folder) if folder else None
+    pull = repo.pull(folder) if folder else None
+    proof = _proofs(lines, pull, width)[: max(1, min(3, height // 4))] if height > 1 else []
+    keys = hub.keys() if height > 5 else []
+    armed = hub.armed
+    badges: list[str] = []
+    for badge in (BADGES[k] for k in "YRDN" if k in keys):
+        if badges and wid(badges[-1]) + 2 + wid(badge) <= width:
+            badges[-1] += "  " + badge
+        else:
+            badges.append(badge)
+    if hub.armable and not armed:
+        proof.append([("[Esc] Actions", "comment")])
+    else:
+        proof += [[(row, "goldb")] for row in badges]
+    proof = proof[: max(1, height - 1 - TALK)]  # in a low window the last of them go; PROOF itself stays
+    for i, ln in enumerate(proof):
+        c.put(y + height - len(proof) + i, x, ln, end)
+    y, height = y + 1, height - 1 - len(proof)
+    if not job:
+        if height > 0:
+            c.put(y, x, [(f"No conversation of {role} yet.", "comment")], end)
+    elif hub.face:
+        if repo.shown != folder:
+            repo.shown, hub.scroll, hub.jump = folder, 0, True
+        said = repo.head.get(folder, "reading…") if folder else "the folder of this agent is not known"
+        audit: list[Line] = [[("GUARDRAILS AUDIT VERIFICATION", "purpleb")]]
+        audit += [[(f"  {name:<12}", "comment"), ("—", "comment")] for name in ("Lint", "Typecheck", "DepGraph")]
+        audit.append([("  Unit Tests  ", "comment"), *_checks(pull)])
+        diff = _diff_rows(lines, width) if lines else [[("no diff to show", "comment")]]
+        # the audit is all "—": where it would leave no room for the diff, it goes below it
+        rows = [*audit, [], *diff] if height >= len(audit) + TALK else [*diff, [], *audit]
+        if height > 1 and hub.jump and lines:  # in a low window the head of a diff would fill all of it
+            hub.jump = False
+            changed = (
+                i for i, ln in enumerate(rows) if ln and ln[0][0][:1] in ("+", "-") and not ln[0][0].startswith(("+++", "---"))
+            )
+            if (at := next(changed, 0)) + 3 > height - 1:
+                hub.scroll = at - (height > 3)
+        if height > 1:
+            c.put(y, x, [(said, "comment")], end - (32 if len(rows) > height - 1 else 0))
+            _lines(c, hub, rows, (y + 1, x, height - 1, width))
+    elif height >= 4:
+        files, *_, hunk = _proof(lines or ())
+        room = max(0, min(SNIPPET, height - TALK - 4))  # what the messages leave
+        extra = [[("DIFF ", "purpleb"), (files[0], "bold")], *_diff_rows(hunk, width)[:room], []] if hunk and room else []
+        wb._conversation(c, app, job, y, x, width, height, role, extra)
 
 
 @lru_cache(maxsize=512)
@@ -1419,8 +1920,11 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
     hub.mark = j.id, top[1], top[0]
 
 
-def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
+def _kanban(c: wb._Canvas, hub: Hub, jobs: Sequence[Any], job: Any, r: Rect) -> None:
     y, x, height, width = r
+    now_keys = hub.keys()
+    armed = hub.armed
+    merge, flag, labels = "Y" in now_keys, "N" in now_keys, {TEAM[kind][0]: label for kind, label in LABELS.items()}
     columns, now = lanes(jobs), dt.datetime.now(dt.UTC)
     heads = [wid(name) + len(str(len(column))) + 3 for (name, _), column in zip(LANES, columns, strict=True)]
     full = sum(map(bool, columns)) or len(LANES)
@@ -1434,28 +1938,47 @@ def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
             for yy in range(y, y + height):
                 c.raw(yy, at - 1, "│", "dark")
         c.put(y, at, [(name, style + "b"), (f" {len(column)}", "comment")], end)
-        cards, most = [], 2 if end - at >= 20 else 3  # rows of a title
+        # a card has a frame where the column has the rows and cells for one; in a lower window it goes without
+        edge = int(height >= 6 and end - at >= 6)
+        inner = end - at - 2 * edge
+        cards, most = [], 2 if inner >= 20 else 3  # rows of a title
         for j in column:
+            keys: list[str] = []
+            if edge and j.needs_you:
+                marked = bool(job and j.id == job.id)
+                keys = ["[Y] Merge"] * (armed and merge and marked) + ["[Enter] Chat"] + ["[N] PIP"] * (armed and flag and marked)
+                keys += ["[Esc] Actions"] * (not armed and marked and (merge or flag))
+                if wid("  ".join(keys)) <= inner:
+                    keys = ["  ".join(keys)]
+                keys = keys[: max(0, height - 6)]
+            fit = max(1, min(most, height - 5 - len(keys))) if edge else most
             title = clean(j.description or wb.team(j))
-            spans = [(a, b) for a, b in wb._layout(title, end - at) if a < b]
-            lines = [title[a:b].strip() for a, b in spans[:most]]
-            if len(spans) > most:
-                lines[-1] = wb._cut(title[spans[most - 1][0] :].strip(), end - at)
-            cards.append(lines)
+            spans = [(a, b) for a, b in wb._layout(title, inner) if a < b]
+            lines = [title[a:b].strip() for a, b in spans[:fit]]
+            if len(spans) > fit:
+                lines[-1] = wb._cut(title[spans[fit - 1][0] :].strip(), inner)
+            cards.append((lines, keys))
         here = next((i for i, j in enumerate(column) if job and j.id == job.id), 0)
-        sizes = [len(t) + 1 for t in cards]
-        air = int(sum(sizes) + len(sizes) <= height - 1)
+        sizes = [len(t) + len(keys) + 1 + 2 * edge for t, keys in cards]
+        air = int(not edge and sum(sizes) + len(sizes) <= height - 1)
         first, room = 0, height - 1 - (sum(sizes) + air * len(sizes) > height - 1)
         while first < here and sum(sizes[first : here + 1]) > room:
             first += 1
         yy, i = y + 1, first
         while i < len(column) and yy + sizes[i] <= y + 1 + room:
             j, bg = column[i], "_row" if job and column[i].id == job.id else ""
+            lines, keys = cards[i]
+            if edge:
+                frame, label = "gold" if j.needs_you else "border", labels.get(j.group, "")
+                top: Line = [(label, "goldb" if j.needs_you else "purpleb")] if label and wid(label) + 6 <= end - at else []
+                c.box(yy, at, sizes[i], end - at, frame, top, [])
             if bg:
-                for n in range(yy, yy + sizes[i]):
-                    c.raw(n, at, " " * (end - at), "base_row")
-            for n, text in enumerate(cards[i]):
-                c.put(yy + n, at, [(text, "bold" + bg)], end)
+                for n in range(yy + edge, yy + sizes[i] - edge):
+                    c.raw(n, at + edge, " " * inner, "base_row")
+            left, right, row = at + edge, end - edge, yy + edge
+            for text in lines:
+                c.put(row, left, [(text, "bold" + bg)], right)
+                row += 1
             sign, colour, _ = wb._sign(j)
             secs = wb._secs(j, now)
             what: Line = [(wb._ROUND.get(sign, sign + " "), colour + bg), (wb.team(j, True), "purple" + bg)]
@@ -1463,7 +1986,9 @@ def _kanban(c: wb._Canvas, jobs: Sequence[Any], job: Any, r: Rect) -> None:
                 (f" {wb._ago(secs)}" if secs is not None else "", "comment" + bg),
                 (f" {j.needs_you or j.now or j.result}", "comment" + bg),
             ]
-            c.put(yy + sizes[i] - 1, at, what, end)
+            c.put(row, left, what, right)
+            for n, text in enumerate(keys, 1):
+                c.put(row + n, left, [(text, "gold" + bg)], right)
             yy += sizes[i] + air
             i += 1
         above, below = f"▲ {first} " if first else "", f"▼ {len(column) - i} more" if i < len(column) else ""
@@ -1542,10 +2067,13 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     word = "MERGING" if hub.repo.merging == pull else "NOT READY" if pull.why else "READY"
     skipped = f", {pull.skipped} skipped" if pull.skipped else ""
     name = f"◈ QA GATE · PR #{pull.number} {word} · {pull.repo}"
-    lines: list[Line] = [[(name[a:b], "goldb_gate")] for a, b in wb._layout(name, width - 8)]
-    lines.append([(f"{pull.passed}/{pull.total} checks passed{skipped} · {pull.title}", "gold_gate")])
+    # in a low view of one role its messages and its diff come first: only the name and why it is not ready stay
+    low = hub.chatting and height < 20 and hub.area != "gate"
+    lines: list[Line] = [[(name[a:b], "goldb_gate")] for a, b in wb._layout(name, width - 8)[: 1 if low else None]]
+    if not low:
+        lines.append([(f"{pull.passed}/{pull.total} checks passed{skipped} · {pull.title}", "gold_gate")])
     bad = " · ".join(filter(None, (pull.why, pull.note)))
-    lines += [[(bad[a:b], "red_gate")] for a, b in (wb._layout(bad, width - 8)[:3] if bad else ())]
+    lines += [[(bad[a:b], "red_gate")] for a, b in (wb._layout(bad, width - 8)[: 1 if low else 3] if bad else ())]
     if hub.area == "gate":
         rows = hub.choices()
         hub.gate_row = min(hub.gate_row, len(rows) - 1)
@@ -1558,13 +2086,15 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
 def _confirm(c: wb._Canvas, app: Any, r: Rect) -> None:
     """The question of `app.confirm`, over the bottom of `r`. It counts as shown only as a whole.
     The sign of the chosen row is left out of what it quotes."""
-    q, width = app.confirm, r[3]
+    q = app.confirm
+    width = min(r[3], 76) if q.centred else r[3]
     lines: list[Line] = []
     for left_out in ((), (q.spare,), (q.spare, "keys")):
         asked = (clean(ln).replace("❯", "") for ln in q.lines if ln not in left_out)
         lines = [[(ln[a:b], "goldb_gate")] for ln in asked for a, b in wb._layout(ln, width - 8)]
-        lines += [[(f"{'❯' if i == q.row else ' '} {name}", "bold_gate")] for i, name in enumerate(("No", q.yes))]
-        lines += [] if "keys" in left_out else [[("↑/↓ to choose · Enter to confirm · Esc: no", "comment_gate")]]
+        names = (q.keep, q.yes, *(n for n, _ in q.more))
+        lines += [[(f"{'❯' if i == q.row else ' '} {name}", "bold_gate")] for i, name in enumerate(names)]
+        lines += [] if "keys" in left_out else [[(f"↑/↓ to choose · Enter to confirm · Esc: {q.keep.lower()}", "comment_gate")]]
         if len(lines) + 2 <= r[2]:
             break
     else:
@@ -1572,6 +2102,8 @@ def _confirm(c: wb._Canvas, app: Any, r: Rect) -> None:
         c.raw(c.h - 1, 0, " " * (c.w - 1), "")  # the status line was drawn before
         _status(c, app)
         return
+    if q.centred:
+        r = ((r[2] - len(lines) - 2) // 2, (r[3] - width) // 2, len(lines) + 2, width)
     _shade(c, r, lines)
     q.drawn, q.since = True, q.since or time.monotonic()
 
@@ -1591,6 +2123,9 @@ def _help(c: wb._Canvas, app: Any, r: Rect) -> None:
     rows += ["↑/↓ to choose, or earlier texts", "@ for files, in Flow a platform", "\\ + Enter or Ctrl+J: a new line"]
     rows += ["Ctrl+O to show all detail", "Ctrl+T to toggle the tasks", "Ctrl+U/K/W cut, Ctrl+Y pastes"]
     rows += ["Ctrl+A/E start, end of the line", "Ctrl+L to redraw", "? for shortcuts"]
+    if not (app.v.chat or app.v.buf):  # they are keys only then
+        rows += ["empty input, Esc, then one key:", "0 all, 1 2 D views", "E prompt, R re-run, X reset", "Y confirm & pass, N flag PIP"]
+    rows += ["@role text: send it to that role"]
     most = max(map(wid, rows)) + 3
     columns = max(1, (r[3] - 8) // most)
     del rows[max(1, r[2] - 2) * columns :]
@@ -1619,7 +2154,8 @@ def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], 
     rows, row, col = text
     mine = hub.area == "input" and not app.picker and not app.bar.state and not app.confirm
     keys = _fit(_box_keys(app), w - 8)
-    c.box(y, 0, height, w, "cyan" if mine else "border", [], [(keys, "dim")] if keys else [])
+    armed = hub.armed
+    c.box(y, 0, height, w, "gold" if armed else "cyan" if mine else "border", [], [(keys, "dim")] if keys else [])
     info: Line = [(wb._cut(app.header(), w - 30), "dim")]
     c.put(y, w - 4 - wb._width(info), [(" ", ""), *info, (" ", "")], w - 1)
     x = 5 + wid(who)
@@ -1630,9 +2166,14 @@ def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], 
     for i, ln in enumerate(rows[first : first + body]):
         c.put(y + 1 + i, x, [(ln, "")], w - 1)
     if not v.buf and not app.picker and not app.confirm:
-        why = app.refusal(v.target) if v.chat else ""
-        say = why or ("type its first message" if not v.chat else "type a message" + ": it resumes this session" * ("(resume" in who))
-        c.put(y + 1, x + 1, [(say if mine else "" if hub.kanban else "type a message", "yel" if why else "dim")], w - 2)
+        shown = app.selected() if hub.chatting and not v.chat else None
+        target = shown.id if shown else v.target if v.chat else ""
+        why = hub._no_resend(shown) if shown else app.refusal(target) if target else ""  # the reason Enter would give
+        say = why or ("type a message" if target else "type its first message") + ": it resumes this session" * ("(resume" in who)
+        say, style = say if mine else "" if hub.kanban else "type a message", "yel" if why else "dim"
+        if armed:
+            say, style = "ACTION: press one key, or Esc to go back", "goldb"
+        c.put(y + 1, x + 1, [(say, style)], w - 2)
     v.caret = mine or bool(app.picker and app.picker.tab == "new" and app.picker.field in (1, 2))
     if mine:
         v.cursor = (y + 1 + row - first, min(x + col, w - 2))
@@ -1666,15 +2207,22 @@ def _status(c: wb._Canvas, app: Any) -> None:
         left.append([(f"Ollama: {'Ready' if scan.ollama.ok else 'checking' if scan.ollama.ok is None else 'off'}", "")])
     if scan.gpu is not None:
         left.append([(f"GPU {scan.gpu}%", "")])
-    hints = _hints(app)
+    hints, gap = _hints(app), " │ "
+    # in a narrow window the words get short first
+    usual = [h for h in hints if h[0] not in BADGES.values()]
+    if sum(wb._width(ln) + 5 for ln in left) + wb._width(usual) + 3 * len(usual) > c.w + 1:
+        hints, gap = [("[↑↓] Choose", "") if h[0] == "[↑/↓] Switch Chat" else h for h in hints], "  "
     # in a narrow window the keys stay, those that matter most the longest
-    for gone in ("GPU", "Ollama", "[↑]", "Claude", "[←]", "[Enter]"):
-        if sum(wb._width(ln) + 5 for ln in left) + wb._width(hints) <= c.w - 2:
+    order = [*(BADGES[k] for k in "EX10D2NRY"), "GPU", "Ollama", "[↑]", "Claude", "[←]", "[Enter]"]
+    if app.hub.armed:  # the keys are what action mode is for: the state of the platforms goes first
+        order = ["GPU", "Ollama", "Claude", *order]
+    for gone in order:
+        if sum(wb._width(ln) + 5 for ln in left) + wb._width(hints) + len(gap) * len(hints) <= c.w - 2:
             break
         left = [ln for ln in left if not ln[-1][0].startswith(gone)]
         hints = [h for h in hints if not h[0].startswith(gone)]
-    row = [seg for ln in left for seg in (*ln, bar)] + hints
-    c.put(y, 1, row if hints else row[:-1], c.w - 1)
+    row = [seg for ln in left for seg in (*ln, bar)] + [seg for h in hints for seg in (h, (gap, "dark"))]
+    c.put(y, 1, row[:-1], c.w - 1)
 
 
 def _hints(app: Any) -> Line:
@@ -1683,7 +2231,7 @@ def _hints(app: Any) -> Line:
     if app.picker or app.confirm or app.bar.state:  # they have keys of their own
         return []
     if hub.area == "input" and v.buf and not app.panel() and app.completion():
-        return [(k + "  ", "") for k in ("[↑↓] Choose", "[Enter] Take it", "[Esc] Close the list")]
+        return [(k, "") for k in ("[↑↓] Choose", "[Enter] Take it", "[Esc] Close the list")]
     if v.chat:
         view_only = bool(app.refusal(v.target))
         runs = getattr(getattr(app.selected(), "conv", None), "state", "") == "running"
@@ -1703,14 +2251,19 @@ def _hints(app: Any) -> Line:
             "binding": ["[↑↓] Choose", does, "[Esc] Clear the search" if hub.find else "[Esc] Back"],
             "gate": ["[↑↓] Choose", "[Enter] Do it", "[Esc] Back"],
         }.get(hub.area) or [
-            "[↑↓] Scroll" if hub.tab == 1 or hub.pool else "[↑↓] Choose",
+            "[↑↓] Scroll" if hub.tab == 1 or hub.pool else "[↑↓] Choose" if hub.tab or hub.kanban else "[↑/↓] Switch Chat",
             "" if hub.pool else "[Enter] Open",
             "[←→] Column" if hub.kanban else "[←] Roles",
             "[↑] Tabs",
         ]
         if hub.area == "input" and (hub.kanban or hub.tab or hub.pool):
             keys.append("[Esc] Close this view")
-    return [(k + "  ", "") for k in keys if k]
+    now = hub.keys()
+    if hub.armed:
+        return [("ACTION", "goldb"), *((BADGES[k], "") for k in "YRN120EX" if k in now), ("[Esc] Back", "")]
+    if hub.armable and hub.area == "input":
+        keys = [k for k in keys if k != "[Esc] Close this view"] + ["[Esc] Actions"]
+    return [(k, "") for k in keys if k]
 
 
 def draw(app: Any, h: int, w: int) -> list[Any]:
@@ -1755,8 +2308,8 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     air = int(h > 45 and not inside)
     y, stop = 2 + air, h - foot - high - air  # the panels are between
     _input(c, app, h - foot - high, high, text, who)
-    _status(c, app)
     if app.picker:
+        _status(c, app)
         wb._picker(c, app, app.picker, y, stop - y)
         return _finish(app, c)
     hits = [] if hub.area != "input" else app.completion()
@@ -1772,6 +2325,7 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
             app.bar.draw(c, (0, 1, stop, w - 2))
         elif stop >= 4:
             wb._conversation(c, app, job, 0, 1, w - 2, stop)
+        _status(c, app)
         return _finish(app, c)
     height = stop - y
     x, width, rw = wb.columns(w, height < 10)
@@ -1784,9 +2338,9 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     if rw or hub.area == "binding":
         _binding(c, hub, (y, w - rw, height, rw) if rw else (y, 0, height, lw))
     hub.gate = None
-    hub.repo.look(app.folder(job) if job else "", hub.tab == 1)
+    hub.repo.look(app.folder(job) if job else "", hub.tab == 1 or hub.chatting)
     if middle:
-        c.box(y, x, height, width, "cyan" if hub.area in ("tabs", "gate") else "border", [], [])
+        c.box(y, x, height, width, "active" if hub.area in ("tabs", "gate") else "border", [], [])
         y, x, height, width = y + 1, x + 2, height - 2, width - 4
         if height >= 8:
             _tabs(c, hub, (y, x, height, width), everyone)
@@ -1800,13 +2354,16 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
         elif hub.pool:
             _pool(c, app, job, inner)
         elif hub.kanban:
-            _kanban(c, jobs, job, inner)
+            _kanban(c, hub, jobs, job, inner)
         elif hub.tab == 1:
             _changes(c, app, job, inner)
         elif hub.tab == 2:
             _trace(c, app, job, everyone, inner)
+        elif hub.only:
+            _role_chat(c, app, job, inner)
         else:
             wb._board(c, app, jobs, job, y, x, width, height)
+    _status(c, app)  # last: which keys it names depends on the gate drawn above
     return _finish(app, c)
 
 
