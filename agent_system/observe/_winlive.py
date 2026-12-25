@@ -201,6 +201,8 @@ class Kid(chat.Conv):
             self.end("stopped")
             return
         said = said.removeprefix(f"<eggbot>\n{EGG_HEAD}\n").removesuffix("\n</eggbot>")  # they are for the role
+        if ok:
+            said = said.rsplit("\n[TRACE_FOOTER]", 1)[0]  # and so is the tail; the last mark, his words may have it too
         self.add(chat.Item("text", said))
         self.end("done" if ok else "failed", "" if ok else said)
 
