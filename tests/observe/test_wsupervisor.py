@@ -22,12 +22,14 @@ if sys.platform != "win32":
     import fcntl
 from test_wpool import KEY, add, app, chief, config, end, got, hub, job, press, say  # noqa: F401
 
-from agent_system.observe import _wclaude, _winlive, _wintop, _wpool, _wsuper, _wteam, _wteamrun, chat
+from agent_system.observe import _wclaude, _winlive, _wintop, _wpool, _wsuper, _wteam, _wteamrun, _wtrans, chat
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: intake is off on Windows")
 linux = pytest.mark.skipif(sys.platform != "linux", reason="intake needs /proc to see the mount of a file")
 
 BRIEF = "START_BRIEF\nship the Việt release\n"
+OWN = "START_BRIEF SB-7\nship\n"
+PUMP = _winlive.Live.pump  # the real one: the fixture `hub` replaces it
 
 
 def link(hub: _wintop.App, uid: int | None = None) -> Path:  # noqa: F811
@@ -46,9 +48,55 @@ def drop(box: Path, name: str = "1.md", text: str = BRIEF, mode: int = 0o644) ->
     return path
 
 
-def look(hub: _wintop.App) -> None:  # noqa: F811
+def peek(hub: _wintop.App) -> None:  # noqa: F811
+    """One look at the inbox: what is new is asked for, nothing is approved."""
     hub.m.pool.inbox.looked = 0.0
     hub.pump()
+
+
+def asked(hub: _wintop.App) -> list[_winlive.Ask]:  # noqa: F811
+    return [a for r in hub.m.roots for a in r.asks if a.held]
+
+
+def show(hub: _wintop.App, late: float = 1.0) -> None:  # noqa: F811
+    """The user is in the Supervisor session and has had the request on the screen for `late` seconds, scrolled to its end."""
+    sup = hub.supervisor()
+    assert sup
+    if hub.v.target != sup.id or not hub.v.chat:
+        hub.enter(sup.id)
+    hub.draw(45, 160)
+    assert hub.current_ask(), "nothing waits for the user"
+    for _ in range(20):
+        if not hub._ask_end:
+            press(hub, "PGDN")
+            hub.draw(45, 160)
+    assert hub._ask_end
+    hub._ask_at = time.monotonic() - late  # type: ignore[assignment]
+
+
+def choose(hub: _wintop.App, *keys: str, late: float = 1.0) -> None:  # noqa: F811
+    """Real keys on the request that is shown: DOWN, Enter approves; Enter alone denies."""
+    show(hub, late)
+    hub._entered = 0.0
+    for k in keys:
+        press(hub, k)
+        hub.draw(45, 160)
+
+
+def approve(hub: _wintop.App) -> None:  # noqa: F811
+    """Approve all that waits, and go back to the screen that was there."""
+    back = hub.v.target if hub.v.chat else ""
+    for _ in list(asked(hub)):
+        choose(hub, "DOWN", "ENTER")
+    if asked(hub):
+        raise AssertionError(f"not approved: {hub.v.msg}")
+    if (hub.v.target if hub.v.chat else "") != back:
+        hub.enter(back)
+
+
+def look(hub: _wintop.App) -> None:  # noqa: F811
+    peek(hub)
+    approve(hub)
 
 
 def taken(hub: _wintop.App, conv: _winlive.Live) -> None:  # noqa: F811
@@ -690,3 +738,240 @@ def test_only_a_key_answers_a_held_request(hub: _wintop.App) -> None:  # noqa: F
     sup.release()
     sup.quit()
     assert said == [] and [a.id for a in sup.asks] == ["x", "y"]
+
+
+# -- the Approve gate ----------------------------------------------------------
+
+
+def told(hub: _wintop.App, answer: str) -> _winlive.Live:  # noqa: F811
+    """A turn of the Supervisor that ends with that answer."""
+    sup = hub.supervisor()
+    assert sup
+    say(hub, sup, "write it")
+    end(sup, answer)
+    hub.pump()
+    return sup
+
+
+def offer(hub: _wintop.App, how: str) -> str:  # noqa: F811
+    """A brief that waits, `own` of the Supervisor here or from the `inbox`; its text."""
+    if how == "own":
+        told(hub, f"Here it is:\n```\n{OWN}```\n")
+        return OWN
+    drop(link(hub))
+    peek(hub)
+    return BRIEF
+
+
+@pytest.mark.parametrize("how", ["own", pytest.param("inbox", marks=linux)])
+def test_a_brief_reaches_the_chief_of_staff_only_by_the_key_and_once(hub: _wintop.App, how: str) -> None:  # noqa: F811
+    cos = chief(hub)
+    text = offer(hub, how)
+    for _ in range(3):
+        peek(hub)
+    assert got(hub, cos) == ["the goal"] and [a.body for a in asked(hub)] == [text] and not cos.waiting
+    (ask,) = asked(hub)
+    brief = _wsuper.brief_id(text)
+    assert ask.tool == f"START_BRIEF {brief}" and hub.m._conv_job(ask.who, time.monotonic()).needs_you.startswith(
+        f"WAITING_HUMAN_APPROVAL {brief}"
+    )
+    show(hub)
+    panel = hub.panel()
+    assert panel and panel.choices == ("Deny", "Approve") and panel.row == 0
+    choose(hub, "DOWN", "ENTER")
+    assert got(hub, cos) == ["the goal", text] and not asked(hub)
+    press(hub, "DOWN", "ENTER", "ENTER")
+    peek(hub)
+    assert got(hub, cos) == ["the goal", text] and not cos.waiting
+
+
+@pytest.mark.parametrize("how", ["own", pytest.param("inbox", marks=linux)])
+@pytest.mark.parametrize("guard", ["early", "held", "unread"])
+def test_the_guards_of_the_request_hold_a_brief(hub: _wintop.App, how: str, guard: str) -> None:  # noqa: F811
+    cos = chief(hub)
+    if guard == "unread":
+        long = "START_BRIEF SB-7\n" + "x\n" * 49
+        if how == "own":
+            told(hub, long)
+        else:
+            drop(link(hub), text=long)
+            peek(hub)
+        sup = hub.supervisor()
+        assert sup
+        hub.enter(sup.id)
+        hub.draw(20, 100)
+        hub._ask_at = time.monotonic() - 1
+        assert not hub._ask_end
+        press(hub, "DOWN")
+        hub.draw(20, 100)
+        hub._entered = 0.0
+        press(hub, "ENTER")
+    else:
+        offer(hub, how)
+        show(hub, late=0.4 if guard == "early" else 1.0)
+        press(hub, "DOWN")
+        hub.draw(45, 160)
+        hub._entered = time.monotonic() if guard == "held" else 0.0
+        press(hub, "ENTER")
+    assert got(hub, cos) == ["the goal"] and len(asked(hub)) == 1
+    words = {"early": "only just appeared", "held": "only just appeared", "unread": "scroll to the end"}
+    assert words[guard] in hub.v.msg
+
+
+@pytest.mark.parametrize("how", ["own", pytest.param("inbox", marks=linux)])
+def test_a_denied_brief_is_gone(hub: _wintop.App, how: str) -> None:  # noqa: F811
+    cos = chief(hub)
+    offer(hub, how)
+    choose(hub, "ENTER")  # Deny is chosen
+    peek(hub)
+    assert got(hub, cos) == ["the goal"] and not asked(hub) and not cos.waiting
+    if how == "inbox":
+        assert ledger(hub).count("\n") == 1 and not marks(hub)
+        quit_(hub)
+        peek(hub)
+        assert got(hub, cos) == ["the goal"] and not asked(hub) and "already consumed" in notes(cos)
+
+
+@linux
+@pytest.mark.parametrize("how", ["esc", "dead", "release", "quit"])
+def test_nothing_but_a_key_answers_a_brief(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch, how: str) -> None:  # noqa: F811
+    cos = chief(hub)
+    offer(hub, "inbox")
+    sup = hub.supervisor()
+    assert sup
+    if how == "esc":
+        hub.enter(sup.id)
+        hub.draw(45, 160)
+        press(hub, "ESC", "ESC")
+        sup.stop()
+    elif how == "dead":
+        sup.proc = object()  # type: ignore[assignment]
+        monkeypatch.setattr(chat.Conv, "pump", lambda self: bool(setattr(self, "proc", None)) or True)
+        PUMP(sup)
+        assert not sup.proc
+    elif how == "release":
+        sup.proc = object()  # type: ignore[assignment]
+        sup.release()
+    else:
+        for r in hub.m.roots:
+            r.quit()
+    peek(hub)
+    assert got(hub, cos) == ["the goal"] and len(asked(hub)) == 1 and ledger(hub) == "" and not marks(hub)
+    quit_(hub)  # agent-top starts again: its requests are gone with it, the file is still there
+    sup.asks.clear()
+    if how == "quit":
+        hub.m.roots.clear()
+        cos = chief(hub)
+    peek(hub)
+    assert [a.body for a in asked(hub)] == [BRIEF] and BRIEF not in got(hub, cos)
+
+
+@pytest.mark.parametrize("where", ["user", "steered", "alert", "earlier", "stopped", "hand-over"])
+def test_only_what_the_supervisor_wrote_in_this_turn_is_offered(
+    hub: _wintop.App,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+) -> None:
+    cos = chief(hub)
+    sup = hub.supervisor()
+    assert sup
+    if where == "user":
+        say(hub, sup, OWN.strip())
+        end(sup, "what about it?")
+    elif where == "steered":
+        monkeypatch.setattr(sup.backend, "steer", lambda conv, text: "u1")
+        say(hub, sup, "write it")
+        sup.send(OWN)
+        assert sup.items[-1].kind == "user"
+        end(sup, "noted")
+    elif where == "alert":
+        sup.send(f"[agent-top] PUSHBACK_ALERT alert_id=a\n{OWN}")
+        end(sup, "noted")
+    elif where == "earlier":
+        told(hub, OWN)
+        choose(hub, "ENTER")
+        told(hub, "nothing new")
+    elif where == "stopped":
+        say(hub, sup, "write it")
+        sup.add(chat.Item("text", OWN))
+        sup.stop_at = 1.0
+        end(sup)
+    else:
+        say(hub, sup, "write it")
+        old = chat.Conv(9, sup.backend, "", [], lambda conv, name, tool: None)
+        old.items[:] = [chat.Item("user", "x"), chat.Item("text", OWN)]
+        _wtrans.hand_over(old, sup)
+        end(sup)
+    hub.pump()
+    assert not asked(hub) and got(hub, cos) == ["the goal"]
+
+
+@pytest.mark.parametrize("answer", [f"{OWN}{OWN}", "START_BRIEF SB-7\n" + "x\n" * 50, "START_BRIEF SB-7\n" + "x" * 9000])
+def test_an_answer_that_is_no_one_brief_is_said(hub: _wintop.App, answer: str) -> None:  # noqa: F811
+    sup = told(hub, answer)
+    assert not asked(hub) and "no brief to approve" in notes(sup) and "no brief to approve" in hub.v.msg
+
+
+def test_a_new_version_of_a_brief_replaces_the_old_one(hub: _wintop.App) -> None:  # noqa: F811
+    cos = chief(hub)
+    told(hub, OWN)
+    show(hub)
+    press(hub, "DOWN")
+    assert hub.ask_row == 1
+    sup = hub.supervisor()
+    assert sup
+    sup.send("shorter")  # the box takes no text while a request waits
+    end(sup, "START_BRIEF SB-7\nship it better\n")
+    hub.pump()
+    hub._entered = 0.0
+    hub.draw(45, 160)
+    press(hub, "ENTER")  # meant for the old one
+    assert [a.body for a in asked(hub)] == ["START_BRIEF SB-7\nship it better\n"] and hub.ask_row == 0
+    assert got(hub, cos) == ["the goal"]
+    choose(hub, "DOWN", "ENTER")
+    assert got(hub, cos) == ["the goal", "START_BRIEF SB-7\nship it better\n"]
+    cos.fate(got(hub, cos)[-1], "taken")
+    end(cos)
+    told(hub, OWN)
+    assert "THIS ID WAS SENT BEFORE" in asked(hub)[0].why
+
+
+@linux
+def test_the_text_that_was_shown_is_sent(hub: _wintop.App) -> None:  # noqa: F811
+    cos = chief(hub)
+    box = link(hub)
+    drop(box)
+    peek(hub)
+    drop(box, text="START_BRIEF\nsomething else\n")
+    choose(hub, "DOWN", "ENTER")
+    assert got(hub, cos) == ["the goal", BRIEF]
+
+
+def test_approve_starts_a_chief_of_staff_with_the_brief_alone(hub: _wintop.App) -> None:  # noqa: F811
+    job(hub)  # a result that waits in the pool
+    sup = told(hub, OWN)
+    assert [r.role for r in hub.m.pool.runs.values()] == ["researcher"] and not [r for r in hub.m.roots if r.team]
+    assert "none is open yet" in asked(hub)[0].why
+    choose(hub, "DOWN", "ENTER")
+    (cos,) = [r for r in hub.m.roots if r.team]
+    assert got(hub, cos) == [OWN] and hub.v.target == sup.id and not asked(hub)
+
+
+def test_no_chief_of_staff_is_started_in_another_folder(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    told(hub, OWN)
+    other = tmp_path / "other"
+    other.mkdir()
+    hub.v.cwd = str(other)
+    choose(hub, "DOWN", "ENTER")
+    assert [a.body for a in asked(hub)] == [OWN] and not [r for r in hub.m.roots if r.team] and "/cd" in hub.v.msg
+
+
+def test_a_brief_of_the_supervisor_that_is_not_received_is_said(hub: _wintop.App) -> None:  # noqa: F811
+    cos = add(hub)
+    say(hub, cos, "busy now")
+    told(hub, OWN)
+    choose(hub, "DOWN", "ENTER")
+    assert [p for _, p in cos.waiting] == [OWN]
+    cos._unqueue()
+    assert "ask the Supervisor again" in notes(cos) and not hub.m.pool._flying
+    assert not list(Path().glob("unconfirmed-*"))

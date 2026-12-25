@@ -502,6 +502,8 @@ class Model(top.Model):
         token = (c.secs, len(c.items)) if done else None
         fresh = not isinstance(c, Kid) or state == "failed" or not seen or clock - seen[1] < FRESH
         needs = (f"allow {asks[0].tool}?" if not asks[0].question else "answer a question") if asks else ""
+        if asks and asks[0].held:
+            needs = f"WAITING_HUMAN_APPROVAL {_wsuper.brief_id(asks[0].body)}"
         if not needs and c is root and root.sid and (wait := self.waits.get(root.sid.lower())):
             needs = _waits_for(wait)  # its own CLI has it now
         return Job(
@@ -1654,7 +1656,7 @@ class App(top.App):
         root, job = self._root_of(ask), self.m._conv_job(ask.who, time.monotonic())
         title = chat.clean(f"{root.backend.name} #{root.n} · {job.group} asks: {ask.tool}")
         text = [*([f"reason: {ask.why}", ""] if ask.why else []), *ask.body.split("\n")]
-        choices = () if ask.question else ("Deny", "Allow once")
+        choices = () if ask.question else ("Deny", "Approve" if ask.held else "Allow once")
         keys = "type the answer, Enter sends it   Esc interrupts" if ask.question else "↑/↓ to choose, then Enter"
         return _winboard.Panel(title, [_visible(x) for x in text], keys, len(self._asks_here()), choices, self.ask_row)
 
@@ -2000,6 +2002,24 @@ class App(top.App):
         conv = self._target() or self._open_conversation()
         if conv:
             self._say(conv, text)
+
+    def start_cos(self) -> Live | None:
+        """A Chief of Staff with nothing said to it, for an approved brief; the screen stays where it is. None = none started,
+        and the status line says why."""
+        v = self.v
+        be = cast(Driver, self.m.backends.get("claude"))
+        if not be or be.why:
+            v.msg = f"claude is not available: {be.why if be else 'not installed'}"
+            return None
+        chat_, target = v.chat, v.target
+        if chat_:
+            self.enter("")
+        conv = self._open_conversation() if self.hub.start_team() else None
+        if conv:
+            self.m.roots.append(conv)
+        if chat_:
+            self.enter(target)
+        return conv
 
     def _say(self, conv: chat.Conv, text: str) -> None:
         """Send the text to that conversation; the input, which may hold more than the text, is emptied if it went."""

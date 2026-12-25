@@ -54,6 +54,35 @@ def brief_id(text: str) -> str:
     return named[0] if named else f"B-{hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()[:8]}"
 
 
+def check(text: str) -> None:
+    """`BriefError` if that is no brief that may be sent."""
+    if len(text.encode("utf-8", "replace")) > BRIEF_BYTES:
+        raise BriefError(f"more than {BRIEF_BYTES} bytes")
+    if (n := len(text.splitlines())) > BRIEF_LINES:
+        raise BriefError(f"{n} lines, at most {BRIEF_LINES}")
+    if not text.startswith(BRIEF):
+        raise BriefError(f"it does not begin with {BRIEF}")
+
+
+def found(answer: str) -> str | None:
+    """The brief in an answer of the Supervisor: from its only line that starts with START_BRIEF to the end, less a closing
+    code fence. None = it has none."""
+    lines = answer.splitlines()
+    at = [n for n, line in enumerate(lines) if re.match(rf"{BRIEF}\b", line)]
+    if not at:
+        return None
+    if len(at) > 1:
+        raise BriefError(f"{len(at)} briefs in one answer, one at a time")
+    rest = lines[at[0] :]
+    while rest and not rest[-1].strip():
+        del rest[-1]
+    if re.fullmatch(r"\s*(```|~~~)\s*", rest[-1]):
+        del rest[-1]
+    text = "\n".join(rest).rstrip() + "\n"
+    check(text)
+    return text
+
+
 def unconfirmed(folder: str, key: str) -> str:
     """The mark of a brief that is being sent, or was written to a CLI which never named it. It is not sent again."""
     return os.path.join(folder, f"unconfirmed-{hashlib.sha256(key.encode()).hexdigest()[:16]}")
@@ -175,10 +204,7 @@ class Inbox:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             raise BriefError("it is no UTF-8") from None
-        if (n := len(text.splitlines())) > BRIEF_LINES:
-            raise BriefError(f"{n} lines, at most {BRIEF_LINES}")
-        if not text.startswith(BRIEF):
-            raise BriefError(f"it does not begin with {BRIEF}")
+        check(text)
         return text, json.dumps([st.st_ino, st.st_mtime_ns, hashlib.sha256(raw).hexdigest()])
 
     def claim(self, folder: str, name: str, key: str, said: list[str]) -> bool:

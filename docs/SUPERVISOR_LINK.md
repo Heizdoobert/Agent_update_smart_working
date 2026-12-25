@@ -1,23 +1,44 @@
 # Supervisor link of agent-top
 
-A Supervisor is a process under its own uid, outside agent-top. It hands a goal to the Chief of Staff (CoS) of a work folder
-and reads the pushbacks of the roles. The intake of briefs is Linux only (it reads `/proc`). Code: `agent_system/observe/_wsuper.py`.
+A Supervisor hands a goal to the Chief of Staff (CoS) of a work folder. There are two: the one of agent-top (`/supervisor`), and
+a process under its own uid, outside agent-top, that writes files. **No brief reaches a CoS before the owner approves it on
+agent-top.** The intake of files is Linux only (it reads `/proc`). Code: `agent_system/observe/_wsuper.py`.
 
-## Behaviour
+## Approve and Deny
 
-- `<pool>/inbox/*.md`: UTF-8, begins with `START_BRIEF`, at most 50 lines and 8192 bytes. It goes to the CoS at once, without
-  approval; if the CoS works it is queued, without a CoS it stays. Anything else is refused and said once, never cut.
+- A brief waits as a request in the Supervisor session, and its row shows `WAITING_HUMAN_APPROVAL <brief_id>`. The panel names
+  the folder and the CoS, says if the id was sent before, and shows the whole text, which is exactly what is sent.
+- Only a key press answers it. Deny is chosen; Approve takes an arrow and Enter, after the text was on the screen for 0.5 s and
+  was scrolled to its end. A held Enter does not count. Esc, quitting agent-top or an end of the CLI send nothing and deny nothing.
+- Deny drops it. A brief file that was denied is written to the ledger and never asked again.
+- Approve sends it to the CoS of that folder. With none open one is started, if the folder of new conversations (`/cd`) is still
+  that folder; else nothing is sent and the request stays.
+- While a request waits the box takes no text: answer it first, then ask the Supervisor for a change. No brief goes to a
+  role other than the CoS.
+
+## The Supervisor of agent-top
+
+`/supervisor` opens its session: claude with `--tools "" --strict-mcp-config --safe-mode` and a prompt of its own, in the empty
+folder `~/.config/agent-top/supervisor` (refused if it is not empty). No process starts before the first message. `/open` is
+refused, as claude's own window would give it tools. A brief is read only from what it wrote in a turn that ended well: the line
+that starts with `START_BRIEF`, to the end of the answer, at most 50 lines and 8192 bytes, one per answer. It is not saved: after
+a restart, ask again. Resuming that session from `/history` gives an ordinary session with tools, and nothing of it is offered.
+
+## Brief files
+
+- `<pool>/inbox/*.md`: UTF-8, begins with `START_BRIEF`, at most 50 lines and 8192 bytes. It is asked for as above; once approved
+  it goes to the CoS, into its queue while that works. Without a CoS it stays. Anything else is refused and said once, never cut.
 - Taken only if the folder `inbox` and the file belong to the Supervisor uid, neither is writable by group or others, the file
   is a regular file with one name, and no symlink is followed.
 - No part of the path from `/` to `inbox` may be a symlink: a symlinked config dir (or home) disables intake, said once.
 - Nothing on a FUSE mount (`fuse`, `fuse.*`, `fuseblk`) is taken, as its server can claim any owner; this is read from the
   opened folder and file, so a mount on a parent counts. If the mount cannot be told, the brief is refused.
 - Nothing whose mount source is a loop device (`/dev/loop*`) is taken: an image can hold any owner uid.
-- A brief is taken once: inode, mtime and content are written to `pool/supervisor.consumed` when the CLI of the CoS says
-  that it took that message (by its id); how the turn ends does not count. If a prompt hook refuses it, the line ends in
+- A brief is taken once: inode, mtime and content are written to `pool/supervisor.consumed` when you deny it, or when the CLI of
+  the CoS says that it took that message (by its id); how the turn ends does not count. If a prompt hook refuses it, the line ends in
   `refused`, the CoS shows a note, and it is not sent again. It is dropped, and stays eligible, if it was never written to
   the CLI (queued and then cleared by Esc or quit, or the CLI did not start) or the CLI confirms that it cancelled it;
-  after Esc or a failure it goes with the next turn. Written to a CLI that ends without naming it, it is unconfirmed: a
+  after Esc or a failure it is asked for again after the next turn. Written to a CLI that ends without naming it, it is unconfirmed: a
   note, and it is not sent again. It can still be sent again if agent-top is hard-killed, or quits while the CLI outlives
   the close wait, before the line is written. While another agent-top holds the ledger lock, the line is written at a
   later look. A renamed file is still the same one; the same text written anew is a new one. A skipped brief is said once.
