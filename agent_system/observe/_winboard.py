@@ -1117,7 +1117,7 @@ def _completion(c: _Canvas, app: App, hits: Sequence[tuple[str, str]], y: int, h
             c.raw(y + i - first, 0, " " * c.w, "base_row")
         segs: Line = [
             ("> " if me else "  ", "pinkb"),
-            (name if name.startswith("@") else f"/{name}", "cyanb" if me else "cyan"),
+            (name if name.startswith("@") or name.endswith("/") else f"/{name}", "cyanb" if me else "cyan"),
             (f"  {about}", "comment"),
         ]
         c.put(y + i - first, 1, segs, c.w - 1, "_row" if me else "")

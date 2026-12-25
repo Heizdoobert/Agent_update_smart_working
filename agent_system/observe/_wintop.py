@@ -848,6 +848,7 @@ class App(top.App):
         self._command = ""  # on this command
         self._seen: Job | None = None  # whose conversation is on the screen
         self._files = _wfiles.Files()
+        self._dirs: tuple[Picker | None, str, str, list[str]] | None = None  # form or None, its text, what stays of it, folders
         self._found: tuple[Any, str, list[str]] = (None, "", [])  # names, typed, the best of them
         # typed, agents, files on the screen: a key means these, whatever came since
         self._drawn: tuple[str | None, list[tuple[str, str]], list[str]] = (None, [], [])
@@ -1233,6 +1234,8 @@ class App(top.App):
         elif ask and not ask.question and k in ("UP", "DOWN") and not v.buf.strip():  # else they are for the text
             if self.hub.alone and self._ask_at is not None and time.monotonic() - self._ask_at >= MIN_SHOWN:  # not one meant for the text
                 self.ask_row, self._ask_moved, self._ask_shown = int(k == "DOWN"), True, False
+        elif self.hub.area == "input" and self._dir_key(k):
+            pass
         elif self.hub.area == "input" and self.completion() and self._complete_key(k):
             pass
         elif k == "UP" and cleared:  # in Flow too, where an arrow on an empty line moves in the list
@@ -1744,6 +1747,8 @@ class App(top.App):
     def _pick_key(self, k: str) -> None:
         p = self.picker
         assert p
+        if self._dir_key(k):
+            return
         if k == "ESC":
             self.picker = None
         elif p.field < 0:  # its two tabs
@@ -1859,6 +1864,8 @@ class App(top.App):
     def completion(self) -> list[tuple[str, str]]:
         """The rows of the list: commands without their "/", agents and files with their "@"."""
         buf = self.v.buf
+        if folders := self._dir_list():
+            return [(chat.clean(n), "") for n in folders]
         if buf == self._closed or self.picker:
             return []
         at = _wfiles.token(buf, self.v.pos)
@@ -1879,6 +1886,51 @@ class App(top.App):
             key=lambda n: (not n.lower().startswith(typed), not typed and not cmds[n].startswith("hub: "), n),
         )
         return [(chat.clean(n), chat.clean(cmds[n][:200])) for n in hits]
+
+    def _dir_list(self) -> list[str]:
+        """The folders Tab offers, as long as the text is the one they were looked up for."""
+        p, d = self.picker, self._dirs
+        return d[3] if d and d[0] is p and d[1] == (p.folder if p else self.v.buf) else []
+
+    def _set_path(self, text: str) -> None:
+        if self.picker:
+            self.picker.folder = text
+        else:
+            self.v.buf, self.v.pos = text, len(text)
+
+    def _dir_key(self, k: str) -> bool:
+        """Tab on the folder of `/cd` or of the form, and the keys of the list it shows. False: the key is not for this."""
+        p, v = self.picker, self.v
+        if folders := self._dir_list():
+            assert self._dirs
+            row = max(0, min(self.comp_row, len(folders) - 1))
+            if k in ("UP", "DOWN"):
+                self.comp_row = max(0, min(len(folders) - 1, row + (1 if k == "DOWN" else -1)))
+            elif k in ("TAB", "RIGHT") or (k == "ENTER" and (p or not self.current_ask())):
+                self._set_path(self._dirs[2] + folders[row])
+                self._dirs, self.comp_row = None, 0
+            elif k == "ESC":
+                self._dirs = None
+            else:
+                return False
+            return True
+        if k != "TAB":
+            return False
+        if p:
+            if p.tab != "new" or p.field != 2:
+                return False
+            text, at = p.folder, 0
+        else:
+            m = re.match(r"/(hub-)?cd\s+", v.buf)
+            if not m or (not m[1] and "cd" in self._theirs()):
+                return False
+            text, at = v.buf, m.end()
+        new, head, folders = _wfiles.dirs(v.cwd, text[at:])
+        if not folders and new == text[at:]:
+            v.msg = "no folder starts like that"
+        self._set_path(text[:at] + new)
+        self._dirs, self.comp_row = (p, text[:at] + new, text[:at] + head, folders), 0
+        return True
 
     def mark_hit(self, hits: list[tuple[str, str]]) -> bool:
         """Keep the mark on its entry when others come into the list; False if that entry is gone."""

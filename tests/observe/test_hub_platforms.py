@@ -317,3 +317,21 @@ def test_a_late_scan_does_not_bring_back_the_old_folder(monkeypatch: pytest.Monk
     monkeypatch.setattr(_whub, "_call", call)
     scan._git()
     assert (scan.repo, scan.branch, scan.trees) == ("", "", None)
+
+
+def test_tab_completes_the_folder_of_cd_and_of_the_form(app: _wintop.App, tmp_path: Path) -> None:
+    for name in ("sub/one\x07", "sub/two"):
+        (tmp_path / name).mkdir(parents=True)
+    app.feed([*"/cd su", "\t"])
+    assert app.v.buf == "/cd sub/"
+    app.feed(["\t"])
+    assert [n for n, _ in app.completion()] == ["one/", "two/"] and "> one/" in screen(app)
+    app.feed(["DOWN", "\t"])
+    assert app.v.buf == "/cd sub/two/" and not app.completion()
+    app.feed(["\x15", *"/start", "\r"])
+    assert app.picker
+    app.picker.field, app.picker.folder = 2, "sub/"
+    app.feed(["\t"])
+    assert "> one/" in screen(app)
+    app.feed(["\r"])
+    assert app.picker.folder == "sub/one\x07/"

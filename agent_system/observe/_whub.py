@@ -2336,7 +2336,11 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
     _input(c, app, h - foot - high, high, text, who)
     if app.picker:
         _status(c, app)
-        wb._picker(c, app, app.picker, y, stop - y)
+        hits = app.completion()  # the folders Tab offers, below the form
+        n = max(0, min(len(hits), 6, stop - y - 6))
+        if n:
+            wb._completion(c, app, hits, stop - n, n)
+        wb._picker(c, app, app.picker, y, stop - y - n)
         return _finish(app, c)
     hits = [] if hub.area != "input" else app.completion()
     if hits:  # nothing lies over a panel: what a request shows must be seen
