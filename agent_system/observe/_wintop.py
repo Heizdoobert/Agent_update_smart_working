@@ -23,7 +23,22 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Any, cast
 
-from agent_system.observe import _wbar, _wegg, _wfiles, _whub, _winboard, _wpool, _wrole, _wteam, _wusage, chat, redact, roster, top
+from agent_system.observe import (
+    _wbar,
+    _wegg,
+    _wfiles,
+    _whub,
+    _winboard,
+    _wpool,
+    _wrole,
+    _wsuper,
+    _wteam,
+    _wusage,
+    chat,
+    redact,
+    roster,
+    top,
+)
 from agent_system.observe._winlive import EXIT_SECS, WHERE, Ask, Driver, Kid, Live
 
 Live.preparer = _wegg.Prep
@@ -1462,6 +1477,11 @@ class App(top.App):
             else:
                 self.v.msg = "/steps works in a session: Enter on a row opens one"
 
+        def supervisor() -> None:
+            if sup := self.supervisor():
+                self.v.only_run = self.hub.only = False  # else its row may be hidden on the way back
+                self.enter(sup.id)
+
         return {
             "cd": ("folder of new conversations", lambda: None),
             "changes": ("Flow: the changes in the folder of the marked row", flow(1)),
@@ -1476,6 +1496,7 @@ class App(top.App):
             "start": ("new conversation: platform, model, folder, playbook", self._pick_open),
             "steps": ("the steps of this session, or its text", steps),
             "stop": ("stop this session or the marked row", self.stop_row),
+            "supervisor": ("talk to the Supervisor: no tools, its briefs wait for your Approve", supervisor),
             "team": ("the roles of the team, their models and prompts", team),
             "trace": ("Flow: what the reviewer checked", flow(2)),
         }
@@ -2115,6 +2136,28 @@ class App(top.App):
         v.msg = bad
         return conv
 
+    def supervisor(self) -> Live | None:
+        """The Supervisor of this window, made if there is none; no process starts before its first message. None = it cannot
+        be, and the status line says why."""
+        if sup := next((r for r in self.m.roots if r.supervisor and not r.closing), None):
+            return sup
+        if why := self.hub.no_claude:
+            self.v.msg = f"claude is not available: {why}"
+            return None
+        cwd = os.path.join(os.path.dirname(_wteam.path()), "supervisor")
+        try:
+            os.makedirs(cwd, mode=0o700, exist_ok=True)
+            if os.path.islink(cwd) or os.listdir(cwd):
+                self.v.msg = f"no Supervisor: {cwd} has to be an empty folder"
+                return None
+        except OSError as e:
+            self.v.msg = f"no Supervisor, {cwd}: {e.strerror}"
+            return None
+        sup = Live(len(self.m.roots) + 1, cast(Driver, self.m.backends["claude"]), cwd, list(_wsuper.ARGS), self.m.conv_event)
+        sup.supervisor = True
+        self.m.roots.append(sup)
+        return sup
+
     # -- messages to background sessions --
 
     def _post(self, row: str, text: str) -> bool:
@@ -2301,7 +2344,7 @@ class App(top.App):
             v.msg = "another CLI is just being opened: try again in a moment"
             return
         old = (r for r in self.m.roots if r.backend.name == be.name and r.cwd == v.cwd and _whub.blank(r))
-        old = (r for r in old if not (r.sid or r.proc or r.duty))
+        old = (r for r in old if not (r.sid or r.proc or r.duty or r.supervisor))
         root = next(old, None)
         if not root:
             model = self.choice.get(be.name, ("", ""))[0]

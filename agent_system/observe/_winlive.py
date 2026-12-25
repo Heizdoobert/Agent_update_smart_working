@@ -171,6 +171,7 @@ class Ask:
     reply: Callable[[bool, str], None]
     why: str = ""
     question: bool = False  # it wants typed text, not only a yes or no
+    held: bool = False  # only a key press answers it: Esc, quit and a dead CLI leave it
     since: float = dataclasses.field(default_factory=time.monotonic)
 
 
@@ -247,6 +248,7 @@ class Live(chat.Conv):
         super().__init__(n, backend, cwd, extra, emit)
         self.sid = sid
         self.model = ""
+        self.supervisor = False  # it has no tools and writes briefs; never give it a `team` or a `duty`
         self.team = False  # its main agent is the Chief of Staff of _wteam
         self.away: dict[str, tuple[str, str]] = {}  # roles of that team on another CLI -> (platform, model)
         self.trees = False  # those of them that write work in a git worktree of their own
@@ -380,7 +382,7 @@ class Live(chat.Conv):
 
     def ask(self, ask: Ask) -> None:
         self.asks.append(ask)
-        if self.leaving or self.stop_at:
+        if (self.leaving or self.stop_at) and not ask.held:
             self.answer(ask, False)
 
     def drop_ask(self, ask_id: str) -> None:
@@ -421,7 +423,8 @@ class Live(chat.Conv):
 
     def _deny_all(self) -> None:
         for ask in list(self.asks):
-            self.answer(ask, False)
+            if not ask.held:
+                self.answer(ask, False)
 
     def _next(self) -> None:
         if self.state == "running" or self.leaving or not self.waiting:  # a process on its way out: `pump` goes on after it
@@ -489,7 +492,7 @@ class Live(chat.Conv):
                 self.state = "failed"
                 self.add(chat.Item("note", f"{self.backend.name} exited in the middle of the turn", status="fail"))
             self._outbox.put(None)
-            self.asks.clear()
+            self.asks = [a for a in self.asks if a.held]
             self.drop_unread()
             for kid in self.kids.values():
                 kid.end("stopped", "" if self.leaving else "its process ended")

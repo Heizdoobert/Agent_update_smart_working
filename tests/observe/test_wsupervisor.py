@@ -20,7 +20,7 @@ import pytest
 
 if sys.platform != "win32":
     import fcntl
-from test_wpool import KEY, add, app, chief, config, end, got, hub, job, say  # noqa: F401
+from test_wpool import KEY, add, app, chief, config, end, got, hub, job, press, say  # noqa: F401
 
 from agent_system.observe import _wclaude, _winlive, _wintop, _wpool, _wsuper, _wteam, _wteamrun, chat
 
@@ -651,3 +651,42 @@ def test_the_alert_is_matched_as_before_and_fast(text: str) -> None:
     assert _wpool._alert(text) == bool(before.search(text))
     started = time.monotonic()
     assert not _wpool._alert("-\n" * 55_000) and time.monotonic() - started < 1
+
+
+# -- the Supervisor of agent-top ----------------------------------------------
+
+
+def test_the_supervisor_has_no_tools_and_no_window(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    claude = hub.m.backends["claude"] = _wclaude.Claude()  # type: ignore[assignment]
+    claude.why = ""
+    sup = hub.supervisor()
+    assert sup and sup.supervisor and hub.supervisor() is sup and not sup.proc and not sup.team and not sup.duty
+    assert os.listdir(sup.cwd) == [] and stat.S_IMODE(os.stat(sup.cwd).st_mode) == 0o700
+    argv = [*claude.launch(""), *claude.extra(sup)]
+    assert argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv and "--safe-mode" in argv
+    assert not {"--bare", "--settings", "--agents"} & set(argv)
+    assert claude.no_window(sup) and not claude.no_window(add(hub))
+    hub.enter(sup.id)
+    press(hub, *"/open", "\r")
+    assert hub._pending is None and not hub.open and "no tools" in hub.v.msg
+
+
+def test_a_folder_that_is_not_empty_is_no_place_for_the_supervisor(hub: _wintop.App, config: Path) -> None:  # noqa: F811
+    folder = config.parent / "supervisor"
+    folder.mkdir(parents=True)
+    (folder / "CLAUDE.md").write_text("x")
+    assert hub.supervisor() is None and "empty folder" in hub.v.msg
+
+
+def test_only_a_key_answers_a_held_request(hub: _wintop.App) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    said: list[bool] = []
+    sup.ask(_winlive.Ask("x", sup, "t", "b", lambda allow, text: said.append(allow), held=True))
+    sup.proc, sup.stop_at = object(), 1.0  # type: ignore[assignment]
+    sup.ask(_winlive.Ask("y", sup, "t", "b", lambda allow, text: said.append(allow), held=True))
+    sup.proc, sup.stop_at = None, 0.0
+    sup.stop()
+    sup.release()
+    sup.quit()
+    assert said == [] and [a.id for a in sup.asks] == ["x", "y"]

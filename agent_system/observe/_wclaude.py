@@ -114,10 +114,13 @@ class Claude(_winlive.Driver):
 
     def extra(self, conv: _winlive.Live) -> list[str]:
         """With Dr. Eggbot before every sub-agent, as the team stands now. A team has him already, a role has no sub-agents."""
-        if conv.team or conv.duty:
+        if conv.team or conv.duty or conv.supervisor:
             return conv.extra
         conv.egg = _wteam.egg(_wteam.read()[0])
         return [*conv.extra, "--include-hook-events", "--settings", json.dumps(_wteam.egg_hook("hub"))]
+
+    def no_window(self, conv: _winlive.Live) -> str:
+        return "the Supervisor has no tools, and claude's own window would give it all: talk to it here" if conv.supervisor else ""
 
     def interactive(self, sid: str) -> list[str]:
         return ["claude", "--resume", sid]
