@@ -127,18 +127,9 @@ def test_parse_error_has_null_id_and_code(server: MCPServer) -> None:
     assert parsed["error"]["code"] == -32700
 
 
-def test_array_request_is_invalid_request(server: MCPServer) -> None:
-    parsed = _assert_envelope(server.handle_message("[1, 2]"), None)
-    assert parsed["error"]["code"] == -32600
-
-
 def test_unknown_method_is_method_not_found(server: MCPServer) -> None:
     parsed = _assert_envelope(server.handle_message('{"jsonrpc":"2.0","id":7,"method":"nope"}'), 7)
     assert parsed["error"]["code"] == -32601
-
-
-def test_blank_message_is_silent(server: MCPServer) -> None:
-    assert server.handle_message("   \n") is None
 
 
 def test_notification_without_id_is_silent(server: MCPServer) -> None:

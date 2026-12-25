@@ -297,7 +297,9 @@ def test_blank_input_yields_no_response(raw):
 
 @pytest.mark.parametrize("raw", ["[1, 2]", "42", '"text"', "null", "true"])
 def test_non_object_json_is_invalid_request(raw):
-    resp = json.loads(_server().handle_message(raw))
+    reply = _server().handle_message(raw)
+    assert "\n" not in reply, "reply must be a single line"
+    resp = json.loads(reply)
     assert resp == {
         "jsonrpc": "2.0",
         "id": None,

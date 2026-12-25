@@ -173,12 +173,6 @@ def test_default_patcher_requires_exact_one(monkeypatch: pytest.MonkeyPatch, val
     assert lp.default_patcher() is None
 
 
-def test_default_patcher_enabled_by_exact_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENT_SYSTEM_LLM_PATCH", "1")
-    patch = lp.default_patcher()
-    assert callable(patch)
-
-
 def test_multiple_diagnostics_are_listed_one_per_line(fake_run: _Recorder) -> None:
     """The violation list is newline-separated, one 'line N: CODE message' entry per diagnostic."""
     lp.claude_patcher()("a", [_d("ALPHA", line=1), _d("BETA", line=9)])

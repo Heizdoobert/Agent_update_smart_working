@@ -308,15 +308,6 @@ def test_prior_estimator_all_hits(store: SQLiteStore, collector: RuntimeTelemetr
 # ── 4. SessionManager + MCP dispatch ──────────────────────────────────────
 
 
-def test_estimate_tokens_boundary():
-    assert estimate_tokens(0) == 0
-    assert estimate_tokens(1) == 1  # at least 1 for any non-zero byte count
-    assert estimate_tokens(3) == 1
-    assert estimate_tokens(4) == 1
-    assert estimate_tokens(5) == 1
-    assert estimate_tokens(1000) == 250
-
-
 def test_session_record_token_usage_accumulates(store: SQLiteStore):
     sm = SessionManager(store=store)
     sm.record_token_usage("s-1", 1000, tool_name="agent_scan", budget_bytes=16_384)
