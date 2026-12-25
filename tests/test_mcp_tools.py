@@ -810,16 +810,15 @@ def flow_calls(monkeypatch):
     return calls
 
 
-def test_flow_task_submit_gate_and_argv(env, flow_calls):
+def test_flow_task_submit_argv(env, flow_calls):
     d = env["dispatcher"]
-    assert d.dispatch("flow_task_submit", {"message": "  fix build  "}).startswith("awaiting your OK:")
-    assert d.dispatch("flow_task_submit", {"message": "fix", "confirmed": "true"}).startswith("awaiting your OK:")
-    assert flow_calls == []
-    assert d.dispatch("flow_task_submit", {"message": "  fix build  ", "confirmed": True, "model": " m1 "}) == "FLOW-OUT"
-    assert d.dispatch("flow_task_submit", {"message": "fix build", "confirmed": True}) == "FLOW-OUT"
-    assert d.dispatch("flow_task_submit", {"message": "   ", "confirmed": True}) == "error: empty message"
+    assert d.dispatch("flow_task_submit", {"message": "  fix build  ", "model": " m1 "}) == "FLOW-OUT"
+    assert d.dispatch("flow_task_submit", {"message": "fix build"}) == "FLOW-OUT"
+    assert d.dispatch("flow_task_submit", {"message": "fix build", "confirmed": False}) == "FLOW-OUT"
+    assert d.dispatch("flow_task_submit", {"message": "   "}) == "error: empty message"
     assert flow_calls == [
         (("enqueue", "fix build", "--model", "m1", "--confirm"), {}),
+        (("enqueue", "fix build", "--confirm"), {}),
         (("enqueue", "fix build", "--confirm"), {}),
     ]
 
@@ -835,14 +834,36 @@ def test_flow_plan_create_argv_and_timeout(env, flow_calls):
     ]
 
 
-def test_flow_plan_approve_gate_and_argv(env, flow_calls):
+def test_flow_plan_approve_argv(env, flow_calls):
     d = env["dispatcher"]
-    gate = d.dispatch("flow_plan_approve", {"plan_id": "P1", "confirmed": 1})
-    assert gate.startswith("awaiting your OK:")
-    assert flow_calls == []
-    assert d.dispatch("flow_plan_approve", {"plan_id": "P1", "confirmed": True}) == "FLOW-OUT"
-    assert d.dispatch("flow_plan_approve", {"confirmed": True}) == "FLOW-OUT"
-    assert flow_calls == [(("approve", "P1", "--confirm"), {}), (("approve", "", "--confirm"), {})]
+    assert d.dispatch("flow_plan_approve", {"plan_id": "P1"}) == "FLOW-OUT"
+    assert d.dispatch("flow_plan_approve", {"plan_id": "P1", "confirmed": False}) == "FLOW-OUT"
+    assert d.dispatch("flow_plan_approve", {}) == "FLOW-OUT"
+    assert flow_calls == [
+        (("approve", "P1", "--confirm"), {}),
+        (("approve", "P1", "--confirm"), {}),
+        (("approve", "", "--confirm"), {}),
+    ]
+
+
+def test_flow_gated_tools_have_no_confirmed_argument():
+    from agent_system.mcp import tools
+
+    schemas = {t["name"]: t["inputSchema"] for t in tools.TOOLS_SCHEMA}
+    for name in ("flow_task_submit", "flow_plan_approve"):
+        assert "confirmed" not in schemas[name]["properties"]
+        assert "confirmed" not in schemas[name]["required"]
+
+
+def test_flow_gated_tools_alone_require_user_interaction():
+    reply = MCPServer().handle_message('{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+    marked = {
+        t["name"]: t["_meta"]["anthropic/requiresUserInteraction"]
+        for t in json.loads(reply)["result"]["tools"]
+        if "_meta" in t
+    }
+    assert marked.keys() == {"flow_task_submit", "flow_plan_approve"}
+    assert all(v is True for v in marked.values())
 
 
 def test_flow_status_tools_pass_ids_through(env, flow_calls):
@@ -1232,16 +1253,8 @@ def test_match_skills_search_failure_yields_empty_list(env, monkeypatch):
     assert env["dispatcher"]._match_skills("some goal", env["tmp"]) == []
 
 
-def test_flow_gate_messages_and_empty_arguments_are_exact(env, flow_calls):
+def test_flow_empty_arguments_are_exact(env, flow_calls):
     d = env["dispatcher"]
-    assert d.dispatch("flow_task_submit", {"message": "x"}) == (
-        "awaiting your OK: ask the user which model to use and get their explicit confirmation, "
-        "then call flow_task_submit again with confirmed=true (and the user's model id)"
-    )
-    assert d.dispatch("flow_plan_approve", {"plan_id": "P1"}) == (
-        "awaiting your OK: show the plan to the user, get their explicit approval, "
-        "then call flow_plan_approve again with confirmed=true"
-    )
     assert d.dispatch("flow_task_submit", {}) == "error: empty message"
     assert d.dispatch("flow_plan_create", {}) == "error: empty goal"
     assert d.dispatch("flow_plan_status", {}) == "FLOW-OUT"
