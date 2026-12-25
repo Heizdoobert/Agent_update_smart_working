@@ -102,6 +102,7 @@ flow_env() {
 packages() {
   if [ -e "$VBIN/python" ] && ! is314 "$VBIN/python"; then mv "$FLOW/.venv" "$FLOW/.venv.bak-$NOW"; fi
   "$PY" "$FLOW/install.py" --agent-system "$ROOT" --no-docker "$@"
+  "$VBIN/python" -m pip install -q -e "$ROOT[symbols]" || note skipped symbols "tree-sitter did not install (offline?): the grep symbol hook covers .py only"
   local c
   for c in flow-task agent-system agent-top; do [ -x "$VBIN/$c" ] || { echo "$c was not installed in $VBIN"; return 1; }; done
   if [ "$(readlink "$BIN/agent-top")" != "$VBIN/agent-top" ]; then
