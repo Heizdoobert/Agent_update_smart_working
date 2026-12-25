@@ -15,6 +15,7 @@ from typing import Any
 def keypad(curses: Any) -> dict[int, str]:
     """PDCurses gives the numeric keypad, and Enter with Ctrl or Shift, key codes of their own."""
     names = {"PADENTER": "ENTER", "PADSLASH": "/", "PADSTAR": "*", "PADMINUS": "-", "PADPLUS": "+"}
+    names["ALT_P"] = "TUNE"
     names |= {"CTL_ENTER": "\n", "CTL_PADENTER": "\n", "SHF_PADENTER": "\n"}
     return {getattr(curses, k): v for k, v in names.items() if hasattr(curses, k)}
 

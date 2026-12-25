@@ -14,7 +14,7 @@ import re
 import shlex
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -63,7 +63,7 @@ class Part:
 
 @dataclasses.dataclass
 class Picker:
-    tab: str = "new"  # new | switch
+    tab: str = "new"  # new | switch | tune (model and effort of one target)
     field: int = 0  # 0 platform, 1 model, 2 folder
     platforms: list[tuple[str, str | None]] = dataclasses.field(default_factory=list)  # name, why it is unavailable
     platform: int = 0
@@ -72,6 +72,11 @@ class Picker:
     folder: str = ""
     open: list[str] = dataclasses.field(default_factory=list)  # labels of the open targets
     row: int = 0
+    # of "tune": `models` and `row` are its list, `efforts` is empty where there is no such setting
+    who: str = ""
+    efforts: list[str] = dataclasses.field(default_factory=list)
+    effort: int = 0
+    apply: Callable[[int, int], None] = lambda row, effort: None
 
 
 class Job(Protocol):
@@ -1048,6 +1053,17 @@ def _panel_rows(p: Panel, width: int) -> list[str]:
 
 def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     w = c.w
+    if p.tab == "tune":
+        hint = "   ".join(["Esc close", "Enter apply", "↑↓ model", *(["←→ effort"] if p.efforts else [])])
+        c.box(y, 0, height, w, "purple", [(_cut(f"model of {p.who}", w - 8), "pinkb")], [(hint, "comment")])
+        body = height - 2 - bool(p.efforts)
+        first = max(0, min(p.row - body // 2, len(p.models) - body))
+        for i, name in enumerate(p.models[first : first + body], first):
+            arrow = ("> " if i == p.row else "  ", "pinkb")
+            c.put(y + 1 + i - first, 2, [arrow, (clean(name), "cyanb" if i == p.row else "")], w - 2)
+        if p.efforts:
+            c.put(y + height - 2, 2, [("effort   ", "purple"), (f"< {p.efforts[p.effort]} >", "cyanb")], w - 2)
+        return
     keys = ["↑↓ field", "←→ change", "type to edit", "↑ to the tabs"] if p.tab == "new" else ["↑↓ select", "↑ to the tabs"]
     entries = ["Esc close", "Enter choose", *keys, "/team: the roles"]
     while len("   ".join(entries)) > w - 8:

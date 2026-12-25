@@ -2147,7 +2147,7 @@ def _help(c: wb._Canvas, app: Any, r: Rect) -> None:
         ]
     rows += ["↑/↓ to choose, or earlier texts", "@ for files, in Flow a platform", "\\ + Enter or Ctrl+J: a new line"]
     rows += ["Ctrl+O to show all detail", "Ctrl+T to toggle the tasks", "Ctrl+U/K/W cut, Ctrl+Y pastes"]
-    rows += ["Ctrl+A/E start, end of the line", "Ctrl+L to redraw", "? for shortcuts"]
+    rows += ["Ctrl+A/E start, end of the line", "Ctrl+L to redraw", "Alt+P: model and effort", "? for shortcuts"]
     if not (app.v.chat or app.v.buf):  # they are keys only then
         rows += ["empty input, Esc, then one key:", "0 all, 1 2 D views", "E prompt, R re-run, X reset", "Y confirm & pass, N flag PIP"]
     rows += ["@role text: send it to that role"]
@@ -2212,7 +2212,7 @@ def _fit(keys: list[str], width: int) -> str:
 
 
 def _box_keys(app: Any) -> list[str]:
-    return [] if app.picker or app.confirm else ["/ for commands", "@ for files", "? for shortcuts"]
+    return [] if app.picker or app.confirm else ["/ for commands", "@ for files", "Alt+P model", "? for shortcuts"]
 
 
 def _status(c: wb._Canvas, app: Any) -> None:

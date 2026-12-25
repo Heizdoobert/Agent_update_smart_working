@@ -95,6 +95,7 @@ def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
 
 
 class Claude(_winlive.Driver):
+    efforts = _EFFORTS  # of /effort; its presence also says that /model is a command here
     opens = _OPENS
     own = _MAPPED
 

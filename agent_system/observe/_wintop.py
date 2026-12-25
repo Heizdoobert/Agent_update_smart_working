@@ -1145,6 +1145,11 @@ class App(top.App):
         i = 0
         while i < len(keys):
             k = keys[i]
+            if k == "\x1b" and keys[i + 1 : i + 2] == ["p"] and not self.paste:  # Alt+P, as a terminal sends it
+                i += 2
+                self.v.msg = ""
+                self._key("TUNE")
+                continue
             seq = top._SEQ.match("".join(x if len(x) == 1 else "\0" for x in keys[i : i + 16])) if k == "\x1b" else None
             if seq:
                 i += seq.end()
@@ -1228,6 +1233,8 @@ class App(top.App):
             self.team.key(k)
         elif self.picker:
             self._pick_key(k)
+        elif k == "TUNE":
+            self._tune()
         elif ask and not ask.question and k == "CLEAR" and v.buf.strip():  # as a whole: it has to go before the request is answered
             self._drop_text()
             v.msg = "the text is kept: Up brings it back after the request"
@@ -1726,6 +1733,104 @@ class App(top.App):
         )
         self._pick_platform(at)
 
+    def _tune(self) -> None:
+        """Alt+P: model and effort of the conversation or role on the screen. It answers no request."""
+        v = self.v
+        if self.current_ask():
+            v.msg = "a request waits: answer it first"
+            return
+        if self.hub.chatting and not v.chat:
+            job = self.selected()
+            if job and job.conv:
+                self._tune_conv(job.conv)
+            elif job:
+                v.msg = "its model cannot be set from here"
+            else:
+                self._tune_role(self.hub.kind)
+            return
+        job = None if v.chat else self.selected()
+        if conv := self._target() if v.chat else job.conv if job else None:
+            self._tune_conv(conv)
+        elif v.chat or (job and v.sel):
+            v.msg = "its model cannot be set from here"
+        else:
+            self._tune_new()
+
+    def _tune_conv(self, conv: chat.Conv) -> None:
+        v, root = self.v, conv.root if isinstance(conv, Kid) else cast(Live, conv)
+        efforts = list(getattr(root.backend, "efforts", ()))
+        if isinstance(conv, Kid) or not efforts:  # only where /model and /effort are commands
+            v.msg = "not here: the model of a sub-agent is set by its lead" if isinstance(conv, Kid) else ""
+            v.msg = v.msg or f"a {root.backend.name} conversation cannot change its model"
+            return
+        now, effort = _winboard.model_of(conv), conv.effort
+        models = list(MODELS.get(root.backend.name, []))
+        row = next((i for i, m in enumerate(models) if m in now), -1)
+        if row < 0:
+            models, row = [now, *models], 0
+        efforts = ["default", *efforts]
+        if effort and effort not in efforts:
+            efforts.append(effort)
+        at = efforts.index(effort or "default")
+
+        def apply(new: int, level: int) -> None:
+            said = cast(Live, conv).model or now
+            model = models[new] if new != row else ""
+            if not model and level != at and efforts[level] == "default":
+                model = said  # /effort has no "default": setting a model is what leaves it
+            sends = [f"/model {model}"] if model else []
+            if efforts[level] != "default" and (model or level != at):  # /model drops the effort: it goes after it
+                sends.append(f"/effort {efforts[level]}")
+            if not sends or self._unusable(root.backend):
+                return
+            if why := self.refusal(conv.id) or self._pane_has(root):
+                v.msg = why
+                return
+            busy = root.state == "running"
+            for text in sends:
+                if not self.m.pool.send(root, text):
+                    v.msg = f"{root.backend.name} cannot take a message for it now"
+                    return
+            v.msg = "queued: it is set when the running turn ends" if busy else ""
+
+        who = f"{root.backend.name} #{root.n}"
+        self.picker = Picker(tab="tune", who=who, models=models, row=row, efforts=efforts, effort=at, apply=apply)
+
+    def _tune_role(self, kind: str) -> None:
+        """No conversation yet: the model of the role, saved as /team saves it. A role has no effort."""
+        own = self.hub.cfg[kind]
+        models = _wteam.models(_wteam.platform(own), self.m.backends) or [str(own["model"])]
+        row = models.index(own["model"]) if own["model"] in models else 0
+
+        def apply(new: int, _: int) -> None:
+            if models[new] != self.hub.cfg[kind]["model"]:
+                self.hub.change(kind, model=models[new])
+
+        self.picker = Picker(tab="tune", who=f"new {_wrole.SHORT[kind]}", models=models, row=row, apply=apply)
+
+    def _tune_new(self) -> None:
+        """The next new conversation: what /start would set, without the effort that no start takes."""
+        v = self.v
+        name = v.target if v.target in self.m.backends else next(iter(self.m.backends), "")
+        be = self.m.backends.get(name)
+        if not be:
+            v.msg = "no platform to set a model for"
+            return
+        model, playbook = self.choice.get(name, ("", ""))
+        if playbook == _wteam.NAME:
+            self._tune_role(_wteam.CHIEF)
+            return
+        fn = getattr(be, "models", None)
+        models = ["default", *(fn() if fn else MODELS.get(name, []))]
+        model = model or (self.extra.get(name) or [""])[-1]
+        if model and model not in models:
+            models.append(model)
+
+        def apply(new: int, _: int) -> None:
+            self.choice[name] = ("" if models[new] == "default" else models[new], playbook)
+
+        self.picker = Picker(tab="tune", who=f"new {name}", models=models, row=models.index(model or "default"), apply=apply)
+
     def _pick_platform(self, at: int) -> None:
         p = self.picker
         assert p
@@ -1751,6 +1856,14 @@ class App(top.App):
             return
         if k == "ESC":
             self.picker = None
+        elif p.tab == "tune":
+            if k in ("UP", "DOWN"):
+                p.row = max(0, min(len(p.models) - 1, p.row + (1 if k == "DOWN" else -1)))
+            elif k in ("LEFT", "RIGHT") and p.efforts:
+                p.effort = max(0, min(len(p.efforts) - 1, p.effort + (1 if k == "RIGHT" else -1)))
+            elif k == "ENTER":
+                self.picker = None
+                p.apply(p.row, p.effort)
         elif p.field < 0:  # its two tabs
             if k in ("LEFT", "RIGHT"):
                 p.tab = "switch" if p.tab == "new" else "new"
