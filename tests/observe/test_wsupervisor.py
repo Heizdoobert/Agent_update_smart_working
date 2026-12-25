@@ -1093,3 +1093,44 @@ def test_a_pushback_of_a_session_outside_agent_top(hub: _wintop.App) -> None:  #
     hub.m.pool._watched, hub.m.pool._stamps = 0.0, {}
     hub.pump()
     assert len(alerts(hub, sup)) == 1
+
+
+# -- the area of the Supervisor ------------------------------------------------
+
+
+@pytest.mark.parametrize(("h", "w"), [(45, 160), (24, 80), (14, 60)])
+def test_the_area_of_the_supervisor(hub: _wintop.App, h: int, w: int) -> None:  # noqa: F811
+    def shot() -> str:
+        return top.plain(hub.draw(h, w), h, w)
+
+    hub.m.pool.inbox.uid = None
+    add(hub)
+    assert "SUPERVISOR" not in shot()  # nothing to tell of
+    told(hub, OWN)
+    helper(hub, "PUSHBACK_ALERT\nno")
+    hub.enter("")
+    (run,) = hub.m.pool.runs.values()
+    text = shot()
+    if h < 20:
+        assert "SUPERVISOR" not in text
+        return
+    assert "SUPERVISOR ● claude #" in text and "WAITING_HUMAN_APPROVAL SB-7" in text
+    assert f"PUSHBACK_ALERT {run.alert_id} · SB-7" in text
+    sup = hub.supervisor()
+    assert sup
+    row = next(n for n, line in enumerate(text.split("\n")) if "WAITING_HUMAN_APPROVAL SB-7" in line and "SUPERVISOR" not in line)
+    x = next(a for y, a, b, i in hub.v.spots if y == row and i == sup.id)
+    hub._click(row, x)
+    assert hub.v.chat and hub.v.target == sup.id
+
+
+def test_the_area_names_a_brief_that_runs_and_a_link_from_outside(hub: _wintop.App) -> None:  # noqa: F811
+    hub.m.pool.inbox.uid = None
+    cos = add(hub)
+    say(hub, cos, "the goal")
+    cos.brief = "SB-9"
+    hub.enter("")
+    assert "brief SB-9" not in top.plain(hub.draw(45, 160), 45, 160)  # no Supervisor, no uid, no alert: nothing
+    hub.m.pool.inbox.uid = os.getuid() + 1
+    text = top.plain(hub.draw(45, 160), 45, 160)
+    assert "○ not started: /supervisor" in text and f"brief SB-9 running · CoS #{cos.n}" in text

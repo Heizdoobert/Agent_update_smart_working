@@ -24,6 +24,12 @@ refused, as claude's own window would give it tools. A brief is read only from w
 that starts with `START_BRIEF`, to the end of the answer, at most 50 lines and 8192 bytes, one per answer. It is not saved: after
 a restart, ask again. Resuming that session from `/history` gives an ordinary session with tools, and nothing of it is offered.
 
+## The area on the board
+
+Flow shows up to three rows above the list, once there is a Supervisor, a Supervisor uid or a pushback, and the window is high
+enough: the Supervisor session, the brief that waits (`WAITING_HUMAN_APPROVAL`) or runs, and the newest pushback not seen. A
+click on a row opens its conversation.
+
 ## Pushbacks
 
 A job that ends with `PUSHBACK_ALERT` is red on the board and counted at the top until it is opened. The open Supervisor of

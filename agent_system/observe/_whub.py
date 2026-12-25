@@ -25,7 +25,7 @@ from functools import lru_cache
 from typing import Any
 
 from agent_system.observe import _winboard as wb
-from agent_system.observe import _wpool, _wteam, _wtree, chat, redact
+from agent_system.observe import _wpool, _wsuper, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Driver, Live
 from agent_system.observe._wrole import SHORT, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
@@ -2351,6 +2351,8 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
         if height >= 8:
             _tabs(c, hub, (y, x, height, width), everyone)
             y, height = y + 2 + air, height - 2 - air
+        used = _supervisor(c, app, everyone, (y, x, height, width))
+        y, height = y + used, height - used
         height -= _gate(c, app, (y, x, height, width), job)
         inner = (y, x, height, width)
         if height < 1:
@@ -2371,6 +2373,42 @@ def draw(app: Any, h: int, w: int) -> list[Any]:
             wb._board(c, app, jobs, job, y, x, width, height)
     _status(c, app)  # last: which keys it names depends on the gate drawn above
     return _finish(app, c)
+
+
+def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
+    """The area of the Supervisor, on top of the middle: the link, the brief that waits or runs, the newest pushback not seen.
+    Each row leads to its conversation. Returns the rows it took; 0 if there is nothing to tell of or the window is low."""
+    y, x, height, width = r
+    roots = getattr(app.m, "roots", ())
+    sup = next((root for root in roots if root.supervisor and not root.closing), None)
+    alerted = [j for j in jobs if getattr(j, "alert", "")]
+    inbox = getattr(getattr(app.m, "pool", None), "inbox", None)
+    if height < 12 or not (sup or getattr(inbox, "uid", None) is not None or alerted):
+        return 0
+    rows: list[tuple[str, Line]] = []
+    state: Line = [("○ not started: /supervisor", "comment")]
+    if sup and sup.state == "failed":
+        state = [("✖ failed", "red")]
+    elif sup:
+        state = [(f"● {sup.backend.name} #{sup.n} {sup.state}", "")]
+    rows.append((sup.id if sup else "", [("SUPERVISOR ", "purpleb"), *state]))
+    held = [ask for root in roots for ask in root.asks if ask.held]
+    running = next((root for root in roots if root.team and root.brief and root.state == "running"), None)
+    if held:
+        first = min(held, key=lambda ask: ask.since)
+        more = f" (+{len(held) - 1})" if len(held) > 1 else ""
+        rows.append((first.who.id, [(f"WAITING_HUMAN_APPROVAL {_wsuper.brief_id(first.body)}{more}", "goldb")]))
+    elif running:
+        rows.append((running.id, [(f"brief {running.brief} running · CoS #{running.n}", "")]))
+    if new := [j for j in alerted if j.new]:
+        j = max(new, key=lambda j: j.active)
+        what = " · ".join(filter(None, (j.alert_id, j.brief, f"{j.role}: {_masked(j.description)}")))
+        rows.append((j.id, [(f"PUSHBACK_ALERT {what}", "red")]))
+    for n, (target, line) in enumerate(rows):
+        c.put(y + n, x, line, x + width)
+        if target:
+            app.v.spots.append((y + n, x, x + width, target))
+    return len(rows)
 
 
 def _finish(app: Any, c: wb._Canvas) -> list[Any]:
