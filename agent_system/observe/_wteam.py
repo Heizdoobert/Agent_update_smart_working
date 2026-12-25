@@ -59,6 +59,11 @@ Execution protocol:
 (path mismatch, missing vector, schema conflict), STOP: do not continue or guess, and never use --confirm or --force.
 - Then report, in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
 reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [proposed fix]."""
+# after the saved prompt, so it also holds for a team.json with an older one
+SUPERVISED = (
+    f"- A message that begins with {_wsuper.BRIEF} is a goal the owner has approved: hand it out at once, without asking what "
+    f"the goal is, whatever is said above. On {_wsuper.ALERT} stop and wait for the owner."
+)
 REPORT = "\n\nReport to your lead in at most 50 lines, technical bullet points only."
 MAX_FILE = 256 * 1024
 MAX_ARG = 130_000  # bytes: Linux takes 131072 for one argument
@@ -94,7 +99,8 @@ ROLES: dict[str, Role] = {
         "opus",
         (),
         "You take the user's goal, settle its scope and hand the work to your team.\n"
-        "Restate the goal and what counts as done before you hand out anything. Ask the user if the goal is unclear.\n"
+        "Restate the goal and what counts as done before you hand out anything. Ask the user if the goal is unclear; "
+        "an approved START_BRIEF needs no question.\n"
         "Judge what comes back, send it back if it falls short, and answer the user yourself.",
         "- Do not write code, edit files or research the code yourself: hand it out.\n"
         "- Commit, push or publish only if the user asks for it.",
@@ -442,7 +448,7 @@ def brief(cfg: Config, pool: str = "") -> str:
         out += [f"- {k}: {TEAM[k][0]}. {ROLES[k].duty} Tool mcp__{SERVER}__{k}, {PLATFORMS[p]} {m}." for k, (p, m) in far.items()]
     if flow:
         out += ["", "Order of work:", *(f"{i}. {x}" for i, x in enumerate(flow, 1))]
-    out += ["", "Rules:"]
+    out += ["", "Rules:", SUPERVISED]
     if far:
         out += [
             "- A role with a tool of its own is no subagent_type: call its tool, with the whole brief.",
