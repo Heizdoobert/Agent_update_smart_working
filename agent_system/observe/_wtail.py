@@ -57,6 +57,19 @@ def skills(hub: Path) -> list[str]:
     return sorted(p.stem for p in hub.glob("*.md") if _NAME.fullmatch(p.stem) and p.stem != "readme")
 
 
+def labels(hub: Path) -> list[str]:
+    """Line 1 of every skill, its routing metadata; only the name of one that cannot be read or has another first line."""
+    out = []
+    for name in skills(hub):
+        try:
+            with (hub / f"{name}.md").open(encoding="utf-8") as f:
+                line = f.readline(200).removeprefix("# ").strip()
+        except (OSError, UnicodeDecodeError):
+            line = ""
+        out.append(line if line.startswith(f"{name} |") else name)
+    return out
+
+
 def _skill(name: str, hub: Path) -> list[str]:
     if not _NAME.fullmatch(name) or name == "readme":
         raise SkillError(f"not a skill name: {name!r}")

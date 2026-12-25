@@ -1,4 +1,4 @@
-# pushback-protocol (mọi role)
+# pushback-protocol | mọi role | brief mâu thuẫn, thiếu data, schema xung đột | outbox/
 - Kích hoạt: lỗi, data sai, thiếu context, brief mâu thuẫn code/DB (lệch path, thiếu vector, xung đột schema).
 - Dừng ngay: không làm tiếp, không đoán, không dùng `--confirm`, `--force`.
 - KHÔNG tự ghi file vào `outbox/`: chỉ trả báo cáo cuối (hoặc `SubagentHandback`).

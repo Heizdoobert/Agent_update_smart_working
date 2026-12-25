@@ -1,11 +1,13 @@
-# code-mutation (builder)
+# code-mutation | builder | sửa code, fix, refactor, thêm test | *.py *.ts *.go
 - Phạm vi: đúng START_BRIEF; không thêm file, tính năng, config ngoài brief.
 - Đọc code và mọi caller của hàm trước khi sửa; diff nhỏ nhất, theo style xung quanh.
 - Cấm tự thêm `--confirm` (flow CLI) hoặc `--force` (vd. `agent-system init --force`).
 - Brief sai, thiếu hoặc mâu thuẫn với code/DB: dừng, không đoán; báo theo giao thức `PUSHBACK_ALERT`.
-- Trước khi đóng task, chạy cả hai tại root của checkout đang sửa:
+- Chạy check của phần đã sửa và trả kèm output.
+- Trước khi đóng task, chạy check tại root của checkout đang sửa: có `scripts/test_core.sh` thì chạy cả:
   - `scripts/test_core.sh`
   - `python scripts/check_static.py`
+- Không có file đó (repo khác): chạy test và check mà CLAUDE.md, CONTRIBUTING của repo nêu.
 - `test_core.sh` bỏ qua `tests/observe`, fuzz và stress: sửa `agent_system/observe/` thì chạy thêm `tests/observe`.
 - `test_core.sh` báo `file or directory not found`: checkout thiếu file test trong danh sách; báo cáo, không tự sửa script.
 - Không sửa, xoá, skip test để cho xanh.

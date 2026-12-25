@@ -85,8 +85,6 @@ def test_trace_footer_fields(monkeypatch: Any, capsys: Any, tmp_path: Path) -> N
         ("- x\n" * 60, "TailOverflow"),
         ("x" * 4001, "TailOverflow"),
         (f"- {TAIL}", "ForgedText"),
-        ("SKILL: nope\n- x", "SkillError"),
-        ("SKILL: ../out\n- x", "SkillError"),
     ],
 )
 def test_a_tail_error_leaves_the_brief_and_says_so(monkeypatch: Any, capsys: Any, tmp_path: Path, said: str, error: str) -> None:
@@ -146,6 +144,12 @@ def teamrun(monkeypatch: Any, tmp_path: Path, args: dict[str, Any], digest: str)
     monkeypatch.setattr(_wteamrun.signal, "signal", lambda *a: None)
     assert _wteamrun.main(json.dumps({"r": {}}), json.dumps(str(tmp_path))) == 0
     return got[0]
+
+
+@pytest.mark.parametrize("name", ["nope", "../out", "README"])
+def test_a_wrong_skill_name_keeps_the_notes(monkeypatch: Any, capsys: Any, tmp_path: Path, name: str) -> None:
+    _, new, _ = hook(monkeypatch, capsys, tmp_path, f"SKILL: {name}\n- NOTE")
+    assert "did not prepare" not in new and "- NOTE" in new and "skill: none\n" in new
 
 
 @pytest.mark.parametrize("tailed", [True, False])

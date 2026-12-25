@@ -42,6 +42,7 @@ SKILLS = {
     "worker-haiku": "code-mutation",
     "researcher": "deep-recon",
     "reviewer": "review-gate",
+    "engineering-lead": "task-split",
 }
 
 
@@ -53,7 +54,7 @@ def test_who_does_the_work_gets_his_skill_and_the_footer(role: str, skill: str) 
     assert {f"skill: {skill}", f"gave: {role}=notes, skill"} <= set(footer(tail))
 
 
-@pytest.mark.parametrize("role", ["eggbot", "general-purpose", "engineering-lead", "x" * 60])
+@pytest.mark.parametrize("role", ["eggbot", "general-purpose", "x" * 60])
 def test_who_does_not_gets_no_skill(role: str) -> None:
     tail = prepare(role)[1]
     assert tail.startswith(f"{SAID}{MARK}") and "skill: none" in footer(tail)
@@ -69,7 +70,8 @@ def test_a_skill_file_that_is_unreadable_is_said_and_the_brief_still_arrives(mon
     (tmp_path / "code-mutation.md").write_bytes(b"\xff\xfe")
     monkeypatch.setattr(_wtail, "HUB", tmp_path)
     text, ok = _wegg.prepare("builder", BRIEF, _wteamrun.Job())
-    assert not ok and text.startswith(BRIEF) and "did not prepare this job: SkillError" in text
+    assert ok and SAID in text and "[agent-top] cannot read skill 'code-mutation': UnicodeDecodeError" in text
+    assert "\nskill: none\n" in text
 
 
 def test_a_failure_has_no_tail(monkeypatch: Any) -> None:

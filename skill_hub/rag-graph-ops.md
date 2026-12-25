@@ -1,4 +1,4 @@
-# rag-graph-ops (memory / GraphRAG)
+# rag-graph-ops | builder, ops | memory, embedding, FTS5, rebuild-graph | agent_system/memory/ .agent/memory.db
 ## DB
 - Chọn DB ở `resolve_db_path` (`agent_system/memory/semantic.py`), thứ tự:
   - `db_path` truyền vào code;

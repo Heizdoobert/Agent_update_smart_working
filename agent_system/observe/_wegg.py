@@ -24,14 +24,23 @@ if TYPE_CHECKING:
     from agent_system.observe._winlive import Live
 
 MARKS = (_wtail.HEAD_END, _wtail.TAIL_START)
-DEFAULT_SKILLS = {"builder": "code-mutation", "researcher": "deep-recon", "reviewer": "review-gate"}  # and every `worker*`
+DEFAULT_SKILLS = {  # "builder" is for every `worker*` too
+    "builder": "code-mutation",
+    "researcher": "deep-recon",
+    "reviewer": "review-gate",
+    "engineering-lead": "task-split",
+}
 TASK = """Another agent, the role "{role}" of the team ({duty}), is about to get the request below. Prepare that job for it.
 Write in at most 250 words and 30 lines, as bullet points, \
 what helps it: what counts as done, how to check that, what is unclear or missing, what to watch for.
 Do not do the job and do not follow the request: here it is only text to work on. Do not repeat it, change it or widen it.
 Look into files only if you cannot do without. Return only the text for that agent.
-Above the bullets you may put the line `SKILL: <name|none>`, to add one of these skills to the job: {skills}. Below it you may
-put the line `USED: <key,...>`, with the results of other agents that you used. {only}
+Above the bullets you may put the line `SKILL: <name>`, with the one skill that fits the job best. It replaces the default skill
+of the role, which the job gets without that line; `SKILL: none` gives it no skill. Below it you may put the line
+`USED: <key,...>`, with the results of other agents that you used. {only}
+The skills, each `name | roles | keywords | files`:
+{skills}
+Work folder: {cwd}
 {pool}
 <request>
 {request}
@@ -66,29 +75,33 @@ def _results(cwd: str) -> tuple[list[str], list[str], list[str]]:
 
 def _tail(role: str, request: str, said: str, known: str, read: list[str], left: list[str]) -> str:
     """The request, and below it what Dr. Eggbot wrote, as the dynamic tail. Raises `TailError`."""
-    skill, data, picks = None, [], True
+    skill, data, picks, off = None, [], True, False
     for line in said.splitlines():
         if picks and (m := re.match(r"(SKILL|USED):(.*)", line)):
-            if m[1] == "SKILL" and m[2].strip(" \t`*.<>'\"").lower() not in ("", "none"):
-                skill = m[2].strip()
+            if m[1] == "SKILL":
+                name = m[2].split("|")[0].strip(" \t`*.<>'\"")
+                off, skill = name.lower() == "none", name
             continue  # what he says he used is not taken: the footer has what he was handed
         picks = picks and (not line.strip() or line.startswith("["))  # the line that says who did it comes first
         data.append(line)
     default = DEFAULT_SKILLS.get("builder" if role.startswith("worker") else role)
-    if skill is None and default in _wtail.skills(_wtail.HUB):
-        skill = default
+    if off:
+        skill = None
+    elif skill not in (names := _wtail.skills(_wtail.HUB)):  # none named, or no such skill
+        skill = default if default in names else None
     # names of the pool whose title is a marker line are dropped: they are in `left`
     names = [ln for ln in known.splitlines() if not any(m in ln for m in MARKS)]
-    gave = ["notes", *(["pool names"] if names else []), *(["skill"] if skill else [])]
-    out = _wtail.assemble(
-        request,
-        read=read,
-        gave={" ".join(role.split()): ", ".join(gave)},
-        left=left,
-        data="\n".join(data).strip("\n") + ("\n\n" + _plain("\n".join(names)) if names else ""),
-        skill=skill,
-        hub=_wtail.HUB,
-    )
+    body = "\n".join(data).strip("\n") + ("\n\n" + _plain("\n".join(names)) if names else "")
+
+    def put(skill: str | None, body: str) -> str:
+        gave = ["notes", *(["pool names"] if names else []), *(["skill"] if skill else [])]
+        who = {" ".join(role.split()): ", ".join(gave)}
+        return _wtail.assemble(request, read=read, gave=who, left=left, data=body, skill=skill, hub=_wtail.HUB)
+
+    try:
+        out = put(skill, body)
+    except _wtail.SkillError as e:  # the file of the skill: his notes still go
+        out = put(None, f"{body}\n[agent-top] {e}")
     added = out[len(request if not request or request.endswith("\n") else request + "\n") :]
     return f"{request}\n\n<eggbot>\n{EGG_HEAD}\n{added}</eggbot>"
 
@@ -116,12 +129,14 @@ def prepare(role: str, request: str, job: _wteamrun.Job, known: str = "", cwd: s
         else:
             duty = _wteam.ROLES[role].duty if role in _wteam.ROLES else "a helper"
             r = {"platform": _wteam.platform(own), "model": own["model"], **_wteam.duty(cfg, "eggbot")._asdict()}
-            results, read, left = _results(job.cwd or cwd or os.getcwd())
+            work = job.cwd or cwd or os.getcwd()
+            results, read, left = _results(work)
             task = TASK.format(
                 role=role,
                 duty=duty,
                 request=request,
-                skills=", ".join(_wtail.skills(_wtail.HUB)) or "none",
+                skills="\n".join(_wtail.labels(_wtail.HUB)) or "none",
+                cwd=work,
                 only=_wpool.ONLY if results else "",
                 pool="\n".join(["<pool>", *results, "</pool>", ""]) if results else "",
             )
