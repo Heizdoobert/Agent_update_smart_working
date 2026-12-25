@@ -8,7 +8,7 @@ from typing import Any
 from agent_system.core.contracts import MemoryItem
 from agent_system.core.paths import is_within_roots
 from agent_system.core.session import SessionManager
-from agent_system.memory.semantic import checkout_key, git_toplevel
+from agent_system.memory.semantic import checkout_key, git_toplevel, resolve_db_path
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.storage.sqlite_store import SQLiteStore
 
@@ -45,8 +45,9 @@ class HandlerBase:
     @property
     def store(self) -> SQLiteStore:
         """Lazily initialize shared concurrency-safe SQLite store."""
-        if self._store is None:
-            self._store = SQLiteStore()
+        path = resolve_db_path(self.root_path)  # every time: agent_init_auto can create the workspace mid-session
+        if self._store is None or (path is not None and self._store.db_path != path):
+            self._store = SQLiteStore(path)
         return self._store
 
     @staticmethod

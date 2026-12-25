@@ -120,7 +120,7 @@ def test_search_default_top_k_is_three(capsys: pytest.CaptureFixture[str]) -> No
     for i in range(5):
         index(capsys, f"m{i}", "alpha " * (i + 1) + "filler text")
 
-    assert search_ids(capsys, ["--query", "alpha"]) == ["m4", "m3", "m2"]
+    assert search_ids(capsys, ["--query", "alpha"]) == ["m4", "m2", "m3"]  # sandwich: rank 2 last
 
 
 def test_search_top_k_limits_results(capsys: pytest.CaptureFixture[str]) -> None:
@@ -187,10 +187,10 @@ def test_search_expand_parents_only_applies_to_top_three(capsys: pytest.CaptureF
     rc, out, _ = run(capsys, ["memory", "search", "--query", "alpha", "--top-k", "4", "--expand-parents"])
     assert rc == 0
     items = json.loads(out)
-    assert [item["id"] for item in items] == ["e0", "e1", "e2", "e3"]
-    for item in items[:3]:
+    assert [item["id"] for item in items] == ["e0", "e2", "e3", "e1"]  # sandwich: rank 2 last
+    for item in (items[0], items[1], items[3]):  # ranks 1, 3, 2
         assert "[RECOVERY RECIPE" in item["content"]
-    assert items[3]["content"] == "alpha filler"
+    assert items[2]["content"] == "alpha filler"
 
 
 # ── recipe-record / recipe-get ────────────────────────────────────────────

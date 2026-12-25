@@ -1,19 +1,18 @@
-"""RRF fusion at the two production call sites, without a production refactor.
+"""Ranking at the two production call sites, without a production refactor.
 
-Branch outputs are injected at the fusion's input boundary (the branch
-methods); fusion, ordering and finalisation run as in production.
+Branch outputs are injected at the ranking's input boundary (the branch
+methods); ranking, ordering and finalisation run as in production.
 
-SemanticMemory exposes its fused score (rounded to 6 dp). Fixture: keyword
-rank D=1; vector ranks A=1, B=2, C=3. Exact scores are 1/61 (D, A), 1/62 (B),
-1/63 (C). An off-by-one (1/(61+rank)) on either branch changes a score, so the
-exact-score assertion kills both branch mutants.
+SemanticMemory: without vectors the score is RRF over the keyword ranks,
+1/(60+rank), rounded to 6 dp; exact scores kill an off-by-one. With vectors the
+score is cosine + 0.1 * centrality.
 
 SkillRegistry exposes only the ordering. The fixture has a tie (A and C at
 1/61), resolved by insertion order (keyword branch first). This pins production
 tie behaviour on purpose, because the score is not exposed. Keyword-only and
 vector-only off-by-one mutants each change the order. A both-site off-by-one
-(RRF_K+rank+1 on both branches) is killed by the rank-13 fixtures at the end of
-this file, which flip X and Y when the mutant is applied (ranks above 5 matter).
+(RRF_K+rank+1 on both branches) is killed by the rank-13 fixture, which flips X
+and Y when the mutant is applied (ranks above 5 matter).
 """
 from __future__ import annotations
 
@@ -34,26 +33,33 @@ def _item(item_id: str) -> MemoryItem:
 @pytest.fixture
 def semantic(tmp_path: Path) -> SemanticMemory:
     sm = SemanticMemory(store=SQLiteStore(db_path=tmp_path / "sem.db"))
-    sm._keyword_search = lambda *a, **k: [_item("D")]  # type: ignore[method-assign]
-    sm._vector_search = lambda *a, **k: [_item("A"), _item("B"), _item("C")]  # type: ignore[method-assign]
+    sm._keyword_search = lambda *a, **k: [_item(n) for n in "DABC"]  # type: ignore[method-assign]
+    sm._vector_search = lambda *a, **k: []  # type: ignore[method-assign]
     return sm
 
 
 def test_semantic_fused_scores_are_exact(semantic: SemanticMemory) -> None:
     results = semantic.search("anything", top_k=4, expand_parents=False)
-    scores = {r.item_id: r.score for r in results}
-    assert scores == {
-        "A": round(1 / 61, 6),
-        "D": round(1 / 61, 6),
-        "B": round(1 / 62, 6),
-        "C": round(1 / 63, 6),
-    }
-    assert [r.item_id for r in results][-2:] == ["B", "C"]
+    assert [(r.item_id, r.score) for r in results] == [
+        ("D", round(1 / 61, 6)),
+        ("A", round(1 / 62, 6)),
+        ("B", round(1 / 63, 6)),
+        ("C", round(1 / 64, 6)),
+    ]
 
 
 def test_semantic_top_k_keeps_highest_fused_scores(semantic: SemanticMemory) -> None:
     results = semantic.search("anything", top_k=2, expand_parents=False)
-    assert {r.item_id for r in results} == {"A", "D"}
+    assert [r.item_id for r in results] == ["D", "A"]
+
+
+def test_semantic_vector_scores_are_cosines(semantic: SemanticMemory) -> None:
+    semantic._vector_search = lambda *a, **k: [  # type: ignore[method-assign]
+        MemoryItem(item_id=n, content=n, category="general", score=c) for n, c in (("A", 0.9), ("B", 0.8))
+    ]
+    results = semantic.search("anything", top_k=5, expand_parents=False)
+    assert [(r.item_id, r.score) for r in results][:2] == [("A", 0.9), ("B", 0.8)]
+    assert [(r.item_id, r.score) for r in results][2:] == [("D", 0.0), ("C", 0.0)]  # keyword hits without a vector
 
 
 def _skill(name: str) -> SkillDefinition:
@@ -87,14 +93,10 @@ def test_skill_fusion_order_rank_above_five_both_sites() -> None:
 
 
 def test_semantic_fusion_order_rank_above_five_both_sites(tmp_path: Path) -> None:
-    """Same shape as the skills rank-13 fixture: keyword X..Y at ranks 1 and 5, vector X at 13,
-    Y at 8. Base X > Y; a both-site +1 flips them."""
+    """Keyword ranks above 5 score 1/(60+rank) too, and order the results."""
     sm = SemanticMemory(store=SQLiteStore(db_path=tmp_path / "sem2.db"))
-    keyword = ["X", "F1", "F2", "F3", "Y"]
-    vector = [f"G{i}" for i in range(1, 14)]
-    vector[12] = "X"
-    vector[7] = "Y"
+    keyword = ["X", "F1", "F2", "F3", "Y", "F5", "F6"]
     sm._keyword_search = lambda *a, **k: [_item(n) for n in keyword]  # type: ignore[method-assign]
-    sm._vector_search = lambda *a, **k: [_item(n) for n in vector]  # type: ignore[method-assign]
-    results = sm.search("anything", top_k=2, expand_parents=False)
-    assert [r.item_id for r in results] == ["X", "Y"]
+    sm._vector_search = lambda *a, **k: []  # type: ignore[method-assign]
+    results = sm.search("anything", top_k=7, expand_parents=False)
+    assert [(r.item_id, r.score) for r in results] == [(n, round(1 / (60 + i), 6)) for i, n in enumerate(keyword, 1)]

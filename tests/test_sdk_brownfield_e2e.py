@@ -11,7 +11,8 @@ from agent_system.sdk.registry import PluginRegistry
 from agent_system.storage.sqlite_store import SQLiteStore
 
 
-def test_brownfield_full_lifecycle_e2e():
+def test_brownfield_full_lifecycle_e2e(monkeypatch):
+    monkeypatch.delenv("AGENT_SYSTEM_DB_DIR")  # workspace default, not the env override
     with tempfile.TemporaryDirectory() as tmpdir:
         tmppath = Path(tmpdir)
 

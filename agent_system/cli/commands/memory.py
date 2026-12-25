@@ -6,13 +6,37 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
+from agent_system.core.truncator import ContextBudget, _fit, _json_bytes, sandwich
 from agent_system.memory.episodic import EpisodicMemory
+from agent_system.memory.graph import rebuild_graph
 from agent_system.memory.inbox import INBOX_DB, inbox_add, inbox_import
 from agent_system.memory.learn_gate import LearnRejected
 from agent_system.memory.review import cmd_review
-from agent_system.memory.semantic import SemanticMemory, checkout_key, checkout_of, git_toplevel
+from agent_system.memory.semantic import SemanticMemory, checkout_key, checkout_of, git_toplevel, resolve_db_path
 from agent_system.skills.registry import SkillRegistry
+from agent_system.storage.sqlite_store import SQLiteStore
+
+
+def _capped(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fit retrieved items under the retrieval caps as they are written: JSON indented by 2, plus a newline."""
+    # What indentation and the ",\n" add to each item; it depends on the keys, not on the texts that get cut.
+    pads = [len(json.dumps([i], indent=2, ensure_ascii=False).encode("utf-8")) - _json_bytes(i) - 2 for i in items]
+    return _fit(
+        items,
+        ContextBudget.RETRIEVAL_PAYLOAD_BYTES - sum(pads) - 3,  # 3: outer brackets and newline
+        ContextBudget.RETRIEVAL_ITEM_BYTES - max(pads, default=0),
+    )
+
+
+def _readable(item: dict[str, Any], full: dict[str, Any]) -> bool:
+    """Whether a capped item still shows some content under its whole id."""
+    # an id of half the item cap or more can never stay whole: do not drop ranks for it
+    if item.get("id") != full["id"] and _json_bytes(full["id"]) < ContextBudget.RETRIEVAL_ITEM_BYTES // 2:
+        return False
+    content, original = item.get("content", ""), full["content"]
+    return content == original or bool(content.removesuffix("\n... [TRUNCATED]")) and content.endswith("[TRUNCATED]")
 
 
 def cmd_memory(args: argparse.Namespace) -> int:
@@ -46,7 +70,7 @@ def cmd_memory(args: argparse.Namespace) -> int:
 
     if args.memory_action == "index":
         # Lưu tài liệu vào bộ nhớ ngữ nghĩa theo category để tìm kiếm về sau; gắn checkout (git root của --root)
-        mem = SemanticMemory()
+        mem = SemanticMemory(store=SQLiteStore(resolve_db_path(args.root)))
         try:
             mem.index_document(args.id, args.content, category=args.category, metadata={"checkout": checkout_of(args.root)})
         except ValueError as exc:
@@ -58,16 +82,18 @@ def cmd_memory(args: argparse.Namespace) -> int:
     elif args.memory_action == "search":
         # Tìm kiếm BM25 trong bộ nhớ ngữ nghĩa, trả top_k kết quả liên quan nhất
         # Mặc định chỉ tìm trong checkout git của --root (cwd); --all tìm mọi checkout; ngoài git thì không lọc
-        mem = SemanticMemory()
+        mem = SemanticMemory(store=SQLiteStore(resolve_db_path(args.root)))
         top = None if args.all else git_toplevel(args.root)
         checkout = checkout_key(top) if top else None
         results = mem.search(
             args.query,
             category=args.category,
-            top_k=args.top_k,
+            top_k=min(args.top_k, sys.maxsize),  # SQLite LIMIT takes 64 bits at most
             expand_parents=args.expand_parents,
             checkout=checkout,
             include_untagged=True,  # pre-checkout rows have no owner; keep them visible, noted below
+            max_bytes=sys.maxsize,  # no cut in search: it would drop low ranks; cut below instead
+            deep=args.deep,
         )
         if checkout is not None:
             # Mục cũ chưa có thẻ checkout được giữ lại (không mất) nhưng không thuộc checkout nào: báo trên stderr
@@ -92,24 +118,52 @@ def cmd_memory(args: argparse.Namespace) -> int:
             }
             for r in results
         ]
-        sys.stdout.write(json.dumps(output, indent=2, ensure_ascii=False) + "\n")
+        kept = len(output)
+        # Leave out the lowest ranks only while some item cannot keep its id and some content under the payload cap
+        while True:
+            ranked = sandwich(output[:kept])
+            capped = _capped(ranked)
+            if kept <= 1 or all(_readable(c, o) for c, o in zip(capped, ranked, strict=True)):
+                break
+            kept -= 1
+        if kept < len(output):
+            sys.stderr.write(f"note: {len(output) - kept} lowest-ranked result(s) left out: they do not fit the payload cap.\n")
+        sys.stdout.write(json.dumps(capped, indent=2, ensure_ascii=False) + "\n")
+        return 0
+
+    elif args.memory_action == "rebuild-graph":
+        # Dựng lại cạnh tương đồng từ embedding đã lưu; đồ thị rỗng dù đủ node là lỗi, không được im lặng
+        try:
+            nodes, edges, untagged, linkable = rebuild_graph(SQLiteStore(resolve_db_path(args.root)))
+        except ImportError:
+            sys.stderr.write("error: rebuild-graph needs numpy (installed with fastembed).\n")
+            return 1
+        if untagged:
+            sys.stderr.write(f"note: skipped {untagged} untagged memory item(s); re-index them with --root to link them.\n")
+        if not edges:
+            if linkable:
+                sys.stderr.write(f"error: 0 edges from {nodes} node(s): no pair is similar enough; the graph is empty.\n")
+                return 1
+            sys.stderr.write("warning: 0 edges: no checkout has 2 or more items with embeddings.\n")
+        sys.stdout.write(f"Rebuilt graph: {nodes} node(s), {edges} edge(s).\n")
         return 0
 
     elif args.memory_action == "recipe-record":
         # Lưu recipe khắc phục lỗi (key -> cách sửa) vào bộ nhớ tình huống
-        episodic = EpisodicMemory(checkout=checkout_of(args.root))
+        episodic = EpisodicMemory(store=SQLiteStore(resolve_db_path(args.root)), checkout=checkout_of(args.root))
         episodic.record_recipe(args.key, args.recipe)
         sys.stdout.write(f"Recorded recovery recipe for '{args.key}'.\n")
         return 0
 
     elif args.memory_action == "recipe-get":
         # Tra recipe đã lưu theo key; trả lỗi nếu chưa có
-        episodic = EpisodicMemory(checkout=checkout_of(args.root), any_checkout=git_toplevel(args.root) is None)
+        store = SQLiteStore(resolve_db_path(args.root))
+        episodic = EpisodicMemory(store=store, checkout=checkout_of(args.root), any_checkout=git_toplevel(args.root) is None)
         rec = episodic.lookup_recipe(args.key)
         if not rec:
             sys.stderr.write(f"No recipe found for '{args.key}'.\n")
             return 1
-        sys.stdout.write(json.dumps(rec, indent=2, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(_capped([dict(rec)])[0], indent=2, ensure_ascii=False) + "\n")
         return 0
 
     sys.stderr.write("Unknown memory action.\n")

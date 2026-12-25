@@ -154,6 +154,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
                     "type": "boolean",
                     "description": "Expand top-3 results with parent trace/recipe context (default false).",
                 },
+                "deep": {
+                    "type": "boolean",
+                    "description": "Also return graph neighbours of the top 3 memories (slower; default false).",
+                },
                 "all": {
                     "type": "boolean",
                     "description": "Search every checkout, not only the current git checkout (default false).",
@@ -270,6 +274,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = _with_session_id([
                     "type": "string",
                     "enum": ["summary", "expanded"],
                     "description": "'expanded' (default) returns full parent context; 'summary' returns clamped insights.",
+                },
+                "deep": {
+                    "type": "boolean",
+                    "description": "Also return graph neighbours of the top 3 memories (slower; default false).",
                 },
                 "all": {
                     "type": "boolean",

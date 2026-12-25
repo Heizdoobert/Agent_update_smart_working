@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
+from bisect import bisect_right
+from hashlib import sha256
 from typing import Any
 
 
@@ -25,6 +28,8 @@ class ContextBudget:
     TOTAL_MEMORY_PROMPT_BYTES = 98_304  # ~24k tokens total memory injection ceiling
     MCP_DEFAULT_BYTES = 16_384         # MCP gateway default egress: ~4k tokens per tool result
     MCP_EXPANDED_BYTES = 49_152        # MCP gateway expanded egress: ~12k tokens (expand_parents / agent_context_prepare)
+    RETRIEVAL_ITEM_BYTES = 3072        # one retrieved memory or skill, as JSON
+    RETRIEVAL_PAYLOAD_BYTES = 9216     # one whole retrieval payload, as JSON
 
 
 class StructuralTruncator:
@@ -241,3 +246,85 @@ class StructuralTruncator:
             return ""
 
         return cls.truncate_text(text, max_bytes=max_bytes)
+
+
+def _cut_json(text: str, budget: int, suffix: str = "\n... [TRUNCATED]") -> str:
+    """Cut ``text`` until its JSON form, quotes included, fits in ``budget`` bytes."""
+    if _json_bytes(text) <= budget:
+        return text
+
+    def size_at(limit: int) -> int:
+        return _json_bytes(StructuralTruncator.truncate_text(text, max_bytes=limit, suffix=suffix))
+
+    # Bisect for the longest cut that fits: JSON escapes inflate parts of a text up to six times.
+    limit = bisect_right(range(budget + 1), budget, key=size_at) - 1
+    if limit < 64 and "```" in text:  # a closed fence costs 36 bytes: drop marks and language, keep the text
+        return _cut_json(re.sub(r"```(?:[\w+-]*\n)?", "", text), budget, "... [TRUNCATED]")  # no newline: 2 bytes
+    cut = StructuralTruncator.truncate_text(text, max_bytes=max(limit, 0), suffix=suffix)
+    if cut.count("```") % 2:  # truncate_text can close a fence that its shorter cut never opened
+        head, _, tail = cut.rpartition("```")
+        cut = head + tail
+    return cut
+
+
+def _shares(sizes: list[int], budget: int) -> list[int]:
+    """Split ``budget``, smallest first: what fits an equal share of the rest stays whole."""
+    shares = [0] * len(sizes)
+    for left, i in zip(range(len(sizes), 0, -1), sorted(range(len(sizes)), key=sizes.__getitem__), strict=True):
+        shares[i] = min(sizes[i], budget // left)
+        budget -= shares[i]
+    return shares
+
+
+def _short_id(text: str, budget: int) -> str:
+    """Shorten an id to ``budget`` bytes of JSON: both ends stay, a digest of the whole id keeps it unique."""
+    if _json_bytes(text) <= budget:
+        return text
+    mark = f"~{sha256(text.encode('utf-8')).hexdigest()[:12]}~"
+    keep = max(budget, 0) // 2
+    while keep and _json_bytes(text[:keep] + mark + text[-keep:]) > budget:
+        keep -= 1
+    return text[:keep] + mark + text[len(text) - keep :]
+
+
+def _fit(
+    items: list[dict[str, Any]], budget: int, item_bytes: int = ContextBudget.RETRIEVAL_ITEM_BYTES
+) -> list[dict[str, Any]]:
+    """Fit memories and skills into ``budget`` bytes of JSON, each into ``item_bytes``, without dropping one."""
+    ids = ("id", "item_id")
+    texts = [[k for k, v in item.items() if isinstance(v, str) and k not in ids] for item in items]
+
+    def floor(item: dict[str, Any], keys: list[str]) -> int:
+        """Bytes of an item with whole ids and empty texts; lists and dicts can be dropped."""
+        kept = {k: v for k, v in item.items() if not isinstance(v, (dict, list))}
+        return _json_bytes({**kept, **dict.fromkeys(keys, "")})
+
+    floors = [floor(i, k) for i, k in zip(items, texts, strict=True)]
+    if items and (sum(floors) > budget or max(floors) > item_bytes):  # ids alone cannot fit: shorten them
+        cap = min(item_bytes, budget // len(items))
+        items = list(items)
+        for n, (item, keys) in enumerate(zip(items, texts, strict=True)):
+            if floors[n] > cap:
+                for k in (k for k in ids if isinstance(item.get(k), str)):
+                    spare = cap - floors[n] + _json_bytes(item[k]) - 64  # 64: room left for content
+                    items[n] = {**item, k: _short_id(item[k], spare)}
+                floors[n] = floor(items[n], keys)
+    # Ids first, then the rest of the budget is shared out for the texts.
+    extra = _shares(
+        [max(min(_json_bytes(i), item_bytes) - f, 0) for i, f in zip(items, floors, strict=True)],
+        max(budget - sum(floors), 0),
+    )
+    fitted: list[dict[str, Any]] = []
+    for item, keys, base, more in zip(items, texts, floors, extra, strict=True):
+        share = min(base + more, item_bytes)
+        room = share - _json_bytes({**item, **dict.fromkeys(keys, "")}) + 2 * len(keys)  # 2: quotes of a text
+        # Odd fields that are not text must not empty the texts: half the share. truncate_json drops those.
+        cuts = _shares([_json_bytes(item[k]) for k in keys], room if room >= 0 else share // 2)
+        cut = {**item, **{k: _cut_json(item[k], n) for k, n in zip(keys, cuts, strict=True)}}
+        fitted.append(StructuralTruncator.truncate_json(cut, max_bytes=share))  # type: ignore[arg-type]
+    return fitted
+
+
+def sandwich(items: list[Any]) -> list[Any]:
+    """Anti 'Lost in the Middle' order of a ranked list: best first, second-best last."""
+    return [items[0], *items[2:], items[1]] if len(items) > 2 else list(items)
