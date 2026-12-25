@@ -185,3 +185,10 @@ def test_install_claude_hooks_adds_once_and_keeps_existing(tmp_path):
     assert data["model"] == "opus" and data["hooks"]["Stop"] == [own] and len(data["hooks"]) == 9
     assert [g.get("matcher") for g in data["hooks"]["PostToolUse"]] == [None, "Bash|Grep"]
     assert install_claude_hooks(cfg) is False and cfg.read_bytes() == first
+
+
+def test_rule_never_tells_agents_to_approve_plans():
+    text = UNIVERSAL_SYSTEM_INSTRUCTION
+    assert "`flow-task approve <id>` to run themself in their own terminal" in text
+    assert "never run it or call `flow_plan_approve`" in text
+    assert "-> `flow_plan_approve`" not in text
