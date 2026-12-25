@@ -266,6 +266,7 @@ class SemanticMemory:
                     """
                     UPDATE semantic_memories SET
                         content = ?,
+                        embedding = ?,
                         source_task_id = COALESCE(?, source_task_id),
                         source_issue_key = COALESCE(?, source_issue_key),
                         reinforcement_count = reinforcement_count + 1,
@@ -273,7 +274,7 @@ class SemanticMemory:
                         updated_at = ?
                     WHERE item_id = ?;
                     """,
-                    (content, source_task_id, source_issue_key, meta_json, now, merged_id),
+                    (content, embedding_blob, source_task_id, source_issue_key, meta_json, now, merged_id),
                 )
                 canonical_id = merged_id
             else:
@@ -309,24 +310,23 @@ class SemanticMemory:
                     "INSERT INTO semantic_fts (item_id, category, content) VALUES (?, ?, ?);",
                     (canonical_id, category, content),
                 )
+            # 4. Vector table (kept for backward compat with old readers), same transaction
+            if embedding_blob is None:
+                cur.execute("DELETE FROM memory_vectors WHERE item_id = ?;", (canonical_id,))
+            else:
+                cur.execute(
+                    "INSERT OR REPLACE INTO memory_vectors (item_id, vec) VALUES (?, ?);",
+                    (canonical_id, embedding_blob),
+                )
 
         self.store.execute_with_retry(_persist)
 
-        # 4. In-memory BM25 fallback index (keyed by canonical id)
+        # 5. In-memory BM25 fallback index (keyed by canonical id)
         if merged_id is not None:
             item = MemoryItem(
                 **{**item.__dict__, "item_id": merged_id, "reinforcement_count": 2}
             )
         self.fallback_bm25.add_document(item)
-
-        # 5. Vector table (kept for backward compat with old readers)
-        if embedding_blob is not None:
-            self.store.execute_with_retry(
-                lambda cur: cur.execute(
-                    "INSERT OR REPLACE INTO memory_vectors (item_id, vec) VALUES (?, ?);",
-                    (merged_id or item_id, embedding_blob),
-                )
-            )
 
     def _dedupe_or_none(
         self,
@@ -339,6 +339,7 @@ class SemanticMemory:
         """Return the item_id of an existing near-duplicate (cosine >= threshold), else None.
 
         Runs before the write so a merge happens in the same transaction.
+        `doc:` chunks are never a target: they belong to the ingester, which rewrites them by id.
         """
         if embedding_blob is None:
             return None
@@ -358,7 +359,7 @@ class SemanticMemory:
             # IS is NULL-safe: untagged rows match an untagged new item, tagged rows only their own checkout.
             rows = cur.execute(
                 "SELECT item_id, embedding, content, source_issue_key FROM semantic_memories "
-                "WHERE embedding IS NOT NULL AND json_extract(metadata_json, '$.checkout') IS ?;",
+                "WHERE embedding IS NOT NULL AND item_id NOT GLOB 'doc:*' AND json_extract(metadata_json, '$.checkout') IS ?;",
                 (new_checkout,),
             ).fetchall()
             new_vec = embedder.unpack(embedding_blob)
