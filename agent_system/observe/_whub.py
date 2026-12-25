@@ -1129,14 +1129,13 @@ class Hub:
             self.platform = max(0, min(len(self.scan.rows) - 1, self.platform + step))
         elif self.area == "supervisor":
             self.area = "platforms" if step < 0 else "roles"
+            if step > 0:  # down from above the list is its first row, not the one that was marked before
+                self._to_role(0)
         elif self.area == "roles":
             if self.role + step < 0:
                 self.area = "supervisor"
             elif self.role + step < len(KINDS):
-                self.role, self.only = self.role + step, True
-                self.scroll = self.app.v.scroll = 0
-                if wb.is_fold(self.app.v.sel):  # a line of the list that the chat does not have
-                    self.app.v.sel = None
+                self._to_role(self.role + step)
         elif self.area == "binding":
             self.bind = (self.bind + step) % len(self.entries())  # a list of models can be long: up from the top is the end
         elif self.area == "tabs":
@@ -1151,6 +1150,12 @@ class Hub:
             if before == self._marked():
                 self.area = "tabs" if step < 0 else "gate" if self.gate else "input"
                 self.gate_row = 0
+
+    def _to_role(self, role: int) -> None:
+        self.role, self.only = role, True
+        self.scroll = self.app.v.scroll = 0
+        if wb.is_fold(self.app.v.sel):  # a line of the list that the chat does not have
+            self.app.v.sel = None
 
     def _row(self, step: int) -> None:
         app = self.app
