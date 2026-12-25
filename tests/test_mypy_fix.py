@@ -80,8 +80,7 @@ def test_truncate_payload_json_roundtrip():
     out = StructuralTruncator.truncate_payload(raw_in, max_bytes=max_bytes)
     assert len(out.encode("utf-8")) <= max_bytes + 2
     # must be parseable JSON (dict or minimal fallback)
-    parsed = json.loads(out)
-    assert isinstance(parsed, (dict, list, str, int, float, bool)) or parsed is None
+    json.loads(out)  # must parse; the call is the check
 
 
 # ---------------------------------------------------------------------------
