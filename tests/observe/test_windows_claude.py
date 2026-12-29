@@ -18,7 +18,7 @@ if sys.platform not in ("win32", "linux"):
 from agent_system.observe import _wclaude, _winlive, _wteam  # noqa: E402
 
 FAKE = r"""
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 
 def out(**d):
     print(json.dumps(d), flush=True)
@@ -245,6 +245,17 @@ while True:
         use("t1", "Bash", {"command": "sleep"})
         read()
         sys.exit(0)
+    elif word == "background":  # the turn ends, the sub-agent goes on; like the real one it does not exit while that one runs
+        started("bg", "a1", "p")
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        stream("m1", str(child.pid))
+        result()
+        while line := sys.stdin.readline():
+            if json.loads(line)["request"]["subtype"] == "stop_task":
+                ended("bg", "killed")
+                child.kill()
+                sys.exit(0)
+        time.sleep(60)
     elif word == "hang":
         started("bg", "a1", "p")
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -502,6 +513,25 @@ def test_stop_sub_agent_interrupt_and_quit_leaves_no_process(conv: _winlive.Live
     pump(conv, lambda: conv.proc is None)
     assert all(ended(h) for h in handles)
     assert not conv.send("stream")
+
+
+@pytest.mark.parametrize("how", ["quit", "stop"])
+def test_quit_and_stop_end_a_background_sub_agent_of_an_idle_lead(conv: _winlive.Live, how: str) -> None:
+    conv.send("background")
+    pump(conv, lambda: conv.state == "done")
+    assert conv.busy and conv.kids["bg"].state == "running"
+    main = next(d["pid"] for d in conv.backend.got if "pid" in d)  # type: ignore[attr-defined]
+    handles = handle_of(main), handle_of(int(texts(conv)[0]))
+    assert all(handles)
+    began = time.monotonic()
+    if how == "quit":
+        conv.quit()
+        pump(conv, lambda: conv.proc is None)
+    else:
+        conv.stop()
+        pump(conv, lambda: conv.kids["bg"].state == "stopped" and conv.proc is None)
+    assert time.monotonic() - began < 3
+    assert all(ended(h) for h in handles)
 
 
 def sent(c: _winlive.Live, word: str) -> None:

@@ -368,6 +368,7 @@ class Live(chat.Conv):
             self.stop_at, self.kills = time.monotonic() + EXIT_SECS, 1
             if self.state == "running":
                 self.backend.interrupt(self)
+            self._stop_kids()  # the CLI would wait for them before it exits
             self._outbox.put(None)
 
     def quit(self) -> None:
