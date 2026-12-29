@@ -20,7 +20,7 @@ SEPARATORS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 def hub(tmp_path: Path) -> Path:
     d = tmp_path / "skill_hub"
     d.mkdir()
-    (d / "tdd.md").write_text("SKILL LINE\n", encoding="utf-8")
+    (d / "tdd.md").write_text("SKILL LINE\n", encoding="utf-8", newline="\n")
     (d / "README.md").write_text("format\n", encoding="utf-8")
     return d
 
@@ -76,9 +76,9 @@ def test_caps_enforced(hub: Path) -> None:
     with pytest.raises(TailOverflow):
         make(data="d" * (free + 1))
     # the skill has its own cap and does not take from the rest
-    (hub / "big.md").write_text("s\n" * 49, encoding="utf-8")
+    (hub / "big.md").write_text("s\n" * 49, encoding="utf-8", newline="\n")
     assert make(data="d\n" * 43, skill="big", hub=hub).count("s\n") >= 49
-    (hub / "big.md").write_text("s\n" * 50, encoding="utf-8")
+    (hub / "big.md").write_text("s\n" * 50, encoding="utf-8", newline="\n")
     with pytest.raises(TailOverflow):
         make(skill="big", hub=hub)
 
@@ -86,7 +86,7 @@ def test_caps_enforced(hub: Path) -> None:
 def test_skill_inject_single_discarded(hub: Path, tmp_path: Path) -> None:
     assert "SKILL LINE" in make(skill="tdd", hub=hub)
     assert "SKILL LINE" not in make(hub=hub)  # not re-inserted
-    (hub / "tdd.md").write_text("CHANGED\n", encoding="utf-8")
+    (hub / "tdd.md").write_text("CHANGED\n", encoding="utf-8", newline="\n")
     assert "CHANGED" in make(skill="tdd", hub=hub)  # not cached
     assert sorted(p.name for p in hub.iterdir()) == ["README.md", "tdd.md"]  # nothing written
 
