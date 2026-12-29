@@ -545,10 +545,11 @@ class Model(top.Model):
         if any(k.next is c and k.state == "running" for k in root.kids.values()):
             return "waiting for Dr. Eggbot"
         if c is root and c.state != "running":  # it may have asked the user something: that must show while helpers go on
-            n = sum(k.state == "running" for k in root.kids.values())
+            n = root.helpers
             said = next((i.text for i in reversed(c.items) if i.kind == "text" and i.text.strip()), "")
             last = chat.clean(said.strip().rsplit("\n", 1)[-1])
-            return f"turn ended, {n} helper{'s' if n > 1 else ''} still running" + (f": {last}" if last else "")
+            also = f", {n} helper{'s' if n > 1 else ''} still running" if n else ""  # none: its report is about to be read
+            return f"turn ended{also}" + (f": {last}" if last else "")
         helpers = sum(k.state == "running" and k.parent is c for k in root.kids.values())
         if helpers and (not running or running[-1].name.lower() in ("agent", "task")):
             return f"waiting for {helpers} helper{'s' if helpers > 1 else ''}"

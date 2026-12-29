@@ -283,6 +283,73 @@ while True:
         if alive:
             time.sleep(60)  # it does not exit while a sub-agent runs
         sys.exit(0)
+    elif word == "owed":  # as recorded from claude 2.1.358: N helpers have ended, M run, and the lead waits in its turn (or is idle)
+        _, over, runs, *how = text.split()
+        ends, asks = [f"e{i}" for i in range(int(over))], how != ["idle"]
+        for key in [*ends, *(f"r{i}" for i in range(int(runs)))]:
+            started(key, "tu-" + key, "p")
+        stream("m1", "helpers started")
+        if asks:
+            can_use("q1", "Bash", {"command": "a"})
+        else:
+            result()
+        lines = queue.Queue()
+        def reader():
+            for ln in sys.stdin:
+                lines.put(json.loads(ln))
+            lines.put(None)
+        threading.Thread(target=reader, daemon=True).start()
+        open_, in_turn, owed = True, asks, 0
+        def take(secs):  # True = an interrupt came
+            global open_, owed
+            end = time.monotonic() + secs
+            while open_ and (left := end - time.monotonic()) > 0:
+                try:
+                    d = lines.get(timeout=left)
+                except queue.Empty:
+                    break
+                sub = (d or {}).get("request", {}).get("subtype")
+                if d is None:
+                    open_ = False
+                elif d["type"] == "user":
+                    system("init", model="claude-test")
+                    stream("m8", "reply")
+                    result()
+                elif sub == "stop_task":
+                    ended(d["request"]["task_id"], "killed")
+                    owed += 1
+                elif sub == "interrupt":
+                    return True
+            time.sleep(max(0, end - time.monotonic()))
+            return False
+        for key in ends:
+            ended(key)
+            owed += 1
+        while open_ or owed:
+            if in_turn:
+                if not take(60):
+                    break
+                take(0.05)  # what else was asked for
+                out(type="result", subtype="error_during_execution", is_error=True, session_id="S1", errors=["aborted"])
+                in_turn = False
+            if not owed:
+                take(0.05)
+                continue
+            take(0.1)  # it is not yet in the next turn: an interrupt has no effect
+            owed -= 1  # one turn for each here, and no word on what it took; the real one may join them
+            system("init", model="claude-test")
+            if take(3):
+                out(type="result", subtype="error_during_execution", is_error=True, session_id="S1", errors=["aborted"],
+                    origin={"kind": "task-notification"})
+            else:
+                stream(f"w{owed}", "WOKEN")
+                result(origin={"kind": "peer"})
+        sys.exit(0)
+    elif word == "unanswered":  # a helper ends and no turn follows: the running one took its report
+        started("bg", "a1", "p")
+        ended("bg")
+        stream("m1", "all done")
+        result()
     elif word == "deaf":  # it does not end its sub-agent when asked
         started("bg", "a1", "p")
         stream("m1", "ok")
@@ -589,6 +656,52 @@ def test_quit_ends_a_background_sub_agent_of_an_idle_lead(conv: _winlive.Live) -
     assert all(ended(h) for h in handles)
 
 
+OWED = [(1, 1), (1, 0), (3, 0), (0, 2)]  # helpers that have ended and the lead has not read, and helpers that run
+
+
+def in_a_turn(conv: _winlive.Live, over: int, runs: int) -> None:
+    conv.send(f"owed {over} {runs}")
+    pump(conv, lambda: conv.asks and sum(k.state == "done" for k in conv.kids.values()) == over)
+    assert conv.state == "running" and len(conv.kids) == over + runs
+
+
+@pytest.mark.parametrize("over,runs", OWED)
+def test_quit_does_not_wait_for_the_reports_that_the_lead_has_not_read(conv: _winlive.Live, over: int, runs: int) -> None:
+    in_a_turn(conv, over, runs)
+    began = time.monotonic()
+    conv.quit()
+    pump(conv, lambda: conv.proc is None)
+    assert time.monotonic() - began < 2 and "WOKEN" not in texts(conv)
+
+
+@pytest.mark.parametrize("over,runs", OWED)
+def test_esc_holds_when_the_lead_has_reports_to_read(conv: _winlive.Live, over: int, runs: int) -> None:
+    in_a_turn(conv, over, runs)
+    conv.stop()
+    pump(conv, lambda: results(conv) == 1 + over + runs)
+    assert conv.state == "stopped" and not conv.busy and "WOKEN" not in texts(conv)
+    turn(conv, "again")
+    assert conv.state == "done" and "reply" in texts(conv)
+
+
+def test_a_lead_is_busy_until_the_last_report_is_answered(conv: _winlive.Live) -> None:
+    conv.send("owed 2 0 idle")
+    pump(conv, lambda: conv.kids and all(k.state == "done" for k in conv.kids.values()))
+    states = []
+    pump(conv, lambda: states.append((conv.state, conv.busy)) or results(conv) == 3)
+    assert ("done", True) in states and ("done", False) not in states and texts(conv).count("WOKEN") == 2
+    pump(conv, lambda: not conv.busy, 3)
+    assert conv.state == "done"
+
+
+def test_a_report_that_no_turn_answers_does_not_keep_the_lead_busy(conv: _winlive.Live) -> None:
+    conv.send("unanswered")
+    pump(conv, lambda: conv.state == "done")
+    assert conv.busy
+    pump(conv, lambda: not conv.busy, 3)
+    assert conv.state == "done" and [i.text.split(" · ")[0] for i in conv.items if i.kind == "note"] == ["── DONE"]
+
+
 def test_asked_twice_to_stop_what_does_not_stop_ends_the_process(conv: _winlive.Live) -> None:
     conv.send("deaf")
     pump(conv, lambda: conv.state == "done")
@@ -601,8 +714,8 @@ def test_asked_twice_to_stop_what_does_not_stop_ends_the_process(conv: _winlive.
 
 def test_a_sub_agent_that_runs_again_keeps_its_lead_busy(conv: _winlive.Live) -> None:
     conv.send("resumed")
-    pump(conv, lambda: conv.state == "done")
-    assert not conv.busy and conv.kids["bg"].state == "done"
+    pump(conv, lambda: conv.state == "done" and not conv.busy)
+    assert conv.kids["bg"].state == "done"
     conv.tell(conv.kids["bg"], "once more")
     pump(conv, lambda: results(conv) == 2 and conv.state == "done")
     assert conv.kids["bg"].state == "running" and conv.busy

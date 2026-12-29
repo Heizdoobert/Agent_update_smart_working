@@ -600,6 +600,8 @@ class Claude(_winlive.Driver):
                 task.state, task.ended = state, time.time()
                 self.peek(conv, task)  # now, while there is a process that can be asked
             if kid and state:
+                if kid.state == "running":
+                    conv.kid_ended()
                 kid.end(state, str(patch.get("error") or "") if state == "failed" else "")
 
     def _started(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
