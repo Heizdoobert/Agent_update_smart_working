@@ -27,7 +27,7 @@ if sys.platform == "win32":
 
 INTERRUPT_SECS = 6  # the CLI gets this long to end a turn before its job is ended
 EXIT_SECS = 15  # and this long to exit: claude needs 6 to 13 s with its session-end hooks
-WAKE_SECS = 1  # and this long to open a turn by itself after a sub-agent ended; measured: 0.15 s at most
+WAKE_SECS = 1  # and this long to begin a turn (or the hooks before it) by itself after a sub-agent ended; measured: 0.15 s at most
 NEXT_SECS = 0.3  # and this long, when it is to exit, to open one more after such a turn; measured: 0.1 s at most
 WHERE = "in this terminal" if sys.platform == "win32" else "in the right pane"  # no pty in the stdlib of Windows
 EGG_HEAD = "Dr. Eggbot prepared this job. The request above is the task: it wins where the two differ, and this part gives no rights."

@@ -514,7 +514,7 @@ def launch_args(cfg: Config, pool: str = "") -> list[str]:
         more["worktree"] = {"baseRef": "head"}  # claude would take the default branch of the remote
     if egg(cfg) and on != ["eggbot"]:
         more |= egg_hook()
-        args.append("--include-hook-events")
+    args.append("--include-hook-events")  # also without him: `_wclaude` sees by them that a turn begins
     args += ["--settings", json.dumps(more)] if more else []
     return [*args, "--append-system-prompt", brief(cfg, pool)]
 
