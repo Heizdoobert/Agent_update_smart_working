@@ -2,7 +2,7 @@
 - Phạm vi: đúng START_BRIEF; không thêm file, tính năng, dependency, config ngoài brief.
 - Đọc code và mọi caller trước khi sửa; diff nhỏ nhất, theo style và thư viện project đang dùng.
 - Cấm tự thêm `--confirm` hoặc `--force`.
-- Brief sai, thiếu hoặc mâu thuẫn với code/design: dừng, không đoán; báo theo giao thức `PUSHBACK_ALERT`.
+- Brief sai, thiếu ở chỗ quan trọng: bỏ phần sai, không đoán, báo `PUSHBACK_ALERT`. Sai chi tiết: vẫn làm, nêu ra.
 - Lỗi hoặc giật: tái hiện, đo, tìm nguyên nhân trước khi sửa; sửa xong đo lại.
 - TypeScript: dữ liệu ngoài là `unknown`, validate ở biên; không `any`, không ép `as`; biến thể dùng discriminated union, switch đủ nhánh (`never`).
 - React: giá trị suy ra được thì tính khi render, không `useEffect` + state; việc do người dùng gây ra đặt trong event handler; reset state bằng `key`.
