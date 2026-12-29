@@ -6,7 +6,7 @@ from typing import Any
 
 from test_hub_gate import app, press, screen  # noqa: F401  (app is a fixture)
 
-from agent_system.observe import _wintop, _wteam
+from agent_system.observe import _wclaude, _wintop, _wteam
 from agent_system.observe._winlive import Ask
 
 ALT_P = ["\x1b", "p"]
@@ -84,3 +84,23 @@ def test_a_role_saves_its_effort_and_claude_gets_it(app: _wintop.App) -> None:  
     app._tune_role("builder")
     press(app, "LEFT", "ENTER")
     assert "effort" not in _wteam.read()[0]["builder"]
+
+
+def test_slash_model_alone_opens_the_picker_of_alt_p(app: _wintop.App, monkeypatch: Any) -> None:  # noqa: F811
+    out = sent(app, monkeypatch)
+    conversation(app)
+    app.feed([*"/model", "\r"])
+    assert app.picker and app.picker.tab == "tune" and app.v.buf == "" and not out
+
+
+def test_slash_model_is_listed_first_and_with_a_name_costs_no_turn(app: _wintop.App, monkeypatch: Any) -> None:  # noqa: F811
+    claude = app.m.backends["claude"] = _wclaude.Claude()  # type: ignore[assignment]
+    claude.why = ""
+    sup, wrote = app.supervisor(), []
+    assert sup
+    monkeypatch.setattr(sup, "write", wrote.append)
+    app.enter(sup.id)
+    assert "model" in app._commands() and not sup.commands
+    app.feed([*"/model sonnet", "\r"])
+    assert app.picker is None and [w["type"] for w in wrote][-1] == "control_request"
+    assert wrote[-1]["request"] == {"subtype": "set_model", "model": "sonnet"} and not any(w["type"] == "user" for w in wrote)

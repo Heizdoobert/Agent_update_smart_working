@@ -1784,12 +1784,8 @@ class App(top.App):
         at = efforts.index(effort or "default")
 
         def apply(new: int, level: int) -> None:
-            said = cast(Live, conv).model or now
-            model = models[new] if new != row else ""
-            if not model and level != at and efforts[level] == "default":
-                model = said  # /effort has no "default": setting a model is what leaves it
-            sends = [f"/model {model}"] if model else []
-            if efforts[level] != "default" and (model or level != at):  # /model drops the effort: it goes after it
+            sends = [f"/model {models[new]}"] if new != row else []  # it leaves the effort as it is
+            if level != at:
                 sends.append(f"/effort {efforts[level]}")
             if not sends or self._unusable(root.backend):
                 return
@@ -1950,7 +1946,8 @@ class App(top.App):
         be = self.m.backends.get(name) or next(iter(self.m.backends.values()), None)
         where = "takes this terminal" if sys.platform == "win32" else "opens here"  # no pty in the stdlib of Windows
         opens = {n: f"{be.name} {where}: {h}" for n, h in getattr(be, "opens", {}).items()} if be else {}
-        return {**opens, **known}
+        own = getattr(be, "own", {})  # /model is ours: it is there before the CLI has reported anything
+        return {**opens, **({"model": own["model"]} if "model" in own else {}), **known}
 
     def _agents(self, typed: str) -> list[tuple[str, str]]:
         """(`role: title`, id) of the sub-agents of this session, to name one in a message; in Flow a new one of each platform."""
@@ -2113,6 +2110,12 @@ class App(top.App):
         v, text = self.v, self.v.buf.strip()
         if not text:
             return
+        if text == "/model":  # as in Claude Code: the picker of Alt+P
+            job = self.selected() if self.in_role_view() else None
+            if not self.one_brief(job.conv if job else self._target()):  # else `_say` says why, and the text stays
+                self._drop_text()
+                self._tune()
+                return
         if self._run_own(text):
             return
         if self.open:  # the loop starts that CLI right after these keys: a second process now would share its session
@@ -2373,7 +2376,8 @@ class App(top.App):
         except OSError as e:
             self.v.msg = f"no Supervisor, {cwd}: {e.strerror}"
             return None
-        sup = Live(len(self.m.roots) + 1, cast(Driver, self.m.backends["claude"]), cwd, list(_wsuper.ARGS), self.m.conv_event)
+        args = [*_wsuper.ARGS, *_wteam.flags(_wteam.chosen())]  # shown, and passed at each start of this window
+        sup = Live(len(self.m.roots) + 1, cast(Driver, self.m.backends["claude"]), cwd, args, self.m.conv_event)
         sup.supervisor = True
         self.m.roots.append(sup)
         return sup

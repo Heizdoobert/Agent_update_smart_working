@@ -30,8 +30,8 @@ _HIDDEN = ("workflow-launch-exec", "agents")  # and names that start with "__"
 _EFFORTS = _wteam.EFFORTS
 _MAPPED = {  # the CLI refuses these as text ("isn't available in this environment"): each has a control request
     "plan": "[off] plan mode",
-    "effort": "|".join(_EFFORTS),
-    "model": "NAME switch the model",
+    "effort": "|".join((*_EFFORTS, "default")),
+    "model": "[NAME] switch the model",
     "btw": "QUESTION ask on the side",
     "diff": "changes in the workspace",
     "rename": "TITLE rename the session",
@@ -115,7 +115,7 @@ class Claude(_winlive.Driver):
 
     def extra(self, conv: _winlive.Live) -> list[str]:
         """With Dr. Eggbot before every sub-agent, as the team stands now. A team has him already, a role has no sub-agents."""
-        if conv.team or conv.duty or conv.supervisor:
+        if conv.supervisor or conv.team or conv.duty:
             return conv.extra
         conv.egg = _wteam.egg(_wteam.read()[0])
         return [*conv.extra, "--include-hook-events", "--settings", json.dumps(_wteam.egg_hook("hub"))]
@@ -198,14 +198,17 @@ class Claude(_winlive.Driver):
 
     def _command(self, conv: _winlive.Live, name: str, arg: str) -> bool:
         """A command that does not go to the CLI as text. False = send it."""
+        if name in ("effort", "model") and arg.lower() == "default":
+            arg = "default"  # the CLI takes it in any case
         if name == "help":
             self._local(conv, _HELP)
         elif name == "plan":
             self._ask_cli(conv, name, {"subtype": "set_permission_mode", "mode": "default" if arg == "off" else "plan"}, arg)
-        elif name in ("effort", "model", "btw", "rename") and (not arg or name == "effort" and arg not in _EFFORTS):
+        elif name in ("effort", "model", "btw", "rename") and (not arg or name == "effort" and arg not in (*_EFFORTS, "default")):
             self._local(conv, f"usage: /{name} {_MAPPED[name]}")
         elif name == "effort":
-            self._ask_cli(conv, name, {"subtype": "apply_flag_settings", "settings": {"effortLevel": arg}}, arg)
+            level = None if arg == "default" else arg  # None resets it, also over an --effort of the start
+            self._ask_cli(conv, name, {"subtype": "apply_flag_settings", "settings": {"effortLevel": level}}, arg)
         elif name == "model":
             self._ask_cli(conv, name, {"subtype": "set_model", "model": arg}, arg)
         elif name == "btw":
@@ -239,7 +242,8 @@ class Claude(_winlive.Driver):
                 conv.waiting.insert(0, (rest, rest))
             self._local(conv, f"permission mode: {got.get('mode')}")
         elif name == "model":
-            conv.model, conv.effort = got.get("model") or arg, ""
+            conv.model = got.get("model") or arg  # the effort stays: set_model does not reset it
+            self._keep(conv, model="" if arg == "default" else arg)
             self._local(conv, f"model: {conv.model}")
         elif name == "btw":
             conv.add(chat.Item("text", str(got.get("response") or "no answer")))
@@ -252,8 +256,22 @@ class Claude(_winlive.Driver):
             else:
                 self._local(conv, f"no diff: {got.get('noDiffReason') or 'no changes'}")
         else:
-            conv.effort = arg if name == "effort" else conv.effort
+            if name == "effort":
+                conv.effort = "" if arg == "default" else arg
+                self._keep(conv, effort=conv.effort)
             self._local(conv, f"{'effort' if name == 'effort' else 'session renamed'}: {arg}")
+
+    def _keep(self, conv: _winlive.Live, **change: str) -> None:
+        """What the CLI took for the Supervisor holds for the next start of this window, and for new windows."""
+        if conv.supervisor:
+            said = dict(zip(conv.extra, conv.extra[1:]))
+            choice = {k: said.get(f"--{k}", "") for k in ("model", "effort")} | change
+            at = next((i for i, x in enumerate(conv.extra) if x in ("--model", "--effort")), len(conv.extra))
+            conv.extra = [*conv.extra[:at], *_wteam.flags(choice)]  # not the file: another window writes it too
+            try:
+                _wteam.keep(**choice)
+            except OSError as e:
+                conv.add(chat.Item("note", f"not kept for the next start: {e.strerror}", status="fail"))
 
     def interrupt(self, conv: _winlive.Live) -> None:
         if conv.mem.pop("cmd", None) or conv.mem.pop("held", None):  # no turn runs that would end with a result
