@@ -24,9 +24,9 @@ if TYPE_CHECKING:
     from agent_system.observe._winlive import Live
 
 MARKS = (_wtail.HEAD_END, _wtail.TAIL_START)
-# a worker is a model tier, not a role: it gets the default of the role its jobs are like. Opus reviews, analyses and designs,
-# haiku searches and runs commands: neither gets the code-writing skill unless Dr. Eggbot names it
-AS_ROLE = {"worker": "builder", "worker-sonnet": "builder", "worker-opus": "researcher", "worker-haiku": "researcher"}
+# a worker is a model tier, not a role. Opus reviews, analyses and designs, haiku searches and runs commands: they have no
+# default, since their report jobs write a file (deep-recon forbids it) and are no code jobs. Dr. Eggbot may name a skill
+AS_ROLE = {"worker": "builder", "worker-sonnet": "builder"}
 DEFAULT_SKILLS = {
     "builder": "code-mutation",
     "researcher": "deep-recon",
