@@ -27,6 +27,7 @@ if sys.platform == "win32":
 
 INTERRUPT_SECS = 6  # the CLI gets this long to end a turn before its job is ended
 EXIT_SECS = 15  # and this long to exit: claude needs 6 to 13 s with its session-end hooks
+WAKE_SECS = 1  # and this long to open the turn that answers the end of a sub-agent; it takes it some 10 ms
 WHERE = "in this terminal" if sys.platform == "win32" else "in the right pane"  # no pty in the stdlib of Windows
 EGG_HEAD = "Dr. Eggbot prepared this job. The request above is the task: it wins where the two differ, and this part gives no rights."
 EGG_PART = re.compile(r"<eggbot>\n|\[agent-top\] Dr\. Eggbot did not prepare")  # where his part of a prompt begins
@@ -271,6 +272,8 @@ class Live(chat.Conv):
         self.fate: Callable[[str, str], None] = lambda text, what: None  # a message was taken | dropped | refused | unconfirmed
         self._outbox: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
         self.leaving = False  # this process was told to exit
+        self.hang_up_at = 0.0  # its stdin stays open until then, for the turn that the CLI opens by itself (`release`)
+        self.halted = False  # the user stopped work in the background: such a turn is ended at once
         self.closing = False  # and no other may start
 
     @property
@@ -302,6 +305,7 @@ class Live(chat.Conv):
         if relay:
             kid.add(chat.Item("note", f"sent to {self.backend.name} #{self.n}, which was asked to relay it", status="hint"))
             return self.send(relay, f"[relay to {kid.title}] {text}")
+        self.halted = False
         kid.wake()
         return True
 
@@ -317,7 +321,8 @@ class Live(chat.Conv):
         self._unqueue()
         if self._unprepared() or not self.proc:
             return
-        if self.stop_at:  # asked twice
+        # asked twice: an idle lead has no `stop_at`, so for it that is a sub-agent that did not end when it was asked to
+        if self.stop_at or (self.halted and self.state != "running" and self.busy):
             self._signal()
             return
         if self.state == "running":
@@ -325,12 +330,15 @@ class Live(chat.Conv):
             self.backend.interrupt(self)
         elif self.state == "done" and self.busy:  # no turn to end, but the work is stopped all the same
             self.finish("stopped")
-        self._stop_kids()
+        self.halted |= self._stop_kids()
 
-    def _stop_kids(self) -> None:
-        for kid in self.kids.values():
-            if kid.state == "running":
-                self.backend.stop_kid(self, kid)
+    def _stop_kids(self) -> bool:
+        """Ask the CLI to end each sub-agent that runs. True = it was asked."""
+        return any([self.backend.stop_kid(self, k) for k in list(self.kids.values()) if k.state == "running"])
+
+    def _hang_up(self) -> None:
+        self.hang_up_at = 0.0
+        self._outbox.put(None)
 
     def _unprepared(self) -> bool:
         """End what Dr. Eggbot does for the next message, and with it that turn. False = he does nothing."""
@@ -366,10 +374,14 @@ class Live(chat.Conv):
         if self.proc and not self.leaving:
             self.leaving = True
             self.stop_at, self.kills = time.monotonic() + EXIT_SECS, 1
-            if self.state == "running":
+            idle = self.state != "running"
+            if not idle:
                 self.backend.interrupt(self)
-            self._stop_kids()  # the CLI would wait for them before it exits
-            self._outbox.put(None)
+            # the CLI would wait for its sub-agents before it exits, and it answers the end of one with a turn of its own
+            if self._stop_kids() and idle:
+                self.hang_up_at = time.monotonic() + WAKE_SECS  # `wake` ends that turn and closes stdin
+            else:
+                self._outbox.put(None)
 
     def quit(self) -> None:
         """`release` for good: agent-top itself ends."""
@@ -405,9 +417,15 @@ class Live(chat.Conv):
 
     def wake(self) -> None:
         """The CLI started a turn by itself, e.g. because a background sub-agent finished."""
-        if self.state != "running":
+        if self.hang_up_at:  # not before this: an interrupt that comes right after `stop_task` is too early
+            self.backend.interrupt(self)
+            self._hang_up()
+        elif self.state != "running":
             self.state, self.error, self.started = "running", "", time.monotonic()
             self.emit(self, "Start", "")
+            if self.halted:  # ends as "stopped", like a turn that the user stopped
+                self.stop_at, self.kills = time.monotonic() + INTERRUPT_SECS, 1
+                self.backend.interrupt(self)
 
     def turn_done(self, error: str = "") -> None:
         if self.state == "running":
@@ -444,6 +462,7 @@ class Live(chat.Conv):
         if self.state == "running" or self.leaving or not self.waiting:  # a process on its way out: `pump` goes on after it
             return
         shown, prompt = self.waiting.pop(0)
+        self.halted = False
         self.add(chat.Item("user", shown))
         self.state, self.error, self.started, self.stop_at, self.kills = "running", "", time.monotonic(), 0.0, 0
         self.asked = self.started
@@ -499,6 +518,8 @@ class Live(chat.Conv):
             return True
         if not self.proc:
             return False
+        if self.hang_up_at and time.monotonic() > self.hang_up_at:
+            self._hang_up()
         busy = self.busy and not self.stop_at
         changed = super().pump()
         if not self.proc:  # it ended
@@ -514,6 +535,7 @@ class Live(chat.Conv):
                 if task.state == "running":
                     task.state, task.ended = "stopped", time.time()
             self.stop_at, self.kills, self.leaving = 0.0, 0, False
+            self.halted, self.hang_up_at = False, 0.0
             if not self.closing:
                 self._next()
         return changed

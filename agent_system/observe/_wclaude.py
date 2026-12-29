@@ -453,7 +453,7 @@ class Claude(_winlive.Driver):
             it.text = (it.text + ev["delta"]["text"])[-chat.CONV_CAP :]
 
     def _woke(self, conv: _winlive.Live) -> None:
-        if not conv.leaving:
+        if not conv.leaving or conv.hang_up_at:
             conv.wake()
 
     def _agent(self, conv: _winlive.Live, d: dict[str, Any]) -> chat.Conv:

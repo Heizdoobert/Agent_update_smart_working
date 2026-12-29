@@ -34,6 +34,13 @@ def lead(hub: _wintop.App, playbook: str = "feature") -> tuple[_winlive.Live, _w
     return conv, kid
 
 
+def ordinary(hub: _wintop.App) -> tuple[_winlive.Live, _winlive.Kid]:  # noqa: F811
+    """No playbook and no team: claude runs a sub-agent in the background also when nothing asks it to."""
+    conv, kid = lead(hub, "")
+    assert not conv.playbook and not conv.team
+    return conv, kid
+
+
 def row(hub: _wintop.App, conv: chat.Conv) -> Any:  # noqa: F811
     return next(j for j in hub.m.jobs() if j.id == conv.id)
 
@@ -48,6 +55,24 @@ def test_the_board_counts_the_lead_as_running_while_a_sub_agent_is(hub: _wintop.
     kid.end("done")
     end(conv)
     assert row(hub, conv).state == "done"
+
+
+def test_an_ordinary_session_is_running_while_its_sub_agent_is(hub: _wintop.App) -> None:  # noqa: F811
+    conv, kid = ordinary(hub)
+    assert row(hub, conv).state == "running"
+    hub._select(conv.id)
+    hub.open_cli()
+    assert "still running" in hub.v.msg and not conv.leaving
+    press(hub, "\x1b")
+    assert conv.backend.stopped == ["a1"] and conv.state == "stopped"  # type: ignore[attr-defined]
+
+
+def test_a_sub_agent_that_runs_again_shows_its_lead_as_running(hub: _wintop.App) -> None:  # noqa: F811
+    conv, kid = ordinary(hub)
+    kid.end("done")
+    assert row(hub, conv).state == "done"
+    kid.wake()  # the user wrote to it: `task_started` again, and the turn of the lead is over before it
+    assert row(hub, conv).state == "running"
 
 
 def test_no_finished_bell_for_the_lead_until_its_sub_agent_is_done(hub: _wintop.App) -> None:  # noqa: F811
@@ -67,12 +92,14 @@ def test_no_finished_bell_for_the_lead_until_its_sub_agent_is_done(hub: _wintop.
 
 
 @pytest.mark.parametrize("key", ["\x1b", "\x03"])
-def test_esc_and_ctrl_c_stop_the_background_sub_agents(hub: _wintop.App, key: str) -> None:  # noqa: F811
+def test_esc_and_ctrl_c_stop_the_background_sub_agents(hub: _wintop.App, key: str, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    signalled: list[int] = []
+    monkeypatch.setattr(_winlive.Live, "_signal", lambda self: signalled.append(self.n))
     conv, kid = lead(hub)
     press(hub, key)
     assert conv.backend.stopped == ["a1"] and conv.state == "stopped"  # type: ignore[attr-defined]
     press(hub, "\x1b")  # asked again before the CLI has said that the sub-agent ended
-    assert sum("STOPPED" in i.text for i in conv.items if i.kind == "note") == 1
+    assert sum("STOPPED" in i.text for i in conv.items if i.kind == "note") == 1 and signalled == [conv.n]
     kid.end("stopped")
     assert row(hub, conv).state == "stopped"
 
