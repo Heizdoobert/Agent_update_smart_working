@@ -36,7 +36,8 @@ click on a row opens its conversation.
 
 ## Pushbacks
 
-A job that ends with `PUSHBACK_ALERT` is red on the board and counted at the top until it is opened. The open Supervisor of
+A job that ends with `PUSHBACK_ALERT` is red on the board and counted at the top until it is opened. So is a turn of the Chief
+of Staff of a team that ends with one. The open Supervisor of
 agent-top gets it as a message with `alert_id`, `brief_id`, `role` and job, masked, once, when it is idle and no request waits;
 also those that the hook wrote for claude sessions outside agent-top (ended since agent-top started). None is ever started for
 it. What it answers can hold a brief, which is asked for like any other.

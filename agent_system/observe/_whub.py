@@ -27,6 +27,7 @@ from typing import Any
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wpool, _wsuper, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Driver, Live
+from agent_system.observe._wplaybook import PROTOCOL
 from agent_system.observe._wrole import SHORT, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -988,7 +989,7 @@ class Hub:
             head = f"You are the {TEAM[kind][0]}.\n"
             _, found, told = args.get("--append-system-prompt", "").replace(_wteam.APART, "").partition(head)
             # what `brief` puts after the text of the lead; to its end, not only as a part: a removed rule counts too
-            marks = ("\n\nYour team, by subagent_type:", "\n\nThese run on another platform", "\n\nRules:")
+            marks = ("\n" + PROTOCOL, "\n\nYour team, by subagent_type:", "\n\nThese run on another platform", "\n\nRules:")
             told = told[: min((i for m in marks if (i := told.rfind(m)) >= 0), default=len(told))]
             text = _wteam._text(own).replace(_wteam.APART, "")
             return bool(found) and bool(told != text or args.get("--model", own["model"]) != own["model"])

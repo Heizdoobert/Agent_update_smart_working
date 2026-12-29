@@ -339,13 +339,13 @@ class Pool:
     def _key(self, conv: chat.Conv) -> str:
         return f"{self.name}/{conv.id}@{conv.started!r}"
 
-    def _run(self, conv: chat.Conv) -> Run | None:
-        """The present job of a conversation; None if it has no role of a team."""
+    def _run(self, conv: chat.Conv, main: str = "") -> Run | None:
+        """The present job of a conversation; None if it has no role of a team. `main`: the role of a main session."""
         if isinstance(conv, Kid):
             role, lead = conv.role if conv.root.team or conv.prepares else "", conv.parent.id
         else:
             duty = getattr(conv, "duty", None)
-            role, lead = duty.kind if duty else "", ""
+            role, lead = duty.kind if duty else main, ""
         if not role:
             return None
         key = self._key(conv)
@@ -435,6 +435,9 @@ class Pool:
 
     def _over(self, conv: chat.Conv) -> None:
         run = self._run(conv)
+        # the Chief of Staff of a team has no job in the pool, only a pushback of its own is kept like that of a role
+        if not run and isinstance(conv, Live) and conv.team and self._objects(conv):
+            run = self._run(conv, _wteam.CHIEF)
         if not run or run.state in OVER:
             return
         items, started = conv.items, run.key in self._begin
@@ -481,9 +484,15 @@ class Pool:
             # its answer is the result of a tool of its lead, unless the turn or the process of that one ended before
             lost = conv.state == "stopped" and conv.error and not isinstance(conv.parent, Kid)
             run.chief = "no" if root.stop_at or root.leaving else "waiting" if lost else "received"
-        else:
-            run.chief = "no" if conv.state == "stopped" else "waiting"
+        else:  # the Chief of Staff is not told what it said itself
+            run.chief = "no" if conv.state == "stopped" or run.role == _wteam.CHIEF else "waiting"
         self._dirty.add(run.folder)
+
+    def _objects(self, conv: chat.Conv) -> bool:
+        """Whether the turn that ends now ends in a pushback."""
+        first = self._begin.get(self._key(conv))
+        at = next((n for n, i in enumerate(conv.items) if i is first), len(conv.items))
+        return _alert(next((s for i in reversed(conv.items[at + 1 :]) if (s := _said(i))), ""))
 
     def _queue(self, run: Run) -> None:
         key = run.alert_id or run.key

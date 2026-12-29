@@ -210,6 +210,7 @@ job asks you to find, such as a defect under review, goes in your normal report 
 - Then report, in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
 reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [better way]."""
 # what every lead is told
+ON_PUSHBACK = f"- On {_wsuper.ALERT} start no further step: {_wsuper.ANSWER}."
 GO_ON = (
     "- While work toward the user's goal remains and no pushback is open, hand out the next task at once. "
     "Do not stop to ask whether to go on: wait for the user only for a decision that is his, and for what he keeps to himself."
@@ -242,8 +243,7 @@ have arrived. Within a step, several agents may run at once if they do not write
 - An agent knows only its brief: give it the goal, the paths, the results so far and what counts as done.
 - Never ask coder for a document such as a README, even if the user wants both: documents are written by docs, in its own step.
 - If a check fails, go back to the step that can mend it and go on from there.
-- On PUSHBACK_ALERT start no further step: check its evidence, then correct the brief or refute it with evidence; \
-if you still disagree, ask the user.
+{ON_PUSHBACK}
 - Leave out a step only if there is nothing for it to act on; a small task is no reason. Tell the user "skip [step]: reason".
 - A message that is no such task, like a greeting or a follow-up question, needs no steps.
 - Commit, push or publish only if the user asks for it.

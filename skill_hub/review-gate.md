@@ -12,4 +12,5 @@
 - Tìm test bị skip, xoá, nới assert: REJECT.
 - Diff có `--confirm` hoặc `--force` do agent tự thêm: REJECT.
 - Chỉ ACCEPT khi: diff đúng brief, không chạm file cấm, test và check exit 0, mọi tiêu chí có bằng chứng.
+- Người làm được bác một lỗi kèm lý do và bằng chứng: kiểm lại rồi rút lỗi hoặc phản bác bằng bằng chứng; còn bất đồng thì đưa cả hai ý cho người dùng quyết.
 - Kết quả: `ACCEPT` hoặc `REJECT`, mỗi lỗi một dòng `file:line -> vấn đề -> đề xuất`.

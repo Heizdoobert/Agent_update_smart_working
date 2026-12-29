@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wsuper, _wtree, top
 from agent_system.observe._winlive import Duty
-from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, PROTOCOL, READ, SHELL
+from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, ON_PUSHBACK, PROTOCOL, READ, SHELL
 from agent_system.observe._wrole import TEAM
 from agent_system.observe.chat import Line, clean, clip
 
@@ -53,8 +53,8 @@ If you can run git, commit your work on that branch when it is done. Never push,
 End your report with the folder, the branch, and whether the work is committed."""
 # after the saved prompt, so it also holds for a team.json with an older one
 SUPERVISED = (
-    f"- A message that begins with {_wsuper.BRIEF} is a goal the owner has approved: hand it out at once, without asking what "
-    f"the goal is, whatever is said above. On {_wsuper.ALERT} stop and wait for the owner."
+    f"- A message that begins with {_wsuper.BRIEF} is a goal the owner has approved: start on it without delay and without "
+    f"asking what the goal is, whatever is said above. Hold back only to push back, if evidence shows that it is wrong.\n{ON_PUSHBACK}"
 )
 REPORT = "\n\nReport to your lead in at most 50 lines, technical bullet points only."
 MAX_FILE = 256 * 1024
@@ -93,7 +93,7 @@ ROLES: dict[str, Role] = {
         "You take the user's goal, settle its scope and hand the work to your team.\n"
         "Restate the goal and what counts as done before you hand out anything. Ask the user if the goal is unclear; "
         "an approved START_BRIEF needs no question.\n"
-        "Judge what comes back, send it back if it falls short, and answer the user yourself.",
+        "Judge what comes back; if it falls short, send it back with the reason and the evidence. Answer the user yourself.",
         "- Do not write code, edit files or research the code yourself: hand it out.\n"
         "- Commit, push or publish only if the user asks for it.",
     ),
@@ -435,12 +435,14 @@ def brief(cfg: Config, pool: str = "") -> str:
     out = ["# Team"]
     if cfg[CHIEF]["active"]:
         out += [f"You are the {TEAM[CHIEF][0]}.", _text(cfg[CHIEF])]
+    out.append(PROTOCOL)  # the main session gets briefs too and may push back like a role
     steps = {
         "engineering-lead": "turns the goal into a task list. The list comes back to you: you hand out its tasks.",
         "researcher": "does the research tasks.",
         "builder": "does the build tasks, one agent per task.",
         "reviewer": "checks the result. Give it the goal, the paths and the checks, not anybody's opinion of the work. "
-        "If it fails, hand the findings back and have the result checked again.",
+        "If it fails, hand the findings back: each one is mended or turned down with a reason. Then have the result "
+        "checked again; if a disagreement stays, ask the user.",
     }
     flow = [f"{k} {text}" for k, text in steps.items() if k in on]
     if near:
