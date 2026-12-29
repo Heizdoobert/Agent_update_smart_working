@@ -26,7 +26,7 @@ def alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(_wtrans, name, str(tmp_path / name))
     hub = tmp_path / "skill_hub"
     hub.mkdir()
-    (hub / "tdd.md").write_text("SKILL LINE\n", encoding="utf-8")
+    (hub / "tdd.md").write_text("SKILL LINE\n", encoding="utf-8", newline="\n")
     (hub / "README.md").write_text("format\n", encoding="utf-8")
     monkeypatch.setattr(_wtail, "HUB", hub)
 
@@ -121,7 +121,7 @@ def test_pool_entries_with_markers_or_crlf_do_not_break_the_preparation(monkeypa
 
 
 def test_skill_file_has_a_character_cap(monkeypatch: Any, capsys: Any, tmp_path: Path) -> None:
-    (_wtail.HUB / "big.md").write_text("s" * 4001 + "\n", encoding="utf-8")
+    (_wtail.HUB / "big.md").write_text("s" * 4001 + "\n", encoding="utf-8", newline="\n")
     _, new, _ = hook(monkeypatch, capsys, tmp_path, "SKILL: big\n- x")
     assert "did not prepare this job: TailOverflow: " in new and "sss" not in new
 

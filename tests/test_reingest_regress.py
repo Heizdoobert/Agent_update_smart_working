@@ -1,6 +1,7 @@
 """Re-ingest after dedup merged an insight into a `doc:` chunk row (SB-20261224-01)."""
 
 import json
+import sys
 
 import pytest
 
@@ -42,7 +43,7 @@ def _merge_insight(store, item_id, task_id):
 
 @pytest.mark.parametrize("task_id", [None, "task-42"])
 def test_reingest_keeps_merged_insight(tmp_path, task_id):
-    doc, neighbour = tmp_path / "notes.md", tmp_path / "notes.md:extra.md"
+    doc, neighbour = tmp_path / "notes.md", tmp_path / ("notes.md;extra.md" if sys.platform == "win32" else "notes.md:extra.md")  # NTFS has no ":" in names
     doc.write_text("## One\nalpha\n## Two\nbravo\n", encoding="utf-8")
     neighbour.write_text("## N\nneighbour body\n", encoding="utf-8")
     db = tmp_path / ".agent" / "memory.db"
@@ -62,7 +63,7 @@ def test_reingest_keeps_merged_insight(tmp_path, task_id):
         assert _rows(store, "SELECT item_id FROM memory_vectors WHERE item_id=?", kept)
         assert _rows(store, "SELECT source_task_id FROM semantic_memories WHERE item_id=?", kept) == [(task_id,)]
         assert kept in [r.item_id for r in SemanticMemory(store=store).search("zebra quokka", top_k=5)]
-        assert _rows(store, "SELECT COUNT(*) FROM semantic_memories WHERE item_id LIKE 'doc:notes.md:extra.md:%'") == [(1,)]
+        assert _rows(store, "SELECT COUNT(*) FROM semantic_memories WHERE item_id LIKE ?", f"doc:{neighbour.name}:%") == [(1,)]
 
     doc.write_text("## One\nalpha edited\n## Two\nbravo edited\n", encoding="utf-8")
     ingest()

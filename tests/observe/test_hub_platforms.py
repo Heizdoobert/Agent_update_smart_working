@@ -320,7 +320,9 @@ def test_a_late_scan_does_not_bring_back_the_old_folder(monkeypatch: pytest.Monk
 
 
 def test_tab_completes_the_folder_of_cd_and_of_the_form(app: _wintop.App, tmp_path: Path) -> None:
-    for name in ("sub/one\x07", "sub/two"):
+    # Windows takes no control character in a name: a zero width space is as unseen there, and `chat.clean` drops both
+    one = "one" + ("\u200b" if sys.platform == "win32" else "\x07")
+    for name in (f"sub/{one}", "sub/two"):
         (tmp_path / name).mkdir(parents=True)
     app.feed([*"/cd su", "\t"])
     assert app.v.buf == "/cd sub/"
@@ -334,4 +336,4 @@ def test_tab_completes_the_folder_of_cd_and_of_the_form(app: _wintop.App, tmp_pa
     app.feed(["\t"])
     assert "> one/" in screen(app)
     app.feed(["\r"])
-    assert app.picker.folder == "sub/one\x07/"
+    assert app.picker.folder == f"sub/{one}/"

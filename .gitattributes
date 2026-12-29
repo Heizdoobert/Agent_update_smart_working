@@ -1,0 +1,2 @@
+# _wtail takes only "\n" line ends in a skill: a CRLF checkout (Git for Windows) must not rewrite them
+skill_hub/*.md text eol=lf

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from agent_system.memory import embedder
-from agent_system.memory.semantic import SemanticMemory
+from agent_system.memory.semantic import SemanticMemory, checkout_key
 from agent_system.storage.sqlite_store import SQLiteStore
 
 
@@ -27,7 +27,7 @@ def _node(store: SQLiteStore, item_id: str, cos: float, checkout: str = "/a") ->
     with store.transaction() as cur:
         cur.execute(
             "INSERT INTO memories (item_id, category, content, score, timestamp, metadata_json) VALUES (?,'g',?,1,0,?)",
-            (item_id, f"text {item_id}", json.dumps({"checkout": checkout})),
+            (item_id, f"text {item_id}", json.dumps({"checkout": checkout_key(checkout)})),
         )
         cur.execute(
             "INSERT INTO memory_vectors (item_id, vec) VALUES (?, ?)",

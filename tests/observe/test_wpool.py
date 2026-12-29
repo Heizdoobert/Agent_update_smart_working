@@ -315,7 +315,7 @@ def test_old_results_go(hub: _wintop.App) -> None:
 
 
 def outbox(cwd: str) -> list[str]:
-    return [p.read_text() for p in sorted(Path(_wpool.where(cwd), "outbox").glob("*.md"))]
+    return [p.read_text(encoding="utf-8") for p in sorted(Path(_wpool.where(cwd), "outbox").glob("*.md"))]
 
 
 @pytest.mark.parametrize("kind", list(_wplaybook.ROLES))
