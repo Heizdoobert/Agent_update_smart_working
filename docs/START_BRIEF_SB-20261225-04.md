@@ -5,7 +5,7 @@
 - Chạy sau hoặc song song SB-20261225-03, cùng nhánh feat/supervisor/base.
 [PHẠM VI CODE/DATA]
 - Chỉ trong /mnt/second_drive/Agent_system_wt_cachesafe.
-- Đọc trước: /home/alexheiz/.claude/jobs/cec8d29d/SKILL_HUB_PLAN.md (bảng file, nguồn, source_map).
+- Đọc trước: ~/.claude/jobs/cec8d29d/SKILL_HUB_PLAN.md (bảng file, nguồn, source_map).
 - File mới: task-split, root-cause, git-flow, release-hotfix, flow-engine.
 - File mới: airtest-case, airtest-triage, tracking-check, apk-reverse, ops-guard.
 - Mở rộng: code-mutation (+worker.md), review-gate (+reviewer.md), deep-recon (+researcher.md).
