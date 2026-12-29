@@ -47,7 +47,7 @@ def test_styles() -> None:
     for name in ("comment_row", "comment_bar", "commentb_row", "comment_sel"):
         assert colours[name] == (p["fg"], p["sel" if name.endswith("sel") else "line"]), name
     assert colours["comment"] == colours["dim"] == (p["comment"], p["bg"])
-    assert colours["active"] == (p["accent"], p["bg"]) and st["active"] & 1 << 30
+    assert colours["active"] == (p["accent"], p["bg"]) and bool(st["active"] & 1 << 30) == (sys.platform != "win32")  # no bold there: it is another colour
     assert len(pairs) < 48  # `child_colours` has the pairs from 48 up
 
 
