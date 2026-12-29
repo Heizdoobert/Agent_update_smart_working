@@ -8,7 +8,7 @@ import pytest
 from test_team import app, config, press, screen  # noqa: F401
 from test_wpool import Said, add, chief, end, hub, job, say  # noqa: F401
 
-from agent_system.observe import _winlive, _wintop, chat
+from agent_system.observe import _winlive, _wintop, _wpool, chat
 
 
 class Stops(Said):
@@ -102,3 +102,16 @@ def test_a_lead_whose_process_dies_under_its_sub_agent_has_failed(hub: _wintop.A
     monkeypatch.setattr(chat.Conv, "pump", lambda self: setattr(self, "proc", None) or True)
     conv.pump()
     assert conv.state == "failed" and kid.state == "stopped"
+
+
+def test_a_pushback_of_a_playbook_role_is_told_as_one(hub: _wintop.App) -> None:  # noqa: F811
+    conv, kid = lead(hub)
+    hub.m.loaded = True
+    hub._news(), hub._news()
+    hub.pump()  # the pool has been looked at just now, as it is once a second
+    _wpool.keep({"agent_type": "docs", "session_id": conv.sid, "cwd": conv.cwd, "agent_id": "a1",
+                 "last_assistant_message": "PUSHBACK_ALERT\nx -> y -> z"})  # fmt: skip
+    kid.end("done")
+    hub.m.pool.pump(hub)
+    assert "x -> y -> z" in kid.alert and kid.alert_id
+    assert any(n.endswith("pushback") for n in hub._news())

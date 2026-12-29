@@ -377,6 +377,8 @@ class Pool:
 
     def event(self, conv: chat.Conv, name: str) -> None:
         """From `Model.conv_event`: the end is caught here, since the next turn can begin before anybody looks."""
+        if name.startswith("Stop") and isinstance(conv, Kid):
+            self._watched = 0.0  # a pushback that its hook wrote is read before the end is told
         if name in ("Start", "SubagentStart"):  # a sub-agent is new, or (`Kid.wake`) goes on
             conv.alert = conv.alert_id = ""
             if name == "Start":
@@ -507,7 +509,11 @@ class Pool:
                 if not run.key.startswith(ALONE) or run.ended < app.m.born:
                     continue
                 if run.alert:
-                    changed |= self.alerts.get(run.conv) != run
+                    if self.alerts.get(run.conv) != run:  # only once: a sub-agent that goes on drops it
+                        changed = True
+                        for root in app.m.roots:  # a role of a playbook has a row here and no `Run` of its own
+                            if root.sid == run.lead and (kid := root.kids.get(run.conv)):
+                                kid.alert, kid.alert_id = run.alert, run.alert_id
                     self.alerts[run.conv] = run
                     self._queue(run)
                 elif self.alerts.pop(run.conv, None):
