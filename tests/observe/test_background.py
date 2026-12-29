@@ -49,7 +49,7 @@ def test_the_board_counts_the_lead_as_running_while_a_sub_agent_is(hub: _wintop.
     conv, kid = lead(hub)
     hub._news()
     job_ = row(hub, conv)
-    assert job_.state == "running" and job_.progress[0] < job_.progress[1] and "waiting for 1 helper" in job_.now
+    assert job_.state == "running" and job_.progress[0] < job_.progress[1] and "1 helper still running" in job_.now
     assert "working" in screen(hub) and "[Esc] Interrupt" in screen(hub)
     assert not [n for n in hub._news() if "docs" not in n.lower() and "finished" in n]
     kid.end("done")
@@ -73,6 +73,17 @@ def test_a_sub_agent_that_runs_again_shows_its_lead_as_running(hub: _wintop.App)
     assert row(hub, conv).state == "done"
     kid.wake()  # the user wrote to it: `task_started` again, and the turn of the lead is over before it
     assert row(hub, conv).state == "running"
+
+
+def test_the_row_says_that_the_lead_waits_for_the_user_while_helpers_run(hub: _wintop.App) -> None:  # noqa: F811
+    conv, kid = lead(hub)
+    conv.add(chat.Item("text", "The planner found a problem.\nShall I change the brief?\n"))
+    said = row(hub, conv).now
+    assert said == "turn ended, 1 helper still running: Shall I change the brief?"
+    hub.enter("")
+    assert "turn ended, 1 helper" in screen(hub)
+    hub.m.loaded = True
+    assert hub._news() == [] and hub._news() == []
 
 
 def test_no_finished_bell_for_the_lead_until_its_sub_agent_is_done(hub: _wintop.App) -> None:  # noqa: F811
