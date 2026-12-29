@@ -11,6 +11,10 @@
 - Bắt buộc tôn trọng `prefers-reduced-motion`.
 - CSS: không `transition: all`; `will-change` chỉ khi thấy giật; nhấn nút `scale(0.96)`; exit nhẹ hơn enter.
 - Chi tiết: bo góc ngoài = bo trong + padding; vùng bấm tối thiểu 40×40px, không chồng nhau; số thay đổi dùng `tabular-nums`; heading `text-wrap: balance`; icon căn theo mắt.
+- Thiết kế: project đã có design system, token, font thì theo đó; bốn dòng dưới chỉ dùng cho phần brief để ngỏ.
+- Trước khi code, chốt mục đích, người dùng và một hướng thẩm mỹ (tối giản, editorial, vui nhộn...); mọi chi tiết và độ phức tạp code theo hướng đó.
+- Chữ và màu: chọn font hợp ngữ cảnh (một display, một body), không mặc định Inter/Roboto/Arial; màu khai bằng CSS variable, một màu chủ đạo và accent rõ; tránh gradient tím trên nền trắng.
+- Bố cục và chuyển động: bố cục theo nội dung, không rập khuôn hero + lưới card; dồn animation vào vài điểm đáng (vd. stagger lúc tải trang), không rải khắp nơi.
 - Chạy typecheck, lint, test, build project nêu (CLAUDE.md, CONTRIBUTING, package.json) và trả kèm output.
 - Đổi UI: mở trên trình duyệt, kiểm trạng thái loading, rỗng, lỗi, bàn phím/focus; không mở được thì nói rõ chưa kiểm.
 - Không sửa, xoá, skip test để cho xanh; check chưa chạy hay fail: task chưa đóng.
