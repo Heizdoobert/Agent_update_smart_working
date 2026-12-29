@@ -10,6 +10,8 @@ from test_wpool import Said, add, chief, end, hub, job, say  # noqa: F401
 
 from agent_system.observe import _winlive, _wintop, _wpool, chat
 
+PUMP = _winlive.Live.pump  # the fixture `hub` replaces it
+
 
 class Stops(Said):
     def __init__(self, name: str) -> None:
@@ -55,6 +57,23 @@ def test_the_board_counts_the_lead_as_running_while_a_sub_agent_is(hub: _wintop.
     kid.end("done")
     end(conv)
     assert row(hub, conv).state == "done"
+
+
+def test_no_finished_bell_between_the_end_of_a_helper_and_the_turn_that_reads_it(
+    hub: _wintop.App,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conv, kid = ordinary(hub)
+    monkeypatch.setattr(chat.Conv, "pump", lambda self: False)
+    hub.m.loaded = True
+    hub._news(), hub._news()
+    kid.end("done")
+    conv.kid_ended()
+    assert row(hub, conv).state == "running" and row(hub, conv).now == "turn ended: waiting for the planner"
+    assert not [n for n in hub._news() if n.startswith("the goal")] and not PUMP(conv)
+    conv.idle_at -= _winlive.WAKE_SECS  # and no turn came
+    assert PUMP(conv) and row(hub, conv).state == "done"
+    assert [n for n in hub._news() if n.startswith("the goal")] == ["the goal: finished"]
 
 
 def test_an_ordinary_session_is_running_while_its_sub_agent_is(hub: _wintop.App) -> None:  # noqa: F811

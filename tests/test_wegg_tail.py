@@ -38,8 +38,6 @@ SKILLS = {
     "builder": "code-mutation",
     "worker": "code-mutation",
     "worker-sonnet": "code-mutation",
-    "worker-opus": "code-mutation",
-    "worker-haiku": "code-mutation",
     "researcher": "deep-recon",
     "reviewer": "review-gate",
     "engineering-lead": "task-split",
@@ -54,7 +52,7 @@ def test_who_does_the_work_gets_his_skill_and_the_footer(role: str, skill: str) 
     assert {f"skill: {skill}", f"gave: {role}=notes, skill"} <= set(footer(tail))
 
 
-@pytest.mark.parametrize("role", ["eggbot", "general-purpose", "x" * 60])
+@pytest.mark.parametrize("role", ["eggbot", "general-purpose", "worker-opus", "worker-haiku", "x" * 60])
 def test_who_does_not_gets_no_skill(role: str) -> None:
     tail = prepare(role)[1]
     assert tail.startswith(f"{SAID}{MARK}") and "skill: none" in footer(tail)
