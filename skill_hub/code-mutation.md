@@ -2,7 +2,7 @@
 - Phạm vi: đúng START_BRIEF; không thêm file, tính năng, config ngoài brief.
 - Đọc code và mọi caller của hàm trước khi sửa; diff nhỏ nhất, theo style xung quanh.
 - Cấm tự thêm `--confirm` (flow CLI) hoặc `--force` (vd. `agent-system init --force`).
-- Mục tiêu, dữ kiện hoặc cách làm của brief sai, thiếu hoặc mâu thuẫn với code/DB: không làm phần sai, không đoán; báo theo giao thức `PUSHBACK_ALERT`. Chỉ sai chi tiết: làm tiếp và nêu trong báo cáo.
+- Brief sai, thiếu ở chỗ quan trọng: bỏ phần sai, không đoán, báo `PUSHBACK_ALERT`. Sai chi tiết: vẫn làm, nêu ra.
 - Chạy check của phần đã sửa và trả kèm output.
 - Trước khi đóng task, chạy check tại root của checkout đang sửa: có `scripts/test_core.sh` thì chạy cả:
   - `scripts/test_core.sh`

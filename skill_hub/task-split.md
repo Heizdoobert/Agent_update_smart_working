@@ -4,7 +4,7 @@
 ## Thực thi
 - Phạm vi: đúng brief; không thêm file, tính năng, config ngoài brief.
 - Cấm tự thêm `--force`, `--confirm`.
-- Mục tiêu, dữ kiện hoặc cách làm của brief sai, thiếu hoặc mâu thuẫn với code/data: không làm phần sai, không đoán; báo theo giao thức `PUSHBACK_ALERT`. Chỉ sai chi tiết: làm tiếp và nêu trong báo cáo.
+- Brief sai, thiếu ở chỗ quan trọng: bỏ phần sai, không đoán, báo `PUSHBACK_ALERT`. Sai chi tiết: vẫn làm, nêu ra.
 - Cắt việc thành task một job; mỗi task: loại, file, phụ thuộc, giới hạn, lệnh check pass/fail chạy lại được.
 - Opus nghĩ, review, RCA; Sonnet viết code (kể cả khó) và doc; Haiku grep, chạy lệnh, đọc log.
 - Việc mới, không nhỏ: hỏi người dùng đủ câu bắt buộc (kèm phương án đề xuất) trước khi làm.

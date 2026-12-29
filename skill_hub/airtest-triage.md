@@ -4,7 +4,7 @@
 ## Thực thi
 - Phạm vi: đúng brief; không thêm file, tính năng, config ngoài brief.
 - Cấm tự thêm `--force`, `--confirm`.
-- Brief sai, thiếu hoặc mâu thuẫn với code/data: dừng, không đoán; báo theo giao thức `PUSHBACK_ALERT`.
+- Brief sai, thiếu ở chỗ quan trọng: bỏ phần sai, không đoán, báo `PUSHBACK_ALERT`. Sai chi tiết: vẫn làm, nêu ra.
 - Chỉ chạy bằng `airtest run <case>.air --device Android:///<serial> --log <dir>` (Linux: `python3.10 -m airtest run ...`), mỗi lệnh một case.
 - Đọc log: `python3.10 -m pixon.common.show_log_errors "<log dir>" --all`; xem `report.html`, `err_N.jpg`.
 - Thứ tự: case có chạy không; cheat có ăn không; template có thật (không stub 1x1); lỗi có thật; assert có thật.

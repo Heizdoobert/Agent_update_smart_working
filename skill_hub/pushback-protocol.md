@@ -1,6 +1,7 @@
 # pushback-protocol | mọi role | brief mâu thuẫn, thiếu data, schema xung đột | outbox/
-- Kích hoạt: lỗi, data sai, thiếu context, brief mâu thuẫn code/DB (lệch path, thiếu vector, xung đột schema).
-- Dừng ngay: không làm tiếp, không đoán, không dùng `--confirm`, `--force`.
+- Kích hoạt: mục tiêu không đạt được như brief, hoặc brief, data sai chỗ quan trọng (lệch path, thiếu vector, schema).
+- Bỏ phần sai, không đoán, không `--confirm`, `--force`. Sai chi tiết: vẫn làm, nêu ra.
+- Trước bước không hoàn tác được hoặc người khác thấy (xoá, push, release, deploy, DB, settings): brief sai thì dừng và pushback, không bỏ qua để làm tiếp.
 - KHÔNG tự ghi file vào `outbox/`: chỉ trả báo cáo cuối (hoặc `SubagentHandback`).
 - agent-top ghi báo cáo đã che secret vào `<pool>/outbox/pushback-*.md`; Supervisor đọc từ đó.
 - Chỉ hoạt động khi agent-top chạy role đó hoặc hook `SubagentStop` của nó bắt được báo cáo.

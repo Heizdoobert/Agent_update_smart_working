@@ -126,7 +126,8 @@ ROLES: dict[str, Role] = {
         "You write code to the given spec, in the style of the code around it.\n"
         "Make the smallest change that meets the spec, and run its check before you return.\n"
         "Return the files changed and the output of that check.",
-        "- Stay inside the files you were given; report anything else you find.\n- If the spec is wrong or unclear, stop and say so.",
+        "- Stay inside the files you were given; report anything else you find.\n"
+        "- If a part of the spec is wrong or unclear, leave that part and say so.",
     ),
     "reviewer": Role(
         "Gatekeeper",

@@ -4,7 +4,7 @@
 ## Thực thi
 - Phạm vi: đúng brief; không thêm file, tính năng, config ngoài brief.
 - Cấm tự thêm `--force`, `--confirm`.
-- Brief sai, thiếu hoặc mâu thuẫn với code/data: dừng, không đoán; báo theo giao thức `PUSHBACK_ALERT`.
+- Brief sai, thiếu ở chỗ quan trọng: bỏ phần sai, không đoán, báo `PUSHBACK_ALERT`. Sai chi tiết: vẫn làm, nêu ra.
 - `bin/doctor.sh`, `source bin/env.sh <workdir>`; `bin/run_all.sh game.apk <workdir>` (unpack, metadata, dump).
 - Pha: unpack, metadata, IL2CPP dump, asset/config, đọc luật từ asm/decompile, đối chiếu, viết KB.
 - Tag: [C] data, [A] asm/decompile, [P] prefab, [S] suy ra, [?] chưa biết; giữ mục Gaps.

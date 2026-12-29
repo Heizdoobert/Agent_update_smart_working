@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from test_wpool import add, app, chief, config, got, hub, say  # noqa: F401
 from test_wsupervisor import out
 
@@ -61,10 +60,29 @@ def test_work_goes_back_with_a_reason_and_can_be_turned_down() -> None:
     assert "with the reason and the evidence" in team and "mended or turned down with a reason" in team
 
 
-@pytest.mark.parametrize("name", ["task-split", "code-mutation", "deep-recon"])
-def test_a_skill_stops_only_the_wrong_part(name: str) -> None:
-    text = (SKILLS / f"{name}.md").read_text(encoding="utf-8")
-    assert "không làm phần sai" in text and "Chỉ sai chi tiết" in text and ": dừng" not in text
+HARM = {"ops-guard", "release-hotfix", "git-flow", "flow-engine"}  # going on there may push, delete or change what runs
+
+
+def test_no_skill_stops_a_job_on_a_detail_unless_going_on_can_harm() -> None:
+    for name in HARM:
+        assert "dừng, không đoán" in (SKILLS / f"{name}.md").read_text(encoding="utf-8"), name
+    for path in SKILLS.glob("*.md"):
+        if path.stem in HARM:
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert "dừng, không đoán" not in text and "Dừng ngay" not in text, path.name
+        if "Brief sai" in text:
+            assert "bỏ phần sai" in text and "Sai chi tiết: vẫn làm" in text, path.name
+    assert "Sai chi tiết: vẫn làm" in (SKILLS / "pushback-protocol.md").read_text(encoding="utf-8")
+
+
+def test_the_protocol_skips_only_the_wrong_part() -> None:
+    assert "If only a detail is off, do the job and report it." in _wplaybook.PROTOCOL
+    assert "(delete, push, release, deploy, database, settings), a wrong brief means stop and push back" in _wplaybook.PROTOCOL
+    assert "never use --confirm or --force" in _wplaybook.PROTOCOL
+    assert "brief sai thì dừng và pushback" in (SKILLS / "pushback-protocol.md").read_text(encoding="utf-8")
+    assert "STOP" not in _wplaybook.PROTOCOL and "stop and say so" not in _wteam.ROLES["builder"].constraints
+    assert _wpool._alert(f"x\n{_wsuper.ALERT}\ny") and f"put {_wsuper.ALERT} alone on its own line" in _wplaybook.PROTOCOL
 
 
 def test_skills_leave_room_to_object_and_start_no_child() -> None:

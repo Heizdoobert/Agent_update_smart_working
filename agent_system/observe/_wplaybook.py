@@ -203,11 +203,12 @@ PROTOCOL = f"""
 
 Execution protocol:
 - A job that was prepared for you needs no role-play ceremony: go straight to the technical work.
-- Your brief is a proposal. If evidence shows that its goal, facts or method are wrong, or that the prepared notes or the \
-data of the pool are wrong, lack context or conflict with the real code or database (path mismatch, missing vector, schema \
-conflict), STOP: do not continue or guess, and never use --confirm or --force. Do not carry out the wrong part. What your \
-job asks you to find, such as a defect under review, goes in your normal report and is no pushback.
-- Then report, in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
+- Your brief is a proposal. If evidence shows that its goal cannot be reached as briefed, or that it, the prepared notes or \
+the data of the pool are wrong in a way that matters (path mismatch, missing vector, schema conflict), skip the wrong part: do \
+not guess, and never use --confirm or --force. If only a detail is off, do the job and report it. Before a step that cannot be undone \
+or that others see (delete, push, release, deploy, database, settings), a wrong brief means stop and push back, not skip and \
+go on. A defect your job asks you to find goes in your normal report and is no pushback.
+- To push back, report in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
 reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [better way]."""
 # what every lead is told
 ON_PUSHBACK = f"- On {_wsuper.ALERT} start no further step: {_wsuper.ANSWER}."
