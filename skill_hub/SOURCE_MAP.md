@@ -20,3 +20,4 @@ Where each skill comes from. Originals are read only. Upper case name, so it is 
 | tracking-check | `AF/tracking-core`, `blastdom-tracking` |
 | apk-reverse | `M/Ghost_melon/game_re_kit/SKILL.md`, `docs/PLAYBOOK.md`, `templates/deep_pass_brief.md` |
 | ops-guard | `MEM/k8s-access-via-bastion.md`, `few-manual-steps.md`; `V/agents/safety-rules.md` |
+| frontend-ui | `C/skills/noodle-interaction-design`, `noodle-make-interfaces-feel-better`, `noodle-react-best-practices`, `noodle-ts-best-practices` (own words). From `poteto/noodle` `.agents/skills` (MIT); upstream `wshobson/agents`, `jakubkrehel/make-interfaces-feel-better`, `vercel-labs/agent-skills` react-best-practices (each MIT) |

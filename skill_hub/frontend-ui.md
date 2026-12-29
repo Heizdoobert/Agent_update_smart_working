@@ -1,0 +1,17 @@
+# frontend-ui | builder | giao diện web, React, component, CSS, animation, UI polish | *.tsx *.jsx *.css *.html
+- Phạm vi: đúng START_BRIEF; không thêm file, tính năng, dependency, config ngoài brief.
+- Đọc code và mọi caller trước khi sửa; diff nhỏ nhất, theo style và thư viện project đang dùng.
+- Cấm tự thêm `--confirm` hoặc `--force`.
+- Brief sai, thiếu hoặc mâu thuẫn với code/design: dừng, không đoán; báo theo giao thức `PUSHBACK_ALERT`.
+- TypeScript: dữ liệu ngoài là `unknown`, validate ở biên; không `any`, không ép `as`; biến thể dùng discriminated union, switch đủ nhánh (`never`).
+- React: giá trị suy ra được thì tính khi render, không `useEffect` + state; việc do người dùng gây ra đặt trong event handler; reset state bằng `key`.
+- Tải: việc độc lập chạy `Promise.all`; import thẳng, tránh barrel; lazy load phần nặng ít dùng.
+- Render: chỉ memo khi việc tính đắt; update dựa trên state cũ dùng functional `setState`; điều kiện JSX dùng ternary nếu vế trái có thể là `0`.
+- Motion: phản hồi 100-150ms, toggle/dropdown 200-300ms, modal/trang 300-500ms; ưu tiên `transform`, `opacity`; ngắt được (CSS transition, không keyframes cho trạng thái tương tác).
+- Bắt buộc tôn trọng `prefers-reduced-motion`.
+- CSS: không `transition: all`; `will-change` chỉ khi thấy giật; nhấn nút `scale(0.96)`; exit nhẹ hơn enter.
+- Chi tiết: bo góc ngoài = bo trong + padding; vùng bấm tối thiểu 40×40px, không chồng nhau; số thay đổi dùng `tabular-nums`; heading `text-wrap: balance`; icon căn theo mắt.
+- Chạy typecheck, lint, test, build project nêu (CLAUDE.md, CONTRIBUTING, package.json) và trả kèm output.
+- Đổi UI: mở trên trình duyệt, kiểm trạng thái loading, rỗng, lỗi, bàn phím/focus; không mở được thì nói rõ chưa kiểm.
+- Không sửa, xoá, skip test để cho xanh; check chưa chạy hay fail: task chưa đóng.
+- Báo cáo: file:line đã đổi, lệnh đã chạy, exit code.
