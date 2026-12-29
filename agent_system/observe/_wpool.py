@@ -380,7 +380,9 @@ class Pool:
         if name.startswith("Stop") and isinstance(conv, Kid):
             self._watched = 0.0  # a pushback that its hook wrote is read before the end is told
         if name in ("Start", "SubagentStart"):  # a sub-agent is new, or (`Kid.wake`) goes on
-            conv.alert = conv.alert_id = ""
+            # not for a turn that the CLI opened by itself (`Live.wake`): nobody has answered the pushback
+            if not (isinstance(conv, Live) and getattr(conv, "asked", None) != conv.started):
+                conv.alert = conv.alert_id = ""
             if name == "Start":
                 self._run(conv)
             self._begin[self._key(conv)] = conv.items[-1] if conv.items else None

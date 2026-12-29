@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
+import pytest
 from test_wpool import add, app, chief, config, got, hub, say  # noqa: F401
 from test_wsupervisor import out
 
-from agent_system.observe import _wintop, _wplaybook, _wpool, _wsuper, _wteam, chat
+from agent_system.observe import _winboard, _wintop, _wplaybook, _wpool, _wsuper, _wteam, chat
 
 SKILLS = Path(__file__).resolve().parents[2] / "skill_hub"
 
@@ -89,3 +91,41 @@ def test_skills_leave_room_to_object_and_start_no_child() -> None:
     assert "bác một lỗi" in (SKILLS / "review-gate.md").read_text(encoding="utf-8")
     split = (SKILLS / "task-split.md").read_text(encoding="utf-8")
     assert "agent con" not in split and "giao agent" not in split
+
+
+@pytest.mark.parametrize("case", ["helper", "owed", "esc in the turn", "esc after the turn"])
+def test_a_pushback_of_a_lead_that_stays_busy_is_recorded_and_shown(hub: _wintop.App, case: str) -> None:  # noqa: F811
+    cos = add(hub)
+    say(hub, cos, "the goal")
+    cos.proc = cast(Any, object())  # Esc needs one; `pump` is off
+    if case == "owed":
+        cos.kid_ended()  # a helper has ended and the CLI has not answered that yet
+    else:
+        cos.kid("h")
+    cos.add(chat.Item("text", "PUSHBACK_ALERT\nthe brief is wrong -> a.py:1 -> do b"))
+    if case == "esc in the turn":
+        cos.stop()
+    cos.turn_done("")
+    if case == "esc after the turn":
+        cos.stop()
+    if case in ("helper", "owed"):
+        assert cos.busy
+    (run,) = hub.m.pool.runs.values()
+    assert run.alert_id and "do b" in run.alert
+
+    def shown() -> None:
+        (j,) = [j for j in hub.m.jobs() if j.conv is cos]
+        assert (j.alert_id, j.new, _winboard._sign(j)[2]) == (run.alert_id, True, "pushback")
+
+    shown()
+    cos.wake()  # the turn that the CLI opens by itself for the report of a helper; after Esc it is ended at once
+    cos.add(chat.Item("text", "noted"))
+    shown()
+    cos.turn_done("")
+    shown()
+
+
+def test_the_next_message_to_the_lead_takes_its_pushback_off(hub: _wintop.App) -> None:  # noqa: F811
+    cos = turn(hub, "PUSHBACK_ALERT\nwrong")
+    say(hub, cos, "go on anyway")
+    assert not cos.alert
