@@ -46,7 +46,7 @@ from agent_system.sdk.wizard import OnboardingWizard, _pascal_case
 FAKE_CMD = "/abs/agent-system"
 RULES_BEGIN_LINE = "<!-- agent-system:begin -->"
 RULES_END_LINE = "<!-- agent-system:end -->"
-INSTRUCTION_BYTES = 2292  # current behaviour: len((UNIVERSAL.strip() + "\n").encode("utf-8"))
+INSTRUCTION_BYTES = 2277  # current behaviour: len((UNIVERSAL.strip() + "\n").encode("utf-8"))
 
 MCP_FILES = {
     "agy": ".gemini/config/mcp_config.json",

@@ -21,13 +21,13 @@ from typing import IO, Any
 
 UNIVERSAL_SYSTEM_INSTRUCTION = """# Universal Agent Cognitive Operating Protocol
 
-All AI Agents working in this environment MUST strictly follow this Operating Protocol:
+Follow this operating protocol in this environment.
 
 ---
 
 ## 0. First-Time Workspace Bootstrap
 - Check if the current workspace contains `.agent/rules.md` or `agent_plugin.json`.
-- If missing, run `agent-system init --auto --root .` (or invoke MCP tool `agent_init_auto`) to scaffold Level 1 rules and semantic memory before performing any other task.
+- If both are missing and the task will change code in this workspace, run `agent-system init --auto --root .` (or invoke MCP tool `agent_init_auto`) first to scaffold Level 1 rules and semantic memory. Skip it for questions and read-only work.
 
 ## 1. Before Starting Any Work (Tra cứu trước khi làm)
 - Retrieve domain knowledge: Run `agent-system memory search --query "<keywords>" --top-k 3` (or invoke MCP `agent_memory_search`).
@@ -35,8 +35,7 @@ All AI Agents working in this environment MUST strictly follow this Operating Pr
 - Never guess APIs, dependencies, or conventions when context is already indexed.
 
 ## 2. Reasoning & Planning (Lập kế hoạch phi tuyến tính)
-- For non-trivial or multi-step tasks, synthesize optimal paths via A* or MCTS: Run `agent-system plan --initial state.json --goal-key <key>` (or invoke MCP `agent_plan`).
-- Maintain Directed Acyclic Graph (DAG) invariants; avoid rigid linear guesswork.
+- `agent-system plan --initial state.json --goal-key <key>` (or MCP `agent_plan`) searches a step order with A*/MCTS. Use it when the user asks for a generated plan or the task already has a state file.
 
 ## 3. In-Memory Self-Reflection & Static Audit (Thẩm định trước khi commit)
 - Before writing critical files or committing changes, audit artifacts through `agent-system critic --file <path>` (or invoke MCP `agent_critic`).
