@@ -93,7 +93,10 @@ def _case_deadline(target: str) -> float:
     return 5 if target == "scanner" else 2
 
 
-GROUP_LIMIT = 300  # seconds per target group, replay corpus included
+GROUP_LIMIT = 300  # seconds per target group, replay corpus included, start-up excluded
+# Wall-clock cap per target, start-up included (as in test_deep_fuzz_r6inst): without it
+# some 100 cases x STARTUP_LIMIT could run for close to an hour.
+TARGET_WALL_CAP = 1500.0
 REAP_LIMIT = 10  # seconds to wait for SIGKILL to take effect
 
 
@@ -116,16 +119,25 @@ def _kill_group(proc: subprocess.Popen) -> None:
         pytest.fail(f"could not reap worker pid {proc.pid} within {REAP_LIMIT}s")
 
 
-def _check_group(group_start: float, target: str, index: int) -> None:
-    if time.monotonic() - group_start > GROUP_LIMIT:
+def _record_startups(record_property, startups: list[float]) -> None:
+    record_property("startup_seconds",
+                    f"count={len(startups)} total={sum(startups):.2f} max={max(startups, default=0):.2f}")
+
+
+def _check_group(group_start: float, target: str, index: int, startups: list[float]) -> None:
+    elapsed = time.monotonic() - group_start
+    if elapsed > TARGET_WALL_CAP:
+        pytest.fail(f"WALL_CAP {target}: {elapsed:.1f}s elapsed (cap {TARGET_WALL_CAP}s) before case {index}")
+    if elapsed - sum(startups) > GROUP_LIMIT:
         pytest.fail(f"INCOMPLETE {target}: group deadline {GROUP_LIMIT}s exceeded before case {index}")
 
 
-def _run(target: str, case: dict, tmp_path: Path, index: int) -> dict:
+def _run(target: str, case: dict, tmp_path: Path, index: int, startups: list[float] | None = None) -> dict:
     deadline = _case_deadline(target)
     env = os.environ.copy()
     env["AGENT_SYSTEM_DB_DIR"] = str(tmp_path / "db")
     env["AGENT_SYSTEM_NO_EMBED"] = "1"
+    spawned = time.monotonic()
     proc = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--worker", target],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -157,6 +169,8 @@ def _run(target: str, case: dict, tmp_path: Path, index: int) -> dict:
         _finish_readers()
         _save_failure(target, case, tmp_path, index, "STARTUP: no READY within limit", returncode=proc.poll())
         pytest.fail(f"STARTUP {target} case {index}: worker not ready; reaped pid {proc.pid}")
+    if startups is not None:
+        startups.append(time.monotonic() - spawned)
 
     # Write stdin from a thread: a child that never reads must not block the parent on a full pipe.
     def _send() -> None:
@@ -223,47 +237,57 @@ def _generated(target: str, rng: random.Random, root: Path, index: int) -> dict:
 
 
 @pytest.mark.parametrize("target", ["mcp", "truncator", "scanner", "graph"])
-def test_corpus_replay(target: str, tmp_path: Path) -> None:
+def test_corpus_replay(target: str, tmp_path: Path, record_property) -> None:
     cases = json.loads(CORPUS.read_text(encoding="utf-8"))[target]
     assert cases, f"empty {target} corpus"
     group_start = time.monotonic()
-    for index, entry in enumerate(cases):
-        _check_group(group_start, target, index)
-        case = dict(entry)
-        if target == "mcp":
-            case["root"] = str(tmp_path)
-        if target == "scanner":
-            case["root"] = str(tmp_path / f"corpus_{index}")
-        _run(target, case, tmp_path, index)
+    startups: list[float] = []
+    try:
+        for index, entry in enumerate(cases):
+            _check_group(group_start, target, index, startups)
+            case = dict(entry)
+            if target == "mcp":
+                case["root"] = str(tmp_path)
+            if target == "scanner":
+                case["root"] = str(tmp_path / f"corpus_{index}")
+            _run(target, case, tmp_path, index, startups)
+    finally:
+        _record_startups(record_property, startups)
 
 
 @pytest.mark.parametrize("target", ["mcp", "truncator", "scanner", "graph"])
-def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
+def test_seeded_fuzz(target: str, tmp_path: Path, record_property) -> None:
     # Replay here too, so -k selection and test ordering cannot skip the corpus.
     # The corpus replay counts against the same group budget as the generated cases:
     # previously it had no aggregate limit, so a stalled mcp corpus could run for minutes.
     group_start = time.monotonic()
-    for index, entry in enumerate(json.loads(CORPUS.read_text(encoding="utf-8"))[target]):
-        _check_group(group_start, target, index)
-        case = dict(entry)
-        if target == "mcp":
-            case["root"] = str(tmp_path)
-        if target == "scanner":
-            case["root"] = str(tmp_path / f"seeded_corpus_{index}")
-        _run(target, case, tmp_path, -index - 1)
+    startups: list[float] = []
+    try:
+        for index, entry in enumerate(json.loads(CORPUS.read_text(encoding="utf-8"))[target]):
+            _check_group(group_start, target, index, startups)
+            case = dict(entry)
+            if target == "mcp":
+                case["root"] = str(tmp_path)
+            if target == "scanner":
+                case["root"] = str(tmp_path / f"seeded_corpus_{index}")
+            _run(target, case, tmp_path, -index - 1, startups)
 
-    rng = random.Random(SEED + ["mcp", "truncator", "scanner", "graph"].index(target))
-    batch_start = group_start
-    batch_size = 5 if target == "scanner" else 10
-    for index in range(100):
-        if index % batch_size == 0:
-            batch_start = time.monotonic()
-        remaining = min(GROUP_LIMIT - (time.monotonic() - group_start),
-                        30 - (time.monotonic() - batch_start))
-        if remaining < _case_deadline(target):
-            pytest.fail(f"INCOMPLETE {target}: group or batch deadline before case {index}")
-        case = _generated(target, rng, tmp_path, index)
-        _run(target, case, tmp_path, index)
+        rng = random.Random(SEED + ["mcp", "truncator", "scanner", "graph"].index(target))
+        batch_start, batch_first = group_start, 0  # batch_first: index into startups where the batch begins
+        batch_size = 5 if target == "scanner" else 10
+        for index in range(100):
+            if index % batch_size == 0:
+                batch_start, batch_first = time.monotonic(), len(startups)
+            _check_group(group_start, target, index, startups)
+            now = time.monotonic()
+            remaining = min(GROUP_LIMIT - (now - group_start - sum(startups)),
+                            30 - (now - batch_start - sum(startups[batch_first:])))
+            if remaining < _case_deadline(target):
+                pytest.fail(f"INCOMPLETE {target}: group or batch deadline before case {index}")
+            case = _generated(target, rng, tmp_path, index)
+            _run(target, case, tmp_path, index, startups)
+    finally:
+        _record_startups(record_property, startups)
 
 
 def test_timeout_probe_reaps_child(tmp_path: Path) -> None:
