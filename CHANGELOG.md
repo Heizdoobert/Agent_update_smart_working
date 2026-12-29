@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - agent-top: Ctrl+] in the screen of a background session leaves it for good, instead of keeping a second view of it open.
 
 ### Added
-- `install.sh` installs the `symbols` extra (tree-sitter), so the grep symbol hook also covers ts, js, go and cs on a fresh machine. If that fails, for example offline, the install goes on and says so.
+- `install.sh` installs the `symbols` extra (tree-sitter) and downloads its grammars, so the grep symbol hook also covers ts, js, go and cs on a fresh machine. If that fails, for example offline, the install goes on and says so.
 - agent-top: Dr. Eggbot prepares every prompt for a sub-agent in a Claude session of agent-top, also in playbooks, in a conversation without a team, and follow-ups to a sub-agent. Each one costs one more run (at most 180 s and $0.50); switch him off in BINDING.
 - agent-top: sub-agents of Claude sessions without a team share the pool. Their results are kept there, and a prompt names the newest ones without their text. With two hooks in the settings of Claude (see README) this and Dr. Eggbot hold for every Claude session, also outside of agent-top.
 - agent-top, BINDING: typing searches the models of the platform. The first one found is marked, Enter takes it, Esc clears the search.
