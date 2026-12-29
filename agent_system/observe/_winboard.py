@@ -6,6 +6,7 @@ the cursor position, the page size and, when nothing is selected, the automatic 
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import json
@@ -13,11 +14,11 @@ import re
 import shlex
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
-from agent_system.observe import _wrole, chat
+from agent_system.observe import _wrole, chat, top
 from agent_system.observe._wrole import GROUPS, TIERS
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -62,7 +63,7 @@ class Part:
 
 @dataclasses.dataclass
 class Picker:
-    tab: str = "new"  # new | switch
+    tab: str = "new"  # new | switch | tune (model and effort of one target)
     field: int = 0  # 0 platform, 1 model, 2 folder
     platforms: list[tuple[str, str | None]] = dataclasses.field(default_factory=list)  # name, why it is unavailable
     platform: int = 0
@@ -71,6 +72,11 @@ class Picker:
     folder: str = ""
     open: list[str] = dataclasses.field(default_factory=list)  # labels of the open targets
     row: int = 0
+    # of "tune": `models` and `row` are its list, `efforts` is empty where there is no such setting
+    who: str = ""
+    efforts: list[str] = dataclasses.field(default_factory=list)
+    effort: int = 0
+    apply: Callable[[int, int], None] = lambda row, effort: None
 
 
 class Job(Protocol):
@@ -101,6 +107,7 @@ class Job(Protocol):
 
 
 class App(Protocol):
+    header_width: int  # columns that `header` may take
     v: View
     page: int
     panel_scroll: int
@@ -380,6 +387,41 @@ def _cut(text: str, width: int) -> str:
     return text if wid(text) <= width else clip(text, width - 1) + "…"
 
 
+def _arg(args: Sequence[str], name: str) -> str:
+    return args[args.index(name) + 1] if name in args[:-1] else ""
+
+
+def model_of(conv: object) -> str:
+    """What the CLI reports, else what was asked for, else "default"."""
+    said = str(getattr(conv, "model", "") or "")
+    if not said:
+        if root := getattr(conv, "root", None):  # a sub-agent: its definition names its model
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                said = str(json.loads(_arg(root.extra, "--agents"))[getattr(conv, "role", "")]["model"])
+        else:
+            said = _arg(getattr(conv, "extra", []), "--model")
+    return short_model(said)
+
+
+def short_model(name: str) -> str:
+    """Without "claude-" and the date: the version stays, and a narrow line has room for the folder."""
+    return re.sub(r"^claude-|-20\d{6}$", "", clean(name)) or "default"
+
+
+def setup_of(model: str, effort: str) -> str:
+    return f"{'model default' if model == 'default' else model} · effort {clean(effort) or 'default'}"
+
+
+def tail(path: str, width: int) -> str:
+    """A folder cut from the left, so that its last parts stay."""
+    path = clean(top._tilde(path)) if path else "default"
+    if wid(path) <= width:
+        return path
+    while path and wid(path) >= width:
+        path = path[1:]
+    return "…" + path
+
+
 def _width(segs: Line) -> int:
     return sum(wid(clean(t)) for t, _ in segs)
 
@@ -404,6 +446,8 @@ def _sign(j: Job) -> tuple[str, str, str]:
     """Sign, colour and word of a job's state; the sign always repeats the colour."""
     if j.needs_you:
         return "!", "orange", "needs you"
+    if getattr(j, "alert", ""):  # before "done": a pushback is no good end. Not `needs_you`, which offers [Y] Merge
+        return "!", "red", "pushback"
     if j.state == "failed":
         return "-", "red", "failed"
     if j.state == "stale" or (j.state == "running" and j.quiet is not None):
@@ -535,6 +579,10 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
         left = c.put(y, left, [(f" · {row.where}", "comment" + bg)], tx)
     if j.needs_you:
         what: Line = [(f"needs you: {j.needs_you if isinstance(j.needs_you, str) else j.now}", "orange")]
+    elif alert := getattr(j, "alert", ""):
+        ids = " ".join(filter(None, (getattr(j, "alert_id", ""), getattr(j, "brief", ""))))
+        reason = next((ln.strip() for ln in alert.split("\n") if ln.strip() and "PUSHBACK_ALERT" not in ln), "")
+        what = [(f"PUSHBACK_ALERT {ids} ", "red"), (reason, "red")]
     elif j.state in FINISHED:
         what = [("result: " if j.result else word, "comment"), (j.result, "red" if j.state == "failed" else "")]
     elif turn:
@@ -551,7 +599,8 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     if lines < 2:
         said = "".join(t for t, _ in what).split("\n")[0].removeprefix("now: ").removeprefix("result: ")
         if said and tx - left >= ROOM:
-            c.put(y, left, [(f" · {said}", ("orange" if j.needs_you else "comment") + bg)], tx)
+            tint = "orange" if j.needs_you else "red" if getattr(j, "alert", "") else "comment"
+            c.put(y, left, [(f" · {said}", tint + bg)], tx)
         return
     if ctx and width < 100:
         c.put(y + 1, end - len(ctx), [(ctx, "comment" + bg)], end)
@@ -748,10 +797,13 @@ def _prompt(text: str, width: int, who: str) -> list[Line]:
     return [[], *([(f"{who} > " if i == 0 else " " * (len(who) + 3), "pinkb"), *ln] for i, ln in enumerate(body)), []]
 
 
-def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str) -> list[list[Line]]:
-    """Line lists in order, mostly the cached ones: only what is visible gets copied."""
+def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str, role: str = "") -> list[list[Line]]:
+    """Line lists in order, mostly the cached ones: only what is visible gets copied.
+
+    With a `role`, what was said at a known time has `[HH:MM] sender ➔ receiver:` above it."""
     out: list[list[Line]] = []
     run: list[chat.Item] = []
+    said = ""  # the last of those headers
 
     def flush() -> None:
         if run:
@@ -769,7 +821,15 @@ def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str)
             continue  # a block that has not streamed yet
         else:
             flush()
-            out.append(_prompt(it.text, width, who) if it.kind == "user" else it.lines(width, False))
+            block = _prompt(it.text, width, who) if it.kind == "user" else it.lines(width, False)
+            if role and it.kind in ("user", "text") and (at := it.__dict__.get("at")):
+                asks = "lead" if who == "task" else who
+                sender, to = (asks, role) if it.kind == "user" else (role, asks)
+                head = f"[{time.strftime('%H:%M', time.localtime(at))}] {sender} ➔ {to}:"
+                if head != said:
+                    said, cut = head, int(it.kind == "user")  # below the empty row of a prompt
+                    block = [*block[:cut], [(head, "cyanb")], *block[cut:]]
+            out.append(block)
     flush()
     return out
 
@@ -843,8 +903,12 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     return min(len(parts), 7) + 2
 
 
-def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: int, height: int) -> None:
-    """The screen of one session: a line that names it, what was said, and at the end what is said now."""
+def _conversation(
+    c: _Canvas, app: App, job: Job | None, y: int, x: int, width: int, height: int, role: str = "", extra: Sequence[Line] = ()
+) -> None:
+    """The screen of one session: a line that names it, what was said, and at the end what is said now.
+
+    With a `role` it is its chat in the hub: the lines `extra` stand at the end, and Esc is not for the session."""
     v = app.v
     end = x + width
     if not job:
@@ -886,12 +950,16 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
         if not tools:
             blocks.append([[("no tool calls yet", "comment")]])
     else:
-        blocks = _chat_blocks(items, width, v.expand, "task" if job.depth else "you")  # a helper's prompt is its parent's
+        who = "task" if job.depth else "you"  # a helper's prompt is its parent's
+        blocks = _chat_blocks(items, width, v.expand, who, role)
         if not items:
-            blocks.append([[("Nothing said yet. Type below and press Enter.", "comment")]])
+            blocks.append([[("Nothing said yet." + ("" if role else " Type below and press Enter."), "comment")]])
+        if extra:
+            blocks.append(list(extra))
         if conv and conv.state == "running" and conv.started:
             spin = "|/-\\"[frame_of(v.tick) % 4]  # the console fonts lack the round ones
-            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}  (Esc interrupts)", "green")]])
+            esc = "" if role else "  (Esc interrupts)"
+            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}{esc}", "green")]])
     fixed = sum(map(len, blocks))
     total = fixed + len(tools)
     key = (job.id, app.steps_view, width, v.expand)
@@ -957,10 +1025,21 @@ def _row_text(para: str, a: int, b: int) -> str:
     return clean(para[a:b].replace("\t", " "))
 
 
+def _visible(line: str) -> str:
+    """A request is shown as it will run: what `chat.clean` would swallow whole (escape sequences) stays readable."""
+    return line.removesuffix("\r").replace("\x1b", "␛").replace("\r", "␍")
+
+
+# default-ignorable or blank, yet "printable" for Python: variation selectors, fillers, the empty Braille pattern
+_UNSEEN = re.compile(r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+
+
 def _reveal(line: str) -> str:
     """A permission request hides nothing: what `clean` would drop is named instead."""
     return "".join(
-        "    " if ch == "\t" else ch if ch.isprintable() or unicodedata.category(ch) == "Zs" else f"<U+{ord(ch):04X}>" for ch in line
+        "    " if ch == "\t"
+        else ch if (ch.isprintable() or unicodedata.category(ch) == "Zs") and not _UNSEEN.match(ch) else f"<U+{ord(ch):04X}>"
+        for ch in line
     )
 
 
@@ -985,6 +1064,19 @@ def _panel_rows(p: Panel, width: int) -> list[str]:
 
 def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     w = c.w
+    if p.tab == "tune":
+        hint = "   ".join(["Esc close", "Enter apply", "↑↓ model", *(["←→ effort"] if p.efforts else [])])
+        c.box(y, 0, height, w, "purple", [(_cut(f"model of {p.who}", w - 8), "pinkb")], [(hint, "comment")])
+        body = height - 3  # the last line is for the effort, or says that there is none
+        first = max(0, min(p.row - body // 2, len(p.models) - body))
+        for i, name in enumerate(p.models[first : first + body], first):
+            arrow = ("> " if i == p.row else "  ", "pinkb")
+            c.put(y + 1 + i - first, 2, [arrow, (clean(name), "cyanb" if i == p.row else "")], w - 2)
+        if p.efforts:
+            c.put(y + height - 2, 2, [("effort   ", "purple"), (f"< {p.efforts[p.effort]} >", "cyanb")], w - 2)
+        else:
+            c.put(y + height - 2, 2, [("effort   ", "purple"), ("this platform has none: model only", "comment")], w - 2)
+        return
     keys = ["↑↓ field", "←→ change", "type to edit", "↑ to the tabs"] if p.tab == "new" else ["↑↓ select", "↑ to the tabs"]
     entries = ["Esc close", "Enter choose", *keys, "/team: the roles"]
     while len("   ".join(entries)) > w - 8:
@@ -1054,7 +1146,7 @@ def _completion(c: _Canvas, app: App, hits: Sequence[tuple[str, str]], y: int, h
             c.raw(y + i - first, 0, " " * c.w, "base_row")
         segs: Line = [
             ("> " if me else "  ", "pinkb"),
-            (name if name.startswith("@") else f"/{name}", "cyanb" if me else "cyan"),
+            (name if name.startswith("@") or name.endswith("/") else f"/{name}", "cyanb" if me else "cyan"),
             (f"  {about}", "comment"),
         ]
         c.put(y + i - first, 1, segs, c.w - 1, "_row" if me else "")
@@ -1083,8 +1175,8 @@ def columns(w: int, low: bool = False) -> tuple[int, int, int]:
     BINDING does not fit beside the rest in a low window."""
     if w < WIDE:
         return 0, w, 0
-    left, right = (36, 32) if w >= 150 else (31, 28 if w >= 120 else 0)
-    right = 0 if low else right
+    left = max(26, w * 20 // 100)  # 20% and 22%, but never less than their rows need
+    right = max(28, w * 22 // 100) if w >= 120 and not low else 0
     return left + 1, w - left - 1 - (right + 1 if right else 0), right
 
 

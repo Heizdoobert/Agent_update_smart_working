@@ -811,6 +811,8 @@ def test_plan_steps_carry_action_name_and_post_state_params(server: MCPServer) -
 
 CTX_KEYS = {"goal", "detail_level", "memories", "matched_skills", "budget_info"}
 EXPANDED_BUDGET = 49152
+CTX_BUDGET = 9216  # retrieval payload cap
+CTX_ITEM = 3072  # retrieval item cap
 
 
 def _ctx(srv: MCPServer, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -829,7 +831,7 @@ def test_context_minimal_payload_exact_with_budget_info(server: MCPServer) -> No
         "detail_level": "expanded",
         "memories": [],
         "matched_skills": [],
-        "budget_info": {"bytes_used": 89, "budget_bytes": EXPANDED_BUDGET},
+        "budget_info": {"bytes_used": 89, "budget_bytes": CTX_BUDGET},
     }
 
 
@@ -863,7 +865,7 @@ def test_context_budget_info_matches_content_bytes(server: MCPServer) -> None:
     content = {k: v for k, v in payload.items() if k != "budget_info"}
     assert set(payload) == CTX_KEYS
     assert payload["budget_info"]["bytes_used"] == len(json.dumps(content, ensure_ascii=False).encode("utf-8"))
-    assert payload["budget_info"]["budget_bytes"] == EXPANDED_BUDGET
+    assert payload["budget_info"]["budget_bytes"] == CTX_BUDGET
 
 
 def test_context_root_empty_string_falls_back_to_server_root(server: MCPServer) -> None:
@@ -994,7 +996,7 @@ def test_context_memory_item_payload_has_exact_keys(server: MCPServer) -> None:
 def test_context_oversized_goal_is_cut_and_memories_stay(server: MCPServer) -> None:
     _ok(server, "agent_memory_index", {"text": "deploy alpha", "task_id": "a1"})
     text = _ok(server, "agent_context_prepare", {"goal": "deploy " * 9000})
-    assert len(text.encode("utf-8")) <= EXPANDED_BUDGET
+    assert len(text.encode("utf-8")) <= CTX_BUDGET
     payload = json.loads(text)
     assert set(payload) == CTX_KEYS
     assert payload["goal"].endswith("[TRUNCATED]")
@@ -1021,7 +1023,7 @@ def test_context_oversize_memories_and_skills_keep_rank_two(
     monkeypatch.setattr(CognitiveToolsDispatcher, "_match_skills", lambda *a, **k: [dict(s) for s in skills])
     goal = filler.join("g" * 30000)
     text = _ok(server, "agent_context_prepare", {"goal": goal})
-    assert len(text.encode("utf-8")) <= EXPANDED_BUDGET
+    assert len(text.encode("utf-8")) <= CTX_BUDGET
     payload = json.loads(text)
     assert set(payload) == CTX_KEYS  # the generic truncator did not run
     assert seen["query"] == goal and seen["max_bytes"] == sys.maxsize
@@ -1029,9 +1031,14 @@ def test_context_oversize_memories_and_skills_keep_rank_two(
     assert [s["name"] for s in payload["matched_skills"]] == ["s1", "s2", "s3", "s4", "s5"]
     texts = [m["content"] for m in payload["memories"]] + [s["instructions"] for s in payload["matched_skills"]]
     assert all("[TRUNCATED]" in t for t in texts)
-    assert len(text.encode("utf-8")) > EXPANDED_BUDGET * 0.9  # the room is used
+    assert all(_size(i) <= CTX_ITEM for i in [*payload["memories"], *payload["matched_skills"]])
+    assert len(text.encode("utf-8")) > CTX_BUDGET * 0.9  # the room is used
     content = {k: v for k, v in payload.items() if k != "budget_info"}
     assert payload["budget_info"]["bytes_used"] == len(json.dumps(content, ensure_ascii=False).encode("utf-8"))
+
+
+def _size(item: Any) -> int:
+    return len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
 
 
 def _prepare(
@@ -1041,7 +1048,7 @@ def _prepare(
     monkeypatch.setattr(SemanticMemory, "search", lambda *a, **k: hits)
     monkeypatch.setattr(CognitiveToolsDispatcher, "_match_skills", lambda *a, **k: [dict(x) for x in skills])
     text = _ok(server, "agent_context_prepare", {"goal": goal})
-    assert len(text.encode("utf-8")) <= EXPANDED_BUDGET
+    assert len(text.encode("utf-8")) <= CTX_BUDGET
     payload = json.loads(text)
     assert set(payload) == CTX_KEYS
     content = {k: v for k, v in payload.items() if k != "budget_info"}
@@ -1065,7 +1072,7 @@ def test_context_memories_of_escapes_are_cut_not_dropped(server: MCPServer, monk
 
 
 def test_context_payload_that_fits_is_not_cut(server: MCPServer, monkeypatch: pytest.MonkeyPatch) -> None:
-    lint = "\n".join(json.dumps({"code": "E501", "line": n, "msg": "line too long"}) for n in range(120))
+    lint = "\n".join(json.dumps({"code": "E501", "line": n, "msg": "line too long"}) for n in range(24))
     hits = [_hit(i, f"note {i}\n\n[PARENT TRACE t]\n{lint}") for i in range(1, 6)]
     memories = _prepare(server, monkeypatch, hits, [])["memories"]
     assert [m["content"] for m in memories] == [hits[i].content for i in (0, 2, 3, 4, 1)]
@@ -1091,8 +1098,8 @@ def test_context_oversize_list_field_does_not_empty_the_texts(
 @pytest.mark.parametrize(
     "skills",
     [
-        [_skill(1, "y" * 15000), *(_skill(i, "y" * 500) for i in range(2, 6))],
-        [_skill(i, "y", "d" * 6000) for i in range(1, 6)],
+        [_skill(1, "y" * 2900), *(_skill(i, "y" * 500) for i in range(2, 6))],
+        [_skill(i, "y", "d" * 1600) for i in range(1, 6)],
     ],
     ids=["one-big-instructions", "big-descriptions"],
 )
@@ -1105,30 +1112,33 @@ def test_context_skills_that_fit_are_not_cut(
 def test_context_what_small_items_do_not_use_goes_to_the_big_one(
     server: MCPServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    skills = [_skill(1, "y" * 90000), *(_skill(i, "y" * 500) for i in range(2, 6))]
+    # one big item alone cannot pass the item cap, so three share what the two small ones leave
+    skills = [*(_skill(i, "y" * 90000) for i in range(1, 4)), *(_skill(i, "y" * 500) for i in range(4, 6))]
     payload = _prepare(server, monkeypatch, [], skills)
-    assert payload["matched_skills"][1:] == skills[1:]
-    assert payload["matched_skills"][0]["instructions"].endswith("[TRUNCATED]")
-    assert payload["budget_info"]["bytes_used"] > EXPANDED_BUDGET - 500
+    assert payload["matched_skills"][3:] == skills[3:]
+    for big in payload["matched_skills"][:3]:
+        assert big["instructions"].endswith("[TRUNCATED]")
+        assert CTX_BUDGET // 5 < _size(big) <= CTX_ITEM  # more than an equal fifth
+    assert payload["budget_info"]["bytes_used"] > CTX_BUDGET - 500
 
 
 def test_context_long_ids_beside_content_cut_every_field_and_keep_it(
     server: MCPServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hits = [_hit(i, "a" * 4014, source_task_id="t" * 1501, source_issue_key="k" * 1501) for i in range(1, 6)]
+    hits = [_hit(i, "a" * 4014, source_task_id="t" * 151, source_issue_key="k" * 151) for i in range(1, 6)]
     payload = _prepare(server, monkeypatch, hits, [_skill(i, "y" * 9216) for i in range(1, 6)])
     for m in payload["memories"]:
         assert m["content"].startswith("a") and m["content"].endswith("[TRUNCATED]")
-        assert (m["source_task_id"], m["source_issue_key"]) == ("t" * 1501, "k" * 1501)  # smaller than a share
-    assert payload["budget_info"]["bytes_used"] > EXPANDED_BUDGET - 500
+        assert (m["source_task_id"], m["source_issue_key"]) == ("t" * 151, "k" * 151)  # smaller than a share
+    assert payload["budget_info"]["bytes_used"] > CTX_BUDGET - 500
 
 
 def test_context_cut_uses_the_room_when_only_the_tail_escapes(
     server: MCPServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    payload = _prepare(server, monkeypatch, [_hit(1, "x" * 30000 + "\x01" * 30000)], [])
+    payload = _prepare(server, monkeypatch, [_hit(1, "x" * 1500 + "\x01" * 30000)], [])
     assert payload["memories"][0]["content"].endswith("[TRUNCATED]")
-    assert payload["budget_info"]["bytes_used"] > EXPANDED_BUDGET - 500
+    assert CTX_ITEM - 50 < _size(payload["memories"][0]) <= CTX_ITEM  # one item: its cap is the room
 
 
 def test_context_fuzz_sizes_and_escapes_drops_no_item(server: MCPServer, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1155,13 +1165,16 @@ def test_context_fuzz_sizes_and_escapes_drops_no_item(server: MCPServer, monkeyp
         assert all(by_id[h.item_id.split("-")[0]]["content"] for h in hits if h.content)
         assert [x["name"] for x in payload["matched_skills"]] == [x["name"] for x in skills]
         assert all(x["instructions"] for x, y in zip(payload["matched_skills"], skills) if y["instructions"])
-        if "[TRUNCATED]" in json.dumps([payload["memories"], payload["matched_skills"]]):
-            assert payload["budget_info"]["bytes_used"] > EXPANDED_BUDGET * 0.9
+        items = [*payload["memories"], *payload["matched_skills"]]
+        assert all(_size(i) <= CTX_ITEM for i in items)
+        cut = [i for i in items if "[TRUNCATED]" in json.dumps(i)]
+        if cut and payload["budget_info"]["bytes_used"] <= CTX_BUDGET * 0.9:
+            assert all(_size(i) > CTX_ITEM * 0.9 for i in cut)  # cut by the item cap alone, which is used
 
 
-def test_context_summary_budget_is_also_48k(server: MCPServer) -> None:
+def test_context_summary_budget_is_also_9k(server: MCPServer) -> None:
     payload = _ctx(server, {"goal": "hello world", "detail_level": "summary"})
-    assert payload["budget_info"]["budget_bytes"] == EXPANDED_BUDGET
+    assert payload["budget_info"]["budget_bytes"] == CTX_BUDGET
 
 
 def test_dispatcher_budget_defaults_current_behaviour() -> None:

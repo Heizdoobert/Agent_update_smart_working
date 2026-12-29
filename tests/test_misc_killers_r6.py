@@ -704,9 +704,9 @@ def test_index_defaults_task_id_and_drops_empty_issue_key(server: MCPServer) -> 
 
 def test_index_truncates_text_to_4096_bytes(server: MCPServer) -> None:
     _text(server, "agent_memory_index", {"text": "omega " + "q" * 6000})
-    rows = _search(server, query="omega", top_k=1)
+    rows = SemanticMemory(store=server.tools.store).search("omega", top_k=1, max_bytes=10**6)  # egress caps at 3072
     assert len(rows) == 1
-    body = rows[0]["content"]
+    body = rows[0].content
     assert body.endswith("\n... [TRUNCATED]")
     assert len(body.encode("utf-8")) <= 4096 + len("\n... [TRUNCATED]")
     assert len(body.encode("utf-8")) > 4000
@@ -758,8 +758,9 @@ def test_search_low_rank_items_are_clamped_to_insight_size(server: MCPServer) ->
         _text(server, "agent_memory_index", {"text": f"mu clamp {i} " + "w" * 400})
     rows = _search(server, query="mu", top_k=10)
     assert len(rows) == 6
-    assert [len(r["content"]) for r in rows[3:]] == [200, 200, 200]
-    assert all(len(r["content"]) > 200 for r in rows[:3])
+    # sandwich order: ranks 1, 3, 4, 5, 6, 2
+    assert [len(r["content"]) for r in rows[2:5]] == [200, 200, 200]
+    assert all(len(r["content"]) > 200 for r in [*rows[:2], rows[5]])
 
 
 def test_recipe_record_and_get_exact_messages(server: MCPServer) -> None:

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 import uuid
 from typing import Any
 
-from agent_system.core.truncator import ContextBudget, StructuralTruncator
+from agent_system.core.truncator import ContextBudget, StructuralTruncator, _fit, sandwich
 from agent_system.mcp.handlers.base import HandlerBase
 from agent_system.memory.episodic import EpisodicMemory
 from agent_system.memory.semantic import SemanticMemory, checkout_of, git_toplevel
@@ -28,10 +29,12 @@ class MemoryHandlers(HandlerBase):
             category=category,
             top_k=top_k,
             expand_parents=expand_parents,
-            max_bytes=ContextBudget.MCP_EXPANDED_BYTES,
+            max_bytes=sys.maxsize,  # no cut in search: it would drop low ranks; cut below instead
+            deep=args.get("deep") is True,
             **self._memory_scope(self.root_path, args),
         )
-        return [self._memory_item_payload(r) for r in results]
+        items = sandwich([self._memory_item_payload(r) for r in results])
+        return _fit(items, ContextBudget.RETRIEVAL_PAYLOAD_BYTES - 2 * len(items))  # 2: ", " and the brackets
 
     def _tool_agent_memory_index(self, args: dict[str, Any]) -> str:
         text = StructuralTruncator.truncate_text(str(args.get("text", "")), max_bytes=4096)
@@ -63,4 +66,6 @@ class MemoryHandlers(HandlerBase):
             store=self.store, checkout=checkout_of(self.root_path), any_checkout=git_toplevel(self.root_path) is None
         )
         found = memory.lookup_recipe(key)
-        return found["recipe"] if found else f"No recipe found for key '{key}'."
+        if not found:
+            return f"No recipe found for key '{key}'."
+        return StructuralTruncator.truncate_payload(found["recipe"], max_bytes=ContextBudget.RETRIEVAL_ITEM_BYTES)

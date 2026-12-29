@@ -25,6 +25,7 @@ from agent_system.observe import chat
 CAP = 100_000  # names kept per folder
 GIT_BYTES = 16 << 20  # read from git at most
 SECS = 4.0  # for git, and again for the walk
+DIR_SCAN = 10_000  # entries of one folder that Tab reads
 STALE = 5.0  # a list older than this is loaded again when asked for
 FOLDERS = 8  # lists kept
 SKIP = {".git", "node_modules", "__pycache__", ".venv"}
@@ -56,6 +57,33 @@ def insert(buf: str, span: tuple[int, int], path: str) -> tuple[str, int]:
     start, end = span
     new = f"@{path} " if _BARE.fullmatch(path) else f'@"{path}" '
     return buf[:start] + new + buf[end:].removeprefix(" "), start + len(new)
+
+
+# ---- a typed directory path -------------------------------------------------
+
+
+def dirs(cwd: str, typed: str) -> tuple[str, str, list[str]]:
+    """What Tab makes of a typed path, as a shell does: (the new path, its part before the last name, the folders to choose from)."""
+    if typed == "~":
+        return "~/", "~/", []
+    cut = max(typed.rfind("/"), typed.rfind(os.sep)) + 1
+    head, part = typed[:cut], typed[cut:]
+    found: list[str] = []
+    full = False
+    with contextlib.suppress(OSError, ValueError), os.scandir(os.path.join(cwd, os.path.expanduser(head or "."))) as entries:
+        for i, e in enumerate(entries):
+            if i >= DIR_SCAN:
+                full = True
+                break
+            if e.name.startswith(part) and (part.startswith(".") or not e.name.startswith(".")):
+                with contextlib.suppress(OSError):
+                    if e.is_dir():
+                        found.append(e.name + "/")
+    if not found or full:  # of a part of the folder no common start is known
+        return typed, head, sorted(found)
+    if len(found) == 1:
+        return head + found[0], head, []
+    return head + os.path.commonprefix(found), head, sorted(found)
 
 
 # ---- ranking ----------------------------------------------------------------

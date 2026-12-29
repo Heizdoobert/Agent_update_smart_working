@@ -1,0 +1,1220 @@
+"""The link to the Supervisor: a START_BRIEF comes in from its uid only, a PUSHBACK_ALERT goes out before anything cuts it.
+
+No test can chown: the uid that the inbox expects is set to our own (genuine) or another one (forged). What the kernel does
+with a real second uid is not tested here.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import signal
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+if sys.platform != "win32":
+    import fcntl
+from test_wpool import KEY, add, app, chief, config, end, got, hub, job, press, say  # noqa: F401
+
+from agent_system.observe import _wclaude, _whub, _winboard, _winlive, _wintop, _wpool, _wsuper, _wteam, _wteamrun, _wtrans, chat, top
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: intake is off on Windows")
+linux = pytest.mark.skipif(sys.platform != "linux", reason="intake needs /proc to see the mount of a file")
+
+BRIEF = "START_BRIEF\nship the Việt release\n"
+OWN = "START_BRIEF SB-7\nship\n"
+PUMP = _winlive.Live.pump  # the real one: the fixture `hub` replaces it
+
+
+def link(hub: _wintop.App, uid: int | None = None) -> Path:  # noqa: F811
+    """The inbox of the work folder, as the Supervisor set it up."""
+    hub.m.pool.inbox.uid = os.getuid() if uid is None else uid
+    box = Path(_wpool.where(hub.v.cwd), "inbox")
+    box.mkdir(parents=True, exist_ok=True)
+    box.chmod(0o755)
+    return box
+
+
+def drop(box: Path, name: str = "1.md", text: str = BRIEF, mode: int = 0o644) -> Path:
+    path = box / name
+    path.write_bytes(text.encode())
+    path.chmod(mode)
+    return path
+
+
+def peek(hub: _wintop.App) -> None:  # noqa: F811
+    """One look at the inbox: what is new is asked for, nothing is approved."""
+    hub.m.pool.inbox.looked = 0.0
+    hub.pump()
+
+
+def asked(hub: _wintop.App) -> list[_winlive.Ask]:  # noqa: F811
+    return [a for r in hub.m.roots for a in r.asks if a.held]
+
+
+def show(hub: _wintop.App, late: float = 1.0) -> None:  # noqa: F811
+    """The user is in the Supervisor session and has had the request on the screen for `late` seconds, scrolled to its end."""
+    sup = hub.supervisor()
+    assert sup
+    if hub.v.target != sup.id or not hub.v.chat:
+        hub.enter(sup.id)
+    hub.draw(45, 160)
+    assert hub.current_ask(), "nothing waits for the user"
+    for _ in range(20):
+        if not hub._ask_end:
+            press(hub, "PGDN")
+            hub.draw(45, 160)
+    assert hub._ask_end
+    hub._ask_at = time.monotonic() - late  # type: ignore[assignment]
+
+
+def choose(hub: _wintop.App, *keys: str, late: float = 1.0) -> None:  # noqa: F811
+    """Real keys on the request that is shown: DOWN, Enter approves; Enter alone denies."""
+    show(hub, late)
+    hub._entered = 0.0
+    for k in keys:
+        press(hub, k)
+        hub.draw(45, 160)
+
+
+def approve(hub: _wintop.App) -> None:  # noqa: F811
+    """Approve all that waits, and go back to the screen that was there."""
+    back = hub.v.target if hub.v.chat else ""
+    for _ in list(asked(hub)):
+        choose(hub, "DOWN", "ENTER")
+    if asked(hub):
+        raise AssertionError(f"not approved: {hub.v.msg}")
+    if (hub.v.target if hub.v.chat else "") != back:
+        hub.enter(back)
+
+
+def look(hub: _wintop.App) -> None:  # noqa: F811
+    peek(hub)
+    approve(hub)
+
+
+def taken(hub: _wintop.App, conv: _winlive.Live) -> None:  # noqa: F811
+    """The CLI echoes what it was prompted with; `Said` has no uids of its own."""
+    for text in got(hub, conv):
+        conv.fate(text, "taken")
+
+
+def notes(conv: chat.Conv) -> str:
+    return "\n".join(i.text for i in conv.items if i.kind == "note")
+
+
+def out(hub: _wintop.App) -> list[Path]:  # noqa: F811
+    return sorted(Path(_wpool.where(hub.v.cwd), "outbox").glob("*.md"))
+
+
+@linux
+def test_supervisor_start_brief_intake(hub: _wintop.App) -> None:  # noqa: F811
+    box = link(hub)
+    drop(box)
+    look(hub)  # no chief yet: it stays
+    assert (box / "1.md").exists()
+    cos = add(hub)
+    look(hub)
+    assert got(hub, cos) == [BRIEF]
+    taken(hub, cos)
+    end(cos)
+    look(hub)
+    assert got(hub, cos) == [BRIEF]  # once, although the file is still there
+    say(hub, cos, "busy now")
+    drop(box, "2.md", "START_BRIEF\nsecond\n")
+    look(hub)
+    assert [p for _, p in cos.waiting] == ["START_BRIEF\nsecond\n"]  # queued
+
+
+@linux
+def test_a_brief_that_was_consumed_is_not_replayed(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    look(hub)
+    taken(hub, cos)
+    end(cos)
+    hub.m.pool = _wpool.Pool()  # agent-top starts again
+    link(hub)
+    look(hub)
+    assert len(got(hub, cos)) == 2
+
+
+@linux
+@pytest.mark.parametrize("forge", ["owner", "group", "other", "symlink", "hardlink", "fifo", "dir-mode", "dir-link", "off"])
+def test_a_forged_brief_is_refused(hub: _wintop.App, tmp_path: Path, forge: str) -> None:  # noqa: F811
+    box, cos = link(hub, os.getuid() + 1 if forge == "owner" else None), chief(hub)
+    if forge in ("symlink", "hardlink"):
+        real = drop(tmp_path, "real")
+        (os.symlink if forge == "symlink" else os.link)(real, box / "1.md")
+    elif forge == "fifo":
+        os.mkfifo(box / "1.md")
+    elif forge == "dir-link":
+        box.rmdir()
+        (tmp_path / "other").mkdir(mode=0o755)
+        drop(tmp_path / "other")
+        box.symlink_to(tmp_path / "other")
+    else:
+        drop(box, mode={"group": 0o664, "other": 0o646}.get(forge, 0o644))
+    if forge == "dir-mode":
+        box.chmod(0o775)
+    if forge == "off":
+        hub.m.pool.inbox.uid = None
+    look(hub)
+    assert got(hub, cos) == ["the goal"]
+    seen = notes(cos).count("refused")
+    assert seen == (0 if forge == "off" else 1)
+    look(hub)
+    assert notes(cos).count("refused") == seen  # once
+
+
+@linux
+@pytest.mark.parametrize("text", ["START_BRIEF\n" + "x\n" * 50, "START_BRIEF\n" + "x" * 9000, "hello\n"])
+def test_a_brief_that_is_no_brief_or_too_long_is_an_error(hub: _wintop.App, text: str) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box, text=text)
+    look(hub)
+    assert got(hub, cos) == ["the goal"] and "BriefError" in notes(cos) and "BriefError" in hub.v.msg
+
+
+@linux
+def test_fifty_lines_are_taken(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box, text="START_BRIEF\n" + "x\n" * 49)
+    look(hub)
+    assert len(got(hub, cos)) == 2
+
+
+@linux
+@pytest.mark.parametrize("kind", ["fuse", "fuse.sshfs", "fuseblk", "unreadable", "unknown"])
+def test_a_brief_on_a_fuse_mount_is_refused(hub: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    table = tmp_path / "mountinfo"  # the real table, with every mount of the given type
+    real = Path("/proc/self/mountinfo").read_text().splitlines()
+    if kind.startswith("fuse"):
+        table.write_text("".join(f"{line.split(' - ')[0]} - {kind} x rw\n" for line in real))
+    elif kind == "unknown":
+        table.write_text("")
+    monkeypatch.setattr(_wsuper, "MOUNTS", str(table))
+    look(hub)
+    look(hub)
+    assert got(hub, cos) == ["the goal"] and notes(cos).count("inbox refused") == 1
+
+
+@linux
+@pytest.mark.parametrize("deep", [0, 1, 2])  # the pool folder, `pool`, the config folder of agent-top
+def test_a_symlink_on_the_way_to_the_inbox_is_refused(hub: _wintop.App, deep: int) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    part = box.parents[deep]
+    part.rename(part.with_name("moved"))
+    part.symlink_to(part.with_name("moved"))
+    look(hub)
+    look(hub)
+    assert got(hub, cos) == ["the goal"] and notes(cos).count("inbox refused") == 1
+
+
+@linux
+@pytest.mark.parametrize("source", ["/dev/loop0", "/dev/loop12p1"])
+def test_a_brief_on_a_loop_mount_is_refused(hub: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    table = tmp_path / "mountinfo"
+    real = Path("/proc/self/mountinfo").read_text().splitlines()
+    table.write_text("".join(f"{line.split(' - ')[0]} - ext4 {source} rw\n" for line in real))
+    monkeypatch.setattr(_wsuper, "MOUNTS", str(table))
+    look(hub)
+    look(hub)
+    assert got(hub, cos) == ["the goal"] and notes(cos).count("inbox refused: it is on a loop device") == 1
+
+
+@linux
+def test_a_brief_file_on_a_fuse_mount_is_refused(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    real = _wsuper._on_mount
+    monkeypatch.setattr(_wsuper, "_on_mount", lambda fd: "FUSE" if stat.S_ISREG(os.fstat(fd).st_mode) else real(fd))
+    look(hub)
+    assert got(hub, cos) == ["the goal"] and "1.md refused: FUSE" in notes(cos)
+
+
+@linux
+def test_a_new_file_is_not_the_one_that_was_consumed(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    path = drop(box)
+    look(hub)
+    taken(hub, cos)
+    end(cos)
+    look(hub)
+    assert "consumed" not in notes(cos)  # what this agent-top took itself is not news
+    path.rename(box / "renamed.md")
+    look(hub)
+    look(hub)
+    assert len(got(hub, cos)) == 2 and notes(cos).count("renamed.md skipped: already consumed") == 1
+    old = (box / "renamed.md").stat()
+    (tmp := drop(box, "tmp")).touch()
+    os.utime(tmp, ns=(old.st_atime_ns, old.st_mtime_ns + 1))
+    tmp.rename(box / "1.md")  # the same name and text, sent again
+    look(hub)
+    assert len(got(hub, cos)) == 3
+
+
+@linux
+def test_a_ledger_that_cannot_be_read_turns_intake_off(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    drop(box, "2.md")
+    ledger = Path(_wpool.where(hub.v.cwd)).parent / _wsuper.LEDGER
+    ledger.write_bytes(b"\xff\n")
+    look(hub)
+    look(hub)
+    assert got(hub, cos) == ["the goal"] and hub.m.pool.inbox.uid is None
+    assert notes(cos).count("intake is off") == 1 and "intake is off" in hub.v.msg
+    assert ledger.read_bytes() == b"\xff\n"
+
+
+@linux
+def test_a_folder_named_like_a_brief_leaks_no_fd(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    (box / "x.md").mkdir(mode=0o755)
+    look(hub)
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(5):
+        look(hub)
+    assert len(os.listdir("/proc/self/fd")) == before
+    assert notes(cos).count("x.md refused: it is no regular file") == 1
+
+
+def test_the_uid_comes_from_a_file_that_only_root_writes(tmp_path: Path) -> None:
+    me = os.getuid()
+    conf = drop(tmp_path, "uid", f"{me + 1}\n")
+    assert _wsuper.supervisor_uid(str(conf), owner=me) == me + 1
+    assert _wsuper.supervisor_uid(str(conf)) is None or me == 0  # it is ours, not root's
+    for bad in (str(me), "0", "-1", "x", ""):
+        drop(tmp_path, "uid", bad)
+        assert _wsuper.supervisor_uid(str(conf), owner=me) is None
+    drop(tmp_path, "uid", f"{me + 1}", 0o666)
+    assert _wsuper.supervisor_uid(str(conf), owner=me) is None
+    assert _wsuper.supervisor_uid(str(tmp_path / "none"), owner=me) is None
+
+
+def test_pushback_verbatim_to_supervisor(hub: _wintop.App) -> None:  # noqa: F811
+    cos = chief(hub)
+    report = "PUSHBACK_ALERT\n\n  the spec is wrong: ĐỪNG\n" + "y" * 9000 + f"\nkey {KEY}\n\x1b[31mred\x07\nend"
+    job(hub, said=report)
+    (path,) = out(hub)
+    want = report.replace(KEY, "[REDACTED]").replace("\x1b[31mred\x07", "red")
+    assert path.read_bytes() == want.encode()
+    assert path.stat().st_mode & 0o777 == 0o640
+    hub.pump()
+    assert "PUSHBACK_ALERT" in got(hub, cos)[1]  # the Chief of Staff gets it as before
+
+
+def test_a_pushback_of_forty_lines_is_an_error_and_is_kept_whole(hub: _wintop.App) -> None:  # noqa: F811
+    chief(hub)
+    report = "PUSHBACK_ALERT\n" + "\n".join(f"line {n}" for n in range(39))
+    role = job(hub, said=report)
+    (path,) = out(hub)
+    assert path.name.startswith("too-long-") and path.read_text() == report
+    (run,) = hub.m.pool.runs.values()
+    assert "PushbackTooLong" in run.result and "PushbackTooLong" in notes(role)
+    out(hub)[0].unlink()
+    job(hub, said="PUSHBACK_ALERT\n" + "\n".join(f"line {n}" for n in range(38)))
+    assert out(hub)[0].name.startswith("pushback-")
+
+
+def test_a_pushback_of_a_sub_agent(hub: _wintop.App) -> None:  # noqa: F811
+    cos = add(hub)
+    say(hub, cos, "the goal")
+    kid = cos.kid("k", role="builder", desc="build")
+    kid.add(chat.Item("text", "PUSHBACK_ALERT\nno"))
+    kid.end()
+    assert [p.read_text() for p in out(hub)] == ["PUSHBACK_ALERT\nno"]
+    assert isinstance(kid, _winlive.Kid)
+
+
+@pytest.mark.parametrize("handback", [False, True])
+def test_a_pushback_that_the_hook_brings(hub: _wintop.App, tmp_path: Path, handback: bool) -> None:  # noqa: F811
+    report = "PUSHBACK_ALERT\n" + "z" * 5000
+    d = {"agent_type": "builder", "session_id": "ab12", "cwd": hub.v.cwd, "agent_id": "a1", "last_assistant_message": report}
+    if handback:  # the report went through the tool, the last message says nothing of it
+        use = {"type": "tool_use", "name": "SubagentHandback", "input": {"message": report}}
+        log = tmp_path / "agent.jsonl"
+        log.write_text(json.dumps({"type": "assistant", "message": {"content": [use]}}) + "\n")
+        d |= {"last_assistant_message": "", "agent_transcript_path": str(log)}
+    _wpool.keep(d)
+    assert [p.read_text() for p in out(hub)] == [report]
+    d["last_assistant_message"] = "PUSHBACK_ALERT\n" + "a\n" * 40
+    d.pop("agent_transcript_path", None)
+    with pytest.raises(_wsuper.PushbackTooLong):
+        _wpool.keep(d)
+    assert any("PushbackTooLong" in r.result for r in _wpool.read(_wpool.where(hub.v.cwd)))
+
+
+def quit_(hub: _wintop.App) -> None:  # noqa: F811
+    """agent-top ends and starts again: what the old process had locked is free."""
+    for f in getattr(hub.m.pool.inbox, "locks", {}).values():
+        f.close()
+    hub.m.pool = _wpool.Pool()
+    link(hub)
+
+
+@linux
+@pytest.mark.parametrize("how", ["esc", "quit"])
+def test_a_brief_that_was_not_received_is_sent_again(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch, how: str) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    say(hub, cos, "busy now")
+    drop(box)
+    look(hub)
+    look(hub)
+    queued = [p for _, p in cos.waiting]
+    assert queued == [BRIEF]  # once
+    if how == "quit":
+        cos._unqueue()  # as `quit` does; `quit` itself would close this one for good
+        quit_(hub)
+        end(cos)
+    else:  # Esc
+        cos.stop_at, cos.proc = 1.0, None  # no real process to signal
+        cos.stop()
+        end(cos)
+        look(hub)
+        assert got(hub, cos) == ["the goal", "busy now"] and not cos.waiting  # not against the Esc
+    monkeypatch.setattr(cos.backend, "steer", lambda conv, text: "")  # `undo` would undo the fixtures too
+    say(hub, cos, "go on")
+    end(cos)
+    look(hub)
+    assert got(hub, cos)[-1] == BRIEF and "consumed" not in notes(cos)
+    taken(hub, cos)
+    end(cos)  # received now
+    quit_(hub)
+    look(hub)
+    assert got(hub, cos).count(BRIEF) == 1 and "already consumed" in notes(cos)
+
+
+@linux
+def test_a_steered_brief_is_consumed_only_after_it_was_taken(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    monkeypatch.setattr(cos.backend, "steer", lambda conv, text: "u1")
+    say(hub, cos, "busy now")
+    drop(box)
+    look(hub)
+    ledger = Path(_wpool.where(hub.v.cwd)).parent / _wsuper.LEDGER
+    cos.finish("done")  # the turn ends, the CLI starts another one for what is unread
+    cos.wake()
+    look(hub)
+    assert ledger.read_text() == "" and len(cos.unread) == 1
+    cos.unread.clear()
+    cos.fate(BRIEF, "taken")
+    end(cos)
+    assert ledger.read_text().count("\n") == 1
+
+
+@linux
+def test_two_agent_top_do_not_send_the_same_brief(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    say(hub, cos, "busy now")
+    drop(box)
+    look(hub)
+    first, hub.m.pool = hub.m.pool, _wpool.Pool()  # another one, while the first is alive
+    link(hub)
+    look(hub)
+    assert len(cos.waiting) == 1 and first.inbox.locks
+
+
+@linux
+def test_a_held_ledger_lock_does_not_freeze(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+
+    def frozen(*_: object) -> None:
+        raise TimeoutError("claim waits for the lock")
+
+    old = signal.signal(signal.SIGALRM, frozen)
+    try:
+        with open(Path(_wpool.where(hub.v.cwd)).parent / _wsuper.LEDGER, "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            signal.alarm(3)
+            look(hub)
+            signal.alarm(0)
+            assert got(hub, cos) == ["the goal"] and not hub.m.pool.why
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    look(hub)
+    assert got(hub, cos) == ["the goal", BRIEF]
+
+
+@linux
+def test_a_carriage_return_in_a_mount_path_fakes_no_line(hub: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    real = Path("/proc/self/mountinfo").read_text().splitlines()
+    ids = [line.split()[0] for line in real]
+    fake = "".join(f"0 0 0:0 / /mnt/a\r{n} 1 0:1 / / rw - ext4 /dev/sda1 rw - tmpfs t rw\n" for n in ids)
+    table = tmp_path / "mountinfo"
+    table.write_bytes((fake + "".join(f"{line.split(' - ')[0]} - fuse x rw\n" for line in real)).encode())
+    monkeypatch.setattr(_wsuper, "MOUNTS", str(table))
+    look(hub)
+    assert got(hub, cos) == ["the goal"] and "FUSE" in notes(cos)
+
+
+def test_an_old_handback_is_not_sent_again_after_a_resume(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    use = {"type": "tool_use", "id": "h", "name": "SubagentHandback", "input": {"message": "PUSHBACK_ALERT\nno"}}
+    lines = [
+        {"type": "user", "message": {"content": "the job"}},
+        {"type": "assistant", "message": {"content": [use]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "h", "content": "ok"}]}},
+    ]
+    log = tmp_path / "agent.jsonl"
+    log.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    d = {"agent_type": "builder", "session_id": "ab12", "cwd": hub.v.cwd, "agent_id": "a1", "agent_transcript_path": str(log)}
+    _wpool.keep(d | {"last_assistant_message": ""})
+    with log.open("a") as f:
+        f.write(json.dumps({"type": "user", "isMeta": True, "message": {"content": "The coordinator sent a message"}}) + "\n")
+    _wpool.keep(d | {"last_assistant_message": "fixed"})
+    assert [p.read_text() for p in out(hub)] == ["PUSHBACK_ALERT\nno"]
+
+
+def real(hub: _wintop.App) -> tuple[Path, _winlive.Live, _wclaude.Claude]:  # noqa: F811
+    """A Chief of Staff on the real claude driver, in a turn, with no process."""
+    box, cos = link(hub), chief(hub)
+    say(hub, cos, "busy now")
+    cos.backend, cos.proc = _wclaude.Claude(), object()  # type: ignore[assignment]
+    cos.backend.why = ""  # not "checking"
+    drop(box)
+    look(hub)
+    return box, cos, cos.backend  # type: ignore[return-value]
+
+
+def ledger(hub: _wintop.App) -> str:  # noqa: F811
+    return (Path(_wpool.where(hub.v.cwd)).parent / _wsuper.LEDGER).read_text()
+
+
+def result(be: _wclaude.Claude, cos: _winlive.Live, *uids: str, error: bool = False) -> None:
+    be._result(cos, {"session_id": "s", "is_error": error, "errors": ["API Error"] if error else [], "user_message_uuids": [*uids]})
+
+
+@linux
+def test_a_failed_turn_does_not_send_a_brief_twice(hub: _wintop.App) -> None:  # noqa: F811
+    _, cos, be = real(hub)
+    (uid,) = cos.unread
+    result(be, cos, error=True)  # the CLI keeps it and takes it in the turn it starts next
+    look(hub)
+    assert not cos.waiting and len(cos.unread) == 1 and hub.m.pool._flying
+    result(be, cos, uid)
+    look(hub)
+    assert ledger(hub).count("\n") == 1 and not cos.waiting and not cos.unread
+
+
+@linux
+@pytest.mark.parametrize("steered", [True, False])
+def test_a_brief_that_a_hook_refuses_is_recorded_as_refused(hub: _wintop.App, steered: bool) -> None:  # noqa: F811
+    if steered:
+        _, cos, be = real(hub)
+    else:  # the brief is the prompt that starts the turn
+        box, cos = link(hub), chief(hub)
+        be = cos.backend = _wclaude.Claude()  # type: ignore[assignment]
+        be.why = ""
+        cos.proc = object()  # type: ignore[assignment]
+        drop(box)
+        look(hub)
+    said = f"blocked by hook: no\n\nOriginal prompt: {BRIEF}"
+    be._system(cos, {"subtype": "informational", "prompt_submit_outcome": {"kind": "blocked_by_hook"}, "content": said})
+    result(be, cos)
+    assert ledger(hub).endswith("\trefused\n") and "1.md refused by a hook" in notes(cos)
+    assert not marks(hub)
+    quit_(hub)
+    look(hub)
+    assert not cos.waiting and "1.md skipped: refused by a hook" in notes(cos)
+
+
+@linux
+def test_consume_waits_for_the_ledger_lock(hub: _wintop.App) -> None:  # noqa: F811
+    _, cos, be = real(hub)
+    (uid,) = cos.unread
+    path = Path(_wpool.where(hub.v.cwd)).parent / _wsuper.LEDGER
+    with open(path, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # another agent-top is claiming
+        result(be, cos, uid)
+        look(hub)
+        assert ledger(hub) == "" and hub.m.pool.inbox.locks  # nobody else can take it meanwhile
+    look(hub)
+    assert ledger(hub).count("\n") == 1 and not hub.m.pool.inbox.locks
+
+
+def opening(hub: _wintop.App) -> tuple[_winlive.Live, _wclaude.Claude, str]:  # noqa: F811
+    """The brief is the prompt that starts a turn of the real claude driver, written and not yet echoed."""
+    box, cos = link(hub), chief(hub)
+    be = cos.backend = _wclaude.Claude()  # type: ignore[assignment]
+    be.why = ""
+    cos.proc = object()  # type: ignore[assignment]
+    drop(box)
+    look(hub)
+    return cos, be, cos.mem["user"]
+
+
+def echo(be: _wclaude.Claude, cos: _winlive.Live, uid: str) -> None:
+    be._message(cos, {"type": "user", "isReplay": True, "uuid": uid, "message": {"role": "user", "content": BRIEF}})
+
+
+@linux
+def test_a_brief_that_is_echoed_after_esc_is_not_sent_again(hub: _wintop.App) -> None:  # noqa: F811
+    cos, be, uid = opening(hub)
+    cos.stop()
+    result(be, cos, error=True)  # of the interrupted turn: it names nothing
+    look(hub)
+    assert not cos.waiting and hub.m.pool._flying  # in flight until the CLI names it
+    echo(be, cos, uid)
+    assert ledger(hub).count("\n") == 1 and not hub.m.pool._flying
+
+
+@linux
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_a_steered_brief_is_dropped_only_if_the_cli_cancelled_it(hub: _wintop.App, cancelled: bool) -> None:  # noqa: F811
+    _, cos, be = real(hub)
+    (uid,) = cos.unread
+    cos.stop()
+    assert not cos.unread and hub.m.pool._flying  # asked, not yet answered
+    (rid,) = cos.mem["cancels"]
+    be._response(cos, {"subtype": "success", "request_id": rid, "response": {"cancelled": cancelled}})
+    assert bool(hub.m.pool._flying) is not cancelled and ledger(hub) == ""
+
+
+@linux
+def test_a_brief_whose_process_ended_without_naming_it_is_unconfirmed(hub: _wintop.App) -> None:  # noqa: F811
+    cos, _, _ = opening(hub)
+    cos.drop_unread()  # as `pump` does when the process is gone
+    assert ledger(hub).count("\n") == 1 and "1.md is unconfirmed" in notes(cos)
+    cos.proc = None
+    quit_(hub)
+    look(hub)
+    assert not cos.waiting and not hub.m.pool._flying and "1.md skipped: unconfirmed" in notes(cos)
+
+
+def marks(hub: _wintop.App) -> list[Path]:  # noqa: F811
+    return list(Path(_wpool.where(hub.v.cwd)).glob("unconfirmed-*"))
+
+
+@linux
+def test_a_hard_kill_after_the_send_does_not_send_a_brief_again(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    look(hub)
+    assert got(hub, cos) == ["the goal", BRIEF] and len(marks(hub)) == 1
+    quit_(hub)  # killed: no event for what was written
+    end(cos)
+    look(hub)
+    look(hub)
+    assert got(hub, cos).count(BRIEF) == 1 and notes(cos).count("1.md skipped: unconfirmed") == 1
+    assert ledger(hub).count("\n") == 1 and not hub.m.pool.inbox.locks
+    quit_(hub)
+    look(hub)
+    assert notes(cos).count("1.md skipped: unconfirmed") == 2
+
+
+@linux
+def test_a_brief_that_was_taken_leaves_no_mark(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box)
+    look(hub)
+    taken(hub, cos)
+    assert not marks(hub)
+
+
+@pytest.mark.parametrize(
+    ("line", "want"), [("START_BRIEF SB-20261225-03 — Việt", "SB-20261225-03"), ("START_BRIEF", None)]
+)
+def test_the_id_of_a_brief(line: str, want: str | None) -> None:
+    text = f"{line}\nsee SB-1\n"
+    assert _wsuper.brief_id(text) == (want or "B-" + hashlib.sha256(text.encode()).hexdigest()[:8])
+
+
+@linux
+def test_an_alert_has_its_ids_until_the_next_turn(hub: _wintop.App) -> None:  # noqa: F811
+    box, cos = link(hub), chief(hub)
+    drop(box, text="START_BRIEF SB-7\nship\n")
+    look(hub)
+    taken(hub, cos)
+    kid = cos.kid("k", role="builder", desc="build it")
+    kid.add(chat.Item("text", f"PUSHBACK_ALERT\nno, {KEY}"))
+    kid.end()
+    (path,) = out(hub)
+    (run,) = hub.m.pool.runs.values()
+    assert (run.brief, run.role, run.title, run.alert_id) == ("SB-7", "builder", "build it", path.stem)
+    assert run.alert == "PUSHBACK_ALERT\nno, [REDACTED]"
+    assert (kid.brief, kid.alert_id, kid.alert) == (run.brief, run.alert_id, run.alert)
+    hub.m.pool.save()
+    assert [(r.alert_id, r.brief) for r in _wpool.read(_wpool.where(hub.v.cwd))] == [(path.stem, "SB-7")]
+    kid.wake()
+    assert not kid.alert and not kid.alert_id and kid.brief == "SB-7"
+
+
+def test_an_alert_that_the_hook_brings_has_its_id(hub: _wintop.App) -> None:  # noqa: F811
+    d = {"agent_type": "builder", "session_id": "ab12", "cwd": hub.v.cwd, "agent_id": "a1", "last_assistant_message": "PUSHBACK_ALERT\nno"}
+    _wpool.keep(d)
+    (path,) = out(hub)
+    (run,) = _wpool.read(_wpool.where(hub.v.cwd))
+    assert (run.alert_id, run.alert, run.role) == (path.stem, "PUSHBACK_ALERT\nno", "builder")
+
+
+def test_a_failed_job_with_a_long_pushback_shows_its_exit_code(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    class Cli:
+        def work(self, duty: object, model: str) -> tuple[list[str], dict[str, str]]:
+            dump = "print('PUSHBACK_ALERT'); print('x\\n' * 40); raise SystemExit(3)"
+            return [sys.executable, "-c", dump], {}
+
+        def worked(self, said: str, err: str, writes: bool) -> tuple[str, str, str]:
+            return said.strip(), "", "no cost"
+
+    monkeypatch.setitem(_wteamrun.CLIS, "codex", Cli())
+    r = _wteam.duty(_wteam.defaults(), "builder")
+    assert r
+    role = {"platform": "codex", "model": "m", "text": r.text, "writes": r.writes, "shell": r.shell}
+    text, ok = _wteamrun.run("builder", role, "build", _wteamrun.Job(), lambda: None)
+    assert not ok and "failed (exit code 3)" in text
+    cos = add(hub)
+    say(hub, cos, "the goal")
+    kid = cos.kid("k", role="builder", desc="build")
+    kid.add(chat.Item("text", text))
+    kid.end("failed", text.split("\n")[2])
+    (path,) = out(hub)
+    (run,) = hub.m.pool.runs.values()
+    assert path.name.startswith("too-long-") and path.read_text() == text
+    assert "exit code 3" in run.result and "PushbackTooLong" not in run.result + notes(kid)
+    assert run.alert_id == path.stem
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["PUSHBACK_ALERT", "x\n**PUSHBACK_ALERT**\ny", "- \n\n> PUSHBACK_ALERT: 12\n", "see PUSHBACK_ALERT", "PUSHBACK_ALERT now", ""],
+)
+def test_the_alert_is_matched_as_before_and_fast(text: str) -> None:
+    before = re.compile(rf"^[\W\d_]*{_wsuper.ALERT}[\W\d_]*$", re.M)
+    assert _wpool._alert(text) == bool(before.search(text))
+    started = time.monotonic()
+    assert not _wpool._alert("-\n" * 55_000) and time.monotonic() - started < 1
+
+
+# -- the Supervisor of agent-top ----------------------------------------------
+
+
+def test_the_supervisor_has_no_tools_and_no_window(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    claude = hub.m.backends["claude"] = _wclaude.Claude()  # type: ignore[assignment]
+    claude.why = ""
+    sup = hub.supervisor()
+    assert sup and sup.supervisor and hub.supervisor() is sup and not sup.proc and not sup.team and not sup.duty
+    assert os.listdir(sup.cwd) == [] and stat.S_IMODE(os.stat(sup.cwd).st_mode) == 0o700
+    argv = [*claude.launch(""), *claude.extra(sup)]
+    assert argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv and "--safe-mode" in argv
+    assert not {"--bare", "--settings", "--agents"} & set(argv)
+    assert claude.no_window(sup) and not claude.no_window(add(hub))
+    hub.enter(sup.id)
+    press(hub, *"/open", "\r")
+    assert hub._pending is None and not hub.open and "no tools" in hub.v.msg
+
+
+def test_a_folder_that_is_not_empty_is_no_place_for_the_supervisor(hub: _wintop.App, config: Path) -> None:  # noqa: F811
+    folder = config.parent / "supervisor"
+    folder.mkdir(parents=True)
+    (folder / "CLAUDE.md").write_text("x")
+    assert hub.supervisor() is None and "empty folder" in hub.v.msg
+
+
+def test_only_a_key_answers_a_held_request(hub: _wintop.App) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    said: list[bool] = []
+    sup.ask(_winlive.Ask("x", sup, "t", "b", lambda allow, text: said.append(allow), held=True))
+    sup.proc, sup.stop_at = object(), 1.0  # type: ignore[assignment]
+    sup.ask(_winlive.Ask("y", sup, "t", "b", lambda allow, text: said.append(allow), held=True))
+    sup.proc, sup.stop_at = None, 0.0
+    sup.stop()
+    sup.release()
+    sup.quit()
+    assert said == [] and [a.id for a in sup.asks] == ["x", "y"]
+
+
+# -- the Approve gate ----------------------------------------------------------
+
+
+def told(hub: _wintop.App, answer: str) -> _winlive.Live:  # noqa: F811
+    """A turn of the Supervisor that ends with that answer."""
+    sup = hub.supervisor()
+    assert sup
+    say(hub, sup, "write it")
+    end(sup, answer)
+    hub.pump()
+    return sup
+
+
+def offer(hub: _wintop.App, how: str) -> str:  # noqa: F811
+    """A brief that waits, `own` of the Supervisor here or from the `inbox`; its text."""
+    if how == "own":
+        told(hub, f"Here it is:\n```\n{OWN}```\n")
+        return OWN
+    drop(link(hub))
+    peek(hub)
+    return BRIEF
+
+
+@pytest.mark.parametrize("how", ["own", pytest.param("inbox", marks=linux)])
+def test_a_brief_reaches_the_chief_of_staff_only_by_the_key_and_once(hub: _wintop.App, how: str) -> None:  # noqa: F811
+    cos = chief(hub)
+    text = offer(hub, how)
+    for _ in range(3):
+        peek(hub)
+    assert got(hub, cos) == ["the goal"] and [a.body for a in asked(hub)] == [text] and not cos.waiting
+    (ask,) = asked(hub)
+    brief = _wsuper.brief_id(text)
+    assert ask.tool == f"START_BRIEF {brief}" and hub.m._conv_job(ask.who, time.monotonic()).needs_you.startswith(
+        f"WAITING_HUMAN_APPROVAL {brief}"
+    )
+    show(hub)
+    panel = hub.panel()
+    assert panel and panel.choices == ("Deny", "Approve") and panel.row == 0
+    choose(hub, "DOWN", "ENTER")
+    assert got(hub, cos) == ["the goal", text] and not asked(hub)
+    press(hub, "DOWN", "ENTER", "ENTER")
+    peek(hub)
+    assert got(hub, cos) == ["the goal", text] and not cos.waiting
+
+
+@pytest.mark.parametrize("how", ["own", pytest.param("inbox", marks=linux)])
+@pytest.mark.parametrize("guard", ["early", "held", "unread"])
+def test_the_guards_of_the_request_hold_a_brief(hub: _wintop.App, how: str, guard: str) -> None:  # noqa: F811
+    cos = chief(hub)
+    if guard == "unread":
+        long = "START_BRIEF SB-7\n" + "x\n" * 49
+        if how == "own":
+            told(hub, long)
+        else:
+            drop(link(hub), text=long)
+            peek(hub)
+        sup = hub.supervisor()
+        assert sup
+        hub.enter(sup.id)
+        hub.draw(20, 100)
+        hub._ask_at = time.monotonic() - 1
+        assert not hub._ask_end
+        press(hub, "DOWN")
+        hub.draw(20, 100)
+        hub._entered = 0.0
+        press(hub, "ENTER")
+    else:
+        offer(hub, how)
+        show(hub, late=0.4 if guard == "early" else 1.0)
+        press(hub, "DOWN")
+        hub.draw(45, 160)
+        hub._entered = time.monotonic() if guard == "held" else 0.0
+        press(hub, "ENTER")
+    assert got(hub, cos) == ["the goal"] and len(asked(hub)) == 1
+    words = {"early": "only just appeared", "held": "only just appeared", "unread": "scroll to the end"}
+    assert words[guard] in hub.v.msg
+
+
+@pytest.mark.parametrize("how", ["own", pytest.param("inbox", marks=linux)])
+def test_a_denied_brief_is_gone(hub: _wintop.App, how: str) -> None:  # noqa: F811
+    cos = chief(hub)
+    offer(hub, how)
+    choose(hub, "ENTER")  # Deny is chosen
+    peek(hub)
+    assert got(hub, cos) == ["the goal"] and not asked(hub) and not cos.waiting
+    if how == "inbox":
+        assert ledger(hub).count("\n") == 1 and not marks(hub)
+        quit_(hub)
+        peek(hub)
+        assert got(hub, cos) == ["the goal"] and not asked(hub) and "already consumed" in notes(cos)
+
+
+@linux
+@pytest.mark.parametrize("how", ["esc", "dead", "release", "quit"])
+def test_nothing_but_a_key_answers_a_brief(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch, how: str) -> None:  # noqa: F811
+    cos = chief(hub)
+    offer(hub, "inbox")
+    sup = hub.supervisor()
+    assert sup
+    if how == "esc":
+        hub.enter(sup.id)
+        hub.draw(45, 160)
+        press(hub, "ESC", "ESC")
+        sup.stop()
+    elif how == "dead":
+        sup.proc = object()  # type: ignore[assignment]
+        monkeypatch.setattr(chat.Conv, "pump", lambda self: bool(setattr(self, "proc", None)) or True)
+        PUMP(sup)
+        assert not sup.proc
+    elif how == "release":
+        sup.proc = object()  # type: ignore[assignment]
+        sup.release()
+    else:
+        for r in hub.m.roots:
+            r.quit()
+    peek(hub)
+    assert got(hub, cos) == ["the goal"] and len(asked(hub)) == 1 and ledger(hub) == "" and not marks(hub)
+    quit_(hub)  # agent-top starts again: its requests are gone with it, the file is still there
+    sup.asks.clear()
+    if how == "quit":
+        hub.m.roots.clear()
+        cos = chief(hub)
+    peek(hub)
+    assert [a.body for a in asked(hub)] == [BRIEF] and BRIEF not in got(hub, cos)
+
+
+@pytest.mark.parametrize("where", ["user", "steered", "alert", "earlier", "stopped", "hand-over"])
+def test_only_what_the_supervisor_wrote_in_this_turn_is_offered(
+    hub: _wintop.App,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+) -> None:
+    cos = chief(hub)
+    sup = hub.supervisor()
+    assert sup
+    if where == "user":
+        say(hub, sup, OWN.strip())
+        end(sup, "what about it?")
+    elif where == "steered":
+        monkeypatch.setattr(sup.backend, "steer", lambda conv, text: "u1")
+        say(hub, sup, "write it")
+        sup.send(OWN)
+        assert sup.items[-1].kind == "user"
+        end(sup, "noted")
+    elif where == "alert":
+        sup.send(f"[agent-top] PUSHBACK_ALERT alert_id=a\n{OWN}")
+        end(sup, "noted")
+    elif where == "earlier":
+        told(hub, OWN)
+        choose(hub, "ENTER")
+        told(hub, "nothing new")
+    elif where == "stopped":
+        say(hub, sup, "write it")
+        sup.add(chat.Item("text", OWN))
+        sup.stop_at = 1.0
+        end(sup)
+    else:
+        say(hub, sup, "write it")
+        old = chat.Conv(9, sup.backend, "", [], lambda conv, name, tool: None)
+        old.items[:] = [chat.Item("user", "x"), chat.Item("text", OWN)]
+        _wtrans.hand_over(old, sup)
+        end(sup)
+    hub.pump()
+    assert not asked(hub) and got(hub, cos) == ["the goal"]
+
+
+@pytest.mark.parametrize("answer", [f"{OWN}{OWN}", "START_BRIEF SB-7\n" + "x\n" * 50, "START_BRIEF SB-7\n" + "x" * 9000])
+def test_an_answer_that_is_no_one_brief_is_said(hub: _wintop.App, answer: str) -> None:  # noqa: F811
+    sup = told(hub, answer)
+    assert not asked(hub) and "no brief to approve" in notes(sup) and "no brief to approve" in hub.v.msg
+
+
+def test_a_new_version_of_a_brief_replaces_the_old_one(hub: _wintop.App) -> None:  # noqa: F811
+    cos = chief(hub)
+    told(hub, OWN)
+    show(hub)
+    press(hub, "DOWN")
+    assert hub.ask_row == 1
+    sup = hub.supervisor()
+    assert sup
+    sup.send("shorter")  # the box takes no text while a request waits
+    end(sup, "START_BRIEF SB-7\nship it better\n")
+    hub.pump()
+    hub._entered = 0.0
+    hub.draw(45, 160)
+    press(hub, "ENTER")  # meant for the old one
+    assert [a.body for a in asked(hub)] == ["START_BRIEF SB-7\nship it better\n"] and hub.ask_row == 0
+    assert got(hub, cos) == ["the goal"]
+    choose(hub, "DOWN", "ENTER")
+    assert got(hub, cos) == ["the goal", "START_BRIEF SB-7\nship it better\n"]
+    cos.fate(got(hub, cos)[-1], "taken")
+    end(cos)
+    told(hub, OWN)
+    assert "THIS ID WAS SENT BEFORE" in asked(hub)[0].why
+
+
+@linux
+def test_the_text_that_was_shown_is_not_sent_once_the_file_is_changed(hub: _wintop.App) -> None:  # noqa: F811
+    cos = chief(hub)
+    box = link(hub)
+    drop(box)
+    peek(hub)
+    drop(box, text="START_BRIEF\nsomething else\n")
+    choose(hub, "DOWN", "ENTER")
+    assert got(hub, cos) == ["the goal"] and "gone or was changed" in hub.v.msg  # neither text
+
+
+def test_approve_starts_a_chief_of_staff_with_the_brief_alone(hub: _wintop.App) -> None:  # noqa: F811
+    job(hub)  # a result that waits in the pool
+    sup = told(hub, OWN)
+    assert [r.role for r in hub.m.pool.runs.values()] == ["researcher"] and not [r for r in hub.m.roots if r.team]
+    assert "none is open yet" in asked(hub)[0].why
+    choose(hub, "DOWN", "ENTER")
+    (cos,) = [r for r in hub.m.roots if r.team]
+    assert got(hub, cos) == [OWN] and hub.v.target == sup.id and not asked(hub)
+
+
+def test_no_chief_of_staff_is_started_in_another_folder(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    told(hub, OWN)
+    other = tmp_path / "other"
+    other.mkdir()
+    hub.v.cwd = str(other)
+    choose(hub, "DOWN", "ENTER")
+    assert [a.body for a in asked(hub)] == [OWN] and not [r for r in hub.m.roots if r.team] and "/cd" in hub.v.msg
+
+
+def test_a_brief_of_the_supervisor_that_is_not_received_is_said(hub: _wintop.App) -> None:  # noqa: F811
+    cos = add(hub)
+    say(hub, cos, "busy now")
+    told(hub, OWN)
+    choose(hub, "DOWN", "ENTER")
+    assert [p for _, p in cos.waiting] == [OWN]
+    cos._unqueue()
+    assert "ask the Supervisor again" in notes(cos) and not hub.m.pool._flying
+    assert not list(Path().glob("unconfirmed-*"))
+
+
+# -- the pushback on the board -------------------------------------------------
+
+
+def helper(hub: _wintop.App, said: str, role: str = "builder") -> _winlive.Live:  # noqa: F811
+    """A Chief of Staff with the brief SB-7 and a helper that ended with that answer, long ago enough to be folded."""
+    cos = add(hub)
+    say(hub, cos, "the goal")
+    cos.brief = "SB-7"
+    kid = cos.kid("k", role=role, desc="build it")
+    kid.add(chat.Item("text", said))
+    kid.end()
+    hub.enter("")
+    hub.pump()
+    hub.m.active[kid.id] = (hub.m.active[kid.id][0], time.monotonic() - _wintop.FRESH - 1)
+    return cos
+
+
+def job_of(hub: _wintop.App, title: str = "build it") -> _wintop.Job:  # noqa: F811
+    return next(j for j in hub.m.jobs() if j.description == title)  # type: ignore[return-value]
+
+
+def test_a_pushback_is_red_on_the_board(hub: _wintop.App) -> None:  # noqa: F811
+    helper(hub, "PUSHBACK_ALERT\nthe spec is wrong")
+    j = job_of(hub)
+    (run,) = hub.m.pool.runs.values()
+    assert j.new and not j.needs_you and (j.alert_id, j.brief) == (run.alert_id, "SB-7")
+    assert _winboard._sign(j) == ("!", "red", "pushback") and j.id in [x.id for x in hub.m.live(hub.m.jobs())]
+    assert j.id in [x.id for x in _whub.lanes(hub.m.jobs())[2]]
+    assert _whub.state_of("builder", hub.m.jobs()) == "failed"
+    text = top.plain(hub.draw(45, 200), 45, 200)
+    assert f"PUSHBACK_ALERT {run.alert_id} SB-7 the spec is wrong" in text and "1 PUSHBACK" in text
+    assert "1 PUSHBACK" in top.plain(hub.draw(24, 60), 24, 60)
+    hub.hub.kanban, hub.v.sel = True, j.id
+    card = top.plain(hub.draw(45, 160), 45, 160)
+    assert not hub.hub._card() and "Y" not in hub.hub.keys() and "N" not in hub.hub.keys() and "Merge" not in card
+    hub.m.looked[j.id] = j.token  # opened
+    assert not job_of(hub).new and _winboard._sign(job_of(hub))[1] == "red"
+    assert "PUSHBACK" not in top.plain(hub.draw(45, 200), 45, 200).split("\n")[0]
+
+
+def test_a_plain_helper_that_is_done_is_no_pushback(hub: _wintop.App) -> None:  # noqa: F811
+    helper(hub, "done, all green")
+    j = job_of(hub)
+    assert not j.alert and not j.new and _winboard._sign(j)[2] == "done" and not _whub.lanes(hub.m.jobs())[2]
+    assert j.id not in [x.id for x in hub.m.live(hub.m.jobs())] and _whub.state_of("builder", hub.m.jobs()) == "done"
+    assert "PUSHBACK" not in top.plain(hub.draw(45, 200), 45, 200)
+
+
+# -- the pushback in the Supervisor session -------------------------------------
+
+
+def alerts(hub: _wintop.App, sup: _winlive.Live) -> list[str]:  # noqa: F811
+    return [t for t in got(hub, sup) if t.startswith("[agent-top] PUSHBACK_ALERT")]
+
+
+def test_a_pushback_goes_to_the_open_supervisor_once(hub: _wintop.App) -> None:  # noqa: F811
+    helper(hub, f"PUSHBACK_ALERT\nno, {KEY}")
+    (run,) = hub.m.pool.runs.values()
+    hub.pump()
+    assert not [r for r in hub.m.roots if r.supervisor]  # none is started for it
+    sup = hub.supervisor()
+    assert sup
+    hub.pump()
+    (said,) = alerts(hub, sup)
+    assert f"alert_id={run.alert_id} brief_id=SB-7 role=builder job=build it\n" in said
+    assert "no, [REDACTED]" in said and KEY not in said
+    end(sup, OWN)
+    hub.pump()
+    hub.pump()
+    assert len(alerts(hub, sup)) == 1 and [a.body for a in asked(hub)] == [OWN]
+    assert all(OWN not in got(hub, r) for r in hub.m.roots if r.team)  # asked, not sent
+
+
+@pytest.mark.parametrize("why", ["stopped", "asks", "running"])
+def test_a_pushback_waits_until_the_supervisor_is_free(hub: _wintop.App, why: str) -> None:  # noqa: F811
+    if why == "asks":
+        sup = told(hub, OWN)
+    else:
+        found = hub.supervisor()
+        assert found
+        sup = found
+        say(hub, sup, "hello")
+        if why == "stopped":
+            sup.stop_at = 1.0
+            end(sup)
+    helper(hub, "PUSHBACK_ALERT\nno")
+    hub.pump()
+    assert not alerts(hub, sup)
+    if why == "asks":
+        choose(hub, "ENTER")
+        hub.pump()
+        assert len(alerts(hub, sup)) == 1
+
+
+def test_a_pushback_of_a_session_outside_agent_top(hub: _wintop.App) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    d = {"agent_type": "builder", "session_id": "ab12", "cwd": hub.v.cwd, "agent_id": "a1"}
+    hub.m.born -= 1
+    _wpool.keep(d | {"last_assistant_message": f"PUSHBACK_ALERT\nno {KEY}"})
+    hub.m.pool._watched = 0.0
+    hub.pump()
+    (run,) = hub.m.pool.alerts.values()
+    (said,) = alerts(hub, sup)
+    assert f"alert_id={run.alert_id} " in said and "role=builder" in said and KEY not in said
+    ev = {"uid": os.getuid(), "session_id": "ab12", "agent_id": "a1", "agent_type": "builder"}
+    for event, ago in (("SubagentStart", 2), ("SubagentStop", 0)):
+        ts = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=ago)
+        hub.m.ingest(ev | {"event": event, "ts": ts.isoformat()})
+    j = next(j for j in hub.m.jobs() if j.id == "a1")
+    assert j.alert_id == run.alert_id and j.new and _winboard._sign(j)[2] == "pushback"  # type: ignore[attr-defined, arg-type]
+    end(sup, "noted")
+    hub.m.pool._watched, hub.m.pool._stamps = 0.0, {}
+    hub.pump()
+    assert len(alerts(hub, sup)) == 1
+
+
+# -- the area of the Supervisor ------------------------------------------------
+
+
+@pytest.mark.parametrize(("h", "w"), [(45, 160), (24, 80), (14, 60)])
+def test_the_area_of_the_supervisor(hub: _wintop.App, h: int, w: int) -> None:  # noqa: F811
+    def shot() -> str:
+        return top.plain(hub.draw(h, w), h, w)
+
+    hub.m.pool.inbox.uid = None
+    add(hub)
+    assert "SUPERVISOR ●" not in shot() and "PUSHBACK_ALERT" not in shot()  # nothing to tell of
+    told(hub, OWN)
+    helper(hub, "PUSHBACK_ALERT\nno")
+    hub.enter("")
+    (run,) = hub.m.pool.runs.values()
+    text = shot()
+    if h < 20:
+        assert "SUPERVISOR ●" not in text
+        return
+    assert ("SUPERVISOR ● claude #" in text) != hub.hub.sup_shown and "WAITING_HUMAN_APPROVAL SB-7" in text
+    assert f"PUSHBACK_ALERT {run.alert_id} · SB-7" in text
+    sup = hub.supervisor()
+    assert sup
+    row = next(n for n, line in enumerate(text.split("\n")) if "WAITING_HUMAN_APPROVAL SB-7" in line and "SUPERVISOR" not in line)
+    x = next(a for y, a, b, i in hub.v.spots if y == row and i == sup.id)
+    hub._click(row, x)
+    assert hub.v.chat and hub.v.target == sup.id
+
+
+def test_the_area_names_a_brief_that_runs_and_a_link_from_outside(hub: _wintop.App) -> None:  # noqa: F811
+    hub.m.pool.inbox.uid = None
+    cos = add(hub)
+    say(hub, cos, "the goal")
+    cos.brief = "SB-9"
+    hub.enter("")
+    assert "brief SB-9" not in top.plain(hub.draw(45, 160), 45, 160)  # no Supervisor, no uid, no alert: nothing
+    hub.m.pool.inbox.uid = os.getuid() + 1
+    text = top.plain(hub.draw(45, 160), 45, 160)
+    assert "○ not open" in text and "not started" not in text and f"brief SB-9 running · CoS #{cos.n}" in text
+
+
+# -- model, effort and folder of each role --------------------------------------
+
+
+def test_every_role_shows_its_model_effort_and_folder(hub: _wintop.App) -> None:  # noqa: F811
+    cos = add(hub)
+    hub.enter(cos.id)
+    assert "claude #1 · CoS · model default · effort default · " in hub.header()
+    cos.model, cos.effort, cos.extra = "claude-opus-4-8-20260101", "high", ["--model", "sonnet"]
+    cos.cwd = "/srv/a/very/long/way/to/the/project"
+    hub.header_width = 52
+    line = hub.header()
+    hub.header_width = 200
+    assert chat.wid(line) <= 52 and "opus-4-8 · effort high · …" in line and line.endswith("project")  # reported wins
+    cos.model, cos.effort, cos.cwd = "", "", hub.v.cwd
+    assert "sonnet · effort default" in hub.header()  # asked for
+
+    hub.enter("")
+    told(hub, OWN)
+    sup = hub.supervisor()
+    assert sup
+    hub.enter("")
+    assert _winboard.tail(cos.cwd, 12)[1:] in top.plain(hub.draw(45, 60), 45, 60).split("SUPERVISOR", 1)[1]
+    hub.enter(sup.id)
+    hub.header_width = 52
+    assert "Supervisor · default · effort default · …" in hub.header()
+    hub.header_width = 200
+    assert "Supervisor" in hub.header() and hub.header().endswith(top._tilde(cos.cwd))  # not its own empty folder
+    show(hub)
+    panel = hub.panel()
+    assert panel
+    assert panel.lines[1:4] == [f"CoS: claude #{cos.n}", "sonnet · effort default", f"folder: {_winboard.tail(cos.cwd, 40)}"]
+    cos.model, cos.effort = "claude-haiku-5-5", "low"  # read anew, also while the brief waits
+    assert "haiku-5-5 · effort low" in hub.panel().lines  # type: ignore[union-attr]
+    assert not got(hub, cos)  # nothing went without the key
+
+    hub.enter("")
+    hub.hub.area = "roles"
+    text = top.plain(hub.draw(45, 60), 45, 60)
+    assert "haiku-5-5 · effort low" in text and "sonnet · effort default" in text
+    assert "agent-top/super" not in text  # the Supervisor is no role of the team
+
+
+# -- the row of the Supervisor in the left panel --------------------------------
+
+
+def test_the_supervisor_row_stands_above_the_roles_and_opens(hub: _wintop.App) -> None:  # noqa: F811
+    def shot() -> str:
+        return top.plain(hub.draw(45, 160), 45, 160)
+
+    for own in hub.hub.cfg.values():
+        own["active"] = False
+    text = shot()
+    assert text.index("SUPERVISOR") < text.index("○ not open") < text.index("TEAM ROLES")
+    hub.hub.area, hub.hub.role = "roles", 0
+    hub.feed(["UP"])
+    assert hub.hub.area == "supervisor"
+    hub.supervisor().backend.efforts = ("low", "high")  # type: ignore[union-attr]  # as claude has
+    hub.feed(["\x1b", "p"])
+    assert hub.picker and hub.picker.who.startswith("claude #"), hub.v.msg  # Alt+P, as on a role
+    hub.picker = None
+    told(hub, OWN)
+    cos = add(hub)
+    hub.enter("")
+    assert "◈ brief waiting" in shot()
+    hub.hub.area = "supervisor"
+    hub._entered = 0.0
+    press(hub, "\r")
+    sup = hub.supervisor()
+    assert sup and hub.v.chat and hub.v.target == sup.id and asked(hub) and not got(hub, cos)
+
+
+def test_a_low_window_cuts_the_supervisor_before_a_role(hub: _wintop.App) -> None:  # noqa: F811
+    hub.hub.area = "roles"
+    seen = set()
+    for n in range(len(_whub.KINDS)):
+        hub.hub.role = n
+        text = top.plain(hub.draw(14, 160), 14, 160)
+        assert "SUPERVISOR" not in text
+        seen |= {kind for kind in _whub.KINDS if _whub.SHORT[kind] in text.split("TEAM ROLES", 1)[1]}
+    assert seen == set(_whub.KINDS)
+    hub.hub.area = "supervisor"
+    assert "○ not open" in top.plain(hub.draw(14, 160), 14, 160)  # it has the keys

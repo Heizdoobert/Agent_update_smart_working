@@ -168,14 +168,16 @@ options:
 """,
     "memory": """\
 usage: agent-system memory [-h]
-                           {index,search,recipe-record,recipe-get,inbox-add,inbox-import,review} ...
+                           {index,search,recipe-record,recipe-get,rebuild-graph,inbox-add,inbox-import,review} ...
 
 positional arguments:
-  {index,search,recipe-record,recipe-get,inbox-add,inbox-import,review}
+  {index,search,recipe-record,recipe-get,rebuild-graph,inbox-add,inbox-import,review}
     index               Index document into semantic search
     search              BM25 search over semantic memory
     recipe-record       Record recovery recipe
     recipe-get          Lookup recovery recipe
+    rebuild-graph       Rebuild similarity edges from stored embeddings
+                        (offline)
     inbox-add           Screen one memory proposal and add it to the inbox
     inbox-import        Import JSONL proposals into the inbox
     review              List, show or approve inbox proposals (approving needs
@@ -198,7 +200,7 @@ options:
 """,
     "memory search": """\
 usage: agent-system memory search [-h] --query QUERY [--category CATEGORY]
-                                  [--top-k TOP_K] [--expand-parents]
+                                  [--top-k TOP_K] [--expand-parents] [--deep]
                                   [--root ROOT] [--all]
 
 options:
@@ -207,6 +209,7 @@ options:
   --category CATEGORY  Filter category
   --top-k TOP_K        Max results
   --expand-parents     Expand top-3 with parent trace/recipe context
+  --deep               Also return graph neighbours of the top 3 (slower)
   --root ROOT          Search this checkout (default: cwd)
   --all                Search every checkout. Outside a git repo nothing is
                        filtered (all checkouts are searched).
@@ -410,7 +413,7 @@ DEFAULT_CASES = [
     ),
     (
         ["memory", "search", "--query", "q"],
-        {"command": "memory", "memory_action": "search", "query": "q", "category": None, "top_k": 3, "expand_parents": False, "root": ".", "all": False},
+        {"command": "memory", "memory_action": "search", "query": "q", "category": None, "top_k": 3, "expand_parents": False, "deep": False, "root": ".", "all": False},
         cli.cmd_memory,
     ),
     (
@@ -510,7 +513,7 @@ NONDEFAULT_CASES = [
     ),
     (
         ["memory", "search", "--query", "q", "--category", "c", "--top-k", "9", "--expand-parents"],
-        {"command": "memory", "memory_action": "search", "query": "q", "category": "c", "top_k": 9, "expand_parents": True, "root": ".", "all": False},
+        {"command": "memory", "memory_action": "search", "query": "q", "category": "c", "top_k": 9, "expand_parents": True, "deep": False, "root": ".", "all": False},
     ),
     (
         ["skill", "inject", "--names", "a", "--max-bytes", "100", "--root-dir", "rd"],

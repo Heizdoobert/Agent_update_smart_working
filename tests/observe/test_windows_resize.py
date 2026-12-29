@@ -217,7 +217,7 @@ def test_theme_has_every_style_in_256_and_8_colours() -> None:
         assert all(0 <= c < colors for pair in fake.pairs.values() for c in pair)
         if colors >= 256:  # A_BOLD would turn colour n into n|8
             assert not any(v & fake.A_BOLD for v in st.values())
-        assert set(fake.defined) == (set(range(16, 32)) if change else set())
+        assert set(fake.defined) == (set(range(16, 16 + len(_wintui.PALETTE))) if change else set())
 
 
 # The one-window app, where Ctrl+O gives the screen to another program, as /open does, and leaves a file behind.

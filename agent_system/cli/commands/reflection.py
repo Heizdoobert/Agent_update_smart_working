@@ -9,7 +9,7 @@ from pathlib import Path
 
 from agent_system.cli.commands.common import _read_input
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory, checkout_of
+from agent_system.memory.semantic import SemanticMemory, checkout_of, resolve_db_path
 from agent_system.reflection.adapters.config_rules import (
     MarkdownRulesCritic,
     PluginManifestCritic,
@@ -96,8 +96,8 @@ def cmd_reflect(args: argparse.Namespace) -> int:
 
     # Critic kiểm tra code Python (bật strict nếu user yêu cầu bắt buộc type annotation)
     engine = CriticEngine([PythonAstCritic(require_type_annotations=args.strict)])
-    # Reuse one default store for semantic + episodic memory (same DB as other CLI memory cmds)
-    store = SQLiteStore()
+    # Reuse one store for semantic + episodic memory (same DB as other CLI memory cmds)
+    store = SQLiteStore(resolve_db_path(Path.cwd()))
     # Reflector điều phối vòng lặp: đánh giá -> vá -> đánh giá lại cho tới khi pass hoặc hết vòng;
     # semantic/episodic được nối vào để tự ghi insight + auto-recipe khi vá thành công
     reflector = SelfReflector(

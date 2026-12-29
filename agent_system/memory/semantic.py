@@ -5,7 +5,8 @@ Architecture (zero-dependency, graceful fallback):
 - Vector branch: float32 embeddings in the `semantic_memories.embedding` BLOB column
   (arctic-embed-xs, 384-dim). If fastembed is missing the branch is skipped and
   search degrades to 100% keyword ranking without crashing.
-- Fusion: Reciprocal Rank Fusion (RRF, k=60) over the two ranked lists.
+- Ranking: cosine + 0.1 * graph centrality; Reciprocal Rank Fusion (RRF, k=60) without an embedder.
+- Deep search (``deep=True``): also the 1-hop graph neighbours of the top 3.
 - Parent-Child Expansion: top-3 results pull their parent trace/recipe from the
   episodic tables (budgeted via ContextBudget.EPISODIC_PARENT_BYTES).
 - Lost-in-the-Middle ordering: Top1 first, Top2 last, rest in the middle.
@@ -30,12 +31,65 @@ from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
 from agent_system.memory.bm25 import PurePythonBM25
 from agent_system.memory.episodic import lookup_recipe_row, trace_rows
+from agent_system.memory.graph import centrality, neighbours
 from agent_system.memory.polarity import _has_polarity_conflict
 from agent_system.memory.polarity import _normalize_ascii as _normalize_ascii  # re-export for callers
 from agent_system.metrics import RuntimeTelemetryCollector, get_default_telemetry
 from agent_system.storage.sqlite_store import SQLiteStore
 
 DEDUP_THRESHOLD = 0.90  # cosine >= this merges into the existing record instead of inserting
+CENTRALITY_WEIGHT = 0.1
+
+
+_warned_global: set[Path] = set()  # workspace DBs already warned about, once per process
+
+
+def resolve_db_path(root: str | Path, db_path: str | Path | None = None) -> Path | None:
+    """DB shared by init, CLI and MCP; None means the SQLiteStore default.
+
+    An explicit ``db_path`` or ``AGENT_SYSTEM_DB_DIR`` wins. Otherwise the nearest directory
+    from ``root`` upward (never $HOME) holding ``.agent/memory.db`` or ``.agent/rules.md`` is
+    the workspace, and its ``.agent/memory.db`` is used.
+    """
+    if db_path is not None:
+        return Path(db_path).resolve()
+    if os.environ.get("AGENT_SYSTEM_DB_DIR"):
+        return None
+    start, home = Path(root).resolve(), Path.home().resolve()
+    for directory in (start, *start.parents):
+        agent = directory / ".agent"
+        if directory != home and ((agent / "memory.db").is_file() or (agent / "rules.md").is_file()):
+            path = agent / "memory.db"
+            _warn_global_db(path)
+            return path
+    return None
+
+
+def _warn_global_db(workspace_db: Path) -> None:
+    """Say on stderr that memories in the global DB are not searched here. Reads it read-only."""
+    global_db = Path.home() / ".agent_system" / "agent_system.db"
+    if workspace_db in _warned_global or not global_db.is_file():
+        return
+    try:
+        conn = sqlite3.connect(f"{global_db.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            # sessions always live in the global DB, so only memory tables count as data
+            has_data = any(
+                conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+                for table in ("semantic_memories", "memories", "recovery_recipes", "checkout_recipes")
+                if table in tables
+            )
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return
+    if has_data:
+        _warned_global.add(workspace_db)
+        sys.stderr.write(
+            f"warning: using workspace memory DB {workspace_db}; memories in the global DB {global_db} "
+            "are not searched (left untouched).\n"
+        )
 
 
 def git_toplevel(root: str | Path) -> Path | None:
@@ -266,6 +320,7 @@ class SemanticMemory:
                     """
                     UPDATE semantic_memories SET
                         content = ?,
+                        embedding = ?,
                         source_task_id = COALESCE(?, source_task_id),
                         source_issue_key = COALESCE(?, source_issue_key),
                         reinforcement_count = reinforcement_count + 1,
@@ -273,7 +328,7 @@ class SemanticMemory:
                         updated_at = ?
                     WHERE item_id = ?;
                     """,
-                    (content, source_task_id, source_issue_key, meta_json, now, merged_id),
+                    (content, embedding_blob, source_task_id, source_issue_key, meta_json, now, merged_id),
                 )
                 canonical_id = merged_id
             else:
@@ -309,24 +364,23 @@ class SemanticMemory:
                     "INSERT INTO semantic_fts (item_id, category, content) VALUES (?, ?, ?);",
                     (canonical_id, category, content),
                 )
+            # 4. Vector table (kept for backward compat with old readers), same transaction
+            if embedding_blob is None:
+                cur.execute("DELETE FROM memory_vectors WHERE item_id = ?;", (canonical_id,))
+            else:
+                cur.execute(
+                    "INSERT OR REPLACE INTO memory_vectors (item_id, vec) VALUES (?, ?);",
+                    (canonical_id, embedding_blob),
+                )
 
         self.store.execute_with_retry(_persist)
 
-        # 4. In-memory BM25 fallback index (keyed by canonical id)
+        # 5. In-memory BM25 fallback index (keyed by canonical id)
         if merged_id is not None:
             item = MemoryItem(
                 **{**item.__dict__, "item_id": merged_id, "reinforcement_count": 2}
             )
         self.fallback_bm25.add_document(item)
-
-        # 5. Vector table (kept for backward compat with old readers)
-        if embedding_blob is not None:
-            self.store.execute_with_retry(
-                lambda cur: cur.execute(
-                    "INSERT OR REPLACE INTO memory_vectors (item_id, vec) VALUES (?, ?);",
-                    (merged_id or item_id, embedding_blob),
-                )
-            )
 
     def _dedupe_or_none(
         self,
@@ -339,6 +393,7 @@ class SemanticMemory:
         """Return the item_id of an existing near-duplicate (cosine >= threshold), else None.
 
         Runs before the write so a merge happens in the same transaction.
+        `doc:` chunks are never a target: they belong to the ingester, which rewrites them by id.
         """
         if embedding_blob is None:
             return None
@@ -358,7 +413,7 @@ class SemanticMemory:
             # IS is NULL-safe: untagged rows match an untagged new item, tagged rows only their own checkout.
             rows = cur.execute(
                 "SELECT item_id, embedding, content, source_issue_key FROM semantic_memories "
-                "WHERE embedding IS NOT NULL AND json_extract(metadata_json, '$.checkout') IS ?;",
+                "WHERE embedding IS NOT NULL AND item_id NOT GLOB 'doc:*' AND json_extract(metadata_json, '$.checkout') IS ?;",
                 (new_checkout,),
             ).fetchall()
             new_vec = embedder.unpack(embedding_blob)
@@ -390,16 +445,22 @@ class SemanticMemory:
         *,
         checkout: str | Path | None = None,
         include_untagged: bool = False,
+        deep: bool = False,
     ) -> list[MemoryItem]:
-        """Hybrid search: keyword (FTS5/BM25) + vector, fused with Reciprocal Rank Fusion.
+        """Hybrid search: keyword (FTS5/BM25) + vector.
+
+        With an embedder, score = cosine + 0.1 * centrality (0 for a keyword hit without a vector) and
+        the highest-cosine item is always within top_k. Without one, Reciprocal Rank Fusion.
 
         - ``checkout``: keep only items tagged with this checkout. Items with no checkout tag
           are dropped unless ``include_untagged`` (pre-checkout rows cannot be attributed).
 
-        - Keyword branch: Top-25 ranked list (rank_kw starting at 1).
-        - Vector branch: Top-25 cosine-similarity list (rank_vec starting at 1);
+        - Keyword branch: Top-max(25, top_k) ranked list (rank_kw starting at 1).
+        - Vector branch: Top-max(25, top_k) cosine-similarity list (rank_vec starting at 1);
           skipped entirely when the embedder is unavailable (pure keyword RRF).
-        - rrf_score = 1/(60+rank_kw) + 1/(60+rank_vec), missing branch omitted.
+        - rrf_score = 1/(60+rank_kw), used only without vectors.
+        - ``deep``: append the 1-hop neighbours of the top 3, on top of top_k. Without vectors or
+          graph edges it warns and returns the plain result.
         - Top-3 results get parent-child context expansion (traces / recipes)
           when expand_parents=True; rank 4+ are clamped to short insight text.
         - Results are truncated to max_bytes total (UTF-8 + code-fence safe).
@@ -407,32 +468,51 @@ class SemanticMemory:
         scope: dict[str, Any] = (
             {"checkout": checkout_key(checkout), "untagged": include_untagged} if checkout is not None else {}
         )
-        pool = 25
+        top_k = max(top_k, 0)  # a negative slice or SQL LIMIT would return nearly everything
+        pool = max(25, top_k)
         t0 = time.perf_counter()
         kw_ranked = self._keyword_search(query, category, top_k=pool, **scope)
-        vec_ranked = self._vector_search(query, category, top_k=pool, **scope)
+        vec_all = self._vector_search(query, category, top_k=None, **scope)
+        vec_ranked = vec_all[:pool]
 
-        kw_scores = {item.item_id: item for item in kw_ranked}
-        vec_scores = {item.item_id: item for item in vec_ranked}
+        # every filtered row (deep neighbours may be outside the pools); the keyword row wins as the base item
+        items = {item.item_id: item for item in [*vec_all, *kw_ranked]}
+        candidates = dict.fromkeys(item.item_id for item in [*kw_ranked, *vec_ranked])
+        central: dict[str, float] = {}
+        scores: dict[str, float] = defaultdict(float)
+        if vec_ranked:
+            central = centrality(self.store)
+            cosines = {item.item_id: item.score for item in vec_all}
+            for item_id in items:
+                scores[item_id] = cosines.get(item_id, 0.0) + CENTRALITY_WEIGHT * central.get(item_id, 0.0)
+        else:
+            for rank, item in enumerate(kw_ranked, start=1):
+                scores[item.item_id] += 1.0 / (RRF_K + rank)
 
-        rrf: dict[str, float] = defaultdict(float)
-        for rank, item_id in enumerate(kw_ranked, start=1):
-            rrf[item_id.item_id] += 1.0 / (RRF_K + rank)
-        for rank, item_id in enumerate(vec_ranked, start=1):
-            rrf[item_id.item_id] += 1.0 / (RRF_K + rank)
-
-        ranked_ids = sorted(rrf.keys(), key=lambda i: rrf[i], reverse=True)[:top_k]
+        ranked_ids = sorted(candidates, key=lambda i: scores[i], reverse=True)[:top_k]
+        if vec_ranked and ranked_ids and vec_ranked[0].item_id not in ranked_ids:
+            ranked_ids[-1] = vec_ranked[0].item_id
+        if deep:
+            linked = list(central.keys() & items.keys())
+            # an edge between two searched items, not one that leaves the category or checkout
+            if linked and not neighbours(self.store, linked).isdisjoint(items):
+                ranked_ids += self._deep_expand(ranked_ids, scores)
+            else:
+                print(
+                    "warning: deep search unavailable (no embedder or no graph edges; "
+                    "see `memory rebuild-graph`), using fast search",
+                    file=sys.stderr,
+                )
         results: list[MemoryItem] = []
         parent_expansion_bytes = 0
         for idx, rid in enumerate(ranked_ids, start=1):
-            base = kw_scores.get(rid)
-            if base is None:
-                base = vec_scores[rid]  # guaranteed present: rrf keys come from one of the two lists
-            item, parent_bytes = self._finalize_item(base, idx, rrf[rid], expand_parents, scope.get("checkout", ""))
+            item, parent_bytes = self._finalize_item(
+                items[rid], idx, scores[rid], expand_parents, scope.get("checkout", "")
+            )
             results.append(item)
             parent_expansion_bytes += parent_bytes
 
-        # Runtime telemetry: latency spans keyword + vector + RRF fusion + parent
+        # Runtime telemetry: latency spans keyword + vector + ranking + parent
         # expansion; never let an accounting error break the search path.
         try:
             self._telemetry.record_rrf_search(
@@ -442,6 +522,11 @@ class SemanticMemory:
             pass  # telemetry is best-effort
 
         return self._truncate_results(results, max_bytes)
+
+    def _deep_expand(self, ranked_ids: list[str], scores: dict[str, float]) -> list[str]:
+        """1-hop neighbours of the top 3, best first. ``scores`` holds only rows inside the search filters."""
+        found = neighbours(self.store, ranked_ids[:3]) - set(ranked_ids)
+        return sorted((i for i in found if i in scores), key=lambda i: (-scores[i], i))
 
     def _finalize_item(
         self, base: MemoryItem, rank: int, rrf_score: float, expand_parents: bool, searched: str = ""
@@ -584,7 +669,7 @@ class SemanticMemory:
     # ── Vector branch ─────────────────────────────────────────────────────
 
     def _vector_search(
-        self, query: str, category: str | None, top_k: int, checkout: str | None = None, untagged: bool = False
+        self, query: str, category: str | None, top_k: int | None, checkout: str | None = None, untagged: bool = False
     ) -> list[MemoryItem]:
         """Brute-force cosine over stored vectors. ponytail: O(n) scan, add ANN past ~10k rows."""
         qv = embedder.embed([query], query=True)

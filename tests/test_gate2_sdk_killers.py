@@ -568,18 +568,22 @@ def test_constructor_defaults_and_db_resolution(env: Path, monkeypatch: pytest.M
     root = env / "repo"
     root.mkdir()
     monkeypatch.chdir(root)
+    monkeypatch.delenv("AGENT_SYSTEM_DB_DIR")  # workspace default, not the env override
     assert KnowledgeIngester().root_path == root.resolve()
     legacy = KnowledgeIngester(root_path=root)
-    assert legacy.db_path == root.resolve() / ".agent" / "memory.db"
+    assert legacy.db_path is None  # resolved at ingest time
     assert KnowledgeIngester(root_path=root, memory_only=True).db_path is None
     explicit = KnowledgeIngester(root_path=root, db_path=env / "x.db", memory_only=True)
     assert explicit.db_path == (env / "x.db").resolve()
     assert KnowledgeIngester(root_path=root, max_doc_files=-5).max_doc_files == 0
     assert KnowledgeIngester(root_path=root, max_doc_files="3").max_doc_files == 3  # type: ignore[arg-type]
     assert legacy.max_rules_bytes == 3072 and legacy.force is False and legacy.memory_only is False
+    legacy.ingest(_manifest(root))
+    assert (root / ".agent" / "memory.db").is_file()
 
 
-def test_full_ingest_tier1_and_tier2_exact(env: Path) -> None:
+def test_full_ingest_tier1_and_tier2_exact(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGENT_SYSTEM_DB_DIR")  # workspace default, not the env override
     root = env / "repo"
     (root / "docs").mkdir(parents=True)
     raw = "# Intro\nHello world\n## Setup\nRun it.\n"

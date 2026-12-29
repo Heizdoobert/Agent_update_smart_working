@@ -260,7 +260,7 @@ def test_launch_args_follow_the_config() -> None:
     cfg["reviewer"]["active"] = False
     flags, agents = args_of(cfg)
     assert flags["--model"] == "sonnet" and agents["builder"]["model"] == "haiku"
-    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files." + _wplaybook.FINISH
+    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files." + _wplaybook.FINISH + _wteam.PROTOCOL + _wteam.REPORT
     assert "reviewer" not in " ".join(flags.values()).lower() and "Nobody checks the work" in flags["--append-system-prompt"]
 
 
@@ -271,6 +271,19 @@ def test_the_roles_are_told_to_finish_and_the_lead_to_go_on() -> None:
     known = json.loads(_wplaybook.agents_json())
     assert all(_wplaybook.FINISH in a["prompt"] for a in [*agents.values(), *known.values()])
     assert {k for k in _wteam.ROLES if _wplaybook.FINISH not in _wteam.duty(cfg, k).text} == {"eggbot"}  # he only prepares
+
+
+def test_an_old_team_file_loads_and_a_start_brief_is_handed_out_all_the_same(config: Path) -> None:
+    old = "Ask the user if the goal is unclear."
+    cfg = _wteam.defaults()
+    cfg["chief-of-staff"]["prompt"] = old
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps(cfg))
+    loaded, why = _wteam.load()
+    assert why == "" and loaded == cfg
+    said = _wteam.brief(loaded)
+    assert said.index(old) < said.index(_wteam.SUPERVISED)
+    assert "begins with START_BRIEF" in _wteam.SUPERVISED and "PUSHBACK_ALERT stop and wait" in _wteam.SUPERVISED
 
 
 @pytest.mark.parametrize("off", _wteam.ROLES)

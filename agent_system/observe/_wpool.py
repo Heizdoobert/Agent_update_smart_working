@@ -4,6 +4,7 @@ One folder on disk for each work folder, with one file for each running agent-to
 file. Only agent-top writes it. A result is masked before it is kept, and goes to an agent as data between two marks.
 A job that the Chief of Staff hands out returns to it by itself, as the result of its tool; a role that the user started
 alone reports to nobody, so agent-top sends its result to the Chief of Staff of that folder: `Pool.pump`.
+`Pool.pump` also hands that one what a Supervisor put into the inbox of the pool (`_wsuper`).
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -21,8 +23,9 @@ import time
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from agent_system.observe import _wteam, _wtree, chat, redact
-from agent_system.observe._winlive import Kid, Live
+from agent_system.observe import _wsuper, _wteam, _wtrans, _wtree, chat, redact
+from agent_system.observe._winboard import model_of, setup_of, short_model, tail
+from agent_system.observe._winlive import Ask, Kid, Live
 from agent_system.observe._wrole import SHORT, role
 
 if sys.platform == "win32":
@@ -72,6 +75,65 @@ class Run:
     # | role: Dr. Eggbot prepared a job, and the role has it
     chief: str = ""
     to: str = ""  # the conversation it was sent to
+    alert: str = ""  # its PUSHBACK_ALERT, masked; "" = none. With it go `brief`, `role` and, as the job, `title`
+    alert_id: str = ""  # the stem of its file in the outbox, "" = it could not be written
+    brief: str = ""  # the id of the brief of the Supervisor it works for (`_wsuper.brief_id`), "" = none
+
+
+# alone on its line, dressed up with anything but letters; a mention within a sentence is none. No part crosses a line: linear
+_DECORATED = re.compile(rf"^(?:[^\w\n]|[\d_])*{_wsuper.ALERT}(?:[^\w\n]|[\d_])*$", re.M)
+_NOTE = re.compile(r"\n\n\[agent-top\] Its files are in the git worktree [^\n]* Nothing was merged\.\s*$")  # `_wtree.note`
+LOST = "[agent-top] the report that was handed over is too long to be kept here and no transcript has it: it did not reach the outbox"
+
+
+def _alert(text: str) -> bool:
+    return bool(_DECORATED.search(text))
+
+
+def _handback(path: str, spoke: str = "") -> str:
+    """The handback of the turn that ends now, "" if none: one from before a message that the sub-agent answered is old.
+
+    A line to it alone ends no turn: a notification can come before the stop hook. `spoke` is the last message that the
+    hook names; the transcript may not have it yet.
+    """
+    said, asked, texts = "", False, set[str]()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    content = d["message"]["content"]
+                    blocks = content if isinstance(content, list) else []
+                    if d["type"] == "user" and not any(b.get("type") == "tool_result" for b in blocks):
+                        asked = True
+                    elif d["type"] == "assistant":
+                        if asked:
+                            said, asked = "", False
+                        texts.update(str(b.get("text", "")).strip() for b in blocks)
+                    for b in blocks:
+                        if b.get("type") == "tool_use" and b.get("name") == "SubagentHandback":
+                            said = str(b["input"]["message"])
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        return ""
+    return "" if asked and spoke and spoke not in texts else said
+
+
+def _handed(conv: chat.Conv, i: chat.Item) -> str | None:
+    """The report of a handback; None if its input was cut (`chat.TOOL_CAP`) and no transcript has the whole of it."""
+    try:
+        return str(json.loads(i.inp)["message"]).strip()
+    except (KeyError, TypeError):
+        return ""
+    except ValueError:
+        pass
+    if isinstance(conv, Kid) and (path := _wtrans.find(conv.root.sid, conv.key)):
+        whole = _wsuper.handback(path)
+        # the same call, not an earlier one of a sub-agent that went on
+        if json.dumps({"message": whole}, ensure_ascii=False, indent=1)[: chat.TOOL_CAP] == i.inp:
+            return whole.strip()
+    return None
 
 
 def _said(i: chat.Item) -> str:
@@ -144,6 +206,25 @@ def known(cwd: str) -> str:
     return "\n".join([f"[agent-top] Results of other agents are in {folder}. {ONLY} The newest:", *names])
 
 
+def _pushback(folder: str, report: str) -> tuple[Exception | None, str]:
+    """A PUSHBACK_ALERT goes to the outbox as it is, before anything is added to it or cut.
+
+    (what went wrong, to be shown; the id of the alert).
+    """
+    if not _alert(report):
+        return None, ""
+    bad: Exception | None = None
+    path = ""
+    try:
+        _private(folder)
+        path = _wsuper.push(folder, report, masked(report))
+    except _wsuper.PushbackTooLong as e:
+        bad, path = e, e.path
+    except OSError as e:
+        bad = e
+    return bad, os.path.splitext(os.path.basename(path))[0]
+
+
 def keep(d: dict[str, Any]) -> None:
     """A sub-agent of a claude session that agent-top does not lead has ended (`SubagentStop`): its result goes into the pool too.
 
@@ -162,13 +243,20 @@ def keep(d: dict[str, Any]) -> None:
     if (who := role(kind, title)) == "eggbot":
         return
     name = f"{ALONE}{re.sub(r'[^0-9a-f]', '', sid)[:8]}-{agent}.json"
-    said, model = masked(str(d.get("last_assistant_message") or "")), chat.clean(str(d.get("model") or ""))
+    report, model = str(d.get("last_assistant_message") or "").strip(), chat.clean(str(d.get("model") or ""))
+    if not _alert(report) and _alert(back := _handback(path, report).strip()):
+        report = back
+    said = masked(str(d.get("last_assistant_message") or ""))
     run = Run(name, agent, sid, who, cwd, began, "claude", model, chat.clip(masked(title), 100), "done", "", time.time())
-    run.result, run.chief = _cut(said), "received"
     folder = where(cwd)
     _private(folder)
+    bad, run.alert_id = _pushback(folder, report)
+    run.alert = _cut(masked(report)) if _alert(report) else ""
+    run.result, run.chief = f"[{bad}]\n{_cut(said)}" if bad else _cut(said), "received"
     _clean(folder)
     _write(folder, name, cwd, [run])
+    if bad:
+        raise bad  # the hook fails, and claude shows it
 
 
 def _cut(said: str) -> str:
@@ -230,6 +318,17 @@ class Pool:
         self._dirty: set[str] = set()
         self._written = 0.0
         self._cleaned: set[str] = set()
+        self.alerts: dict[str, Run] = {}  # row id -> the pushback of a sub-agent of a session outside agent-top
+        self._push: dict[str, Run] = {}  # alert id -> a pushback that the Supervisor has not been told yet
+        self._queued: set[str] = set()  # alert ids, so that it is told once
+        self.alerted: list[Run] = []  # those that Telegram has not been given yet (`_wtele`)
+        self._stamps: dict[str, int] = {}  # pool folder -> its mtime when it was read for those
+        self._watched = 0.0
+        self.inbox = _wsuper.Inbox()  # reads who the Supervisor is once, now
+        # brief sent, not yet taken: key -> (folder, chief, text, name); folder "" = written by the Supervisor of this window
+        self._flying: dict[str, tuple[str, Live, str, str]] = {}
+        # of the answers of the Supervisor, not yet asked: (it, the brief or why there is none, is it a brief)
+        self._offers: list[tuple[Live, str, bool]] = []
 
     def file(self, cwd: str) -> str:
         """The file of this agent-top for a work folder."""
@@ -252,7 +351,8 @@ class Pool:
         key = self._key(conv)
         if key not in self.runs:
             began = time.time() - (time.monotonic() - conv.started)
-            self.runs[key] = Run(key, conv.id, lead, role, conv.cwd, began)
+            brief = (conv.root if isinstance(conv, Kid) else conv).brief
+            self.runs[key] = Run(key, conv.id, lead, role, conv.cwd, began, brief=brief)
             self._dirty.add(conv.cwd)
             over = [k for k, r in self.runs.items() if r.state in OVER and r.chief not in ("waiting", "sent")]
             for old in over[: max(0, len(self.runs) - MEMORY)]:
@@ -277,33 +377,101 @@ class Pool:
 
     def event(self, conv: chat.Conv, name: str) -> None:
         """From `Model.conv_event`: the end is caught here, since the next turn can begin before anybody looks."""
-        if name == "Start":
-            if self._run(conv):
-                self._begin[self._key(conv)] = conv.items[-1] if conv.items else None
+        if name in ("Start", "SubagentStart"):  # a sub-agent is new, or (`Kid.wake`) goes on
+            conv.alert = conv.alert_id = ""
+            if name == "Start":
+                self._run(conv)
+            self._begin[self._key(conv)] = conv.items[-1] if conv.items else None
         elif name in ("Stop", "StopFailure"):
+            if isinstance(conv, Live) and conv.supervisor:
+                self._offer(conv)
             self._over(conv)
             for r in self.runs.values():  # what was sent to it: read, or to be sent again with the next message
                 if r.chief == "sent" and r.to == conv.id:
                     r.chief = "received" if conv.state == "done" else "waiting"
                     self._dirty.add(r.folder)
 
+    def _offer(self, sup: Live) -> None:
+        """Keep the brief that its turn ended with. Only what it wrote itself, in this turn: never what it was told, never
+        older text, and nothing of a turn that was stopped or failed."""
+        first = self._begin.pop(self._key(sup), None)
+        at = next((n for n, i in enumerate(sup.items) if i is first), None)
+        if sup.state != "done" or first is None or at is None:
+            return
+        said = "\n".join(i.text for i in sup.items[at + 1 :] if i.kind == "text")
+        try:
+            if text := _wsuper.found(said):
+                self._offers.append((sup, text, True))
+        except _wsuper.BriefError as e:
+            self._offers.append((sup, f"no brief to approve: {e}", False))
+
+    def _fate(self, chief: Live, text: str, what: str) -> None:
+        """An event named a message of this Chief of Staff; only that moves a brief out of `_flying`, never how a turn ended."""
+        key = next((k for k, (_, c, t, _) in self._flying.items() if c is chief and t == text), "")
+        if not key:
+            return
+        folder, _, _, name = self._flying.pop(key)
+        if what == "dropped":
+            if folder:
+                self.inbox.drop(folder, key)
+            else:
+                chief.add(chat.Item("note", f"Brief {name} was not received: ask the Supervisor again", status="fail"))
+            return
+        if what == "taken":
+            chief.brief = _wsuper.brief_id(text)
+        if what == "refused":
+            chief.add(chat.Item("note", f"Brief {name} refused by a hook: it is not sent again", status="fail"))
+        elif what == "unconfirmed":
+            why = f"Brief {name} is unconfirmed: the CLI ended without naming it. It is not sent again by itself"
+            chief.add(chat.Item("note", why, status="fail"))
+        if not folder:
+            return
+        try:
+            self.inbox.consume(folder, key, what)
+        except OSError as e:
+            self.why = e.strerror or type(e).__name__
+
     def _over(self, conv: chat.Conv) -> None:
         run = self._run(conv)
         if not run or run.state in OVER:
             return
-        items, first = conv.items, self._begin.pop(run.key, None)
-        at = next((n for n, i in enumerate(items) if i is first), -1) + 1
+        items, started = conv.items, run.key in self._begin
+        first = self._begin.pop(run.key, None)
+        # no recorded start = nothing is of this turn, never the whole history
+        at = next((n for n, i in enumerate(items) if i is first), -1) + 1 if started else len(items)
         if not isinstance(conv, Kid) and items[at - 1 if at else 0].text.startswith("/") and all(i.kind != "tool" for i in items[at:]):
             del self.runs[run.key]  # a command like /model or /cost: no work
             return
-        said = next((s for i in reversed(items[at:]) if (s := _said(i))), "")
+        back = next((i for i in reversed(items[at:]) if i.kind == "tool" and i.name == "SubagentHandback"), None)
+        handed = _handed(conv, back) if back else ""
+        said = next((s for i in reversed(items[at:]) if (s := handed if i is back else _said(i))), "")
+        if handed and _alert(handed):  # whatever it wrote after it
+            said = handed
+        elif handed is None:
+            conv.add(chat.Item("note", LOST, status="fail"))
+        # for a job on another CLI `_wteamrun` put its note under the answer: that is not a part of what the role said
+        report = _NOTE.sub("", said) if isinstance(conv, Kid) else said
+        bad = None
+        if not (isinstance(conv, Kid) and conv.prepares) and _alert(report):
+            bad, run.alert_id = _pushback(where(run.folder), report)
+            run.alert = _cut(masked(report))
+            conv.alert, conv.alert_id, conv.brief = run.alert, run.alert_id, run.brief
+        if conv.state == "failed" and isinstance(bad, _wsuper.PushbackTooLong):
+            bad = None  # the job failed, and that is the error to show: what it dumped is kept whole all the same
+        if bad:
+            conv.add(chat.Item("note", str(bad), status="fail"))
         if conv.error and conv.error not in said:
             said = f"{conv.error}\n{said}".strip()
         said = masked(said)
         said = _cut(said)
+        if handed is None:
+            said = f"{LOST}\n{said}".strip()
+        if bad:
+            said = f"[{bad}]\n{said}"
         if not isinstance(conv, Kid):
             said = f"{said}\n\n{_wtree.note(conv.cwd)}".strip()
         run.state, run.ended, run.result, run.needs = conv.state, time.time(), said, ""
+        self._queue(run)
         if isinstance(conv, Kid) and conv.prepares:
             run.chief = "role"
         elif isinstance(conv, Kid):
@@ -314,6 +482,47 @@ class Pool:
         else:
             run.chief = "no" if conv.state == "stopped" else "waiting"
         self._dirty.add(run.folder)
+
+    def _queue(self, run: Run) -> None:
+        key = run.alert_id or run.key
+        if run.alert and key not in self._queued:
+            self._queued.add(key)
+            self._push[key] = run
+            self.alerted.append(run)
+
+    def _watch(self, app: Any) -> bool:
+        """The pushbacks that the hook wrote for sessions outside agent-top, ended since it started. True = one is new or gone."""
+        if time.monotonic() - self._watched < 1:
+            return False
+        self._watched, changed = time.monotonic(), False
+        for folder in {where(app.v.cwd), *(where(r.cwd) for r in app.m.roots if not r.supervisor)}:
+            try:
+                stamp = os.stat(folder).st_mtime_ns
+            except OSError:
+                continue
+            if stamp == self._stamps.get(folder):
+                continue
+            self._stamps[folder] = stamp
+            for run in read(folder, self.name):
+                if not run.key.startswith(ALONE) or run.ended < app.m.born:
+                    continue
+                if run.alert:
+                    changed |= self.alerts.get(run.conv) != run
+                    self.alerts[run.conv] = run
+                    self._queue(run)
+                elif self.alerts.pop(run.conv, None):
+                    changed = True
+        return changed
+
+    def _tell(self, app: Any) -> bool:
+        """The oldest pushback that waits goes to the Supervisor, if one is open and idle. None is ever started for it."""
+        sup = next((r for r in app.m.roots if r.supervisor and not r.closing), None)
+        if not (self._push and sup) or sup.state not in ("new", "done") or sup.asks or sup.waiting or self._elsewhere(app, sup):
+            return False
+        run = self._push.pop(next(iter(self._push)))
+        ids = f"alert_id={run.alert_id} brief_id={run.brief} role={run.role} job={chat.clean(run.title)}"
+        sup.send(f"[agent-top] {_wsuper.ALERT} {ids}\n{run.alert}", f"[agent-top] {_wsuper.ALERT} {ids}")
+        return True
 
     # -- who gets what --
 
@@ -362,8 +571,10 @@ class Pool:
             return f"it has {chief.state}: with your next message" if chief.state == "failed" else "with your next message to it"
         if self.auto.get(chief.id, 0) >= MOST:
             return f"it went on by itself {MOST} times: with your next message"
-        busy = chief.leaving or chief.closing or app.open or app._opened is chief or app._pending is chief or app._pane_has(chief)
-        return "it is open in its own CLI" if busy else str(chief.backend.why or "")
+        return "it is open in its own CLI" if self._elsewhere(app, chief) else str(chief.backend.why or "")
+
+    def _elsewhere(self, app: Any, chief: Live) -> bool:
+        return bool(chief.leaving or chief.closing or app.open or app._opened is chief or app._pending is chief or app._pane_has(chief))
 
     def pump(self, app: Any) -> bool:
         """Take over what changed, and let a Chief of Staff go on with what has ended without it."""
@@ -377,10 +588,138 @@ class Pool:
             for chief in [r for r in app.m.roots if r.team]:
                 if (runs := self._for(chief, app.m.roots)) and not self.held(app, chief):
                     self._ping(app, chief, runs)
+        took = self._intake(app)
+        took |= self._watch(app)
+        took |= self._tell(app)
+        offers, self._offers = self._offers, []
+        for sup, text, is_brief in offers:
+            took = True
+            if sup.closing:
+                continue
+            if not is_brief:
+                sup.add(chat.Item("note", text, status="fail"))
+                app.v.msg = text
+                continue
+            brief = _wsuper.brief_id(text)
+            self._hold(app, sup, text, brief, "", app.v.cwd, f"brief:{brief}")
         changed = bool(self._dirty)
         if changed and time.monotonic() - self._written >= 0.5:
             self.save()
-        return changed
+        return changed or took
+
+    def _intake(self, app: Any) -> bool:
+        """What the Supervisor put into an inbox is asked for in its conversation; it goes to the Chief of Staff of that folder
+        only when the user approves it."""
+        if self.inbox.uid is None or time.monotonic() - self.inbox.looked < 1:
+            return False
+        self.inbox.looked = time.monotonic()
+        took = False
+        try:
+            self.inbox.settle()
+        except OSError as e:
+            self.why = e.strerror or type(e).__name__
+        for key, (folder, chief, _, _) in list(self._flying.items()):
+            if chief not in app.m.roots:  # the conversation is gone, with no event any more
+                del self._flying[key]
+                if folder:
+                    self.inbox.drop(folder, key)
+        for folder, chief in _chiefs(app).items():
+            # not after Esc or a failure: it goes with the next turn, never again and again
+            if self._elsewhere(app, chief) or chief.backend.why or chief.state in ("stopped", "failed"):
+                continue  # it stays where it is
+            briefs, bad = self.inbox.read(folder)
+            for name, text, key in sorted(briefs, key=lambda b: json.loads(b[2])[1]):  # by mtime: a newer version is last
+                if not (sup := app.supervisor()):  # nowhere to ask: it stays where it is, untaken
+                    break
+                try:
+                    if not self.inbox.claim(folder, name, key, bad):
+                        continue
+                except _wsuper.BriefError as e:  # what was taken is not known: nothing more is, or it would be replayed
+                    self.inbox.uid = None
+                    bad.append(str(e))
+                    break
+                except BlockingIOError:  # locked: on its way already, or another agent-top has the ledger
+                    continue
+                except OSError as e:  # the ledger cannot be written = not sent, or it would be sent for ever
+                    self.why = e.strerror or type(e).__name__
+                    continue
+                self._hold(app, sup, text, name, folder, chief.cwd, key)
+                took = True
+            for why in bad:
+                chief.add(chat.Item("note", why, status="fail"))
+                app.v.msg = why
+                took = True
+            if self.inbox.uid is None:
+                break
+        return took
+
+    def _hold(self, app: Any, sup: Live, text: str, name: str, folder: str, cwd: str, key: str) -> None:
+        """Ask the user, in the conversation of the Supervisor, whether that brief goes to the Chief of Staff. `folder` is the
+        pool of an inbox brief, "" = the Supervisor wrote it here; then a new version of an id replaces the old one."""
+        brief = _wsuper.brief_id(text)
+        cos = _chiefs(app).get(where(cwd))
+        to = f"claude #{cos.n}" if cos else "none is open yet: Approve starts one"
+        why = f"to the Chief of Staff of {cwd}: {to}"
+        if any(r.brief == brief for r in app.m.roots):
+            why = f"THIS ID WAS SENT BEFORE · {why}"
+
+        def reply(allow: bool, _: str) -> None:
+            if not allow:
+                if folder:
+                    try:
+                        self.inbox.consume(folder, key, "denied")
+                    except OSError as e:
+                        self.why = e.strerror or type(e).__name__
+                return
+            if folder and not self.inbox.has(folder, key):  # not what the file says any more
+                self.inbox.release(key)
+                app.v.msg = f"not sent: the brief file {name} is gone or was changed"
+                return
+            if bad := self._deliver(app, text, name, folder, cwd, key):
+                sup.ask(dataclasses.replace(ask, since=time.monotonic()))  # a new one: the choice starts over
+                app.v.msg = f"not sent: {bad}"
+
+        ask = Ask(f"inbox:{key}" if folder else key, sup, f"{_wsuper.BRIEF} {brief}", text, reply, why, held=True)
+        ask.detail = functools.partial(cos_lines, app, cwd)
+        if folder:
+            ask.inbox = (folder, name, key)
+            self._replaced(app, folder, brief, key)
+        sup.drop_ask(ask.id)
+        sup.ask(ask)
+
+    def _replaced(self, app: Any, folder: str, brief: str, key: str) -> None:
+        """A new version of an inbox brief: the older one that waits is withdrawn and is never asked for again."""
+        for root in app.m.roots:
+            for old in list(root.asks):
+                if old.inbox and old.inbox[0] == folder and old.inbox[2] != key and _wsuper.brief_id(old.body) == brief:
+                    root.drop_ask(old.id)
+                    try:
+                        self.inbox.consume(folder, old.inbox[2], "replaced")  # also gives up its lock
+                    except OSError as e:
+                        self.why = e.strerror or type(e).__name__
+
+    def _deliver(self, app: Any, text: str, name: str, folder: str, cwd: str, key: str) -> str:
+        """Send an approved brief; the only way one reaches a Chief of Staff. "" = it is on its way, else why it is not."""
+        chief = _chiefs(app).get(where(cwd))
+        if not chief:
+            if app.v.cwd != cwd:
+                return f"there is no Chief of Staff in {cwd}, and the folder of new conversations is another: /cd there"
+            chief = app.start_cos()
+            if not chief:
+                return app.v.msg or "no Chief of Staff can be started"
+        elif self._elsewhere(app, chief) or chief.backend.why:
+            return str(chief.backend.why or "the Chief of Staff is open in its own CLI")
+        if folder:
+            try:  # before it is sent: if agent-top is killed now, it is not sent a second time
+                open(_wsuper.unconfirmed(folder, key), "w").close()
+            except OSError as e:
+                return e.strerror or type(e).__name__
+        flight = key if folder else f"{key}@{time.monotonic_ns()}"
+        self._flying[flight] = (folder, chief, text, name)  # before it is sent: a process that does not start fails at once
+        chief.fate = functools.partial(self._fate, chief)
+        chief.send(text, f"[from the Supervisor: {name}]\n{text}")
+        app.v.msg = f"Brief {name} approved: sent to the Chief of Staff, {chief.backend.name} #{chief.n}"
+        return ""
 
     def _ping(self, app: Any, chief: Live, runs: list[Run]) -> None:
         more, used = digest(runs)
@@ -428,6 +767,29 @@ class Pool:
         if r.key not in self.runs:
             return "never received"
         return f"waiting, {self.held(app, chief) or 'now'}" if chief else "waiting, none in this folder: /start, playbook team"
+
+
+def _chiefs(app: Any) -> dict[str, Live]:
+    """The pool folder -> the Chief of Staff of it that started last."""
+    return {where(r.cwd): r for r in sorted(app.m.roots, key=lambda r: r.started) if r.team and not r.closing}
+
+
+def cos_folder(app: Any, cwd: str) -> str:
+    """Where a brief for that folder is worked in: that of its Chief of Staff, else the one in which Approve starts one."""
+    cos = _chiefs(app).get(where(cwd))
+    return str(cos.cwd if cos else cwd)
+
+
+def cos_lines(app: Any, cwd: str) -> list[str]:
+    """Which Chief of Staff gets a brief, on what and where."""
+    if cos := _chiefs(app).get(where(cwd)):
+        name, model, effort = f"{cos.backend.name} #{cos.n}", model_of(cos), cos.effort
+    else:  # as `App.start_cos` would start it
+        own = _wteam.read()[0][_wteam.CHIEF]
+        asked = own["model"] if own["active"] else app.choice.get("claude", ("", ""))[0]
+        effort = own.get("effort", "") if own["active"] else app.efforts.get("claude", "")
+        name, model = "none open yet, Approve starts one", short_model(asked)
+    return [f"CoS: {name}", setup_of(model, effort), f"folder: {tail(cos_folder(app, cwd), 40)}"]
 
 
 def _count(runs: Sequence[Run]) -> str:

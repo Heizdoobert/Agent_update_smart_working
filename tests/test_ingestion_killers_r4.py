@@ -36,6 +36,12 @@ README_CHUNKS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _workspace_default_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests pin the workspace default DB; the env override (set by conftest) would win over it."""
+    monkeypatch.delenv("AGENT_SYSTEM_DB_DIR")
+
+
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -107,10 +113,12 @@ def test_constructor_resolves_root_and_default_db_is_root_agent_memory_db(tmp_pa
     root = _repo(tmp_path)
     ingester = KnowledgeIngester(root_path=str(root))
     assert ingester.root_path == root
-    assert ingester.db_path == root / ".agent" / "memory.db"
+    assert ingester.db_path is None  # resolved at ingest time
     assert ingester.force is False
     assert ingester.memory_only is False
     assert ingester.max_doc_files == 500
+    ingester.ingest(_manifest(root))
+    assert (root / ".agent" / "memory.db").is_file()
 
 
 def test_memory_only_without_db_path_leaves_db_to_store_default(tmp_path: Path) -> None:

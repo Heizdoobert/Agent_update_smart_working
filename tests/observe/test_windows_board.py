@@ -56,6 +56,8 @@ class Job:
     row: Any = None
     secs: float = 720.0
     platform: str = "claude"
+    old: bool = False
+    active: float = 0.0
 
 
 class App:
@@ -80,7 +82,8 @@ class App:
         self.ask: wb.Panel | None = None
         self.waiting = ""
         self.parts: list[wb.Part] = []
-        self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)}, transcript=lambda job: None)
+        self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)}, transcript=lambda job: None, roots=[])
+        self.m.info = {j.id: {"cwd": self.v.cwd} for j in jobs}  # the top line counts only the work of its folder
         self.hub = _whub.Hub(self)
         self.bar = _wbar.Bar(self)
 

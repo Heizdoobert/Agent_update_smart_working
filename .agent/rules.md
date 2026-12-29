@@ -1,18 +1,19 @@
 # Project Rules: agent-system
 
-Cognitive engine for AI agents — zero runtime deps, Python ≥3.14, CI-gated.
+Cognitive engine for AI agents.
 
 ## 1. Environment & Stack
 - **Python:** ≥3.14 hard floor (`test_python_floor.py` guards it).
 - **Runtime deps:** ZERO. `fastembed` is optional (`[embed]`) — BM25-only must always work.
-- **Test:** pytest · **Lint:** ruff (project config, py314 target) · **Types:** mypy (baseline flags)
+- **Test:** pytest · **Lint:** ruff (project config, py314 target) · **Types:** mypy (strict)
 
 ## 2. Standard Commands
 ```bash
-# gates — run in THIS order, CI scope (NOT repo root)
-ruff check agent_system/ tests/
-mypy agent_system/
-pytest tests/ -q
+# gates — run in THIS order, same as CI
+python scripts/check_static.py   # ruff + mypy, also covers deploy/
+pytest -q
+python -B -m pytest -q deploy/trust_boundary/tests   # Linux only
+agent-system doctor --json
 ```
 
 ## 3. Standing Rules

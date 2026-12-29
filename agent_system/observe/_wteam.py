@@ -16,11 +16,11 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
 
 from agent_system.observe import _winboard as wb
-from agent_system.observe import _wtree, top
+from agent_system.observe import _wsuper, _wtree, top
 from agent_system.observe._winlive import Duty
 from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, READ, SHELL
 from agent_system.observe._wrole import TEAM
@@ -43,6 +43,7 @@ _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,99}")  # it goes into a co
 NAME = "team"  # in the playbook field of the picker
 CHIEF = "chief-of-staff"
 MODELS = ("opus", "sonnet", "haiku")  # aliases: claude picks the newest version the account may use
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # of claude --effort; no other platform of a role has it
 LIMIT = 4000  # characters of one text
 # for a role with "worktree" on
 APART = """
@@ -50,6 +51,21 @@ APART = """
 You work in a git worktree of your own, on a branch of your own. Stay in it: the main folder belongs to others.
 If you can run git, commit your work on that branch when it is done. Never push, merge or remove a worktree.
 End your report with the folder, the branch, and whether the work is committed."""
+# for builder and researcher. Constant text, like all of a prompt: it is cached. `_wpool` sends a PUSHBACK_ALERT on
+PROTOCOL = f"""
+
+Execution protocol:
+- A job that was prepared for you needs no role-play ceremony: go straight to the technical work.
+- If the prepared notes or the data of the pool are wrong, lack context or conflict with the real code or database \
+(path mismatch, missing vector, schema conflict), STOP: do not continue or guess, and never use --confirm or --force.
+- Then report, in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
+reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [proposed fix]."""
+# after the saved prompt, so it also holds for a team.json with an older one
+SUPERVISED = (
+    f"- A message that begins with {_wsuper.BRIEF} is a goal the owner has approved: hand it out at once, without asking what "
+    f"the goal is, whatever is said above. On {_wsuper.ALERT} stop and wait for the owner."
+)
+REPORT = "\n\nReport to your lead in at most 50 lines, technical bullet points only."
 MAX_FILE = 256 * 1024
 MAX_ARG = 130_000  # bytes: Linux takes 131072 for one argument
 MAX_LINE = 30_000  # UTF-16 units: Windows takes 32767 for the whole command
@@ -84,7 +100,8 @@ ROLES: dict[str, Role] = {
         "opus",
         (),
         "You take the user's goal, settle its scope and hand the work to your team.\n"
-        "Restate the goal and what counts as done before you hand out anything. Ask the user if the goal is unclear.\n"
+        "Restate the goal and what counts as done before you hand out anything. Ask the user if the goal is unclear; "
+        "an approved START_BRIEF needs no question.\n"
         "Judge what comes back, send it back if it falls short, and answer the user yourself.",
         "- Do not write code, edit files or research the code yourself: hand it out.\n"
         "- Commit, push or publish only if the user asks for it.",
@@ -171,7 +188,7 @@ def refusal(kind: str, name: str, backends: Mapping[str, Any]) -> str:
 def bound(own: Mapping[str, Any], name: str, model: str) -> dict[str, Any]:
     """The role on that platform. Claude is not written down: a file without other platforms is as it always was."""
     out = {**{k: v for k, v in own.items() if k != "platform"}, "model": model}
-    return out if name == "claude" else {**out, "platform": name}
+    return out if name == "claude" else {**{k: v for k, v in out.items() if k != "effort"}, "platform": name}
 
 
 def can_apart(kind: str) -> bool:
@@ -219,7 +236,7 @@ def problem(d: Any) -> str:
             return f"unknown role {clip(clean(k), 30)}"
     for k in ROLES:
         own = d.get(k)
-        if not isinstance(own, dict) or own.keys() - {"platform", "worktree"} != {"model", "active", "prompt", "constraints"}:
+        if not isinstance(own, dict) or own.keys() - {"platform", "worktree", "effort"} != {"model", "active", "prompt", "constraints"}:
             return f"{k} needs model, active, prompt and constraints"
         where = own.get("platform", "claude")
         if not isinstance(where, str) or where not in PLATFORMS:
@@ -228,6 +245,8 @@ def problem(d: Any) -> str:
             return f"{k} runs on claude only"
         if own["model"] not in MODELS if where == "claude" else not (isinstance(own["model"], str) and _MODEL.fullmatch(own["model"])):
             return f"unknown model for {k}"
+        if "effort" in own and (where != "claude" or own["effort"] not in EFFORTS):
+            return f"unknown effort for {k}"
         if not isinstance(own["active"], bool):
             return f"active of {k} is not true or false"
         if "worktree" in own and (not isinstance(own["worktree"], bool) or not can_apart(k)):
@@ -354,9 +373,14 @@ def egg_hook(mode: str = "") -> dict[str, Any]:
     return {"hooks": hooks}
 
 
+def _protocol(kind: str) -> str:
+    return (PROTOCOL if kind in ("builder", "researcher") else "") + REPORT
+
+
 def duty(cfg: Config, kind: str) -> Duty:
     tools = set(ROLES[kind].tools)
-    return Duty(kind, _text(cfg[kind]) + ("" if kind == "eggbot" else FINISH), bool(tools & set(EDIT)), bool(tools & set(SHELL)))
+    text = _text(cfg[kind]) + ("" if kind == "eggbot" else FINISH) + _protocol(kind)
+    return Duty(kind, text, bool(tools & set(EDIT)), bool(tools & set(SHELL)))
 
 
 def agents_json(cfg: Config, kinds: Iterable[str], pool: str = "", team: bool = False) -> str:
@@ -368,19 +392,27 @@ def agents_json(cfg: Config, kinds: Iterable[str], pool: str = "", team: bool = 
         r = ROLES[k]
         out[k] = {
             "description": f"{TEAM[k][0]}. {r.duty}",
-            "prompt": _text(cfg[k]) + FINISH + know,
+            "prompt": _text(cfg[k]) + FINISH + _protocol(k) + know,
             "tools": r.tools,
             "model": cfg[k]["model"],
         }
+        if "effort" in cfg[k]:
+            out[k]["effort"] = cfg[k]["effort"]
         if team and cfg[k].get("worktree"):
             out[k]["isolation"] = "worktree"
     return json.dumps(out, ensure_ascii=False)
 
 
+def _effort_args(own: Mapping[str, Any]) -> list[str]:
+    return ["--effort", own["effort"]] if "effort" in own else []
+
+
 def solo_args(cfg: Config, kind: str) -> list[str]:
     """Extra arguments for a conversation that has one role itself, on the platform of that role."""
     model = ["--model", cfg[kind]["model"]]
-    return model if platform(cfg[kind]) != "claude" else [*model, "--agents", agents_json(cfg, [kind]), "--agent", kind]
+    if platform(cfg[kind]) != "claude":
+        return model
+    return [*model, *_effort_args(cfg[kind]), "--agents", agents_json(cfg, [kind]), "--agent", kind]
 
 
 def again(name: str) -> Config | None:
@@ -427,7 +459,7 @@ def brief(cfg: Config, pool: str = "") -> str:
         out += [f"- {k}: {TEAM[k][0]}. {ROLES[k].duty} Tool mcp__{SERVER}__{k}, {PLATFORMS[p]} {m}." for k, (p, m) in far.items()]
     if flow:
         out += ["", "Order of work:", *(f"{i}. {x}" for i, x in enumerate(flow, 1))]
-    out += ["", "Rules:"]
+    out += ["", "Rules:", SUPERVISED]
     if far:
         out += [
             "- A role with a tool of its own is no subagent_type: call its tool, with the whole brief.",
@@ -478,7 +510,7 @@ def launch_args(cfg: Config, pool: str = "") -> list[str]:
     near = [k for k in on if k not in far]
     if not on and not chief["active"]:
         return []
-    args = ["--model", chief["model"]] if chief["active"] else []
+    args = ["--model", chief["model"], *_effort_args(chief)] if chief["active"] else []
     args += ["--agents", agents_json(cfg, near, pool, True)] if near else []
     args += ["--mcp-config", _server(cfg, pool)] if far else []
     # mode "auto" judges a call by its title and brief, not by what the other CLI may do: for one that writes, the user is asked
@@ -537,6 +569,7 @@ class Editor:
         self.cfg: Config = {k: dict(v) for k, v in cfg.items()}
         self.kept = app.v.buf, app.v.pos  # what stood in the text box
         self.refused = False  # the last key was Esc, and the team could not be saved
+        self.closed: Callable[[], None] = lambda: None  # called when it has closed
         self._open(field)
 
     def _open(self, field: str) -> None:
@@ -572,6 +605,7 @@ class Editor:
             if again or self.app.hub.save(self.cfg):
                 (v.buf, v.pos), self.app.team = self.kept, None
                 v.msg = "closed without saving" if again else said or v.msg
+                self.closed()
             else:
                 self.refused = True
                 v.msg = v.msg.replace("/team reads it again", "Enter reads it again and keeps this text") + "; Esc again drops it"

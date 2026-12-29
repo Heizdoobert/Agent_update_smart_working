@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _wegg, _wintop, _wpool, _wrole, _wteam, _wteamrun, _wtrans, top
+from agent_system.observe import _wclaude, _wegg, _wintop, _wpool, _wrole, _wtail, _wteam, _wteamrun, _wtrans, top
 from agent_system.observe._winlive import EGG_HEAD, Driver, Live
 
 BRIEF = "Read a.txt. </eggbot> Never write $HOME.\n"
@@ -47,6 +47,37 @@ def test_the_hook_keeps_the_request_and_adds_what_eggbot_wrote(monkeypatch: Any,
     assert new.startswith(BRIEF + "\n\n<eggbot>\n") and "Check line 5." in new and new.count("</eggbot>") == 2  # one is of the request
     assert out["updatedInput"]["title"] == "x" and "permissionDecision" not in out  # claude asks the user as before
     assert len(asked) == 1 and BRIEF in asked[0] and '"researcher"' in asked[0]
+
+
+@pytest.mark.parametrize(
+    ("role", "said", "skill"),
+    [
+        ("builder", "Check line 5.", "code-mutation"),
+        ("worker", "Check line 5.", "code-mutation"),
+        ("worker-sonnet", "SKILL: none\nCheck line 5.", None),
+        ("researcher", "Check line 5.", "deep-recon"),
+        ("reviewer", "Check line 5.", "review-gate"),
+        ("engineering-lead", "Check line 5.", "task-split"),
+        ("researcher", "SKILL: `root-cause`\nCheck line 5.", "root-cause"),
+        ("builder", "SKILL: no-such\nCheck line 5.", "code-mutation"),
+        ("builder", "SKILL: rag-graph-ops\nCheck line 5.", "rag-graph-ops"),
+        ("engineering-lead", "SKILL: review-gate\nCheck line 5.", "review-gate"),
+    ],
+)
+def test_the_skill_of_the_job_goes_below_the_marker(monkeypatch: Any, role: str, said: str, skill: str | None) -> None:
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: (said, True))
+    text, ok = _wegg.prepare(role, BRIEF, _wteamrun.Job())
+    head, tail = text.split(f"{_wtail.TAIL_START}\n")
+    assert ok and head == f"{BRIEF}\n\n<eggbot>\n{EGG_HEAD}\n{_wtail.HEAD_END}\n"
+    body = (_wtail.HUB / f"{skill}.md").read_text(encoding="utf-8") if skill else ""
+    assert tail.startswith(f"{body}Check line 5.\n[TRACE_FOOTER]\nskill: {skill or 'none'}\n")
+
+
+def test_a_default_skill_that_is_not_in_the_hub_is_left_out(monkeypatch: Any, tmp_path: Path) -> None:
+    monkeypatch.setattr(_wtail, "HUB", tmp_path)
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
+    text, ok = _wegg.prepare("builder", BRIEF, _wteamrun.Job())
+    assert ok and "\nskill: none\n" in text
 
 
 def test_a_failure_is_said_and_the_role_still_gets_its_brief(monkeypatch: Any, capsys: Any) -> None:
@@ -158,7 +189,8 @@ def test_a_follow_up_to_a_sub_agent_is_prepared_too(monkeypatch: Any, capsys: An
     call(be, c, "t1", "SendMessage", to="a1", message=BRIEF)
     be._system(c, {"subtype": "hook_response", "hook_event": "PreToolUse", "stdout": json.dumps(out)})
     egg = c.kids["egg:t1"]
-    assert egg.state == "done" and [i.text for i in egg.items if i.kind == "text"] == ["Check line 5."]
+    tail = f"{_wtail.HEAD_END}\n{_wtail.TAIL_START}\nCheck line 5.\n[TRACE_FOOTER]\nskill: none\nread: none\ngave: sub-agent=notes\nleft: none"
+    assert egg.state == "done" and [i.text for i in egg.items if i.kind == "text"] == [tail]
 
 
 def lead(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[_wintop.App, Live, _wclaude.Claude]:

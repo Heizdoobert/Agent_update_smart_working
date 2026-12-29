@@ -241,6 +241,8 @@ class Conv:
         self.denied = False
         self.queued = ""
         self.todos: Todos | None = {}  # None = only partly known
+        # of the Supervisor link (`_wpool`): the PUSHBACK_ALERT of this turn and its id, and the id of the brief it works for
+        self.alert = self.alert_id = self.brief = ""
 
     @property
     def id(self) -> str:
