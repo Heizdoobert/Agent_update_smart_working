@@ -60,7 +60,7 @@ All files are in `agent_system/observe/`, standard library only (plus `windows-c
 - **Real CLI in the window:** `_wpane.py`, on a pty, so not on Windows.
 - **Sessions from elsewhere:** `_wtrans.py` reads their transcripts and never writes.
 - **Usage:** `_wusage.py` asks the CLIs in the background.
-- **Team:** `_wteam.py` has the roles and their limits. `_wteamrun.py` is the MCP server that gives a role to Codex or OpenCode. `_whold.py` ends what such a job leaves running (Linux).
+- **Team:** `_wteam.py` has the roles and their limits. `_wteamrun.py` is the MCP server that gives a role to Codex or OpenCode. `_whold.py` ends what such a job leaves running (Linux; on macOS only what is still in the job's process tree, and not when the server dies).
 - **Playbooks:** `_wplaybook.py`.
 
 The rest of the system is in [ARCHITECTURE.md](ARCHITECTURE.md).
