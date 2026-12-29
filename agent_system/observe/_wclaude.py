@@ -628,7 +628,7 @@ class Claude(_winlive.Driver):
                 if getattr(c, "model", "") == model and isinstance(use.get("contextWindow"), int):
                     c.window = use["contextWindow"]
         self._taken(conv, d.get("user_message_uuids") or [])
-        own = (d.get("origin") or {}).get("kind") != "task-notification"
+        own = (d.get("origin") or {}).get("kind") not in ("task-notification", "peer")  # "peer": the report of a sub-agent
         if not own and (conv.mem.get("user") or conv.mem.get("cmd")) and not conv.stop_at:
             return  # what the user sent is still to be answered
         conv.mem["user"] = None

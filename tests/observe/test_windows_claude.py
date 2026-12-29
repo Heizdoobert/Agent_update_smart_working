@@ -165,7 +165,7 @@ while True:
         ended("fg", "failed")
         result()
     elif word == "notified":
-        result("old", origin={"kind": "task-notification"}, queued_turn_count=0)
+        result("old", origin={"kind": (text.split() + ["task-notification"])[1]}, queued_turn_count=0)
         out(**echo)
         stream("m1", "mine")
         result()
@@ -528,8 +528,9 @@ def test_sub_agents_nested_background_and_woken(conv: _winlive.Live) -> None:
     assert fg.state == "failed" and texts(fg) == ["DELTA"] and texts(fg, "user") == ["do fg", "again"]
 
 
-def test_notification_result_does_not_end_the_user_turn(conv: _winlive.Live) -> None:
-    conv.send("notified")
+@pytest.mark.parametrize("origin", ["task-notification", "peer"])
+def test_notification_result_does_not_end_the_user_turn(conv: _winlive.Live, origin: str) -> None:
+    conv.send(f"notified {origin}")
     pump(conv, lambda: any(d["type"] == "result" for d in conv.backend.got))  # type: ignore[attr-defined]
     pump(conv, lambda: idle(conv))
     assert texts(conv) == ["mine"]
