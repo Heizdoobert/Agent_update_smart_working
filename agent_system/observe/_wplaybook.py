@@ -11,6 +11,8 @@ import re
 from collections.abc import Iterable
 from typing import Literal, NamedTuple
 
+from agent_system.observe import _wsuper
+
 READ = ("Read", "Grep", "Glob")
 SHELL = ("Bash", "PowerShell")
 EDIT = ("Edit", "Write")
@@ -196,6 +198,17 @@ FINISH = (
     "\n\nFinish the whole job within your limits before you report: do it, do not say what you could do. Report the result with "
     "its evidence (command and output, or path:line). If something blocks you, say exactly what, and what you did until then."
 )
+# for every role that gets a brief. Constant text, like all of a prompt: it is cached. `_wpool` sends a PUSHBACK_ALERT on
+PROTOCOL = f"""
+
+Execution protocol:
+- A job that was prepared for you needs no role-play ceremony: go straight to the technical work.
+- Your brief is a proposal. If evidence shows that its goal, facts or method are wrong, or that the prepared notes or the \
+data of the pool are wrong, lack context or conflict with the real code or database (path mismatch, missing vector, schema \
+conflict), STOP: do not continue or guess, and never use --confirm or --force. Do not carry out the wrong part. What your \
+job asks you to find, such as a defect under review, goes in your normal report and is no pushback.
+- Then report, in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
+reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [better way]."""
 # what every lead is told
 GO_ON = (
     "- While work toward the user's goal remains, hand out the next task at once. Do not stop to ask whether to go on: "
@@ -206,7 +219,7 @@ GO_ON = (
 def agents_json() -> str:
     """All roles, for `claude --agents`."""
     return json.dumps(
-        {k: {"description": r.about, "prompt": r.prompt + FINISH, "tools": r.tools, "model": r.model} for k, r in ROLES.items()}
+        {k: {"description": r.about, "prompt": r.prompt + FINISH + PROTOCOL, "tools": r.tools, "model": r.model} for k, r in ROLES.items()}
     )
 
 

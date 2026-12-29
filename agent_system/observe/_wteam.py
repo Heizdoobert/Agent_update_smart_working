@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wsuper, _wtree, top
 from agent_system.observe._winlive import Duty
-from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, READ, SHELL
+from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, PROTOCOL, READ, SHELL
 from agent_system.observe._wrole import TEAM
 from agent_system.observe.chat import Line, clean, clip
 
@@ -51,15 +51,6 @@ APART = """
 You work in a git worktree of your own, on a branch of your own. Stay in it: the main folder belongs to others.
 If you can run git, commit your work on that branch when it is done. Never push, merge or remove a worktree.
 End your report with the folder, the branch, and whether the work is committed."""
-# for builder and researcher. Constant text, like all of a prompt: it is cached. `_wpool` sends a PUSHBACK_ALERT on
-PROTOCOL = f"""
-
-Execution protocol:
-- A job that was prepared for you needs no role-play ceremony: go straight to the technical work.
-- If the prepared notes or the data of the pool are wrong, lack context or conflict with the real code or database \
-(path mismatch, missing vector, schema conflict), STOP: do not continue or guess, and never use --confirm or --force.
-- Then report, in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
-reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [proposed fix]."""
 # after the saved prompt, so it also holds for a team.json with an older one
 SUPERVISED = (
     f"- A message that begins with {_wsuper.BRIEF} is a goal the owner has approved: hand it out at once, without asking what "
@@ -374,7 +365,7 @@ def egg_hook(mode: str = "") -> dict[str, Any]:
 
 
 def _protocol(kind: str) -> str:
-    return (PROTOCOL if kind in ("builder", "researcher") else "") + REPORT
+    return ("" if kind == "eggbot" else PROTOCOL) + REPORT
 
 
 def duty(cfg: Config, kind: str) -> Duty:

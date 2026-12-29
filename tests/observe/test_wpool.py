@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from test_team import Fake, abroad, app, config, press, screen  # noqa: F401
 
-from agent_system.observe import _winlive, _wintop, _wpool, _wsuper, _wteam, _wtrans, _wtree, chat
+from agent_system.observe import _winlive, _wintop, _wplaybook, _wpool, _wsuper, _wteam, _wtrans, _wtree, chat
 
 KEY = "sk-ant-api03-" + "a1B2" * 24
 
@@ -316,6 +316,13 @@ def test_old_results_go(hub: _wintop.App) -> None:
 
 def outbox(cwd: str) -> list[str]:
     return [p.read_text() for p in sorted(Path(_wpool.where(cwd), "outbox").glob("*.md"))]
+
+
+@pytest.mark.parametrize("kind", list(_wplaybook.ROLES))
+def test_a_pushback_of_any_playbook_role_reaches_the_outbox(config: Path, tmp_path: Path, kind: str) -> None:  # noqa: F811
+    _wpool.keep({"agent_type": kind, "session_id": "s", "cwd": str(tmp_path), "agent_id": "a1",
+                 "last_assistant_message": "PUSHBACK_ALERT\nx -> y -> z"})  # fmt: skip
+    assert len(outbox(str(tmp_path))) == 1
 
 
 def handed(hub: _wintop.App) -> _winlive.Kid:

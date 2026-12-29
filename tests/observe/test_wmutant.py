@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from agent_system.observe import _wsuper, _wteam
+from agent_system.observe import _wplaybook, _wsuper, _wteam
 
 STOP = "STOP: do not continue or guess, and never use --confirm or --force"
 
@@ -26,12 +26,13 @@ def test_mutant_stop_on_conflict() -> None:
     cfg = _wteam.defaults()
     over = {k: {**own, "prompt": "Mine.", "constraints": ""} for k, own in cfg.items()}
     for team in (cfg, over):
-        for kind in ("builder", "researcher"):
+        for kind in team.keys() - {"eggbot", _wteam.CHIEF}:  # the last one is no job of another CLI
             for text in texts(team, kind):
                 assert STOP in text and f"put {_wsuper.ALERT} alone on its own line" in text
                 assert f"at most {_wsuper.PUSHBACK_LINES} lines" in text and "at most 50 lines" in text
-        for kind in ("engineering-lead", "reviewer"):
-            for text in texts(team, kind):
-                assert "at most 50 lines" in text and STOP not in text and _wsuper.ALERT not in text
-    assert "at most 50 lines" in _wteam.duty(cfg, "eggbot").text
+    assert STOP in _wteam.duty(cfg, _wteam.CHIEF).text
+    eggbot = _wteam.duty(cfg, "eggbot").text
+    assert "at most 50 lines" in eggbot and _wsuper.ALERT not in eggbot
+    for role in json.loads(_wplaybook.agents_json()).values():
+        assert STOP in role["prompt"] and f"put {_wsuper.ALERT} alone on its own line" in role["prompt"]
     assert _wteam.agents_json(cfg, ["builder"]) == _wteam.agents_json(cfg, ["builder"])
