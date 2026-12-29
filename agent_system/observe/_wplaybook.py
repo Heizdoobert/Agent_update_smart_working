@@ -224,8 +224,8 @@ Rules:
 - Do each step with the Agent tool. subagent_type is exactly the agent named in the step, never another one.
 - Begin the description of every Agent call with the step in brackets, e.g. "[{book.steps[0].name}] short description".
 - Never set model in an Agent call: each agent has its own.
-- Keep the order. Set run_in_background to false in every Agent call, and start a step only when the one before is done. \
-Within a step, several agents may run at once if they do not write the same files.
+- Keep the order. Set run_in_background to true in every Agent call, and start a step only when the results of the one before \
+have arrived. Within a step, several agents may run at once if they do not write the same files.
 - An agent knows only its brief: give it the goal, the paths, the results so far and what counts as done.
 - Never ask coder for a document such as a README, even if the user wants both: documents are written by docs, in its own step.
 - If a check fails, go back to the step that can mend it and go on from there.

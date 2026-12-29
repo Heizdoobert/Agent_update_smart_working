@@ -48,6 +48,10 @@ def test_no_playbook_adds_nothing() -> None:
     assert wp.launch_args("") == []
 
 
+def test_sub_agents_run_in_the_background() -> None:
+    assert all("run_in_background to true" in wp.brief(name) for name in wp.PLAYBOOKS)
+
+
 @pytest.mark.parametrize("name", wp.PLAYBOOKS)
 def test_launch_args(name: str) -> None:
     flag, agents, flag2, text = args = wp.launch_args(name)

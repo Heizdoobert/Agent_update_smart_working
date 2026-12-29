@@ -470,7 +470,7 @@ def brief(cfg: Config, pool: str = "") -> str:
         out += [
             "- Hand out work with the Agent tool. subagent_type is exactly one of the names above, never another one.",
             "- Never set model in an Agent call: each agent has its own.",
-            "- Set run_in_background to false, and start a step only when the one before is done.",
+            "- Set run_in_background to true, and start a step only when the results of the one before have arrived.",
             "- Agents of your team cannot start agents. A greeting or a short question needs none of them.",
         ]
     if pool:
