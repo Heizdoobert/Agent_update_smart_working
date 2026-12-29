@@ -98,6 +98,12 @@ PALETTE = {
 }
 # where the closest of the 256 colours would be below 7:1: a lighter cyan, a darker gate
 _X256 = {"cyan": 159, "gate": 235}
+# the colour of a state, the same on every screen; yellow ("gold") only for what the user has to act on
+BUSY = ""
+GOOD = "green"
+BAD = "red"
+NEEDS = "gold"
+OF_STATE = {"running": BUSY, "done": GOOD, "failed": BAD, "needs": NEEDS}  # of a job, task or part
 # style name -> colour, bold; every name also comes as name_row and name_bar
 _STYLES = {
     "": ("fg", False),
@@ -278,7 +284,7 @@ def theme(curses: Any) -> dict[str, int]:
     def pair(fg: str, bg: str) -> int:
         if curses.COLORS < 256 and bg in ("line", "sel"):  # a blue row: cyan and magenta cannot be read on it
             fg = "fg"
-        if fg in ("comment", "red", "purple") and bg in ("line", "sel"):  # the sub-line, a tag or a role on a selected row
+        if fg in ("comment", "purple") and bg in ("line", "sel"):  # the sub-line or a role on a selected row; red is light enough
             fg = "fg"
         key = number[fg], number[bg]
         if key not in pairs:

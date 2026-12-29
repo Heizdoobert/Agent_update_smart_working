@@ -27,6 +27,7 @@ from typing import Any
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wpool, _wsuper, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Driver, Live
+from agent_system.observe._wintui import BAD, BUSY, GOOD, NEEDS, OF_STATE
 from agent_system.observe._wplaybook import PROTOCOL
 from agent_system.observe._wrole import SHORT, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
@@ -61,10 +62,10 @@ BADGES = {  # the single keys as they are named under PROOF and in the status li
 }
 SIGNS = {
     "idle": ("○", "dim"),
-    "running": ("◐", ""),
-    "done": ("✓", "green"),
-    "needs": ("◈", "gold"),
-    "failed": ("✖", "red"),
+    "running": ("◐", BUSY),
+    "done": ("✓", GOOD),
+    "needs": ("◈", NEEDS),
+    "failed": ("✖", BAD),
 }
 # tokens that fit in the context of a model, as claude 2.1.356 itself says (/context and modelUsage, 2026-12-23).
 # What a CLI reports for a conversation goes before this; a model that is not here has no bar.
@@ -1336,7 +1337,7 @@ def reviews(jobs: Sequence[Any]) -> list[Any]:
     return sorted((j for j in jobs if j.group == TEAM["reviewer"][0]), key=lambda j: -j.began)
 
 
-LANES = (("WAITING", "comment"), ("RUNNING", "green"), ("NEEDS YOU", "gold"), ("DONE", "purple"))
+LANES = (("WAITING", "comment"), ("RUNNING", BUSY), ("NEEDS YOU", NEEDS), ("DONE", GOOD))
 
 
 # the name of its role on a card of the Kanban view
@@ -1422,9 +1423,11 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
     for i, (kind, name, style) in enumerate(PIPELINE):
         state = state_of(kind, jobs)
         sign, colour = SIGNS[state]
+        if state == "done":
+            colour = wb.done_colour([j for j in jobs if getattr(j, "group", "") == TEAM[kind][0]])
         if i:
             pipe.append((" ➔ " if c.w >= 90 else "➔", "purple" if i == len(PIPELINE) - 1 else "cyan"))
-        pipe += [(name + " ", style), (sign, colour if state != "running" else style)]
+        pipe += [(name + " ", style), (sign, colour)]
     needs = sum(bool(j.needs_you) for j in jobs)
     pushed = sum(bool(getattr(j, "alert", "")) and j.new for j in jobs)
     # sessions that ended their turn and that nobody opened since; the results of helpers are for their lead
@@ -1439,9 +1442,9 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
         "title": [("⚡", "gold"), (" AGENT HUB", "cyanb")],
         "repo": [("📁 " + repo, "")],
         "branch": [(f" ({branch})", "comment")],
-        "push": [(f"{pushed} PUSHBACK", "redb")] if pushed else [],
+        "push": [(f"{pushed} PUSHBACK", BAD + "b")] if pushed else [],
         "pipe": pipe,
-        "need": [(f"{needs} NEED YOU", "goldb") if needs else ("0 need you" if app.m.loaded else "— need you", "dim")],
+        "need": [(f"{needs} NEED YOU", NEEDS + "b") if needs else ("0 need you" if app.m.loaded else "— need you", "dim")],
         "turn": [(f"{turns} your turn", "purpleb")] if turns else [],
         "tasks": [("Tasks ", "comment"), (done, "")],
         "cost": [("$—" if cost is None else f"${cost:.2f}", "green")],
@@ -1502,7 +1505,7 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
         c.put(
             y,
             x + 1,
-            [("● " if p.ok else "○ ", ("green" if p.ok else "comment") + bg), (p.label, ("" if p.ok else "comment") + bg)],
+            [("● " if p.ok else "○ ", (GOOD if p.ok else "comment") + bg), (p.label, ("" if p.ok else "comment") + bg)],
             end,
             "",
         )
@@ -1516,7 +1519,7 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
         be = hub.app.m.backends.get(p.name)
         about = p.about + (f". @{p.name} in the text box: a message to it" if be and not be.why else "")
         for a, b in wb._layout(about, width - 4)[:2]:
-            c.put(y, x + 3, [(about[a:b], "green" if p.ok else "gold")], end)
+            c.put(y, x + 3, [(about[a:b], GOOD if p.ok else BUSY if p.ok is None else NEEDS)], end)
             y += 1
     return y - at
 
@@ -1536,15 +1539,15 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
     roots = getattr(app.m, "roots", ())
     sup = next((root for root in roots if root.supervisor and not root.closing), None)
     if any(getattr(j, "alert", "") and j.new for j in jobs):
-        sign, word, style = "failed", "pushback", "red"
+        sign, word, style = "failed", "pushback", BAD
     elif any(ask.held for root in roots for ask in root.asks):
-        sign, word, style = "needs", "brief waiting", "gold"
+        sign, word, style = "needs", "brief waiting", NEEDS
     elif not sup:
         sign, word, style = "idle", "not open", "comment"
     elif sup.state == "failed":
-        sign, word, style = "failed", "failed", "red"
-    elif sup.state == "running":
-        sign, word, style = "running", "working", ""
+        sign, word, style = "failed", "failed", BAD
+    elif sup.busy:
+        sign, word, style = "running", "working", BUSY
     else:
         sign, word, style = "idle", "idle", "comment"
     c.put(y, x + 1, _title("SUPERVISOR", "purple", mine), end)
@@ -1603,12 +1606,14 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
             c.raw(y, x, " " * width, "base" + bg)
         state = state_of(kind, jobs)
         sign, style = SIGNS[state]
-        text = "gold" if state == "needs" else "" if on else "comment"
+        if state == "done":
+            style = wb.done_colour([j for j in jobs if getattr(j, "group", "") == TEAM[kind][0]])
+        text = NEEDS if state == "needs" else "" if on else "comment"
         tag = f"[{_wteam.PLATFORMS[_wteam.platform(hub.cfg[kind])]}]" if on else "[off]"
         name: Line = [(sign + " ", (style if bg != "_sel" or style != "dim" else "comment") + bg), (SHORT[kind], text + bg)]
         name += [(" PIP", "red" + bg)] if kind in hub.pip else []
         at = c.put(y, x + 1, name, end)
-        c.put(y, end - len(tag) - 1, [(tag, ("gold" if state == "needs" else "comment") + bg)], end)
+        c.put(y, end - len(tag) - 1, [(tag, (NEEDS if state == "needs" else "comment") + bg)], end)
         model, effort, folder = hub.role_setup(kind)
         if per > 1:
             if per == 3:
@@ -1705,7 +1710,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     y += 1 if tight else 2 + gap
 
     for a, b in wb._layout(hub.bad, width - 2) if hub.bad else ():
-        c.put(y, x + 1, [(hub.bad[a:b], "gold")], end)
+        c.put(y, x + 1, [(hub.bad[a:b], NEEDS)], end)
         y += 1
     lines: list[tuple[Line, str]] = [(ln, "") for ln in _telemetry(hub, width)]  # and the background of its row
     lines += [([], "")] * gap
@@ -1780,7 +1785,7 @@ def _tabs(c: wb._Canvas, hub: Hub, r: Rect, jobs: Sequence[Any]) -> None:
             x + width,
         )
     running = sum(wb._sign(j)[0] == "*" for j in jobs)  # not one that is quiet
-    notes = [(f"  {running} running", "green")] if running else []
+    notes = [(f"  {running} running", BUSY)] if running else []
     if hub.only and (hub.kanban or not hub.tab):
         twice = " (2x)" if hub.armable and not hub.armed else ""  # the first Esc arms the actions
         notes = [(f"  only {SHORT[hub.kind]}{more}", "cyan") for more in ("" if hub.kanban else f", Esc shows all{twice}", "")]
@@ -1839,7 +1844,7 @@ def _changes(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
         busy, since = repo.reading
         secs = time.monotonic() - since if busy == folder else 0
         wait = f"reading… {secs:.0f} s" if secs > 1.5 else "" if folder in repo.head else "reading…"
-        head = [(f"  {repo.head.get(folder, '')}", "comment"), (f"  {wait}" if wait else "", "yel")]
+        head = [(f"  {repo.head.get(folder, '')}", "comment"), (f"  {wait}" if wait else "", BUSY)]
         lines = repo.changes.get(folder, ())
     rows = _diff_rows(lines, width)
     room = width - (32 if len(rows) > height - 1 else 0)  # where in the text one is stands on the right
@@ -1887,7 +1892,7 @@ def _checks(pull: Pull | None) -> Line:
     if not pull or pull.note:
         return [("—", "comment")]
     good = pull.passed + pull.skipped == pull.total
-    return [(f"{pull.passed}/{pull.total} {'✔' if good else '✖'}", "green" if good else "red")]
+    return [(f"{pull.passed}/{pull.total} {'✔' if good else '✖'}", GOOD if good else BAD)]
 
 
 def _proofs(lines: tuple[str, ...] | None, pull: Pull | None, width: int) -> list[Line]:
@@ -2021,6 +2026,8 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
         if getattr(j, "alert", "") and not j.needs_you:
             kind = "failed"
         sign, style = SIGNS[kind]
+        if kind == "done" and j.state == "stopped":
+            style = "comment"
         secs = wb._secs(j, dt.datetime.now(dt.UTC))
         tail = f" {wb._ago(secs) if secs is not None else '':>6}"
         said = [(_masked(j.description), "bold" + bg), (f"  {_masked(j.result or j.now)}", "comment" + bg)]
@@ -2029,7 +2036,7 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
         y += 1
     j, items = jobs[at], app.items(jobs[at])
     c.raw(y, x, "─" * width, "dark")
-    lines: list[Line] = [[("RESULT", "purpleb"), (f"  {j.state}", "comment")]]
+    lines: list[Line] = [[("RESULT", "purpleb"), (f"  {j.state}", OF_STATE.get(j.state, "comment"))]]
     last = next(filter(None, map(_wpool._said, reversed(items))), "")
     if last:
         lines += _result(last, width)
@@ -2043,7 +2050,7 @@ def _trace(c: wb._Canvas, app: Any, job: Any, everyone: Sequence[Any], r: Rect) 
     starts = {"": 0}
     for run in reversed(runs):
         starts[run.id] = len(lines)
-        sign, style = {"ok": ("✔", "green"), "run": ("◐", "")}.get(run.status, ("✖", "red"))
+        sign, style = {"ok": ("✔", GOOD), "run": ("◐", BUSY)}.get(run.status, ("✖", BAD))
         command, out = _evidence(run.name, run.inp, run.text)
         lines.append([(f"{sign} ", style), ("$ ", "comment"), (command, "")])
         lines += [[("    " + ln, "comment")] for ln in out]
@@ -2074,6 +2081,7 @@ def _kanban(c: wb._Canvas, hub: Hub, jobs: Sequence[Any], job: Any, r: Rect) -> 
         if k:
             for yy in range(y, y + height):
                 c.raw(yy, at - 1, "│", "dark")
+        style = wb.done_colour(column) if name == "DONE" else style
         c.put(y, at, [(name, style + "b"), (f" {len(column)}", "comment")], end)
         # a card has a frame where the column has the rows and cells for one; in a lower window it goes without
         edge = int(height >= 6 and end - at >= 6)
@@ -2106,8 +2114,8 @@ def _kanban(c: wb._Canvas, hub: Hub, jobs: Sequence[Any], job: Any, r: Rect) -> 
             j, bg = column[i], "_row" if job and column[i].id == job.id else ""
             lines, keys = cards[i]
             if edge:
-                frame, label = "gold" if j.needs_you else "border", labels.get(j.group, "")
-                top: Line = [(label, "goldb" if j.needs_you else "purpleb")] if label and wid(label) + 6 <= end - at else []
+                frame, label = NEEDS if j.needs_you else "border", labels.get(j.group, "")
+                top: Line = [(label, NEEDS + "b" if j.needs_you else "purpleb")] if label and wid(label) + 6 <= end - at else []
                 c.box(yy, at, sizes[i], end - at, frame, top, [])
             if bg:
                 for n in range(yy + edge, yy + sizes[i] - edge):
@@ -2125,7 +2133,7 @@ def _kanban(c: wb._Canvas, hub: Hub, jobs: Sequence[Any], job: Any, r: Rect) -> 
             ]
             c.put(row, left, what, right)
             for n, text in enumerate(keys, 1):
-                c.put(row + n, left, [(text, "gold" + bg)], right)
+                c.put(row + n, left, [(text, NEEDS + bg)], right)
             yy += sizes[i] + air
             i += 1
         above, below = f"▲ {first} " if first else "", f"▼ {len(column) - i} more" if i < len(column) else ""
@@ -2159,7 +2167,8 @@ def _pool(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
             if len(spans) > 3:
                 lines[-1].append((" …", "comment"))
         if chief_has := pool.chief(app, run):
-            lines.append([("  Chief of Staff: ", "comment"), (chief_has, "green" if run.chief == "received" else "gold")])
+            style = {"received": GOOD, "sent": BUSY}.get(run.chief, NEEDS if chief_has.startswith("waiting, none") else "comment")
+            lines.append([("  Chief of Staff: ", "comment"), (chief_has, style)])
         lines.append([])
     empty: Line = [("no role has had a job yet: /team starts the team or one role of it", "comment")]
     _lines(c, app.hub, lines or [empty], (y + 2, x, height - 2, width))
@@ -2206,9 +2215,10 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     name = f"◈ QA GATE · PR #{pull.number} {word} · {pull.repo}"
     # in a low view of one role its messages and its diff come first: only the name and why it is not ready stay
     low = hub.chatting and height < 20 and hub.area != "gate"
-    lines: list[Line] = [[(name[a:b], "goldb_gate")] for a, b in wb._layout(name, width - 8)[: 1 if low else None]]
+    tint = "bold_gate" if word == "MERGING" else "goldb_gate"  # a merge under way does not wait for the user
+    lines: list[Line] = [[(name[a:b], tint)] for a, b in wb._layout(name, width - 8)[: 1 if low else None]]
     if not low:
-        lines.append([(f"{pull.passed}/{pull.total} checks passed{skipped} · {pull.title}", "gold_gate")])
+        lines.append([(f"{pull.passed}/{pull.total} checks passed{skipped} · {pull.title}", "_gate" if word == "MERGING" else "gold_gate")])
     bad = " · ".join(filter(None, (pull.why, pull.note)))
     lines += [[(bad[a:b], "red_gate")] for a, b in (wb._layout(bad, width - 8)[: 1 if low else 3] if bad else ())]
     if hub.area == "gate":
@@ -2340,7 +2350,8 @@ def _status(c: wb._Canvas, app: Any) -> None:
     bar = ("  │  ", "dark")
     why = app.hub.no_claude
     ready = "checking" if why == "checking" else "off" if why else "Ready"
-    left: list[Line] = [[("● " if not why else "○ ", "green" if not why else "comment"), (f"Claude: {ready}", "")]]
+    dot = GOOD if not why else BUSY if why == "checking" else "comment"
+    left: list[Line] = [[("● " if not why else "○ ", dot), (f"Claude: {ready}", "")]]
     if scan.ollama.about != "not installed":
         left.append([(f"Ollama: {'Ready' if scan.ollama.ok else 'checking' if scan.ollama.ok is None else 'off'}", "")])
     if scan.gpu is not None:
@@ -2528,9 +2539,10 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
     if not app.hub.sup_shown:
         state: Line = [("○ not started: /supervisor", "comment")]
         if sup and sup.state == "failed":
-            state = [("✖ failed", "red")]
+            state = [("✖ failed", BAD)]
         elif sup:
-            state = [(f"● {sup.backend.name} #{sup.n} {sup.state}", "")]
+            now = "running" if sup.busy else sup.state  # not a green "done" while its helpers run
+            state = [(f"● {sup.backend.name} #{sup.n} {now}", GOOD if now == "done" else "")]
         rows.append((sup.id if sup else "", [("SUPERVISOR ", "purpleb"), *state]))
         setup = wb.setup_of(wb.model_of(sup), sup.effort if sup else "")
         folder = wb.tail(_wpool.cos_folder(app, app.v.cwd), width - wid(setup) - 5)
@@ -2540,13 +2552,13 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
     if held:
         first = min(held, key=lambda ask: ask.since)
         more = f" (+{len(held) - 1})" if len(held) > 1 else ""
-        rows.append((first.who.id, [(f"WAITING_HUMAN_APPROVAL {_wsuper.brief_id(first.body)}{more}", "goldb")]))
+        rows.append((first.who.id, [(f"WAITING_HUMAN_APPROVAL {_wsuper.brief_id(first.body)}{more}", NEEDS + "b")]))
     elif running:
         rows.append((running.id, [(f"brief {running.brief} running · CoS #{running.n}", "")]))
     if new := [j for j in alerted if j.new]:
         j = max(new, key=lambda j: j.active)
         what = " · ".join(filter(None, (j.alert_id, j.brief, f"{j.role}: {_masked(j.description)}")))
-        rows.append((j.id, [(f"PUSHBACK_ALERT {what}", "red")]))
+        rows.append((j.id, [(f"PUSHBACK_ALERT {what}", BAD)]))
     for n, (target, line) in enumerate(rows):
         c.put(y + n, x, line, x + width)
         if target:

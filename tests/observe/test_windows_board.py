@@ -420,7 +420,7 @@ def test_permission_panel_keeps_the_input_and_shows_the_whole_request(h: int, w:
         seen += out
         assert "keep me" in out and "y allow" in out and "1 of 2" in out
     assert all(f"line-{i:02d}" in seen for i in range(80))
-    assert any(style in ("orange", "gold_gate") for *_, style in draw(app, h, w))
+    assert any(style in ("gold", "gold_gate") for *_, style in draw(app, h, w))
 
 
 @pytest.mark.parametrize(("h", "w"), SIZES)
