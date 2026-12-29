@@ -76,6 +76,10 @@ def test_the_skill_of_the_job_goes_below_the_marker(monkeypatch: Any, role: str,
     assert tail.startswith(f"{body}Check line 5.\n[TRACE_FOOTER]\nskill: {skill or 'none'}\n")
 
 
+def test_eggbot_is_told_to_add_no_limit_of_his_own() -> None:
+    assert "at most 120 words" in _wegg.TASK and "State no limit, budget" in _wegg.TASK
+
+
 def test_a_default_skill_that_is_not_in_the_hub_is_left_out(monkeypatch: Any, tmp_path: Path) -> None:
     monkeypatch.setattr(_wtail, "HUB", tmp_path)
     monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
