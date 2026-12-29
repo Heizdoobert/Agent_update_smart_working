@@ -350,6 +350,13 @@ while True:
         ended("bg")
         stream("m1", "all done")
         result()
+    elif word == "shell":  # a command of the lead ends after the user has stopped everything
+        system("background_tasks_changed", tasks=[{"task_id": "sh", "task_type": "local_bash", "description": "make all"}])
+        started("bg", "a1", "p")
+        result()
+        read()
+        ended("bg", "killed")
+        ended("sh")
     elif word == "deaf":  # it does not end its sub-agent when asked
         started("bg", "a1", "p")
         stream("m1", "ok")
@@ -701,6 +708,14 @@ def test_a_report_that_no_turn_answers_does_not_keep_the_lead_busy(conv: _winliv
     assert conv.busy
     pump(conv, lambda: not conv.busy, 3)
     assert conv.state == "done" and [i.text.split(" · ")[0] for i in conv.items if i.kind == "note"] == ["── DONE"]
+
+
+def test_a_command_that_ends_after_esc_is_named(conv: _winlive.Live) -> None:
+    conv.send("shell")
+    pump(conv, lambda: conv.state == "done")
+    assert "── TURN ENDED, 1 helper still running" in conv.items[-1].text
+    conv.stop()
+    pump(conv, lambda: "ask for its result: make all" in conv.items[-1].text)
 
 
 def test_asked_twice_to_stop_what_does_not_stop_ends_the_process(conv: _winlive.Live) -> None:

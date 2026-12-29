@@ -599,6 +599,8 @@ class Claude(_winlive.Driver):
             if task and state and task.state == "running":
                 task.state, task.ended = state, time.time()
                 self.peek(conv, task)  # now, while there is a process that can be asked
+                if conv.halted and task.kind == "shell" and state != "stopped":  # the turn for it is ended at once (`Live.wake`)
+                    conv.add(chat.Item("note", f"a command in the background has ended, ask for its result: {task.what}", status="hint"))
             if kid and state:
                 if kid.state == "running":
                     conv.kid_ended()

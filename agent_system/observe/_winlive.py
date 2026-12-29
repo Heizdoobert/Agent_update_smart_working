@@ -377,6 +377,9 @@ class Live(chat.Conv):
     def finish(self, state: str, error: str = "") -> None:
         super().finish(_never_headless(state), error)
         self.idle_at = time.monotonic()
+        if self.state == "done" and (n := self.helpers):
+            note = self.items[-1]
+            note.text = note.text.replace("DONE", f"TURN ENDED, {n} helper{'s' if n > 1 else ''} still running", 1)
 
     def release(self) -> None:
         """Deny what is open and let the CLI exit; its job is ended if it takes too long. `proc` becomes None when it is gone.
