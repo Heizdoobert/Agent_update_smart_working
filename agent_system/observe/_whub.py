@@ -2139,8 +2139,8 @@ def _pool(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
     pool, cwd = app.m.pool, (app.folder(job) if job else "") or app.v.cwd
     head: Line = [("Pool of the roles", "cyanb")]
     for chief in [r for r in app.m.roots if r.team and not r.closing]:
-        n = pool.auto.get(chief.id, 0)
-        head.append((f"  CoS {chief.backend.name} #{chief.n} {chief.state}, by itself {n} of {_wpool.MOST}", "comment"))
+        n, state = pool.auto.get(chief.id, 0), "running" if chief.busy else chief.state
+        head.append((f"  CoS {chief.backend.name} #{chief.n} {state}, by itself {n} of {_wpool.MOST}", "comment"))
     if pool.why:
         head.append((f"  not saved: {pool.why}", "yel"))
     c.put(y, x, head, x + width)
@@ -2371,7 +2371,7 @@ def _hints(app: Any) -> Line:
         return [(k, "") for k in ("[↑↓] Choose", "[Enter] Take it", "[Esc] Close the list")]
     if v.chat:
         view_only = bool(app.refusal(v.target))
-        runs = getattr(getattr(app.selected(), "conv", None), "state", "") == "running"
+        runs = getattr(getattr(app.selected(), "conv", None), "busy", False)
         keys = [*([] if v.buf else ["[←] Back to Flow"]), *(["[Esc] Interrupt"] if runs else [])]
         keys += [] if app.panel() else ["[↑↓] Scroll" if view_only and not v.buf else "[↑↓] History"]
     elif v.buf:
@@ -2535,7 +2535,7 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
         folder = wb.tail(_wpool.cos_folder(app, app.v.cwd), width - wid(setup) - 5)
         rows.append((sup.id if sup else "", [(f"  {setup} · {folder}", "comment")]))
     held = [ask for root in roots for ask in root.asks if ask.held]
-    running = next((root for root in roots if root.team and root.brief and root.state == "running"), None)
+    running = next((root for root in roots if root.team and root.brief and root.busy), None)
     if held:
         first = min(held, key=lambda ask: ask.since)
         more = f" (+{len(held) - 1})" if len(held) > 1 else ""

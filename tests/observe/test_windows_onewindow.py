@@ -1828,6 +1828,7 @@ def test_what_opens_the_cli_from_a_sub_agent_names_the_main_conversation(tmp_pat
     conv = started(a)
     kid = conv.kid("k1", role="coder", desc="do it")
     conv.sid, conv.state = SESSION, "done"
+    kid.end("done")  # over a running sub-agent the CLI is not opened (test_background)
     a.enter(kid.id)
     say(a, f"/{command}")
     assert f"opening the main conversation, claude #{conv.n}," in a.v.msg

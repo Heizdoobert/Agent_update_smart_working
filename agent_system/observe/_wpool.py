@@ -565,7 +565,7 @@ class Pool:
 
     def held(self, app: Any, chief: Live) -> str:
         """Why nothing is sent to it now without the user, "" if it can be."""
-        if chief.state == "running" or chief.waiting or chief.asks:
+        if chief.busy or chief.waiting or chief.asks:
             return "when its turn ends"
         if chief.state != "done":  # stopped with Esc, or failed: never again and again
             return f"it has {chief.state}: with your next message" if chief.state == "failed" else "with your next message to it"

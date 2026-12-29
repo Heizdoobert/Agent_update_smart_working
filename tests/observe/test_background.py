@@ -1,0 +1,104 @@
+"""A lead whose turn has ended while its sub-agents run in the background is still at work."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from test_team import app, config, press, screen  # noqa: F401
+from test_wpool import Said, add, chief, end, hub, job, say  # noqa: F401
+
+from agent_system.observe import _winlive, _wintop, chat
+
+
+class Stops(Said):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.stopped: list[str] = []
+
+    def stop_kid(self, conv: Any, kid: _winlive.Kid) -> bool:
+        self.stopped.append(kid.key)
+        return True
+
+
+def lead(hub: _wintop.App, playbook: str = "feature") -> tuple[_winlive.Live, _winlive.Kid]:  # noqa: F811
+    """A playbook lead that has handed out its first step in the background and ended its turn."""
+    hub.m.backends["claude"] = Stops("claude")
+    conv = add(hub, role="")
+    conv.team, conv.playbook, conv.sid = False, playbook, "11111111-2222-3333-4444-555555555555"
+    say(hub, conv, "the goal")
+    kid = conv.kid("a1", role="docs", desc="[docs] write it")
+    end(conv, "waiting for the planner")
+    conv.proc = object()  # type: ignore[assignment]
+    hub.enter(conv.id)
+    return conv, kid
+
+
+def row(hub: _wintop.App, conv: chat.Conv) -> Any:  # noqa: F811
+    return next(j for j in hub.m.jobs() if j.id == conv.id)
+
+
+def test_the_board_counts_the_lead_as_running_while_a_sub_agent_is(hub: _wintop.App) -> None:  # noqa: F811
+    conv, kid = lead(hub)
+    hub._news()
+    job_ = row(hub, conv)
+    assert job_.state == "running" and job_.progress[0] < job_.progress[1] and "waiting for 1 helper" in job_.now
+    assert "working" in screen(hub) and "[Esc] Interrupt" in screen(hub)
+    assert not [n for n in hub._news() if "docs" not in n.lower() and "finished" in n]
+    kid.end("done")
+    end(conv)
+    assert row(hub, conv).state == "done"
+
+
+def test_no_finished_bell_for_the_lead_until_its_sub_agent_is_done(hub: _wintop.App) -> None:  # noqa: F811
+    hub.m.backends["claude"] = Stops("claude")
+    conv = add(hub)
+    conv.team, conv.playbook = False, "feature"
+    say(hub, conv, "the goal")
+    kid = conv.kid("a1", role="docs", desc="[docs] write it")
+    hub.m.loaded = True
+    hub._news(), hub._news()
+    end(conv, "waiting")
+    assert hub._news() == []
+    conv.wake()
+    kid.end("done")
+    end(conv, "all done")
+    assert any(n.endswith("finished") and "the goal" in n for n in hub._news())
+
+
+@pytest.mark.parametrize("key", ["\x1b", "\x03"])
+def test_esc_and_ctrl_c_stop_the_background_sub_agents(hub: _wintop.App, key: str) -> None:  # noqa: F811
+    conv, kid = lead(hub)
+    press(hub, key)
+    assert conv.backend.stopped == ["a1"] and conv.state == "stopped"  # type: ignore[attr-defined]
+    press(hub, "\x1b")  # asked again before the CLI has said that the sub-agent ended
+    assert sum("STOPPED" in i.text for i in conv.items if i.kind == "note") == 1
+    kid.end("stopped")
+    assert row(hub, conv).state == "stopped"
+
+
+def test_the_cli_is_not_opened_over_a_running_sub_agent(hub: _wintop.App) -> None:  # noqa: F811
+    conv, kid = lead(hub)
+    hub._select(conv.id)
+    hub.open_cli()
+    assert "still running" in hub.v.msg and not conv.leaving
+    hub.v.msg = ""
+    hub._open_window(conv, "model")
+    assert "wait for the turn to end" in hub.v.msg and not conv.leaving
+
+
+def test_a_chief_of_staff_with_a_running_sub_agent_is_not_given_more(hub: _wintop.App) -> None:  # noqa: F811
+    cos = chief(hub)
+    cos.kid("a1", role="builder", desc="build")
+    assert hub.m.pool.held(hub, cos) == "when its turn ends"
+    job(hub)
+    hub.pump()
+    assert len([t for c, t in hub.m.backends["claude"].got if c == cos.id]) == 1  # type: ignore[attr-defined]
+
+
+def test_a_lead_whose_process_dies_under_its_sub_agent_has_failed(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    conv, kid = lead(hub)
+    monkeypatch.undo()
+    monkeypatch.setattr(chat.Conv, "pump", lambda self: setattr(self, "proc", None) or True)
+    conv.pump()
+    assert conv.state == "failed" and kid.state == "stopped"

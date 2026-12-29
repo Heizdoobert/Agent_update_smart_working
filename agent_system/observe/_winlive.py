@@ -273,6 +273,11 @@ class Live(chat.Conv):
         self.leaving = False  # this process was told to exit
         self.closing = False  # and no other may start
 
+    @property
+    def busy(self) -> bool:
+        """Its turn runs, or has ended while its sub-agents go on in the background."""
+        return self.state == "running" or any(k.state == "running" for k in self.kids.values())
+
     # -- for the user interface --
 
     def send(self, prompt: str, shown: str = "") -> bool:
@@ -318,6 +323,11 @@ class Live(chat.Conv):
         if self.state == "running":
             self.stop_at, self.kills = time.monotonic() + INTERRUPT_SECS, 1  # step 1 ends the job (Windows) or sends SIGTERM
             self.backend.interrupt(self)
+        elif self.state == "done" and self.busy:  # no turn to end, but the work is stopped all the same
+            self.finish("stopped")
+        self._stop_kids()
+
+    def _stop_kids(self) -> None:
         for kid in self.kids.values():
             if kid.state == "running":
                 self.backend.stop_kid(self, kid)
@@ -488,7 +498,7 @@ class Live(chat.Conv):
             return True
         if not self.proc:
             return False
-        busy = self.state == "running" and not self.stop_at
+        busy = self.busy and not self.stop_at
         changed = super().pump()
         if not self.proc:  # it ended
             if busy and self.state == "done":

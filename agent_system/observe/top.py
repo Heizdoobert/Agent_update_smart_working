@@ -368,7 +368,7 @@ class Job:
 
     def secs(self, now: dt.datetime) -> float:
         if self.conv:
-            return time.monotonic() - self.conv.started if self.conv.state == "running" else self.conv.secs
+            return time.monotonic() - self.conv.started if self.conv.busy else self.conv.secs
         assert self.row
         a, b = _ts(self.row["started_at"]), _ts(self.row.get("ended_at")) or now
         return (b - a).total_seconds() if a else 0

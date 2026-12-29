@@ -956,7 +956,7 @@ def _conversation(
             blocks.append([[("Nothing said yet." + ("" if role else " Type below and press Enter."), "comment")]])
         if extra:
             blocks.append(list(extra))
-        if conv and conv.state == "running" and conv.started:
+        if conv and conv.busy and conv.started:
             spin = "|/-\\"[frame_of(v.tick) % 4]  # the console fonts lack the round ones
             esc = "" if role else "  (Esc interrupts)"
             blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}{esc}", "green")]])
