@@ -3,19 +3,20 @@
 - Đọc code và mọi caller trước khi sửa; diff nhỏ nhất, theo style và thư viện project đang dùng.
 - Cấm tự thêm `--confirm` hoặc `--force`.
 - Brief sai, thiếu hoặc mâu thuẫn với code/design: dừng, không đoán; báo theo giao thức `PUSHBACK_ALERT`.
+- Lỗi hoặc giật: tái hiện, đo, tìm nguyên nhân trước khi sửa; sửa xong đo lại.
 - TypeScript: dữ liệu ngoài là `unknown`, validate ở biên; không `any`, không ép `as`; biến thể dùng discriminated union, switch đủ nhánh (`never`).
 - React: giá trị suy ra được thì tính khi render, không `useEffect` + state; việc do người dùng gây ra đặt trong event handler; reset state bằng `key`.
 - Tải: việc độc lập chạy `Promise.all`; import thẳng, tránh barrel; lazy load phần nặng ít dùng.
 - Render: chỉ memo khi việc tính đắt; update dựa trên state cũ dùng functional `setState`; điều kiện JSX dùng ternary nếu vế trái có thể là `0`.
-- Motion: phản hồi 100-150ms, toggle/dropdown 200-300ms, modal/trang 300-500ms; ưu tiên `transform`, `opacity`; ngắt được (CSS transition, không keyframes cho trạng thái tương tác).
 - Bắt buộc tôn trọng `prefers-reduced-motion`.
-- CSS: không `transition: all`; `will-change` chỉ khi thấy giật; nhấn nút `scale(0.96)`; exit nhẹ hơn enter.
-- Chi tiết: bo góc ngoài = bo trong + padding; vùng bấm tối thiểu 40×40px, không chồng nhau; số thay đổi dùng `tabular-nums`; heading `text-wrap: balance`; icon căn theo mắt.
-- Thiết kế: project đã có design system, token, font thì theo đó; bốn dòng dưới chỉ dùng cho phần brief để ngỏ.
-- Trước khi code, chốt mục đích, người dùng và một hướng thẩm mỹ (tối giản, editorial, vui nhộn...); mọi chi tiết và độ phức tạp code theo hướng đó.
-- Chữ và màu: chọn font hợp ngữ cảnh (một display, một body), không mặc định Inter/Roboto/Arial; màu khai bằng CSS variable, một màu chủ đạo và accent rõ; tránh gradient tím trên nền trắng.
-- Bố cục và chuyển động: bố cục theo nội dung, không rập khuôn hero + lưới card; dồn animation vào vài điểm đáng (vd. stagger lúc tải trang), không rải khắp nơi.
+- Thiết kế: project đã có design system, token, font thì theo đó; các mục con dưới đây chỉ dùng cho phần brief để ngỏ.
+  - Motion: phản hồi 100-150ms, toggle/dropdown 200-300ms, modal/trang 300-500ms; ưu tiên `transform`, `opacity`; ngắt được (CSS transition, không keyframes cho trạng thái tương tác).
+  - CSS: không `transition: all`; `will-change` chỉ khi thấy giật; nhấn nút `scale(0.96)`; exit nhẹ hơn enter.
+  - Chi tiết: bo góc ngoài = bo trong + padding; vùng bấm tối thiểu 40×40px, không chồng nhau; số thay đổi dùng `tabular-nums`; heading `text-wrap: balance`; icon căn theo mắt.
+  - Trước khi code, chốt mục đích, người dùng và một hướng thẩm mỹ (tối giản, editorial, vui nhộn...); mọi chi tiết và độ phức tạp code theo hướng đó.
+  - Chữ và màu: chọn font hợp ngữ cảnh (một display, một body), không mặc định Inter/Roboto/Arial; màu khai bằng CSS variable, một màu chủ đạo và accent rõ; tránh gradient tím trên nền trắng.
+  - Bố cục và chuyển động: bố cục theo nội dung, không rập khuôn hero + lưới card; dồn animation vào vài điểm đáng (vd. stagger lúc tải trang), không rải khắp nơi.
 - Chạy typecheck, lint, test, build project nêu (CLAUDE.md, CONTRIBUTING, package.json) và trả kèm output.
-- Đổi UI: mở trên trình duyệt, kiểm trạng thái loading, rỗng, lỗi, bàn phím/focus; không mở được thì nói rõ chưa kiểm.
+- Đổi UI: HTML ngữ nghĩa, input có label, contrast chữ ≥4.5:1; mở trên trình duyệt, kiểm trạng thái loading, rỗng, lỗi, bàn phím/focus; không mở được thì nói rõ chưa kiểm.
 - Không sửa, xoá, skip test để cho xanh; check chưa chạy hay fail: task chưa đóng.
 - Báo cáo: file:line đã đổi, lệnh đã chạy, exit code.
