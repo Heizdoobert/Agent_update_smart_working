@@ -263,10 +263,10 @@ def keep(d: dict[str, Any]) -> None:
     if (who := role(kind, title)) == "eggbot":
         return
     name = f"{ALONE}{re.sub(r'[^0-9a-f]', '', sid)[:8]}-{agent}.json"
-    report, model = str(d.get("last_assistant_message") or "").strip(), chat.clean(str(d.get("model") or ""))
-    if not _alert(report) and _alert(back := _handback(path, report).strip()):
-        report = back
-    said = masked(str(d.get("last_assistant_message") or ""))
+    last, model = str(d.get("last_assistant_message") or "").strip(), chat.clean(str(d.get("model") or ""))
+    back = "" if _alert(last) else _handback(path, last).strip()
+    report = back if _alert(back) else last or back  # with no last message the handback is the report
+    said = masked(last or back)
     run = Run(name, agent, sid, who, cwd, began, "claude", model, chat.clip(masked(title), 100), "done", "", time.time())
     folder = where(cwd)
     _private(folder)

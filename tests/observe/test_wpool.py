@@ -449,6 +449,15 @@ def test_a_turn_without_a_recorded_start_has_no_result(hub: _wintop.App) -> None
     assert run.result == "" and outbox(hub.v.cwd) == []
 
 
+def test_a_handback_with_no_last_message_is_the_result(config: Path, tmp_path: Path) -> None:  # noqa: F811
+    use = {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "the report"}}
+    (log := tmp_path / "agent.jsonl").write_text(json.dumps({"type": "assistant", "message": {"content": [use]}}) + "\n")
+    _wpool.keep({"agent_type": "worker-haiku", "session_id": "s", "cwd": str(tmp_path), "agent_id": "a1",
+                 "agent_transcript_path": str(log), "last_assistant_message": ""})  # fmt: skip
+    (kept,) = Path(_wpool.where(str(tmp_path))).glob("*.json")
+    assert json.loads(kept.read_text(encoding="utf-8"))["runs"][0]["result"] == ["the report"]
+
+
 @pytest.mark.parametrize(("answered", "kept"), [(False, "the report"), (True, "")])
 def test_a_line_to_a_sub_agent_ends_its_turn_only_once_it_is_answered(tmp_path: Path, answered: bool, kept: str) -> None:
     use = {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "the report"}}

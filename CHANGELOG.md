@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - agent-top: `own git worktree` in the BINDING of the Builder (off by default) gives each of its jobs a new git worktree and branch, so that builders do not overwrite each other. Its result names both; agent-top never merges or removes them.
 ### Fixed
 - agent-top: the reviewer and the review skills ask for one kind of verdict (pass, findings, failed) and, where CI runs the whole suite, only for the tests of the change.
+- agent-top: a sub-agent outside agent-top that hands its report over with `SubagentHandback` and writes nothing after it now has that report as its result in the pool.
 - MCP: a result cut to its byte budget keeps its small fields, also those after an oversize one.
 - MCP: the error text of a failed tool is masked for secrets and cut to 2000 characters.
 - MCP: `agent_context_prepare` over budget keeps every memory and matched skill and shares the room between them and between the text fields of each, cutting and marking only the longest texts and the echoed goal, instead of answering only `_omitted`. A result within the budget is not cut.
