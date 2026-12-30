@@ -24,7 +24,7 @@ def turn(hub: _wintop.App, said: str) -> chat.Conv:  # noqa: F811
 
 def test_a_pushback_of_the_chief_of_staff_is_one(hub: _wintop.App) -> None:  # noqa: F811
     sup = add(hub)
-    sup.team, sup.supervisor = False, True
+    sup.team, sup.supervisor, sup.project = False, True, hub.v.cwd  # as `App.supervisor` makes it
     cos = turn(hub, "PUSHBACK_ALERT\nthe brief is wrong -> a.py:1 -> do b")
     (path,) = out(hub)
     (run,) = hub.m.pool.runs.values()

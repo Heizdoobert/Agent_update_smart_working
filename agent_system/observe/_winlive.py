@@ -254,6 +254,7 @@ class Live(chat.Conv):
         self.model = ""
         self.effort = extra[extra.index("--effort") + 1] if "--effort" in extra[:-1] else ""
         self.supervisor = False  # it has no tools and writes briefs; never give it a `team` or a `duty`
+        self.project = ""  # of the Supervisor: the folder its briefs go to; its `cwd` is an empty one
         self.team = False  # its main agent is the Chief of Staff of _wteam
         self.away: dict[str, tuple[str, str]] = {}  # roles of that team on another CLI -> (platform, model)
         self.trees = False  # those of them that write work in a git worktree of their own

@@ -536,7 +536,7 @@ class Model(top.Model):
             token=token,
             progress=progress,
             unit="",
-            group=_team("lead" if root.playbook and c is root else role, isinstance(c, Kid)),
+            group=_wrole.SUPERVISOR if root.supervisor else _team("lead" if root.playbook and c is root else role, isinstance(c, Kid)),
             prepares=prepares,
             under=under,
             session=root.id,
@@ -1538,14 +1538,13 @@ class App(top.App):
         theirs, name = self._theirs(), m[1]
         if name in theirs:
             return False
-        if name.startswith("hub-") and name[4:] in theirs:
+        if name.startswith("hub-") and (name[4:] in theirs or name == "hub-cd"):
             name = name[4:]
         name = "exit" if name == "quit" else name  # as in Claude Code
         if name not in (own := self._mine()):
             return False
         if name == "cd":
-            v.buf = text = "/cd " + text[m.end() :]
-            super().send()
+            self._cd("/cd " + text[m.end() :])
         elif name == "supervisor" and text[m.end() :].strip() == "help":
             self._drop_text()
             self.telegram_help()
@@ -1555,6 +1554,28 @@ class App(top.App):
             self._drop_text()
             own[name][1]()
         return True
+
+    def _in_supervisor(self) -> Live | None:
+        """The Supervisor, if its own conversation is on the screen."""
+        conv = self._target() if self.v.chat else None
+        return conv if isinstance(conv, Live) and conv.supervisor else None
+
+    def _cd(self, text: str) -> None:
+        """`/cd`; typed in the conversation of the Supervisor it also binds that one to the folder."""
+        v, sup, was = self.v, self._in_supervisor(), self.v.cwd
+        if sup:
+            held = any(a.held for a in sup.asks)
+            if held or sup.busy or sup.waiting:
+                why = "a brief waits: answer it first" if held else "wait for its turn to end"
+                v.msg = f"not changed, the Supervisor keeps {sup.project}: {why}"
+                return
+            v.cwd = sup.project  # a relative path counts from the folder that its header shows
+        v.buf = text
+        super().send()
+        if sup and v.buf:  # refused: the message says why
+            v.cwd = was
+        elif sup:
+            sup.project, v.msg = v.cwd, f"the Supervisor's briefs and new conversations go to {v.cwd}"
 
     def telegram_help(self) -> None:
         """`/supervisor help`: whether Telegram is on and how to set it up, as a note in the Supervisor conversation."""
@@ -1959,7 +1980,10 @@ class App(top.App):
         where = "takes this terminal" if sys.platform == "win32" else "opens here"  # no pty in the stdlib of Windows
         opens = {n: f"{be.name} {where}: {h}" for n, h in getattr(be, "opens", {}).items()} if be else {}
         own = getattr(be, "own", {})  # /model is ours: it is there before the CLI has reported anything
-        return {**opens, **({"model": own["model"]} if "model" in own else {}), **known}
+        out = {**opens, **({"model": own["model"]} if "model" in own else {}), **known}
+        if self._in_supervisor():
+            out.pop("cd", None)  # there it binds the Supervisor, so it is always ours
+        return out
 
     def _agents(self, typed: str) -> list[tuple[str, str]]:
         """(`role: title`, id) of the sub-agents of this session, to name one in a message; in Flow a new one of each platform."""
@@ -2066,7 +2090,8 @@ class App(top.App):
             if not m or (not m[1] and "cd" in self._theirs()):
                 return False
             text, at = v.buf, m.end()
-        new, head, folders = _wfiles.dirs(v.cwd, text[at:])
+        sup = None if p else self._in_supervisor()
+        new, head, folders = _wfiles.dirs(sup.project if sup else v.cwd, text[at:])
         if not folders and new == text[at:]:
             v.msg = "no folder starts like that"
         self._set_path(text[:at] + new)
@@ -2213,18 +2238,22 @@ class App(top.App):
         if conv:
             self._say(conv, text)
 
-    def start_cos(self) -> Live | None:
-        """A Chief of Staff with nothing said to it, for an approved brief; the screen stays where it is. None = none started,
-        and the status line says why."""
+    def start_cos(self, cwd: str) -> Live | None:
+        """A Chief of Staff in that folder with nothing said to it, for an approved brief; the screen and the folder of new
+        conversations stay as they are. None = none started, and the status line says why."""
         v = self.v
         be = cast(Driver, self.m.backends.get("claude"))
         if not be or be.why:
             v.msg = f"claude is not available: {be.why if be else 'not installed'}"
             return None
-        chat_, target = v.chat, v.target
+        chat_, target, was = v.chat, v.target, v.cwd
         if chat_:
             self.enter("")
-        conv = self._open_conversation() if self.hub.start_team() else None
+        v.cwd = cwd  # what starts a conversation reads it
+        try:
+            conv = self._open_conversation() if self.hub.start_team() else None
+        finally:
+            v.cwd = was
         if conv:
             self.m.roots.append(conv)
         if chat_:
@@ -2382,15 +2411,18 @@ class App(top.App):
         cwd = os.path.join(os.path.dirname(_wteam.path()), "supervisor")
         try:
             os.makedirs(cwd, mode=0o700, exist_ok=True)
-            if os.path.islink(cwd) or os.listdir(cwd):
-                self.v.msg = f"no Supervisor: {cwd} has to be an empty folder"
+            if os.path.islink(cwd):
+                self.v.msg = f"no Supervisor: {cwd} has to be an empty folder, not a link"
+                return None
+            if found := sorted(os.listdir(cwd)):
+                self.v.msg = f"no Supervisor: remove {chat.clean(found[0])} from {cwd}, it has to be an empty folder"
                 return None
         except OSError as e:
             self.v.msg = f"no Supervisor, {cwd}: {e.strerror}"
             return None
         args = [*_wsuper.ARGS, *_wteam.flags(_wteam.chosen())]  # shown, and passed at each start of this window
         sup = Live(len(self.m.roots) + 1, cast(Driver, self.m.backends["claude"]), cwd, args, self.m.conv_event)
-        sup.supervisor = True
+        sup.supervisor, sup.project = True, self.v.cwd
         self.m.roots.append(sup)
         return sup
 
@@ -2968,7 +3000,7 @@ class App(top.App):
             live = cast(Live, c)
             kind = live.duty.kind if live.duty else _wteam.CHIEF if live.team else ""
             role = "Supervisor" if live.supervisor else _wrole.SHORT.get(kind, kind)
-            folder = _wpool.cos_folder(self, v.cwd) if live.supervisor else c.cwd
+            folder = _wpool.bound(self, live) if live.supervisor else c.cwd
             name = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", role)))
             return fit(name, _winboard.setup_of(_winboard.model_of(c), c.effort), folder)
         elif self._elsewhere():
