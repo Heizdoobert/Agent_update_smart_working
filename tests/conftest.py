@@ -11,6 +11,9 @@ AGENT_SYSTEM_DB_DIR is set. Two autouse tiers:
   the environment is respected. Tests that set these in their own body still
   override the value through monkeypatch.
 
+Both tiers also unset the variables that name a user's own folders and win over
+HOME, so that XDG_CONFIG_HOME and the like cannot lead a test to the real files.
+
 Subprocesses inherit the patched os.environ unless they pass an explicit env.
 """
 
@@ -23,6 +26,9 @@ from pathlib import Path
 
 import pytest
 
+_OWN_DIRS = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+             "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HERMES_HOME")
+
 
 @pytest.fixture(autouse=True, scope="session")
 def _isolate_home_session(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
@@ -30,6 +36,8 @@ def _isolate_home_session(tmp_path_factory: pytest.TempPathFactory) -> Iterator[
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("HOME", str(home))
         mp.setenv("USERPROFILE", str(home))
+        for name in _OWN_DIRS:
+            mp.delenv(name, raising=False)
         yield
 
 
@@ -38,6 +46,8 @@ def _isolate_agent_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: p
     home = tmp_path_factory.mktemp("isolated_home")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    for name in _OWN_DIRS:
+        monkeypatch.delenv(name, raising=False)
     if sys.platform == "win32":  # client configs and state live here, not under USERPROFILE
         monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
         monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))

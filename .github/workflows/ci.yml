@@ -47,7 +47,7 @@ jobs:
       # grephook ts/js/go/cs tests need cached grammars; they skip (py still runs via ast) if the download fails
       - name: Prefetch tree-sitter grammars
         continue-on-error: true
-        run: python -c "import tree_sitter_language_pack as t; t.pack_with_config(t.PackConfig()).download(['python','typescript','tsx','javascript','csharp','go'])"
+        run: python -c "from agent_system.grephook.enclose import prefetch; prefetch()"
       - name: Test suite (unit + property + integration + fuzz + e2e)
         run: pytest -q
       # deploy/ (trust-boundary B1: bash, uids, nft) is Linux-only and outside

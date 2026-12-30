@@ -9,8 +9,8 @@ import pytest
 
 from agent_system.observe import _wegg, _wtail, _wteamrun
 
-NAMES = """airtest-case airtest-triage apk-reverse code-mutation deep-recon flow-engine git-flow ops-guard pushback-protocol
-rag-graph-ops release-hotfix review-gate root-cause task-split tracking-check""".split()
+NAMES = """airtest-case airtest-triage apk-reverse code-mutation deep-recon flow-engine frontend-ui git-flow ops-guard
+pushback-protocol rag-graph-ops release-hotfix review-gate root-cause task-split tracking-check""".split()
 
 
 def test_the_hub_has_these_skills_and_no_other() -> None:

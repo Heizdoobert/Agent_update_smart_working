@@ -16,6 +16,7 @@ import stat
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -718,6 +719,107 @@ def test_the_supervisor_has_no_tools_and_no_window(hub: _wintop.App, monkeypatch
     hub.enter(sup.id)
     press(hub, *"/open", "\r")
     assert hub._pending is None and not hub.open and "no tools" in hub.v.msg
+
+
+def test_the_model_kept_for_the_supervisor(hub: _wintop.App, config: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    wrote: list[dict[str, Any]] = []
+
+    def window(old: _wintop.App | None = None) -> tuple[_wintop.App, _winlive.Live]:
+        if not (win := old):  # a new one, with nothing of the old
+            win = _wintop.App(_wintop.Model([], {}, ""), hub.v.cwd)
+        claude = win.m.backends["claude"] = _wclaude.Claude()  # type: ignore[assignment]
+        claude.why = ""
+        sup = win.supervisor()
+        assert sup
+        monkeypatch.setattr(sup, "write", wrote.append)
+        monkeypatch.setattr(win.m.pool, "send", lambda root, text: not root.backend.prompt(root, text))
+        return win, sup
+
+    def start(sup: _winlive.Live) -> list[str]:  # what follows the fixed arguments at a start of its process
+        argv = sup.backend.extra(sup)
+        assert argv[: len(_wsuper.ARGS)] == _wsuper.ARGS
+        return argv[len(_wsuper.ARGS) :]
+
+    def command(sup: _winlive.Live, name: str, arg: str, ok: bool = True) -> dict[str, Any]:
+        assert sup.backend._command(sup, name, arg)  # type: ignore[attr-defined]
+        request = wrote[-1]["request"]
+        answer = {"subtype": "success" if ok else "error", "request_id": sup.mem["cmd"][0], "error": "no"}
+        sup.backend.read(sup, {"type": "control_response", "response": answer})
+        return request
+
+    def pick(win: _wintop.App, sup: _winlive.Live, model: str, effort: str) -> list[dict[str, Any]]:
+        before = len(wrote)
+        win._tune_conv(sup)
+        p = win.picker
+        assert p
+        win.picker = None
+        p.apply(p.models.index(model) if model else p.row, p.efforts.index(effort) if effort else p.effort)
+        sent = [w["request"] for w in wrote[before:]]
+        for _ in sent:  # one command waits for its answer at a time
+            answer = {"subtype": "success", "request_id": sup.mem.pop("cmd")[0]}
+            sup.backend._answered(sup, *("model", model) if sent.pop(0)["subtype"] == "set_model" else ("effort", effort), answer)  # type: ignore[attr-defined]
+        return [w["request"] for w in wrote[before:]]
+
+    set_model = {"subtype": "set_model", "model": "sonnet"}
+
+    def set_effort(level: str | None) -> dict[str, Any]:
+        return {"subtype": "apply_flag_settings", "settings": {"effortLevel": level}}
+
+    win, sup = window(hub)
+    assert start(sup) == []
+    assert command(sup, "effort", "max") == set_effort("max")
+    assert command(sup, "model", "sonnet") == set_model
+    assert sup.effort == "max" and _wteam.chosen() == {"model": "sonnet", "effort": "max"}  # the CLI keeps it too
+    command(sup, "model", "haiku", ok=False)
+    command(sup, "effort", "low", ok=False)
+    want = ["--model", "sonnet", "--effort", "max"]
+    assert start(sup) == want
+    other, second = window()
+    assert start(second) == want and second.effort == "max" and _winboard.model_of(second) == "sonnet"
+    assert command(second, "effort", "default") == set_effort(None)
+    assert second.effort == "" and start(second) == ["--model", "sonnet"]
+    assert start(sup) == want and sup.effort == "max"  # the first window starts with what it still shows
+    assert command(second, "model", "default") == {"subtype": "set_model", "model": "default"}
+    assert start(second) == [] and _wteam.chosen() == {"model": "", "effort": ""}
+    assert command(sup, "effort", "high") == set_effort("high")
+    assert _wteam.chosen() == {"model": "sonnet", "effort": "high"}  # of the window that changed last
+    assert os.listdir(sup.cwd) == [] and "--model" not in sup.backend.extra(add(hub))
+
+    file = config.parent / "supervisor.json"
+    file.unlink()
+    win, sup = window()
+    command(sup, "effort", "max")
+    assert pick(win, sup, "", "default") == [set_effort(None)]  # no set_model: the default model is not pinned
+    assert start(sup) == [] and _wteam.chosen() == {"model": "", "effort": ""}
+    command(sup, "effort", "max")
+    assert pick(win, sup, "sonnet", "") == [set_model]
+    assert start(sup) == ["--model", "sonnet", "--effort", "max"]
+
+    for bad in ('{"model": "--tools", "effort": "huge"}', '{"model": 1, "effort": []}', "[1]", "{", "[" * 4000):
+        file.write_text(bad)
+        assert start(window()[1]) == [], bad
+
+
+def test_default_in_any_case_is_the_reset(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    claude = hub.m.backends["claude"] = _wclaude.Claude()  # type: ignore[assignment]
+    claude.why = ""
+    sup = hub.supervisor()
+    assert sup
+    wrote: list[dict[str, Any]] = []
+    monkeypatch.setattr(sup, "write", wrote.append)
+    for name, arg, sent in (("model", "Default", {"model": "default"}), ("effort", "DEFAULT", {"settings": {"effortLevel": None}})):
+        _wteam.keep(model="sonnet", effort="max")
+        assert claude._command(sup, name, arg)
+        assert sent.items() <= wrote[-1]["request"].items()
+        claude._answered(sup, name, sup.mem.pop("cmd")[2], {"subtype": "success"})
+        assert _wteam.chosen()[name] == ""
+    Path(_wteam._choice_path()).write_text(json.dumps({"model": "Default", "effort": "Default"}))  # saved by an older build
+    assert _wteam.chosen() == {"model": "", "effort": ""}
+
+
+def test_the_row_of_a_supervisor_that_is_not_open_shows_what_it_starts_with(hub: _wintop.App) -> None:  # noqa: F811
+    _wteam.keep(model="claude-sonnet-5-5", effort="low")
+    assert _whub._sup_choice(None) == ("sonnet-5-5", "low")
 
 
 def test_a_folder_that_is_not_empty_is_no_place_for_the_supervisor(hub: _wintop.App, config: Path) -> None:  # noqa: F811

@@ -13,6 +13,7 @@ Documentation for agent-system and its FLOW_SKILL integration. It describes the 
 | [RBAC_MATRIX.md](RBAC_MATRIX.md) | Who may do what: owner, orchestrator, runner, sub-agents, CI |
 | [REQUIREMENTS_LEDGER.md](REQUIREMENTS_LEDGER.md) | Every code fact (R-xx) and owner answer (A-x.y) captured during discovery |
 | [OPEN_ITEMS.md](OPEN_ITEMS.md) | Every open `[VERIFY]` and `[ASSUMPTION]`, grouped, with who decides |
+| [SUPERVISOR_LINK.md](SUPERVISOR_LINK.md) | The Supervisor of agent-top and the external one, and [how to start another](SUPERVISOR_LINK.md#starting-another-supervisor) |
 | [ADR/](ADR/) | Architecture decision records 0001–0007 |
 | [THREE-AGENT-HARNESS.md](THREE-AGENT-HARNESS.md) | Planner/Generator/Evaluator process model (pre-existing) |
 | [MIGRATION-LOG.md](MIGRATION-LOG.md) | Pre-existing cross-repo migration history; out of scope for agent-system (A-1.2) |

@@ -56,14 +56,15 @@ def claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(_wtrans, "ended_job", lambda sid: (JOB, ""))
         monkeypatch.setattr(_wtrans, "alive", lambda: {SID: {"status": status["now"]}})
         monkeypatch.setattr(_wpost, "TEXT_SECS", 0.4)
-        monkeypatch.setattr(_wpost, "OPEN_SECS", 1.5)
+        # a dialog is only left when this runs out; every other screen needs room for a slow start of the stand-in
+        monkeypatch.setattr(_wpost, "OPEN_SECS", 1.5 if kind == "dialog" else 20)
         monkeypatch.setattr(_wpost, "STEP_SECS", 1.0)
         return _wpost.Post(f"main:{SID}", SID, JOB, str(tmp_path), text), seen, tmp_path / "got", status
 
     return make
 
 
-def finish(post: _wpost.Post, secs: float = 10) -> str | None:
+def finish(post: _wpost.Post, secs: float = 30) -> str | None:
     end, why = time.monotonic() + secs, None
     while why is None and time.monotonic() < end:
         why = post.pump()

@@ -1,4 +1,4 @@
-# code-mutation | builder | sửa code, fix, refactor, thêm test | *.py *.ts *.go
+# code-mutation | builder | sửa code, fix, refactor, thêm test, viết README và tài liệu | *.py *.ts *.go *.md
 - Phạm vi: đúng START_BRIEF; không thêm file, tính năng, config ngoài brief.
 - Đọc code và mọi caller của hàm trước khi sửa; diff nhỏ nhất, theo style xung quanh.
 - Cấm tự thêm `--confirm` (flow CLI) hoặc `--force` (vd. `agent-system init --force`).

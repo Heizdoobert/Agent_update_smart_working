@@ -138,6 +138,14 @@ def test_every_claude_session_has_the_hook_unless_eggbot_is_off(monkeypatch: Any
     assert be.extra(c) == args and c.egg is None  # the pool is not off with him
 
 
+def test_the_stop_hook_gets_60_s_and_the_call_hook_keeps_its_own() -> None:
+    for mode in ("hub", "all"):
+        hooks = _wteam.egg_hook(mode)["hooks"]
+        assert hooks["SubagentStop"][0]["hooks"][0]["timeout"] == 60
+        assert hooks["PreToolUse"][0]["hooks"][0]["timeout"] == _wteam.EGG_SECS + 60
+    assert "SubagentStop" not in _wteam.egg_hook()["hooks"]
+
+
 def ended(tmp_path: Path, agent: str, said: str, title: str = "find the parser", **more: Any) -> dict[str, Any]:
     path = tmp_path / f"agent-{agent}.jsonl"
     path.write_text(json.dumps({"timestamp": "2026-12-24T01:00:00.000Z"}) + "\n")

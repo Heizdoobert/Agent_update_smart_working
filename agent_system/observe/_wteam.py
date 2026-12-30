@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wsuper, _wtree, top
 from agent_system.observe._winlive import Duty
-from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, ON_PUSHBACK, PROTOCOL, READ, SHELL
+from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, PROTOCOL, READ, SHELL
 from agent_system.observe._wrole import TEAM
 from agent_system.observe.chat import Line, clean, clip
 
@@ -155,6 +155,45 @@ def recommend(cfg: Config) -> None:
 
 def platform(own: Mapping[str, Any]) -> str:
     return str(own.get("platform", "claude"))
+
+
+def _choice_path() -> str:
+    return os.path.join(os.path.dirname(path()), "supervisor.json")  # not in supervisor/: that stays empty
+
+
+def chosen() -> dict[str, str]:
+    """The kept model and effort of the Supervisor, "" = default. What cannot be read or is not valid counts as not kept."""
+    d: object = None
+    try:
+        if os.path.isfile(name := _choice_path()):
+            with open(name, "rb") as f:
+                d = json.loads(f.read(4096))
+    except (OSError, ValueError, RecursionError):
+        pass
+    d = d if isinstance(d, dict) else {}
+    model, effort = d.get("model"), d.get("effort")
+    ok = isinstance(model, str) and model.lower() != "default" and _MODEL.fullmatch(model.removesuffix("[1m]"))
+    return {"model": str(model) if ok else "", "effort": str(effort) if effort in EFFORTS else ""}
+
+
+def flags(choice: Mapping[str, str]) -> list[str]:
+    """The arguments of claude for that choice."""
+    return [x for k, v in choice.items() if v for x in (f"--{k}", v)]
+
+
+def keep(**change: str) -> None:
+    """Change what is kept, whole or not at all. Raises OSError."""
+    name, raw = _choice_path(), json.dumps({**chosen(), **change}).encode()
+    os.makedirs(os.path.dirname(name), mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(name), prefix=".supervisor-")  # mode 600
+    try:
+        with open(fd, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, name)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def models(name: str, backends: Mapping[str, Any]) -> list[str]:
@@ -361,7 +400,7 @@ def egg_hook(mode: str = "") -> dict[str, Any]:
     hook = {"type": "command", "command": sys.executable, "args": ["-I", "-c", EGG, root, *([mode] if mode else [])]}
     hooks = {"PreToolUse": [{"matcher": f"Agent|SendMessage|mcp__{SERVER}__.*", "hooks": [{**hook, "timeout": EGG_SECS + 60}]}]}
     if mode:
-        hooks["SubagentStop"] = [{"matcher": "", "hooks": [{**hook, "timeout": 15}]}]
+        hooks["SubagentStop"] = [{"matcher": "", "hooks": [{**hook, "timeout": 60}]}]
     return {"hooks": hooks}
 
 

@@ -24,6 +24,50 @@ refused, as claude's own window would give it tools. A brief is read only from w
 that starts with `START_BRIEF`, to the end of the answer, at most 50 lines and 8192 bytes, one per answer. It is not saved: after
 a restart, ask again. Resuming that session from `/history` gives an ordinary session with tools, and nothing of it is offered.
 
+To choose its model and effort: Alt+P (on the `SUPERVISOR` row or in its chat), or in its chat a bare `/model`, `/model NAME`
+or `/effort LEVEL`; `/effort default` resets the effort to the CLI's default. What the CLI accepts is saved in
+`~/.config/agent-top/supervisor.json` (under `$XDG_CONFIG_HOME` if set) and survives a restart.
+
+## Starting another Supervisor
+
+**A second external Supervisor, under its own uid, is not supported.** `/supervisor` beside the external one is the documented
+pair (see the top of this page and the [operator setup](#setup-by-the-operator-agent-top-never-does-this); a machine without
+`/etc/agent-top` has no external one). The pair can reuse a brief id too: no warning is given, and both briefs wait.
+
+One agent-top window has one Supervisor of its own: `/supervisor` opens the one that is there.
+
+A second agent-top window has its own `/supervisor`. The code allows this, but it is not documented or tested as supported.
+Run it from the project folder whose CoS should get the briefs:
+
+```sh
+cd /path/to/project && ~/.local/bin/agent-top
+```
+
+Then type `/supervisor`; nothing starts before the first message. The folder matters: a brief goes to the CoS, and the pool,
+of the folder of new conversations (the start folder, `--cwd`, or `/cd`).
+
+An external Supervisor cannot be doubled: there is one `/etc/agent-top/supervisor_uid` and one `inbox` per pool.
+
+**Running two is not safe:**
+
+- A brief id is only the `SB-...` token that the model writes. No counter or uniqueness check exists, so two Supervisors, or a
+  restarted one, can reuse `SB-<date>-01`. This was seen on 2026-12-28.
+- A different brief with a reused id silently withdraws the older one that waits (in an inbox, or from the same Supervisor).
+- `THIS ID WAS SENT BEFORE` looks only at the conversations of its own window.
+- A pushback from a session outside agent-top can reach the Supervisor of both windows (read from the code, not tried).
+- Each window has its own CoS, so Approve in the second one can start another CoS in the same folder.
+- With Telegram on, two windows take each other's button presses.
+- All windows share `$XDG_CONFIG_HOME/agent-top/supervisor.json` (the saved model and effort), written without a lock: the last
+  change wins, and the file then holds that window's whole choice. An open Supervisor keeps its own choice and restarts with
+  it; the file only seeds a new one (a new window, agent-top restarted, or one opened after the old one was closed).
+
+One inbox file is locked (`flock`), so two windows do not send it at the same time.
+
+Support would need, with the owner's approval (none of it is done): a locked shared counter or an id prefix per instance, a
+duplicate check across processes, no silent replacement of a different brief with the same id, and a single Telegram poller.
+The ledger cannot serve as that check: it holds only inode, mtime and content hash keys, no brief id, and `/supervisor` briefs
+never reach it.
+
 ## The area on the board
 
 The left panel always has a `SUPERVISOR` row above the team roles: its state, model, effort and the folder whose CoS gets its
@@ -104,6 +148,8 @@ Limits:
 - After a long network failure a brief may not reach the phone; it still waits on agent-top.
 
 ## Setup, by the operator (agent-top never does this)
+
+This sets up the external Supervisor, one per machine. For a second one see [Starting another Supervisor](#starting-another-supervisor).
 
 ```sh
 sudo useradd --system --create-home supervisor

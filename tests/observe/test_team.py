@@ -284,7 +284,7 @@ def test_an_old_team_file_loads_and_a_start_brief_is_handed_out_all_the_same(con
     said = _wteam.brief(loaded)
     assert said.index(old) < said.index(_wteam.SUPERVISED)
     assert "run_in_background to true" in _wteam.brief(_wteam.defaults())
-    assert "begins with START_BRIEF" in _wteam.SUPERVISED and "PUSHBACK_ALERT start no further step" in _wteam.SUPERVISED
+    assert "begins with START_BRIEF" in _wteam.SUPERVISED and "PUSHBACK_ALERT stop and wait" in _wteam.SUPERVISED
 
 
 @pytest.mark.parametrize("off", _wteam.ROLES)
