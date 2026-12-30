@@ -23,6 +23,8 @@ from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
+from agent_system.observe._wintui import BUSY, GOOD
+
 if sys.platform == "win32":
     from agent_system.observe import _winproc
 
@@ -144,10 +146,10 @@ class Item:
             body = [ln for raw in self.text.split("\n") for ln in wrap([(clean(raw), "bold")], width - 2)]
             return [[], *([("❯ " if i == 0 else "  ", "pink"), *ln] for i, ln in enumerate(body)), []]
         if self.kind == "note":
-            return wrap([(clean(self.text), "fail" if self.status == "fail" else "hi" if self.status == "hint" else "dim")], width)
+            return wrap([(clean(self.text), {"fail": "fail", "hint": "hi", "busy": BUSY}.get(self.status, "dim"))], width)
         if self.kind == "text":
             return fmt(self.text.strip("\n"), width)
-        mark, style = {"ok": ("+", "yel"), "fail": ("-", "fail"), "denied": ("!", "fail")}.get(self.status, ("…", "pink"))
+        mark, style = {"ok": ("+", GOOD), "fail": ("-", "fail"), "denied": ("!", "fail")}.get(self.status, ("…", BUSY))
         tail = {"ok": "done", "fail": "failed", "denied": "permission needed"}.get(self.status, "running")
         room = width - wid(clean(self.name)) - len(tail) - 6
         head: Line = [

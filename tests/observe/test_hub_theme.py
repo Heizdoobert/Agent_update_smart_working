@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_hub_sizes import job, make, own_config  # noqa: F401  (own_config is a fixture)
 
-from agent_system.observe import _wintui
+from agent_system.observe import _whub, _winboard, _winlive, _wintop, _wintui, _wrole, chat
 
 
 def _light(rgb: int) -> float:
@@ -52,13 +55,15 @@ def test_styles() -> None:
 
 
 def test_red_and_purple_on_a_selected_row() -> None:
+    """A failure stays red there; purple cannot be read on it."""
     st, pairs = _theme()
     p = _wintui.PALETTE
-    names = [n + b + s for n in ("red", "purple") for b in ("", "b") for s in ("_row", "_bar")]
-    for name in [*names, "red_sel", "purple_sel", "fail_row"]:
-        assert pairs[st[name] & ~(1 << 30)][0] == p["fg"], name
     for bg in ("sel", "line"):
-        assert _ratio("fg", bg) >= 7
+        assert _ratio("fg", bg) >= 7 and _ratio("red", bg) >= 4.5
+    for name in ("red_row", "red_bar", "redb_row", "redb_bar", "red_sel", "fail_row"):
+        assert pairs[st[name] & ~(1 << 30)][0] == p["red"], name
+    for name in ("purple_row", "purple_bar", "purpleb_row", "purpleb_bar", "purple_sel"):
+        assert pairs[st[name] & ~(1 << 30)][0] == p["fg"], name
 
 
 def _xterm(n: int) -> int:
@@ -79,3 +84,156 @@ def test_text_on_the_gate_and_on_a_selected_row(colours: int, monkeypatch: pytes
         fg, bg = pairs[st[name] & ~(1 << 30)]
         low, high = sorted((_light(_xterm(fg) if colours == 256 else fg), _light(_xterm(bg) if colours == 256 else bg)))
         assert (high + 0.05) / (low + 0.05) >= 7, name
+
+
+def test_a_state_has_one_colour() -> None:
+    """Busy white, done green, failed red, waiting for the user yellow."""
+    st, pairs = _theme()
+    p = _wintui.PALETTE
+    four = (_wintui.BUSY, _wintui.GOOD, _wintui.BAD, _wintui.NEEDS)
+    assert [pairs[st[s] & ~(1 << 30)][0] for s in four] == [p["fg"], p["green"], p["red"], p["gold"]]
+    signs = [_whub.SIGNS[s][1] for s in ("running", "done", "failed", "needs")]
+    assert tuple(signs) == four
+    assert tuple(s for _, s in _whub.LANES[1:]) == (_wintui.BUSY, _wintui.NEEDS, _wintui.GOOD)
+    job = {"needs_you": "", "alert": "", "quiet": None, "turn": ""}
+    for state, want in zip(("running", "done", "failed"), four, strict=False):
+        assert _winboard._sign(SimpleNamespace(**job, state=state))[1] == want
+    assert _winboard._sign(SimpleNamespace(**job | {"needs_you": "answer"}, state="running"))[1] == _wintui.NEEDS
+    for status, want in (("run", _wintui.BUSY), ("ok", _wintui.GOOD), ("fail", "fail"), ("denied", "fail")):
+        assert chat.Item("tool", name="Bash", status=status).lines(80, False)[0][0][1] == want, status
+
+
+def _job(state: str, group: str = "", **more: object) -> SimpleNamespace:
+    return SimpleNamespace(**{"state": state, "group": group, "alert": "", "needs_you": ""} | more)
+
+
+def test_done_is_green_only_when_nothing_went_wrong() -> None:
+    assert _winboard.done_colour([_job("done"), _job("running")]) == "green"
+    for bad in (_job("failed"), _job("stopped"), _job("done", alert="PUSHBACK_ALERT")):
+        assert _winboard.done_colour([_job("done"), bad]) == "comment", bad
+
+
+def test_the_marks_of_parts_and_steps() -> None:
+    assert _winboard._MARKS["done"][1] == "green"
+    app = SimpleNamespace(timing=lambda item: ("", None))
+    for status, mark, want in (("ok", "greenb", "green"), ("fail", "redb", "red"), ("run", "b", ""), ("denied", "orangeb", "orange")):
+        line = _winboard._step(app, chat.Item("tool", name="Bash", status=status), 80)
+        assert (line[0 if len(line) < 4 else 1][1], line[-1][1]) == (mark, want), status
+
+
+def _said(canvas: _winboard._Canvas, part: str) -> set[str]:
+    return {style for _, _, text, style in canvas.ops if part in text}
+
+
+def test_the_done_count_of_a_role(tmp_path: Path) -> None:
+    jobs = [job(n, "done") for n in (1, 2)]
+    a = make(tmp_path, jobs)
+
+    def count() -> set[str]:
+        rows = _winboard._role_rows(a, jobs, None)
+        return {style for row in rows for text, style in row.text if text.endswith(" done")}
+
+    assert count() == {"green"}
+    jobs.append(job(3, "failed"))
+    assert count() == {"comment"}
+
+
+@pytest.mark.parametrize(("state", "want"), [("failed", "red"), ("done", "green"), ("running", "")])
+def test_the_supervisor_above_the_middle(tmp_path: Path, state: str, want: str) -> None:
+    a = make(tmp_path, [])
+    sup = a.supervisor()
+    assert sup
+    sup.state, a.hub.sup_shown = state, False
+    canvas = _winboard._Canvas(30, 120)
+    _whub._supervisor(canvas, a, [], (0, 0, 20, 100))
+    assert _said(canvas, "✖ failed" if state == "failed" else f"#{sup.n} {state}") == {want}
+
+
+def test_whether_the_chief_has_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cases = {
+        ("received", "received"): "green",
+        ("sent", "on its way"): "",
+        ("waiting", "waiting, none in this folder: /start, playbook team"): "gold",
+        ("waiting", "waiting, now"): "comment",
+        ("role", "went to the role"): "comment",
+        ("no", "not sent, stopped by you"): "comment",
+    }
+    a = make(tmp_path, [])
+    lines: list[chat.Line] = []
+    monkeypatch.setattr(_whub, "_lines", lambda c, hub, said, r: lines.extend(said))
+    for (chief, words), want in cases.items():
+        run = SimpleNamespace(needs="", state="done", role="builder", platform="claude", model="opus", ended=2.0, began=1.0)
+        run.__dict__.update(folder="/w", title="t", result="", chief=chief)
+        a.m.pool = SimpleNamespace(auto={}, why="", shown=lambda cwd, run=run: [run], chief=lambda app, r, words=words: words)
+        lines.clear()
+        _whub._pool(_winboard._Canvas(30, 120), a, None, (0, 0, 20, 100))
+        assert [style for line in lines for text, style in line if text == words] == [want], words
+
+
+@pytest.mark.parametrize(
+    ("state", "quiet", "want"), [("running", None, ""), ("running", 700.0, "purple"), ("stopped", None, "purple"), ("done", None, "green")]
+)
+def test_the_bar_above_a_conversation(state: str, quiet: float | None, want: str) -> None:
+    part = SimpleNamespace(state="done", title="t", role="", detail="", secs=None)
+    app = SimpleNamespace(progress=lambda job: ("tasks", [part]), v=SimpleNamespace(tick=0))
+    doing = _job(state, progress=(1, 3), quiet=quiet, step="", turn="", tools=1, used=0)
+    canvas = _winboard._Canvas(30, 120)
+    _winboard._progress(canvas, app, doing, 0, 0, 100, 10)
+    assert _said(canvas, "  tasks") == {"bold"} and _said(canvas, "%") == {want}
+
+
+def _lead(tmp_path: Path, **more: object) -> tuple[_wintop.App, _winlive.Live]:
+    """A Supervisor whose turn has ended."""
+    a = make(tmp_path, [])
+    sup = a.supervisor()
+    assert sup
+    sup.state = "done"
+    for name, value in more.items():
+        setattr(sup, name, value)
+    return a, sup
+
+
+@pytest.mark.parametrize("more", [{"kids": {"k": SimpleNamespace(state="running")}}, {"owed": True}], ids=["helpers", "owed"])
+def test_a_busy_lead_is_not_done(tmp_path: Path, more: dict[str, object]) -> None:
+    a, sup = _lead(tmp_path, **more)
+    canvas = _winboard._Canvas(30, 120)
+    _whub._supervisor(canvas, a, [], (0, 0, 20, 100))
+    assert _said(canvas, f"#{sup.n} running") == {_wintui.BUSY} and not _said(canvas, f"#{sup.n} done")
+    canvas = _winboard._Canvas(40, 120)
+    _whub._sup_row(canvas, a.hub, (0, 0, 20, 40), 0, [])
+    assert _said(canvas, "working") == {_wintui.BUSY} and not _said(canvas, "idle")
+
+
+def test_the_note_of_a_turn_that_ended_while_helpers_run(tmp_path: Path) -> None:
+    for kids, words, want in (({"k": SimpleNamespace(state="running")}, "TURN ENDED, 1 helper still running", _wintui.BUSY), ({}, "DONE", "dim")):
+        _, sup = _lead(tmp_path, kids=kids, state="running", emit=lambda *a: None)
+        sup.finish("done")
+        note = sup.items[-1]
+        assert words in note.text and note.lines(80, False)[0][0][1] == want
+
+
+def test_stopped_and_permission_at_the_end_of_a_turn() -> None:
+    for state, want in (("stopped", "dim"), ("permission", "fail")):
+        conv = chat.Conv(1, SimpleNamespace(name="claude"), "/w", [], lambda *a: None)  # type: ignore[arg-type]
+        conv.finish(state)
+        note = next(i for i in conv.items if state.upper() in i.text)
+        assert note.lines(80, False)[0][0][1] == want, state
+    assert _winboard._sign(_job("stopped", quiet=None))[1:] == ("comment", "stopped")
+
+
+def test_a_pushback_of_a_busy_lead_is_red() -> None:
+    j = _job("running", group=_wrole.TEAM["builder"][0], alert="PUSHBACK_ALERT\nno", new=True, quiet=None, turn="")
+    assert _winboard._sign(j) == ("!", _wintui.BAD, "pushback")
+    assert _whub.SIGNS[_whub.state_of("builder", [j])][1] == _wintui.BAD
+    assert _whub.lanes([j])[2] == [j]  # NEEDS YOU, not RUNNING
+
+
+def test_the_row_of_a_lead_whose_turn_ended_while_a_helper_runs(tmp_path: Path) -> None:
+    a, sup = _lead(tmp_path)
+    sup.kids["k"] = _winlive.Kid(sup, "k", sup, "coder", "helper")
+    j = a.m._conv_job(sup, time.monotonic())
+    assert _winboard._sign(j) == ("*", _wintui.BUSY, "running") and j.now.startswith("turn ended, 1 helper still running")
+    canvas = _winboard._Canvas(30, 120)
+    row = _winboard.Row(j.id, j)
+    _winboard._job_lines(canvas, 0, 0, 118, 2, row, False, 0)
+    assert _said(canvas, "turn ended") == {""}

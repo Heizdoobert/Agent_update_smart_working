@@ -380,6 +380,7 @@ class Live(chat.Conv):
         if self.state == "done" and (n := self.helpers):
             note = self.items[-1]
             note.text = note.text.replace("DONE", f"TURN ENDED, {n} helper{'s' if n > 1 else ''} still running", 1)
+            note.status = "busy"  # the work goes on: the colour of that
 
     def release(self) -> None:
         """Deny what is open and let the CLI exit; its job is ended if it takes too long. `proc` becomes None when it is gone.

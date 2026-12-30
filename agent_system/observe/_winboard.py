@@ -19,6 +19,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
 from agent_system.observe import _wrole, chat, top
+from agent_system.observe._wintui import BAD, BUSY, GOOD, NEEDS, OF_STATE
 from agent_system.observe._wrole import GROUPS, TIERS
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -255,10 +256,10 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
     for role, mine in sorted(by_role.items(), key=lambda kv: (min(2, *map(_urgency, kv[1])), GROUPS.index(kv[0]))):
         counts: Line = []
         for n, word, style in (
-            (sum(bool(j.needs_you) for j in mine), "needs you", "orangeb"),
-            (sum(j.state == "running" and not j.needs_you for j in mine), "running", "green"),
+            (sum(bool(j.needs_you) for j in mine), "needs you", NEEDS + "b"),
+            (sum(j.state == "running" and not j.needs_you for j in mine), "running", BUSY),
             (sum(j.state in ("idle", "stale") and not j.needs_you for j in mine), "idle", "comment"),
-            (sum(j.state in FINISHED and not j.needs_you for j in mine), "done", "comment"),
+            (sum(j.state in FINISHED and not j.needs_you for j in mine), "done", done_colour(mine)),
         ):
             if n:
                 counts.append((f"  {n} {word}", style))
@@ -442,20 +443,26 @@ def _secs(job: Job, now: dt.datetime) -> float | None:
     return v if isinstance(v, (int, float)) else None
 
 
+def done_colour(jobs: Sequence[Job]) -> str:
+    """Green says that it all ended well: with one that failed, was stopped or pushed back among them it does not."""
+    bad = any(j.state in ("failed", "stopped") or getattr(j, "alert", "") for j in jobs)
+    return "comment" if bad else GOOD
+
+
 def _sign(j: Job) -> tuple[str, str, str]:
     """Sign, colour and word of a job's state; the sign always repeats the colour."""
     if j.needs_you:
-        return "!", "orange", "needs you"
+        return "!", NEEDS, "needs you"
     if getattr(j, "alert", ""):  # before "done": a pushback is no good end. Not `needs_you`, which offers [Y] Merge
-        return "!", "red", "pushback"
+        return "!", BAD, "pushback"
     if j.state == "failed":
-        return "-", "red", "failed"
+        return "-", BAD, "failed"
     if j.state == "stale" or (j.state == "running" and j.quiet is not None):
         return "?", "yel", "stale" if j.state == "stale" else "quiet"
     if j.state == "running":
-        return "*", "green", "running"
+        return "*", BUSY, "running"
     if j.state == "done":
-        return "+", "comment", "done"
+        return "+", GOOD, "done"
     if j.state == "stopped":
         return "x", "comment", "stopped"
     if getattr(j, "turn", ""):
@@ -546,7 +553,7 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     used = getattr(j, "used", 0)  # tokens in its context at its last answer; 0 = not known
     ctx = f"{_count(used)} ctx" if used else ""
     # every column has one width, so the bars of all rows stand under each other
-    tint = ("purple" if sign != "!" and j.state == "running" and j.quiet is None else colour) + bg
+    tint = colour + bg
     word = f" {clip(state, 7):<7}" if width >= 80 else ""  # the sign says it too
     tail.append((f" {bar:<10} {percent:>4}{word}" if wide else f" {bar:<6} {percent:>4}", tint))
     if width >= 100:
@@ -558,7 +565,8 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     tx = end - _width(tail)
     c.put(y, tx, tail, end)
     sign = _ROUND.get(sign, sign + " ") if c.round else sign + " "
-    mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (sign, ("hi" if colour == "yel" else colour + "b") + bg)]
+    bright = "hi" if colour == "yel" else colour + "b" if colour else "bold"
+    mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (sign, bright + bg)]
     left = c.put(y, x, mark, tx)
     title = clean(j.description or team(j)) if row.title is None else row.title
     turn = getattr(j, "turn", "")
@@ -578,13 +586,13 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     if row.where and tx - left >= ROOM:
         left = c.put(y, left, [(f" · {row.where}", "comment" + bg)], tx)
     if j.needs_you:
-        what: Line = [(f"needs you: {j.needs_you if isinstance(j.needs_you, str) else j.now}", "orange")]
+        what: Line = [(f"needs you: {j.needs_you if isinstance(j.needs_you, str) else j.now}", NEEDS)]
     elif alert := getattr(j, "alert", ""):
         ids = " ".join(filter(None, (getattr(j, "alert_id", ""), getattr(j, "brief", ""))))
         reason = next((ln.strip() for ln in alert.split("\n") if ln.strip() and "PUSHBACK_ALERT" not in ln), "")
-        what = [(f"PUSHBACK_ALERT {ids} ", "red"), (reason, "red")]
+        what = [(f"PUSHBACK_ALERT {ids} ", BAD), (reason, BAD)]
     elif j.state in FINISHED:
-        what = [("result: " if j.result else word, "comment"), (j.result, "red" if j.state == "failed" else "")]
+        what = [("result: " if j.result else word, "comment"), (j.result, BAD if j.state == "failed" else "")]
     elif turn:
         what = [("your turn: ", "comment"), (turn, "")]
     elif j.quiet is not None:
@@ -599,7 +607,7 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     if lines < 2:
         said = "".join(t for t, _ in what).split("\n")[0].removeprefix("now: ").removeprefix("result: ")
         if said and tx - left >= ROOM:
-            tint = "orange" if j.needs_you else "red" if getattr(j, "alert", "") else "comment"
+            tint = NEEDS if j.needs_you else BAD if getattr(j, "alert", "") else "comment"
             c.put(y, left, [(f" · {said}", tint + bg)], tx)
         return
     if ctx and width < 100:
@@ -618,7 +626,7 @@ def _hidden(rows: Sequence[Row]) -> tuple[str, str]:
     run = sum(j.state == "running" and not j.needs_you for j in jobs)
     rest = len(jobs) - needs - run
     text = ", ".join([f"{n} {word}" for n, word in ((needs, "needs you"), (run, "running")) if n] + ([f"{rest} more"] if rest else []))
-    return text or "more", "orangeb" if needs else "comment"
+    return text or "more", NEEDS + "b" if needs else "comment"
 
 
 def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x: int, width: int, height: int) -> None:
@@ -776,7 +784,7 @@ def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
             one_of = {"run": "ran {n} command", "search": "searched {n} time", "agent": "started {n} helper", "web": "looked up {n} page"}
             parts.append(one_of[kind].format(n=n) + s)
     bad = [(sum(status == st for *_, status in tools), word, style) for st, word, style in _STATUS]
-    mark, style = next(((_MARK[w], s) for n, w, s in bad if n), ("+", "comment"))
+    mark, style = next(((_MARK[w], s) for n, w, s in bad if n), ("+", GOOD))
     flags: Line = [(f"  {n} {w}", s) for n, w, s in bad if n]
     head = f"{mark} {len(tools)} step{'s' if len(tools) > 1 else ''}: "
     hint = "   (Ctrl+O opens)"
@@ -787,7 +795,7 @@ def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
     return [("  ", ""), (head, style), (body, "comment"), *flags, (hint, "dim")]
 
 
-_STATUS = (("denied", "denied", "orange"), ("fail", "failed", "red"), ("run", "running", "green"))
+_STATUS = (("denied", "denied", "orange"), ("fail", "failed", BAD), ("run", "running", BUSY))
 _MARK = {"denied": "!", "failed": "-", "running": "*"}
 
 
@@ -836,8 +844,8 @@ def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str,
 
 def _step(app: App, it: chat.Item, width: int) -> Line:
     clock, secs = app.timing(it)
-    mark, word, style = {"ok": ("+", "done", "comment"), "fail": ("-", "failed", "red"), "denied": ("!", "denied", "orange")}.get(
-        it.status, ("*", "running", "green")
+    mark, word, style = {"ok": ("+", "done", GOOD), "fail": ("-", "failed", BAD), "denied": ("!", "denied", "orange")}.get(
+        it.status, ("*", "running", BUSY)
     )
     took = "" if secs is None else f" {secs:.1f}s" if secs < 60 else f" {_ago(secs)}"
     tail = f" {word}{took}"
@@ -850,11 +858,11 @@ def _step(app: App, it: chat.Item, width: int) -> Line:
 
 
 _MARKS = {
-    "done": ("+", "comment"),
+    "done": ("+", GOOD),
     "quiet": ("?", "yel"),
-    "running": ("*", "greenb"),
-    "failed": ("-", "redb"),
-    "needs": ("!", "orangeb"),
+    "running": ("*", "bold"),
+    "failed": ("-", BAD + "b"),
+    "needs": ("!", NEEDS + "b"),
     "stopped": ("x", "comment"),
 }
 
@@ -870,10 +878,13 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     bar = " ".join(filter(None, gauge(job, frame_of(app.v.tick)))) if getattr(job, "progress", None) else ""
     step = clean(str(getattr(job, "step", "") or ""))
     if bar:
-        head.append((f"  {bar}{f' · step {step}' if step and job.state == 'running' else ''}", "purple"))
+        tint = _sign(job)[1]
+        tint = tint if tint in (BUSY, GOOD, BAD, NEEDS) else "purple"  # quiet, stale, stopped: the colour of a bar
+        head.append((f"  {bar}{f' · step {step}' if step and job.state == 'running' else ''}", tint))
     else:
         counts = ((s, sum(p.state == s for p in parts)) for s in _MARKS)
-        head.append(("  " + "  ".join(f"{n} {'needs you' if s == 'needs' else s}" for s, n in counts if n), "comment"))
+        said = [(f"{n} {'needs you' if s == 'needs' else s}", OF_STATE.get(s, "comment")) for s, n in counts if n]
+        head += [("  " + text, style) for text, style in said]
     if height < 24:
         if now is not None and parts[now].title not in step:
             head.append((f"  {parts[now].title}", "comment"))
@@ -893,7 +904,7 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
         line: Line = [(f" {sign} ", style), (title + " " * (tw - wid(title)), "bold" if p.state in ("running", "needs") else "comment")]
         if rw:
             line.append(("  " + role + " " * (rw - wid(role)), "cyan"))
-        line.append((f"  {p.detail}", "red" if p.state == "failed" else ""))
+        line.append((f"  {p.detail}", BAD if p.state == "failed" else ""))
         c.put(y, x, line, end - len(ago))
         c.put(y, end - len(ago), [(ago, "comment")], end)
     if len(parts) > room:
@@ -924,7 +935,7 @@ def _conversation(
         if text:
             head += [(" · ", "comment"), (text, style)]
     others = sum(bool(j.needs_you) and j.id != job.id for j in app.everyone())
-    right: Line = [(f"  {others} other{'s need' if others > 1 else ' needs'} you", "orangeb")] if others else []
+    right: Line = [(f"  {others} other{'s need' if others > 1 else ' needs'} you", NEEDS + "b")] if others else []
     c.put(y, end - _width(right), right, end)
     title = clean(job.description or team(job)).split("\n")[0]
     room = width - _width(right)
@@ -959,7 +970,7 @@ def _conversation(
         if conv and conv.busy and conv.started:
             spin = "|/-\\"[frame_of(v.tick) % 4]  # the console fonts lack the round ones
             esc = "" if role else "  (Esc interrupts)"
-            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}{esc}", "green")]])
+            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}{esc}", BUSY)]])
     fixed = sum(map(len, blocks))
     total = fixed + len(tools)
     key = (job.id, app.steps_view, width, v.expand)
@@ -1047,11 +1058,11 @@ def _panel(c: _Canvas, app: App, p: Panel, y: int, x: int, width: int, height: i
     body = height - 2
     app.panel_scroll = max(0, min(app.panel_scroll, len(rows) - body))
     top = app.panel_scroll
-    title: Line = [(f"(1 of {p.waiting}) " if p.waiting > 1 else "", "orange"), (p.title, "orangeb")]
+    title: Line = [(f"(1 of {p.waiting}) " if p.waiting > 1 else "", NEEDS), (p.title, NEEDS + "b")]
     more: Line = []
     if len(rows) > body:
-        more = [(f"lines {top + 1}-{top + body} of {len(rows)} · PgUp/PgDn", "orangeb")]
-    c.box(y, x, height, width, "orange", title, [("   ".join([*p.options(), p.keys]), "bold")], more or None)
+        more = [(f"lines {top + 1}-{top + body} of {len(rows)} · PgUp/PgDn", NEEDS + "b")]
+    c.box(y, x, height, width, NEEDS, title, [("   ".join([*p.options(), p.keys]), "bold")], more or None)
     for i, text in enumerate(rows[top : top + body]):
         c.put(y + 1 + i, x + 2, [(text, "")], x + width - 2)
     app.panel_drawn(top, min(len(rows), top + body), len(rows), width)

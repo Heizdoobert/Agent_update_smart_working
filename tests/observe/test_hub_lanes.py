@@ -35,6 +35,25 @@ def test_the_four_lanes_and_what_needs_the_user(tmp_path: Any) -> None:
     assert any(text.startswith("+-") for _, _, text, _ in ops) and not any(set("╭╮╰╯│─") & set(text) for _, _, text, _ in ops)
 
 
+def test_the_colours_of_states_on_the_screen(tmp_path: Any) -> None:
+    jobs = crowd()
+    a = make(tmp_path, jobs)
+
+    def styles(text: str) -> set[str]:
+        return {style for _, _, said, style in a.draw(45, 160) if text in said}
+
+    assert styles("1 NEED YOU") == {"goldb"}
+    a.hub.view(3)
+    assert styles("DONE") == {"commentb"}  # one job there failed
+    jobs[:] = [j for j in jobs if j.state != "failed"]
+    assert styles("DONE") == {"greenb"}
+    sup = a.supervisor()
+    assert sup
+    sup.state, a.hub.area = "failed", "supervisor"
+    ops = a.draw(45, 160)
+    assert "red_sel" in {style for _, _, said, style in ops if said == "failed"}
+
+
 @pytest.mark.parametrize(("h", "w"), [(14, 60), (16, 60), (19, 89), (24, 80), (30, 100), (45, 160), (60, 200)])
 def test_every_size(tmp_path: Any, h: int, w: int) -> None:
     jobs = crowd()

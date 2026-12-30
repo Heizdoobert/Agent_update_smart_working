@@ -762,3 +762,14 @@ def test_a_report_that_was_handed_over_is_the_result(app: _wintop.App) -> None:
     report = chat.Item("tool", "ok", id="h", name="SubagentHandback", inp=json.dumps({"message": "Verdict: pass"}), status="ok")
     out = trace(app, [job], [chat.Item("text", "Now I hand it over."), report])
     assert "Verdict: pass" in out and "Now I hand" not in out
+
+
+def test_a_merge_under_way_is_not_amber(app: _wintop.App, gate: list[_whub.Pull]) -> None:
+    def tints() -> list[set[str]]:
+        ops = app.draw(45, 160)
+        return [{style for _, _, text, style in ops if part in text} for part in ("QA GATE · PR #12", "checks passed")]
+
+    assert tints() == [{"goldb_gate"}, {"gold_gate"}]
+    app.hub.repo.merging = app.hub.gate
+    show(app, pull())
+    assert tints() == [{"bold_gate"}, {"_gate"}]
