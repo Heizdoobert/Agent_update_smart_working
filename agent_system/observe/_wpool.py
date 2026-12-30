@@ -508,7 +508,7 @@ class Pool:
         if time.monotonic() - self._watched < 1:
             return False
         self._watched, changed = time.monotonic(), False
-        for folder in {where(app.v.cwd), *(where(r.cwd) for r in app.m.roots if not r.supervisor)}:
+        for folder in {where(app.v.cwd), *(where(r.project or r.cwd) for r in app.m.roots)}:
             try:
                 stamp = os.stat(folder).st_mtime_ns
             except OSError:
@@ -618,7 +618,7 @@ class Pool:
                 app.v.msg = text
                 continue
             brief = _wsuper.brief_id(text)
-            self._hold(app, sup, text, brief, "", app.v.cwd, f"brief:{brief}")
+            self._hold(app, sup, text, brief, "", sup.project, f"brief:{brief}")
         changed = bool(self._dirty)
         if changed and time.monotonic() - self._written >= 0.5:
             self.save()
@@ -717,11 +717,11 @@ class Pool:
 
     def _deliver(self, app: Any, text: str, name: str, folder: str, cwd: str, key: str) -> str:
         """Send an approved brief; the only way one reaches a Chief of Staff. "" = it is on its way, else why it is not."""
+        if not os.path.isdir(cwd):
+            return f"the folder {cwd} is gone"
         chief = _chiefs(app).get(where(cwd))
         if not chief:
-            if app.v.cwd != cwd:
-                return f"there is no Chief of Staff in {cwd}, and the folder of new conversations is another: /cd there"
-            chief = app.start_cos()
+            chief = app.start_cos(cwd)
             if not chief:
                 return app.v.msg or "no Chief of Staff can be started"
         elif self._elsewhere(app, chief) or chief.backend.why:
@@ -795,6 +795,11 @@ def cos_folder(app: Any, cwd: str) -> str:
     """Where a brief for that folder is worked in: that of its Chief of Staff, else the one in which Approve starts one."""
     cos = _chiefs(app).get(where(cwd))
     return str(cos.cwd if cos else cwd)
+
+
+def bound(app: Any, sup: Live | None) -> str:
+    """Where the next brief of the Supervisor is worked in; with none open, for one that would be made now."""
+    return cos_folder(app, sup.project if sup else app.v.cwd)
 
 
 def cos_lines(app: Any, cwd: str) -> list[str]:

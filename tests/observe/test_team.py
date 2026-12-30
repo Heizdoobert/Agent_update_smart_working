@@ -437,7 +437,8 @@ def test_headings_of_the_board() -> None:
         "other": ("chat", "helper", "data-wrangler", ""),
     }
     assert {name: tuple(r for r in roles if _wrole.group(r) == name) for name, roles in want.items()} == want
-    assert set(want) == set(_wrole.GROUPS) and _wteam.ROLES.keys() == _wrole.TEAM.keys()
+    # and one heading that no role name leads to: the Supervisor is no role of the team, only its own session stands there
+    assert set(want) | {_wrole.SUPERVISOR} == set(_wrole.GROUPS) and _wteam.ROLES.keys() == _wrole.TEAM.keys()
 
 
 # -- the screen --

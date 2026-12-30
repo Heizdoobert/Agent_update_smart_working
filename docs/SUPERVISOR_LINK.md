@@ -11,8 +11,8 @@ agent-top.** The intake of files is Linux only (it reads `/proc`). Code: `agent_
 - Only a key press answers it. Deny is chosen; Approve takes an arrow and Enter, after the text was on the screen for 0.5 s and
   was scrolled to its end. A held Enter does not count. Esc, quitting agent-top or an end of the CLI send nothing and deny nothing.
 - Deny drops it. A brief file that was denied is written to the ledger and never asked again.
-- Approve sends it to the CoS of that folder. With none open one is started, if the folder of new conversations (`/cd`) is still
-  that folder; else nothing is sent and the request stays.
+- Approve sends it to the CoS of that folder. With none open one is started in that folder, whatever folder the window is in.
+  If the folder is gone, nothing is sent, the reason is said and the request stays.
 - While a request waits the box takes no text: answer it first, then ask the Supervisor for a change. No brief goes to a
   role other than the CoS.
 
@@ -20,13 +20,24 @@ agent-top.** The intake of files is Linux only (it reads `/proc`). Code: `agent_
 
 `/supervisor` opens its session: claude with `--tools "" --strict-mcp-config --safe-mode` and a prompt of its own, in the empty
 folder `~/.config/agent-top/supervisor` (refused if it is not empty). No process starts before the first message. `/open` is
-refused, as claude's own window would give it tools. A brief is read only from what it wrote in a turn that ended well: the line
+refused, as claude's own window would give it tools. A file in that folder blocks a new Supervisor, and the message names it.
+A brief is read only from what it wrote in a turn that ended well: the line
 that starts with `START_BRIEF`, to the end of the answer, at most 50 lines and 8192 bytes, one per answer. It is not saved: after
 a restart, ask again. Resuming that session from `/history` gives an ordinary session with tools, and nothing of it is offered.
 
 To choose its model and effort: Alt+P (on the `SUPERVISOR` row or in its chat), or in its chat a bare `/model`, `/model NAME`
 or `/effort LEVEL`; `/effort default` resets the effort to the CLI's default. What the CLI accepts is saved in
 `~/.config/agent-top/supervisor.json` (under `$XDG_CONFIG_HOME` if set) and survives a restart.
+
+## The project folder of the Supervisor
+
+The Supervisor of agent-top is bound to a project folder when it is made: the folder of new conversations at that moment. Its
+briefs go to the CoS of that folder, wherever the window is when its turn starts or ends. `/cd` elsewhere does not change it.
+`/cd` typed in its own conversation binds it to the new folder (and moves the window there), only while it is idle and no
+brief waits; else it says why not. A relative path there counts from its folder. The header, the `SUPERVISOR` row and the area
+above the list show the bound folder. Its process still runs in the empty folder, without tools. A brief that waits counts as
+"need you" on the top line from any folder; its cost counts in the total of its project folder. A file of an inbox goes to the
+folder of its pool, as before.
 
 ## Starting another Supervisor
 
@@ -43,8 +54,8 @@ Run it from the project folder whose CoS should get the briefs:
 cd /path/to/project && ~/.local/bin/agent-top
 ```
 
-Then type `/supervisor`; nothing starts before the first message. The folder matters: a brief goes to the CoS, and the pool,
-of the folder of new conversations (the start folder, `--cwd`, or `/cd`).
+Then type `/supervisor`; nothing starts before the first message. The folder matters: the Supervisor is bound to the folder of
+new conversations (the start folder, `--cwd`, or `/cd`) of the moment it is made.
 
 An external Supervisor cannot be doubled: there is one `/etc/agent-top/supervisor_uid` and one `inbox` per pool.
 
@@ -71,7 +82,7 @@ never reach it.
 ## The area on the board
 
 The left panel always has a `SUPERVISOR` row above the team roles: its state, model, effort and the folder whose CoS gets its
-briefs. Enter opens its conversation or the brief that waits, Alt+P sets model and effort; a low window leaves it out before a
+briefs. In Flow its session has a `SUPERVISOR` heading of its own: it is no role of the team, and `@role` never reaches it. Enter opens its conversation or the brief that waits, Alt+P sets model and effort; a low window leaves it out before a
 role. While that row is whole, the area above the list leaves out the Supervisor session.
 
 Flow shows up to three rows above the list, once there is a Supervisor, a Supervisor uid or a pushback, and the window is high

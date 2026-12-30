@@ -29,7 +29,7 @@ from agent_system.observe import _wpool, _wsuper, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Driver, Live
 from agent_system.observe._wintui import BAD, BUSY, GOOD, NEEDS, OF_STATE
 from agent_system.observe._wplaybook import PROTOCOL
-from agent_system.observe._wrole import SHORT, TEAM
+from agent_system.observe._wrole import SHORT, SUPERVISOR, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
 
 PIPELINE = (
@@ -752,7 +752,6 @@ class Hub:
         """(model, effort, folder) of the newest conversation of that role, else what one would start with; "" folder =
         not known."""
         mine = [j for j in self.app.everyone() if j.conv and j.group == TEAM[kind][0]]
-        mine = [j for j in mine if not getattr(j.conv, "supervisor", False)]  # it is no role of the team
         if mine:
             conv = max(mine, key=lambda j: j.began).conv
             root = getattr(conv, "root", None)
@@ -1404,7 +1403,7 @@ def _place(folder: str) -> str:
 def here(app: Any, job: Any) -> bool:
     """Does that job work in the folder of the top line: in its repository, without one in exactly it. Unknown is no."""
     if job.conv:
-        folder = str(job.conv.cwd)
+        folder = str(getattr(job.conv, "project", "") or job.conv.cwd)
     else:  # only compared, never looked into, so that of another user counts too
         info, main = app.m.info, f"main:{(job.row or {}).get('session_id')}"
         folder = str((info.get(job.id) or info.get(main) or {}).get("cwd") or "")
@@ -1418,6 +1417,8 @@ def here(app: Any, job: Any) -> bool:
 def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
     bar: Line = [("  │  " if c.w >= 120 else " │ ", "dark")]
     old = time.time() - PIPE_FRESH
+    # a brief that waits needs you wherever the window is: nothing else would count it
+    away = sum(bool(j.needs_you) and getattr(j.conv, "supervisor", False) and not here(app, j) for j in jobs)
     jobs = [j for j in jobs if here(app, j) and (j.state not in wb.FINISHED or j.new or j.active > old)]
     pipe: Line = []
     for i, (kind, name, style) in enumerate(PIPELINE):
@@ -1428,7 +1429,7 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
         if i:
             pipe.append((" ➔ " if c.w >= 90 else "➔", "purple" if i == len(PIPELINE) - 1 else "cyan"))
         pipe += [(name + " ", style), (sign, colour)]
-    needs = sum(bool(j.needs_you) for j in jobs)
+    needs = away + sum(bool(j.needs_you) for j in jobs)
     pushed = sum(bool(getattr(j, "alert", "")) and j.new for j in jobs)
     # sessions that ended their turn and that nobody opened since; the results of helpers are for their lead
     turns = sum(j.new and (wb._own(j) or bool(getattr(j, "turn", ""))) for j in jobs)
@@ -1573,7 +1574,7 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
     )
     c.put(y, end - len(tag) - 1, [(tag, "comment" + bg)], end)
     model, effort = _sup_choice(sup)
-    folder = _wpool.cos_folder(app, app.v.cwd)
+    folder = _wpool.bound(app, sup)
     if per == 3:
         below = [wb.setup_of(model, effort), wb.tail(folder, width - 4)]
     elif per == 2:
@@ -2076,7 +2077,8 @@ def _kanban(c: wb._Canvas, hub: Hub, jobs: Sequence[Any], job: Any, r: Rect) -> 
     y, x, height, width = r
     now_keys = hub.keys()
     armed = hub.armed
-    merge, flag, labels = "Y" in now_keys, "N" in now_keys, {TEAM[kind][0]: label for kind, label in LABELS.items()}
+    merge, flag = "Y" in now_keys, "N" in now_keys
+    labels = {SUPERVISOR: "SUPERVISOR", **{TEAM[kind][0]: label for kind, label in LABELS.items()}}
     columns, now = lanes(jobs), dt.datetime.now(dt.UTC)
     heads = [wid(name) + len(str(len(column))) + 3 for (name, _), column in zip(LANES, columns, strict=True)]
     full = sum(map(bool, columns)) or len(LANES)
@@ -2553,7 +2555,7 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
             state = [(f"● {sup.backend.name} #{sup.n} {now}", GOOD if now == "done" else "")]
         rows.append((sup.id if sup else "", [("SUPERVISOR ", "purpleb"), *state]))
         setup = wb.setup_of(*_sup_choice(sup))
-        folder = wb.tail(_wpool.cos_folder(app, app.v.cwd), width - wid(setup) - 5)
+        folder = wb.tail(_wpool.bound(app, sup), width - wid(setup) - 5)
         rows.append((sup.id if sup else "", [(f"  {setup} · {folder}", "comment")]))
     held = [ask for root in roots for ask in root.asks if ask.held]
     running = next((root for root in roots if root.team and root.brief and root.busy), None)

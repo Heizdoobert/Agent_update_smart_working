@@ -270,10 +270,13 @@ def test_when_a_part_fails_there_is_only_deny(hub: _wintop.App, fails: Any) -> N
 
 
 def test_a_brief_that_cannot_be_delivered_is_asked_again(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    # the folder of the brief is gone. It was: the window is in another one, which no longer stops an Approve
+    home = hub.v.cwd
+    (tmp_path / "gone").mkdir()
+    hub.v.cwd = str(tmp_path / "gone")  # the Supervisor is made in it
     bridge, api = brief(hub)
-    hub.v.cwd = str(tmp_path)  # no Chief of Staff can be started for the folder of the brief
-    (tmp_path / "other").mkdir()
-    hub.v.cwd = str(tmp_path / "other")
+    hub.v.cwd = home
+    (tmp_path / "gone").rmdir()
     api.press(api.buttons()["Approve"])
     round_(hub, bridge)
     said = [d["text"] for m, d in api.calls if m == "answerCallbackQuery"]
