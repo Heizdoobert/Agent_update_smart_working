@@ -20,7 +20,7 @@ DROPS = ("tokens", "7d reset", "5h reset", "words", "7d", "effort", "tasks")
 
 
 def _tint(percent: float) -> str:
-    return "green" if percent < 70 else "gold" if percent < 90 else "red"
+    return "" if percent < 70 else "b" if percent < 90 else "goldb"
 
 
 def ours(job: Any) -> bool:
@@ -79,7 +79,7 @@ def line(app: Any, job: Any, width: int, focused: bool = False) -> Line:
             tasks: Line = [("tasks ", "comment"), ("-", "comment")]
         else:
             n = sum(t.state == "running" for t in root.tasks.values())
-            tasks = [("tasks ", "comment" + bg), (f"{n}{'' if 'words' in gone else ' running'}", BUSY + bg)]
+            tasks = [("tasks ", "comment" + bg), (f"{n}{'' if 'words' in gone else ' running'}", (BUSY if n else "") + bg)]
             if root.tasks:
                 tasks.append((" · Enter to view" if focused else " ↓", "comment" + bg))
         parts.append(("tasks", tasks))

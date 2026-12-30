@@ -28,7 +28,7 @@ CLIS: dict[str, Any] = {"claude": _wclaude, "codex": _wcodex, "opencode": _wopen
 BEAT = 20.0  # seconds between signs of life, so that claude does not take a long job for a dead one
 LATE = 5.0  # seconds for the last output; one that could not be ended may keep the pipe open for ever
 MOST = 1_000_000  # bytes of an answer: a job that writes more is ended
-POOL = 6000  # characters of the results of other roles that a job gets
+POOL = _wpool.RESULT * 3 // 2  # characters of the results of other roles that a job gets
 LOG = 1 << 16  # bytes kept of the start and of the end of its log
 SCHEMA = {
     "type": "object",

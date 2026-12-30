@@ -42,16 +42,16 @@ def test_the_colours_of_states_on_the_screen(tmp_path: Any) -> None:
     def styles(text: str) -> set[str]:
         return {style for _, _, said, style in a.draw(45, 160) if text in said}
 
-    assert styles("1 NEED YOU") == {"goldb"}
+    assert styles("1 NEED YOU") == {"gold_chip"}
     a.hub.view(3)
-    assert styles("DONE") == {"commentb"}  # one job there failed
+    assert styles("DONE") == {"comment_chip"}  # one job there failed
     jobs[:] = [j for j in jobs if j.state != "failed"]
-    assert styles("DONE") == {"greenb"}
+    assert styles("DONE") == {"green_chip"}
     sup = a.supervisor()
     assert sup
     sup.state, a.hub.area = "failed", "supervisor"
     ops = a.draw(45, 160)
-    assert "red_sel" in {style for _, _, said, style in ops if said == "failed"}
+    assert "red_chip" in {style for _, _, said, style in ops if said.strip() == "failed"}
 
 
 @pytest.mark.parametrize(("h", "w"), [(14, 60), (16, 60), (19, 89), (24, 80), (30, 100), (45, 160), (60, 200)])

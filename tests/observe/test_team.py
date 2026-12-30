@@ -260,7 +260,7 @@ def test_launch_args_follow_the_config() -> None:
     cfg["reviewer"]["active"] = False
     flags, agents = args_of(cfg)
     assert flags["--model"] == "sonnet" and agents["builder"]["model"] == "haiku"
-    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files." + _wplaybook.FINISH + _wteam.PROTOCOL + _wteam.REPORT
+    assert agents["builder"]["prompt"] == "Build it.\n\nHard constraints:\n- No new files." + _wplaybook.FINISH + _wteam.PROTOCOL + _wteam.SHORT_REPORT + _wteam.VERDICT
     assert "reviewer" not in " ".join(flags.values()).lower() and "Nobody checks the work" in flags["--append-system-prompt"]
 
 
@@ -271,6 +271,15 @@ def test_the_roles_are_told_to_finish_and_the_lead_to_go_on() -> None:
     known = json.loads(_wplaybook.agents_json())
     assert all(_wplaybook.FINISH in a["prompt"] for a in [*agents.values(), *known.values()])
     assert {k for k in _wteam.ROLES if _wplaybook.FINISH not in _wteam.duty(cfg, k).text} == {"eggbot"}  # he only prepares
+
+
+def test_every_role_is_asked_for_a_verdict_first_but_not_eggbot() -> None:
+    cfg = _wteam.defaults()
+    asked = [a["prompt"] for a in json.loads(_wplaybook.agents_json()).values()]
+    asked += [_wteam.duty(cfg, k).text for k in _wteam.ROLES if k != "eggbot"]
+    asked += [a["prompt"] for k, a in args_of(cfg)[1].items() if k != "eggbot"]
+    assert all("at most 50 lines" in p and "VERDICT: pass | findings | failed" in p and "counts instead" in p for p in asked)
+    assert "VERDICT" not in _wteam.duty(cfg, "eggbot").text  # `_wegg` reads the first lines of what he says
 
 
 def test_an_old_team_file_loads_and_a_start_brief_is_handed_out_all_the_same(config: Path) -> None:
@@ -717,6 +726,11 @@ def test_the_picker_offers_the_team(app: _wintop.App) -> None:
     assert app.hub.area == "binding" and app.picker is None
 
 
+def titled(text: str, kind: str) -> bool:
+    """BINDING names its role: in a narrow column by the short name, so that on/off stays."""
+    return _wrole.TEAM[kind][0] in text or f" {_wrole.SHORT[kind]}   o" in text
+
+
 @pytest.mark.parametrize(("h", "w"), [(45, 160), (30, 100), (24, 80), (14, 60)])
 def test_drawing(app: _wintop.App, h: int, w: int) -> None:
     app.hub.cfg["eggbot"]["prompt"] = "a\u202eb\x1b[31mred\x07"
@@ -727,7 +741,7 @@ def test_drawing(app: _wintop.App, h: int, w: int) -> None:
             for y, x, text, _ in app.draw(h, w):
                 assert 0 <= y < h and x >= 0 and x + chat.wid(text) <= w and chat.clean(text) == text
             text = screen(app, h, w)
-            assert "▶ BINDING" in text and _wrole.TEAM[kind][0] in text
+            assert "▶ BINDING" in text and titled(text, kind)
             if what in ("constraints", "prompt"):
                 assert "Enter edits" in text
     app.feed(["\r"])
@@ -753,7 +767,7 @@ def test_binding_is_whole_at_every_size(app: _wintop.App, name: str) -> None:
             for kind in ("builder", "chief-of-staff" if name == "claude" else "reviewer"):
                 bind(app, kind, "prompt")
                 text = screen(app, h, w)
-                assert "▶ BINDING" in text and _wrole.TEAM[kind][0] in text and "PROMPT" in text, (h, w)
+                assert "▶ BINDING" in text and titled(text, kind) and "PROMPT" in text, (h, w)
                 assert _wteam.limits(kind, name) in column(text, -2 if w >= 120 else 1), (h, w)
                 if name != "claude":  # the model that is chosen, far down in the list
                     app.hub.bind = next(i for i, e in enumerate(app.hub.entries()) if e[2] and e[0] == "model")

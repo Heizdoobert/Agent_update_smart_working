@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import itertools
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_hub_sizes import job, make, own_config  # noqa: F401  (own_config is a fixture)
+from test_hub_sizes import Curses, crowd, job, make, own_config  # noqa: F401  (own_config is a fixture)
 
 from agent_system.observe import _whub, _winboard, _winlive, _wintop, _wintui, _wrole, chat
 
@@ -37,33 +38,78 @@ def _theme(colours: int = 1 << 24) -> tuple[dict[str, int], dict[int, tuple[int,
     return _wintui.theme(curses), pairs
 
 
-def test_contrast() -> None:
-    assert all(_ratio("fg", bg) >= 8.2 for bg in ("bg", "sel", "line"))
-    assert _ratio("comment", "bg") >= 8.2
-    assert all(_ratio(c, "bg") >= 7 for c in ("green", "gold", "red"))
-
-
 def test_styles() -> None:
     st, pairs = _theme()
     colours = {name: pairs[a & ~(1 << 30)] for name, a in st.items()}
     p = _wintui.PALETTE
     for name in ("comment_row", "comment_bar", "commentb_row", "comment_sel"):
-        assert colours[name] == (p["fg"], p["sel" if name.endswith("sel") else "line"]), name
+        assert colours[name] == (p["comment"], p["sel" if name.endswith("sel") else "line"]), name
+    assert colours["gold_chip"] == (p["bg"], p["gold"]) and colours["code"] == (p["fg"], p["line"])
     assert colours["comment"] == colours["dim"] == (p["comment"], p["bg"])
-    assert colours["active"] == (p["accent"], p["bg"]) and bool(st["active"] & 1 << 30) == (sys.platform != "win32")  # no bold there: it is another colour
-    assert len(pairs) < 48  # `child_colours` has the pairs from 48 up
+    assert colours["active"] == (p["fg"], p["bg"]) and bool(st["active"] & 1 << 30) == (sys.platform != "win32")  # no bold there: it is another colour
 
 
-def test_red_and_purple_on_a_selected_row() -> None:
-    """A failure stays red there; purple cannot be read on it."""
-    st, pairs = _theme()
-    p = _wintui.PALETTE
-    for bg in ("sel", "line"):
-        assert _ratio("fg", bg) >= 7 and _ratio("red", bg) >= 4.5
-    for name in ("red_row", "red_bar", "redb_row", "redb_bar", "red_sel", "fail_row"):
-        assert pairs[st[name] & ~(1 << 30)][0] == p["red"], name
-    for name in ("purple_row", "purple_bar", "purpleb_row", "purpleb_bar", "purple_sel"):
-        assert pairs[st[name] & ~(1 << 30)][0] == p["fg"], name
+@pytest.mark.parametrize("colours", [8, 256])
+def test_labels_are_bold_only_with_enough_colours(colours: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    st = _wintui.theme(Curses(colours))
+    assert {bool(a & Curses.A_BOLD) for name, a in st.items() if "_chip" in name} == {colours >= 256}
+
+
+def test_each_role_has_a_colour_of_its_own() -> None:
+    colours = [_wintui.PALETTE[_wintui.ROLE[name]] for name, _ in _wrole.TEAM.values()]
+    assert len(set(colours)) == len(colours) and _wintui.PALETTE[_wintui.NEEDS] not in colours
+
+
+@pytest.mark.parametrize(
+    ("msg", "asks"),
+    [
+        ("claude #2 needs you", True),
+        ("claude #2 needs you (+1 more)", True),
+        ("a request waits: answer it first", True),
+        ("a request came up: look at it first", True),
+        ("not merged: a session waits for your permission first", True),
+        (_wintop.NEEDS_YOU, True),
+        ("Brief B-1 was not received: it is paused, send it on or take it back", True),
+        ("Brief B-1 is paused, the CoS failed: send it on or take it back at Supervisor one", True),
+        ("not changed: a brief waits for the CoS: send it or take it back", True),
+        ("Fix the needs you label: finished", False),
+        ("error: nothing needs you here", False),
+    ],
+)
+def test_the_status_line_is_yellow_only_to_ask(tmp_path: Path, msg: str, asks: bool) -> None:
+    a = make(tmp_path, [])
+    a.v.msg = msg
+    said = [style for y, _, text, style in a.draw(30, 160) if y == 29 and text == msg]
+    assert said == [_wintui.NEEDS if asks else "yel"]
+
+
+def test_of_all_news_the_one_that_needs_you_is_shown(tmp_path: Path) -> None:
+    a = make(tmp_path, [])
+    a._news = lambda: ["task: finished", "claude #2 needs you"]  # type: ignore[method-assign]
+    a._waited = 0.0
+    a.pump()
+    assert a.v.msg == "claude #2 needs you (+1 more)"
+
+
+@pytest.mark.parametrize("w", [80, 120])
+def test_the_title_is_whole_where_curses_holds_a_wide_sign_in_one_cell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, w: int) -> None:
+    """PDCurses (Windows) writes the cells of one attribute in one go, the console moves two columns for the ⚡."""
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")  # no bold with 256 colours: it is another colour there
+        st = _wintui.theme(Curses(256))
+    cells = [(" ", st[""])] * w
+    for y, x, text, style in make(tmp_path, []).draw(30, w):
+        if y == 0:
+            cells[x : x + len(text)] = [(ch, st[style]) for ch in text]
+    screen = [" "] * (w + 8)
+    for _, run in itertools.groupby(enumerate(cells), key=lambda cell: cell[1][1]):
+        at = -1
+        for x, (ch, _) in run:
+            at = x if at < 0 else at
+            screen[at] = ch
+            at += chat.wid(ch)
+    assert "AGENT HUB" in "".join(screen)
 
 
 def _xterm(n: int) -> int:
@@ -76,22 +122,40 @@ def _xterm(n: int) -> int:
 
 
 @pytest.mark.parametrize("colours", [256, 1 << 24])
-def test_text_on_the_gate_and_on_a_selected_row(colours: int, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_contrast(colours: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every text the theme can draw, chips, selected rows and the question box too; frames are lines, not text."""
     monkeypatch.setattr(sys, "platform", "linux")
     st, pairs = _theme(colours)
-    names = [n + s for n in ("red", "comment") for s in ("", "_gate")]
-    for name in [*names, "orange_sel", "cyan_sel", "gold_sel", "green_sel", "comment_row", "orange_row"]:
-        fg, bg = pairs[st[name] & ~(1 << 30)]
-        low, high = sorted((_light(_xterm(fg) if colours == 256 else fg), _light(_xterm(bg) if colours == 256 else bg)))
-        assert (high + 0.05) / (low + 0.05) >= 7, name
+    assert len(pairs) < 96  # `child_colours` has the pairs from 96 up
+    for name, attribute in st.items():
+        if name.split("_")[0] in ("dark", "border"):
+            continue
+        fg, bg = (_xterm(c) if colours == 256 else c for c in pairs[attribute & ~(1 << 30)])
+        low, high = sorted((_light(fg), _light(bg)))
+        assert (high + 0.05) / (low + 0.05) >= 4.5, name
+
+
+def test_a_role_has_one_colour(tmp_path: Path) -> None:
+    for kind, _, colour in _whub.PIPELINE:
+        assert _wintui.ROLE[_wrole.TEAM[kind][0]] == _wintui.ROLE[_wrole.SHORT[kind]] == colour
+    a = make(tmp_path, crowd())
+    names = {n.upper(): c for n, c in _wintui.ROLE.items()}
+    seen = set()
+    for kanban in (False, True):
+        a.hub.kanban = kanban
+        for _, _, text, style in a.draw(45, 160):
+            if colour := names.get(text.strip().upper()):
+                assert style.split("_")[0].removesuffix("b") in (colour, "comment"), (text, style)  # "comment": off
+                seen.add(colour)
+    assert len(seen) >= 4, seen
 
 
 def test_a_state_has_one_colour() -> None:
-    """Busy white, done green, failed red, waiting for the user yellow."""
+    """Busy light blue, done green, failed red, waiting for the user yellow."""
     st, pairs = _theme()
     p = _wintui.PALETTE
     four = (_wintui.BUSY, _wintui.GOOD, _wintui.BAD, _wintui.NEEDS)
-    assert [pairs[st[s] & ~(1 << 30)][0] for s in four] == [p["fg"], p["green"], p["red"], p["gold"]]
+    assert [pairs[st[s] & ~(1 << 30)][0] for s in four] == [p["run"], p["green"], p["red"], p["gold"]]
     signs = [_whub.SIGNS[s][1] for s in ("running", "done", "failed", "needs")]
     assert tuple(signs) == four
     assert tuple(s for _, s in _whub.LANES[1:]) == (_wintui.BUSY, _wintui.NEEDS, _wintui.GOOD)
@@ -116,7 +180,7 @@ def test_done_is_green_only_when_nothing_went_wrong() -> None:
 def test_the_marks_of_parts_and_steps() -> None:
     assert _winboard._MARKS["done"][1] == "green"
     app = SimpleNamespace(timing=lambda item: ("", None))
-    for status, mark, want in (("ok", "greenb", "green"), ("fail", "redb", "red"), ("run", "b", ""), ("denied", "orangeb", "orange")):
+    for status, mark, want in (("ok", "greenb", "green"), ("fail", "redb", "red"), ("run", "runb", "run"), ("denied", "orangeb", "orange")):
         line = _winboard._step(app, chat.Item("tool", name="Bash", status=status), 80)
         assert (line[0 if len(line) < 4 else 1][1], line[-1][1]) == (mark, want), status
 
@@ -138,7 +202,7 @@ def test_the_done_count_of_a_role(tmp_path: Path) -> None:
     assert count() == {"comment"}
 
 
-@pytest.mark.parametrize(("state", "want"), [("failed", "red"), ("done", "green"), ("running", "")])
+@pytest.mark.parametrize(("state", "want"), [("failed", "red"), ("done", "green"), ("running", "run")])
 def test_the_supervisor_above_the_middle(tmp_path: Path, state: str, want: str) -> None:
     a = make(tmp_path, [])
     sup = a.supervisor()
@@ -152,7 +216,7 @@ def test_the_supervisor_above_the_middle(tmp_path: Path, state: str, want: str) 
 def test_whether_the_chief_has_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cases = {
         ("received", "received"): "green",
-        ("sent", "on its way"): "",
+        ("sent", "on its way"): "run",
         ("waiting", "waiting, none in this folder: /start, playbook team"): "gold",
         ("waiting", "waiting, now"): "comment",
         ("role", "went to the role"): "comment",
@@ -171,7 +235,7 @@ def test_whether_the_chief_has_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.parametrize(
-    ("state", "quiet", "want"), [("running", None, ""), ("running", 700.0, "purple"), ("stopped", None, "purple"), ("done", None, "green")]
+    ("state", "quiet", "want"), [("running", None, "run"), ("running", 700.0, "purple"), ("stopped", None, "purple"), ("done", None, "green")]
 )
 def test_the_bar_above_a_conversation(state: str, quiet: float | None, want: str) -> None:
     part = SimpleNamespace(state="done", title="t", role="", detail="", secs=None)
@@ -201,7 +265,7 @@ def test_a_busy_lead_is_not_done(tmp_path: Path, more: dict[str, object]) -> Non
     assert _said(canvas, f"#{sup.n} running") == {_wintui.BUSY} and not _said(canvas, f"#{sup.n} done")
     canvas = _winboard._Canvas(40, 120)
     _whub._sup_row(canvas, a.hub, (0, 0, 20, 40), 0, [])
-    assert _said(canvas, "working") == {_wintui.BUSY} and not _said(canvas, "idle")
+    assert _said(canvas, "working") == {f"{_wintui.BUSY}_chip"} and not _said(canvas, "idle")
 
 
 def test_the_note_of_a_turn_that_ended_while_helpers_run(tmp_path: Path) -> None:

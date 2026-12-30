@@ -1,8 +1,8 @@
-"""Flow rows: the tokens of each agent, and a title colour per depth."""
+"""Flow rows: the tokens of each agent, and a title in the colour of the role."""
 
 from typing import Any
 
-from agent_system.observe import _winboard, _wintop
+from agent_system.observe import _winboard, _wintop, _wrole
 
 
 def _draw(job: Any, width: int = 120) -> list[tuple[str, str]]:
@@ -29,10 +29,14 @@ def _job(depth: int, state: str = "running", used: int = 0) -> Any:
     return job
 
 
-def test_title_colour_follows_depth() -> None:
-    styles = [next(s for t, s in _draw(_job(d)) if t == "title") for d in range(5)]
-    assert styles == ["bold", "cyanb", "purpleb", "pinkb", "pinkb"]
-    assert ("title", "cyan") in _draw(_job(1, "done"))
+def test_title_has_the_colour_of_its_role() -> None:
+    def title(role: str, state: str = "running") -> str:
+        job = _job(0, state)
+        job.role, job.group = role, _wrole.group(role) if role else ""
+        return next(s for t, s in _draw(job) if t == "title")
+
+    assert (title("builder"), title("builder", "done"), title("reviewer")) == ("buildb", "build", "qab")
+    assert (title(""), title("", "done")) == ("b", "comment")
 
 
 def test_tokens_shown_only_when_known() -> None:
