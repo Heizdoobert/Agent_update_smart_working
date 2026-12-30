@@ -454,7 +454,7 @@ class Pool:
             return
         if what == "taken":
             chief.brief, chief.brief_by = _wsuper.brief_id(text), by
-            chief.brief_title, chief.brief_external = chat.clip(chat.clean(_wsuper.title(text)), 100), bool(folder)
+            chief.brief_title, chief.brief_external = chat.clip(masked(chat.clean(_wsuper.title(text))), 100), bool(folder)
         if what != "refused":
             try:  # what was sent, for the warning on the same text, also of a later agent-top
                 _remember(chief.cwd, text)
@@ -622,6 +622,8 @@ class Pool:
     def send(self, conv: Live, text: str) -> bool:
         """A message of the user, with the results that this conversation does not have yet."""
         self.auto.pop(conv.id, None)
+        if conv.team and not conv.busy and not text.startswith("/"):  # the user's own work from here: route by folder
+            conv.brief_by, conv.brief_external = "", False
         news = [] if text.startswith("/") else self._for(conv, (conv,)) if conv.team else self._news(conv) if conv.duty else []
         more, used = digest(news)
         if not used:
@@ -640,6 +642,10 @@ class Pool:
         for r in runs:  # before it is sent: a process that does not start fails at once
             r.chief, r.to = "sent", chief.id
             self._dirty.add(r.folder)
+
+    def unnamed(self, sup: Live) -> bool:
+        """A brief of that Supervisor waits for its id, not yet asked."""
+        return any(s is sup and brief for s, _, brief in self._offers)
 
     def held(self, app: Any, chief: Live) -> str:
         """Why nothing is sent to it now without the user, "" if it can be."""
@@ -897,7 +903,7 @@ def _sent_file(cwd: str) -> str:
 # ponytail: a line of 65 bytes for each brief that was ever sent, read whole when one is asked for
 def _remembered(cwd: str) -> set[str]:
     try:
-        with open(_sent_file(cwd), encoding="ascii", errors="replace") as f:
+        with open(os.open(_sent_file(cwd), _wsuper._OPEN), encoding="ascii", errors="replace") as f:
             return set(f.read().split())
     except OSError:
         return set()
@@ -905,7 +911,7 @@ def _remembered(cwd: str) -> set[str]:
 
 def _remember(cwd: str, text: str) -> None:
     _private(where(cwd))
-    with open(os.open(_sent_file(cwd), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="ascii") as f:
+    with open(os.open(_sent_file(cwd), os.O_WRONLY | os.O_CREAT | os.O_APPEND | _wsuper._OPEN, 0o600), "a", encoding="ascii") as f:
         f.write(f"{_wsuper.same(text)}\n")
 
 

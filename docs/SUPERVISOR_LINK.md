@@ -107,6 +107,10 @@ sessions outside agent-top (ended since agent-top started). A pushback on an ext
 agent-top. One that nobody can take holds up no other: it stays red on the board and goes to Telegram. None is ever started
 for it. What it answers can hold a brief, which is asked for like any other.
 
+The author of a brief stays with the Chief of Staff until the next brief, or until you send it a message of your own while it
+is idle (a slash command does not count, and nor does a message sent while it works). From then on its pushbacks are routed by
+folder. So after your own message, a pushback on an external brief can reach the Supervisor of that folder.
+
 ## Brief files
 
 - `<pool>/inbox/*.md`: UTF-8, begins with `START_BRIEF`, at most 50 lines and 8192 bytes. It is asked for as above; once approved

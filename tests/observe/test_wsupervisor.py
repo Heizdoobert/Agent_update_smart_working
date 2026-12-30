@@ -1642,7 +1642,7 @@ def test_a_pushback_goes_to_the_author_of_its_brief(hub: _wintop.App, tmp_path: 
     assert new and new is not sup
     hub.pump()
     (only,) = alerts(hub, new)
-    assert "of no brief" in only and not hub.m.pool._push  # nor is it kept: nobody can ever take it
+    assert "of no brief" in only and len(hub.m.pool._push) == 1
 
 
 # -- several Supervisors --------------------------------------------------------
@@ -1766,7 +1766,11 @@ def test_a_number_is_not_given_twice_after_one_was_closed(hub: _wintop.App, tmp_
     one, game = two(hub, tmp_path)
     hub.close_sup(one)  # nothing was said in it: it is gone
     new = hub.add_supervisor(str(tmp_path))
-    assert new and one not in hub.m.roots and new.id != game.id
+    assert new and one not in hub.m.roots and new.id not in (one.id, game.id)
+    hub.enter(new.id)
+    hub.close_sup(new)  # the last of them, on the screen
+    again = hub.add_supervisor(str(tmp_path))
+    assert again and again.id not in (one.id, game.id, new.id) and not hub.v.chat
 
 
 def test_cd_to_the_folder_of_another_supervisor_is_refused(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
@@ -1827,3 +1831,106 @@ def test_a_pushback_for_a_closed_supervisor_stays_red_and_is_not_kept(hub: _wint
     hub.pump()
     assert not hub.m.pool._push and hub.m.pool.alerted  # Telegram gets it
     assert "1 PUSHBACK" in header_line(hub) and "pushback" not in rows(hub)  # not on the row of another
+
+
+def test_a_key_in_the_title_of_a_brief_is_masked(hub: _wintop.App) -> None:  # noqa: F811
+    for n, brief in enumerate((f"START_BRIEF use {KEY}\nnow\n", f"START_BRIEF\nuse {KEY}\n")):
+        sup = told(hub, brief)
+        choose(hub, "DOWN", "ENTER")
+        (cos,) = [r for r in hub.m.roots if r.team]
+        taken(hub, cos)
+        end(cos, "PUSHBACK_ALERT\nno")
+        hub.pump()
+        hub.m.pool.save()
+        said_ = alerts(hub, sup)[n]
+        assert "brief_title=use " in said_ and KEY[:30] not in said_  # the title is cut: a part is a leak too
+        assert KEY[:30] not in Path(_wpool.where(hub.v.cwd), hub.m.pool.name).read_text()
+        end(sup, "noted")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX files")
+def test_the_file_of_sent_briefs_is_no_link_and_no_fifo(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sent = Path(os.path.dirname(_wpool.where(hub.v.cwd)), "supervisor.sent")
+    sent.parent.mkdir(parents=True, exist_ok=True)
+    victim = tmp_path / "victim"
+    victim.write_text(_wsuper.same(OWN) + "\n")
+    sent.symlink_to(victim)
+    assert not _wpool._remembered(hub.v.cwd)
+    with pytest.raises(OSError):
+        _wpool._remember(hub.v.cwd, "START_BRIEF\nother\n")
+    assert victim.read_text() == _wsuper.same(OWN) + "\n"
+    sent.unlink()
+    os.mkfifo(sent)
+
+    def hung(*_: object) -> None:
+        raise AssertionError("the FIFO hangs the screen")
+
+    before = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(5)
+    try:
+        assert not _wpool._remembered(hub.v.cwd)
+        with pytest.raises(OSError):
+            _wpool._remember(hub.v.cwd, OWN)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def test_cd_is_refused_while_a_brief_waits_for_its_id(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    pool = Path(os.path.dirname(_wpool.where(hub.v.cwd)))
+    pool.mkdir(parents=True, exist_ok=True)
+    (pool / "ids").write_text("in the way")
+    sup = told(hub, OWN)
+    home, other = sup.project, tmp_path / "other"
+    other.mkdir()
+    hub.enter(sup.id)
+    press(hub, *f"/cd {other}", "\r")
+    assert sup.project == home and "a brief waits" in hub.v.msg
+
+
+@pytest.mark.parametrize("author", ["closed", "external"])
+def test_after_a_message_of_the_user_a_pushback_is_routed_by_folder(hub: _wintop.App, author: str) -> None:  # noqa: F811
+    if author == "closed":
+        sup = told(hub, OWN)
+        choose(hub, "DOWN", "ENTER")
+        (cos,) = [r for r in hub.m.roots if r.team]
+        taken(hub, cos)
+        sup.closing = True
+    else:
+        if sys.platform != "linux":
+            pytest.skip("the intake of files is Linux only")
+        box, cos = link(hub), chief(hub)
+        drop(box, text=OWN)
+        peek(hub)
+        approve(hub)
+        taken(hub, cos)
+    end(cos, "done")
+    was = cos.brief_by, cos.brief_external
+    say(hub, cos, "/compact")
+    end(cos, "done")
+    assert (cos.brief_by, cos.brief_external) == was != ("", False)
+    new = hub.supervisor()
+    assert new
+    say(hub, cos, "my own work")
+    end(cos, "PUSHBACK_ALERT\nno")
+    hub.pump()
+    assert len(alerts(hub, new)) == 1
+    end(new, "START_BRIEF\nanother\n")
+    hub.pump()
+    hub.pump()
+    choose(hub, "DOWN", "ENTER")
+    taken(hub, cos)
+    assert cos.brief_by == new.tag and not cos.brief_external
+
+
+@linux
+def test_a_brief_of_the_supervisor_leaves_the_one_from_the_inbox_waiting(hub: _wintop.App) -> None:  # noqa: F811
+    chief(hub)
+    drop(link(hub))
+    peek(hub)
+    sup = hub.supervisor()
+    assert sup
+    sup.send("write it")  # not `say`: its Enter would answer the request
+    end(sup, OWN)
+    hub.pump()
+    assert [a.body for a in asked(hub)] == [BRIEF, owned()]

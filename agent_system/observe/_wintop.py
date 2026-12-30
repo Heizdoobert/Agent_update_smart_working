@@ -1592,7 +1592,7 @@ class App(top.App):
         """`/cd`; typed in the conversation of the Supervisor it also binds that one to the folder."""
         v, sup, was = self.v, self._in_supervisor(), self.v.cwd
         if sup:
-            held = any(a.held for a in sup.asks)
+            held = any(a.held for a in sup.asks) or self.m.pool.unnamed(sup)
             if held or sup.busy or sup.waiting:
                 why = "a brief waits: answer it first" if held else "wait for its turn to end"
                 v.msg = f"not changed, the Supervisor keeps {sup.project}: {why}"
@@ -2561,8 +2561,7 @@ class App(top.App):
 
     def close_sup(self, sup: Live) -> None:
         """End that Supervisor and no other. With a brief that waits, asked or not yet, the user is asked first."""
-        offers = self.m.pool._offers  # a brief without its id yet waits there
-        if not (any(a.held for a in sup.asks) or any(o[0] is sup and o[2] for o in offers)):
+        if not (any(a.held for a in sup.asks) or self.m.pool.unnamed(sup)):
             self._end_sup(sup)
             return
 
