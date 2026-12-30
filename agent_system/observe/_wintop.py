@@ -1418,7 +1418,10 @@ class App(top.App):
     def _enter(self) -> None:
         v, ask = self.v, self.current_ask()
         if ask and not ask.question:
-            if v.buf.strip():
+            # a model or effort for a Supervisor answers nothing: not held up by its brief that waits
+            if ask.held and self._in_supervisor() and re.fullmatch(r"/(effort|model)[ \t]+\S+", v.buf.strip()):
+                self.send()
+            elif v.buf.strip():
                 v.msg = "a request waits: Ctrl+U takes your text away first, it is kept"
             elif not self._single or not self._ask_shown:
                 v.msg = "not answered: the choice has only just appeared. Press Enter again"
@@ -1475,6 +1478,12 @@ class App(top.App):
             self.hub.show_face(int(hit[5:]))
         elif hit == "flow":  # the last row of the roles
             self.hub.flow()
+        elif hit.startswith("bind:"):
+            kind, _, text = hit[5:].partition(":")
+            self.hub.click_binding(kind, text)
+        elif hit.startswith("supset:"):
+            if sup := next((s for s in _whub.open_sups(self) if s.tag == hit[7:]), None):
+                self.hub.bind_sup(sup)
         elif hit == "sup:*":
             self.hub.open_supervisor()
         elif hit == f"sup:{_whub.ADD}":
@@ -1847,10 +1856,10 @@ class App(top.App):
         if self.current_ask():
             v.msg = "a request waits: answer it first"
             return
-        if self.hub.area == "supervisor" and not v.chat:
-            if self.hub.sup_cursor() == _whub.ADD:
+        if self.hub.bound is not None and not v.chat:  # its row, or BINDING for it
+            if self.hub.bound == _whub.ADD:
                 v.msg = "Enter adds a Supervisor: Alt+P on its row then"
-            elif sup := self.hub.sup_marked() or self.supervisor():
+            elif sup := self.hub.bound_sup() or (None if self.hub.bound else self.supervisor()):
                 self._tune_conv(sup)
             return
         if self.hub.chatting and not v.chat:
@@ -1891,20 +1900,36 @@ class App(top.App):
             sends = [f"/model {models[new]}"] if new != row else []  # it leaves the effort as it is
             if level != at:
                 sends.append(f"/effort {efforts[level]}")
-            if not sends or self._unusable(root.backend):
-                return
-            if why := self.refusal(conv.id) or self._pane_has(root):
-                v.msg = why
-                return
-            busy = root.state == "running"
-            for text in sends:
-                if not self.m.pool.send(root, text):
-                    v.msg = f"{root.backend.name} cannot take a message for it now"
-                    return
-            v.msg = "queued: it is set when the running turn ends" if busy else ""
+            self._set(root, sends)
 
         who = f"{root.backend.name} #{root.n}"
         self.picker = Picker(tab="tune", who=who, models=models, row=row, efforts=efforts, effort=at, apply=apply)
+
+    def _set(self, root: Live, sends: list[str], quiet: bool = False) -> None:
+        """`/model X` and `/effort Y` for that conversation, chosen outside its chat."""
+        v = self.v
+        if not sends or self._unusable(root.backend):
+            return
+        if why := self.refusal(root.id) or self._pane_has(root):
+            v.msg = why
+            return
+        # no turn yet: set for its start, no process now. A kept one stays not started; so does one BINDING changes
+        if root.supervisor and root.state == "new" and (quiet or root.kept):
+            for text in sends:
+                name, value = text[1:].split()
+                cast(Any, root.backend).choose(root, name, "" if value == "default" else value)
+            v.msg = f"{root.name}: set for its first message"
+            return
+        busy = root.state == "running"
+        for text in sends:
+            if not self.m.pool.send(root, text):
+                v.msg = f"{root.backend.name} cannot take a message for it now"
+                return
+        v.msg = "queued: it is set when the running turn ends" if busy else ""
+
+    def set_sup(self, sup: Live, name: str, value: str) -> None:
+        """`model` or `effort` of a Supervisor, as BINDING chose it."""
+        self._set(sup, [f"/{name} {value}"], quiet=True)
 
     def _tune_role(self, kind: str) -> None:
         """No conversation yet: model and effort of the role, saved as /team saves them."""
@@ -2056,7 +2081,7 @@ class App(top.App):
         where = "takes this terminal" if sys.platform == "win32" else "opens here"  # no pty in the stdlib of Windows
         opens = {n: f"{be.name} {where}: {h}" for n, h in getattr(be, "opens", {}).items()} if be else {}
         own = getattr(be, "own", {})  # /model is ours: it is there before the CLI has reported anything
-        out = {**opens, **({"model": own["model"]} if "model" in own else {}), **known}
+        out = {**opens, **{n: own[n] for n in ("model", "effort") if n in own}, **known}
         if self._in_supervisor():
             out.pop("cd", None)  # there it binds the Supervisor, so it is always ours
         return out
@@ -2223,9 +2248,11 @@ class App(top.App):
         v, text = self.v, self.v.buf.strip()
         if not text:
             return
-        if text == "/model":  # as in Claude Code: the picker of Alt+P
+        if text in ("/model", "/effort"):  # as in Claude Code: the picker of Alt+P
             job = self.selected() if self.in_role_view() else None
-            if not self.one_brief(job.conv if job else self._target()):  # else `_say` says why, and the text stays
+            conv = job.conv if job else self._target()
+            has = text == "/model" or not conv or bool(getattr(conv.backend, "efforts", ()))  # no conversation: no process
+            if has and not self.one_brief(conv):  # else `_say` says why, and the text stays
                 self._drop_text()
                 self._tune()
                 return
@@ -2923,6 +2950,9 @@ class App(top.App):
 
     def pump(self) -> bool:
         changed = any([r.pump() for r in self.m.roots]) | self.hub.pump()
+        for root in self.m.roots:  # beside a brief that waits, the chat may not show why a command was refused
+            if (why := root.mem.pop("refused", "")) and any(a.held for a in root.asks):
+                self.v.msg, changed = chat.clean(" ".join(why.split())), True
         changed |= self.usage.dirty
         self.usage.dirty = False
         changed |= self.m.pool.pump(self)

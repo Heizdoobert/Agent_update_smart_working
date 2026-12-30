@@ -210,6 +210,7 @@ def does(a: _wintop.App, hint: str, area: str, was: Any) -> bool:
         "[→] Back to the list": lambda: hub.area == "input" and not v.chat,
         "[Esc] Back to the list": lambda: hub.area == "input" and not v.chat,
         "[→] BINDING: model, prompt": lambda: hub.area == "binding",
+        "[→] BINDING": lambda: hub.area == "binding" and hub.of_sup != "",
         "[Enter] Start it": lambda: v.chat and a.m.roots[-1].duty is not None,
         "[Enter] Change": lambda: hub.cfg[hub.kind]["model"] == "haiku",
         "[Esc] Back": lambda: hub.area == "roles",

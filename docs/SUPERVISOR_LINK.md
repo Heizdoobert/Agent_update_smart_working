@@ -14,8 +14,8 @@ agent-top.** The intake of files is Linux only (it reads `/proc`). Code: `agent_
 - Deny drops it. A brief file that was denied is written to the ledger and never asked again.
 - Approve sends it to the CoS of that folder. With none open one is started in that folder, whatever folder the window is in.
   If the folder is gone, or now is a link that leads elsewhere, nothing is sent, the reason is said and the request stays.
-- While a request waits the box takes no text: answer it first, then ask the Supervisor for a change. No brief goes to a
-  role other than the CoS.
+- While a request waits the box takes no text: answer it first, then ask the Supervisor for a change. Only `/model NAME` and
+  `/effort LEVEL` go in the chat of a Supervisor. No brief goes to a role other than the CoS.
 
 ## While the Chief of Staff works
 
@@ -58,8 +58,12 @@ waits, with a note in its conversation. A brief whose text, the id aside, was se
 `THE SAME TEXT WAS SENT BEFORE`; a hash of each sent brief is kept in `pool/supervisor.sent`, so this holds after a restart.
 A brief of the external Supervisor keeps its id as written.
 
-To choose its model and effort: Alt+P (on its row or in its chat), or in its chat a bare `/model`, `/model NAME`
-or `/effort LEVEL`; `/effort default` resets the effort to the CLI's default. What the CLI accepts is saved in
+To choose its model and effort: Alt+P (on its row or in its chat), or in its chat a bare `/model`, `/model NAME`,
+`/effort LEVEL` or a bare `/effort`; also in the panel BINDING & TELEMETRY (Right on its row, or a click on the line with its
+model and effort), where its prompt, rules and tools are shown as fixed. A click in that panel while it does not have the
+keys only gives it the keys and marks the line; a click while it has them is Enter on that line. So it is for a role. The
+clicked line stays in its row, so that a second click there does not reach another one. `/model NAME`
+and `/effort LEVEL` also go while a brief waits: they answer nothing, and a refused one is said in the status line too. `/effort default` resets the effort to the CLI's default. What the CLI accepts is saved in
 `~/.config/agent-top/supervisor.json` (under `$XDG_CONFIG_HOME` if set) and survives a restart.
 
 ## The project folder of the Supervisor
@@ -96,7 +100,7 @@ and a change of model or effort.
 | Open, switch | Up/Down and Enter, or a click; Left goes back | `/supervisor NAME`; a bare `/supervisor`: the one whose brief waits longest, else the last used |
 | Rename | Ctrl+R | `/rename NAME` in its chat |
 | Stop the turn, then close | Ctrl+X, again within 2 seconds | `/stop`; `/supervisor close` |
-| Model, effort | Alt+P | `/model`, `/effort` |
+| Model, effort | Alt+P; Right for the panel | `/model`, `/effort` |
 
 `+ add` asks for the folder, with that of the window filled in; Ctrl+U clears it and Tab completes another one. A folder that has
 a Supervisor opens that one, and the status line says so; a folder inside that of another, or around it, gives a warning. A name
