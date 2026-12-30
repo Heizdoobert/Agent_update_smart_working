@@ -344,7 +344,7 @@ def test_only_the_names_of_the_team_are_shown(tmp_path: Path) -> None:
                     a.enter(j.id)
                 text = drawn(a, 45, 160)
                 assert "coder" not in text and "wrangler" not in text, (tree, view)
-                assert view != "chat" or f" · {name}" in text
+                assert view != "chat" or re.search(f" · +{name}", text)  # its label has a space before it
                 assert view != "kanban" or all(
                     re.search(rf"[◐◈✔✖] {s} ", text) for s in ("Builder", "CoS", "Researcher", "QA Reviewer", "other")
                 )
@@ -409,9 +409,9 @@ class Curses:
 def test_selection_focus_and_every_style_in_any_terminal(tmp_path: Path, colours: int) -> None:
     curses = Curses(colours)
     st = _wintui.theme(curses)
-    assert len({st["base_row"], st[""]}) == len({st["base_sel"], st[""]}) == len({st["cyan"], st["border"]}) == 2
+    assert len({st["base_row"], st[""]}) == len({st["base_sel"], st[""]}) == len({st["active"], st["border"]}) == 2
     if not colours:
-        assert st["base_row"] & curses.A_REVERSE and st["_sel"] & curses.A_REVERSE and st["cyan"] & curses.A_BOLD
+        assert st["base_row"] & curses.A_REVERSE and st["_sel"] & curses.A_REVERSE and st["active"] & curses.A_BOLD
     assert all(fg != bg for fg, bg in curses.pairs.values())
     a = make(tmp_path, crowd())
     for area in _whub.AREAS:

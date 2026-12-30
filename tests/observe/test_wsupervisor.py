@@ -1400,7 +1400,7 @@ def test_the_supervisor_has_a_heading_of_its_own(hub: _wintop.App, first: str) -
     assert [j.group for j in jobs if j.conv is sup] == ["Supervisor"]
     assert {_whub.state_of(kind, jobs) for kind in _whub.KINDS} == {"idle"}
     rows = _winboard._role_rows(hub, hub.jobs(), None)  # type: ignore[arg-type]
-    assert [r.text[0][0] for r in rows if r.text and r.text[0][1] == "purpleb"] == ["SUPERVISOR"]
+    assert [r.text[0][0] for r in rows if r.text and r.text[0][1] == "sup_chip"] == [" SUPERVISOR "]
 
 
 @pytest.mark.parametrize("to", ["@builder", "@eggbot", "@lead", "@research", "@qa", "@cos"])
