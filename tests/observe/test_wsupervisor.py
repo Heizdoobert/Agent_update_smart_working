@@ -1243,7 +1243,7 @@ def test_the_area_names_a_brief_that_runs_and_a_link_from_outside(hub: _wintop.A
     assert "brief SB-9" not in top.plain(hub.draw(45, 160), 45, 160)  # no Supervisor, no uid, no alert: nothing
     hub.m.pool.inbox.uid = os.getuid() + 1
     text = top.plain(hub.draw(45, 160), 45, 160)
-    assert "○ not open" in text and "not started" not in text and f"brief SB-9 running · CoS #{cos.n}" in text
+    assert "not started" in text and "not started: /supervisor" not in text and f"brief SB-9 running · CoS #{cos.n}" in text
 
 
 # -- model, effort and folder of each role --------------------------------------
@@ -1298,7 +1298,7 @@ def test_the_supervisor_row_stands_above_the_roles_and_opens(hub: _wintop.App) -
     for own in hub.hub.cfg.values():
         own["active"] = False
     text = shot()
-    assert text.index("SUPERVISOR") < text.index("○ not open") < text.index("TEAM ROLES")
+    assert text.index("SUPERVISOR") < text.index("not started") < text.index("+ add") < text.index("TEAM ROLES")
     hub.hub.area, hub.hub.role = "roles", 0
     hub.feed(["UP"])
     assert hub.hub.area == "supervisor"
@@ -1309,7 +1309,7 @@ def test_the_supervisor_row_stands_above_the_roles_and_opens(hub: _wintop.App) -
     told(hub, OWN)
     cos = add(hub)
     hub.enter("")
-    assert "◈ brief waiting" in shot()
+    assert "brief waits" in shot()
     hub.hub.area = "supervisor"
     hub._entered = 0.0
     press(hub, "\r")
@@ -1327,7 +1327,7 @@ def test_a_low_window_cuts_the_supervisor_before_a_role(hub: _wintop.App) -> Non
         seen |= {kind for kind in _whub.KINDS if _whub.SHORT[kind] in text.split("TEAM ROLES", 1)[1]}
     assert seen == set(_whub.KINDS)
     hub.hub.area = "supervisor"
-    assert "○ not open" in top.plain(hub.draw(14, 160), 14, 160)  # it has the keys
+    assert "not started" in top.plain(hub.draw(14, 160), 14, 160)  # it has the keys
 
 
 def test_the_box_and_the_delivery_follow_a_link_that_changed(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
@@ -1479,7 +1479,7 @@ def test_cd_elsewhere_does_not_move_the_supervisor(hub: _wintop.App, tmp_path: P
     assert _winboard.tail(home, 12)[1:] in header_line(hub)
     hub.enter("")
     # the SUPERVISOR row of the left panel; in a low window the area above the list instead
-    for size, head in (((45, 160), "◈ SUPERVISOR"), ((24, 160), "SUPERVISOR ●")):
+    for size, head in (((45, 160), "◈ SUPERVISOR"), ((26, 160), "SUPERVISOR ●")):
         lines = top.plain(hub.draw(*size), *size).split("\n")
         at = next(n for n, line in enumerate(lines) if head in line)
         shown = "\n".join(lines[at : at + 4])
@@ -1600,7 +1600,7 @@ def test_agent_top_gives_each_brief_its_id(hub: _wintop.App) -> None:  # noqa: F
     hub.pump()
     (ask,) = asked(hub)
     assert ask.body == owned(2) and ask.tool == f"START_BRIEF {_wsuper.brief_id(owned(2))}"
-    assert f"Supervisor {Path(hub.v.cwd).name} · to the Chief of Staff of {hub.v.cwd}" in ask.why
+    assert f"Supervisor {sup.name} · to the Chief of Staff of {hub.v.cwd}" in ask.why
     choose(hub, "ENTER")
     told(hub, "START_BRIEF\n" + "x" * 8175)  # fits as written, not with its id
     assert not asked(hub) and "with its id: more than 8192 bytes" in notes(sup)
@@ -1642,4 +1642,188 @@ def test_a_pushback_goes_to_the_author_of_its_brief(hub: _wintop.App, tmp_path: 
     assert new and new is not sup
     hub.pump()
     (only,) = alerts(hub, new)
-    assert "of no brief" in only and len(hub.m.pool._push) == 1
+    assert "of no brief" in only and not hub.m.pool._push  # nor is it kept: nobody can ever take it
+
+
+# -- several Supervisors --------------------------------------------------------
+
+
+def two(hub: _wintop.App, tmp_path: Path) -> tuple[_winlive.Live, _winlive.Live]:  # noqa: F811
+    """A Supervisor of the start folder and one of `game`."""
+    one = hub.supervisor()
+    other = hub.add_supervisor(another(hub, tmp_path, "game"))
+    assert one and other and one is not other
+    hub.enter("")
+    return one, other
+
+
+def rows(hub: _wintop.App, h: int = 45) -> str:  # noqa: F811
+    """The left panel."""
+    return "\n".join(line.split("│")[1] for line in top.plain(hub.draw(h, 160), h, 160).split("\n") if line.startswith("│"))
+
+
+def test_one_supervisor_for_each_folder_from_the_add_row_and_the_command(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one = hub.supervisor()
+    assert one
+    hub.hub.area, hub.hub.sup_at = "supervisor", _whub.ADD
+    hub._entered = 0.0
+    press(hub, "\r")
+    assert hub.picker and hub.picker.folder == hub.v.cwd  # the folder of the window, to be taken or changed
+    (tmp_path / "a" / "game").mkdir(parents=True)
+    hub.picker.folder = str(tmp_path / "a" / "game")
+    press(hub, "\r")
+    game = hub._in_supervisor()
+    assert game and game.name == "game" and game.project.endswith("game") and game.id != one.id
+    send(hub, "/supervisor new")  # of the folder of the window, which has one
+    assert hub._in_supervisor() is one and "has the folder" in hub.v.msg
+    another(hub, tmp_path, "game")
+    send(hub, "/supervisor new")
+    third = hub._in_supervisor()
+    assert third and third.name == "game 2"
+    send(hub, "/supervisor GAME")
+    assert hub._in_supervisor() is game
+    assert len(_whub.open_sups(hub)) == 3 and all(s.proc is None for s in _whub.open_sups(hub))  # nothing is started
+
+
+def test_each_row_has_its_own_state_and_what_needs_the_user_is_first(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    say(hub, game, "write it")
+    end(game, f"```\n{OWN}```\n")
+    hub.pump()
+    choose(hub, "DOWN", "ENTER")
+    (cos,) = [r for r in hub.m.roots if r.team]
+    end(cos, "PUSHBACK_ALERT\nno")  # the brief of `game` was refused
+    say(hub, one, "write it too")
+    hub.enter("")
+    shown = rows(hub)
+    assert re.search(r"game +pushback", shown) and re.search(rf"{one.name[:12]}\S* +working", shown), shown
+    assert shown.index("pushback") < shown.index("working")
+    end(one, "```\nSTART_BRIEF\nmore\n```\n")
+    hub.pump()
+    shown = rows(hub)
+    assert shown.count("brief waits") == 1 and shown.index("brief waits") < shown.index("pushback"), shown
+    hub.hub.open_supervisor()
+    assert hub._in_supervisor() is one  # its brief waits
+
+
+def test_a_click_and_the_keys_of_a_row_are_about_that_row(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    for s in (one, game):
+        s.backend.efforts = ("low", "high")  # type: ignore[union-attr]  # as claude has
+    hub.draw(45, 160)
+    y, x = next((y, a) for y, a, _, i in hub.v.spots if i == f"sup:{game.tag}")
+    hub._click(y, x)
+    assert hub._in_supervisor() is game
+    hub.feed(["LEFT"])  # back on its row
+    assert hub.hub.area == "supervisor" and hub.hub.sup_marked() is game
+    hub.feed(["\x1b", "p"])
+    assert hub.picker and hub.picker.who == f"claude #{game.n}"
+    hub.picker = None
+    hub.feed(["\x12"])  # Ctrl+R: a form, not the box of its chat, where Enter may answer a brief
+    assert hub.picker and hub.picker.folder == "game"
+    hub.feed(["\x15", *"web", "\r"])
+    assert game.name == "web" and not hub.picker
+    hub.enter(game.id)
+    send(hub, "/rename close")
+    assert game.name == "web" and "commands" in hub.v.msg
+    send(hub, "/rename api")
+    assert game.name == "api" and not got(hub, game)
+
+
+def test_closing_a_supervisor_asks_for_its_brief_and_touches_no_other(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    for s in (one, game):
+        say(hub, s, "write it")
+        end(s, f"```\nSTART_BRIEF\nfor {s.name}\n```\n")
+        hub.pump()
+    hub.enter("")
+    hub.hub.area, hub.hub.sup_at = "supervisor", game.tag
+    hub.feed(["\x18"])
+    assert not hub.confirm and not game.closing and "Ctrl+X again" in hub.v.msg
+    hub.feed(["\x18"])
+    q = hub.confirm
+    assert q and q.keep == "Keep it open" and q.row == 0
+
+    def answer(*keys: str) -> None:
+        hub.draw(45, 160)
+        assert hub.confirm
+        hub.confirm.since = time.monotonic() - 1
+        hub._entered = 0.0
+        press(hub, *keys)
+
+    answer("\r")
+    assert not game.closing and [a for a in game.asks if a.held]
+    send(hub, "/supervisor close")  # the marked row
+    answer("DOWN")
+    answer("\r")
+    assert game.closing and not game.asks and "denied by you" in notes(game)
+    assert not one.closing and [a.body.split("\n")[1] for a in asked(hub)] == [f"for {one.name}"]
+    assert not [r for r in hub.m.roots if r.team]  # nothing was sent
+    assert _whub.open_sups(hub) == [one]
+
+
+def test_a_number_is_not_given_twice_after_one_was_closed(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    hub.close_sup(one)  # nothing was said in it: it is gone
+    new = hub.add_supervisor(str(tmp_path))
+    assert new and one not in hub.m.roots and new.id != game.id
+
+
+def test_cd_to_the_folder_of_another_supervisor_is_refused(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    home = one.project
+    hub.enter(one.id)
+    send(hub, f"/cd {game.project}")
+    assert one.project == home and "game has the folder" in hub.v.msg and hub.v.cwd == game.project
+
+
+@linux
+def test_an_inbox_brief_is_asked_by_the_supervisor_of_its_folder(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    box = link(hub)  # of the start folder
+    cos = add(hub)
+    other, one = hub.add_supervisor(another(hub, tmp_path, "game")), hub.add_supervisor(cos.cwd)
+    assert one and other
+    drop(box)
+    peek(hub)
+    assert [a.who for a in asked(hub)] == [one]
+
+
+def test_a_low_window_says_in_one_line_that_supervisors_are_there(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, _ = two(hub, tmp_path)
+    say(hub, one, "write it")
+    end(one, f"```\n{OWN}```\n")
+    hub.pump()
+    hub.enter("")
+    hub.hub.area = "roles"
+    shown = rows(hub, 16)
+    assert "SUPERVISOR 2 · 1 waits" in shown and "Global Flow" not in shown, shown  # a narrow panel: the short form
+    y, x = next((y, a) for y, a, _, i in hub.v.spots if i == "sup:*")
+    hub._click(y, x)
+    assert hub._in_supervisor() is one
+
+
+def test_closing_asks_also_for_a_brief_without_an_id_yet(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    say(hub, game, "write it")
+    end(game, f"```\n{OWN}```\n")  # offered, and no look has given it an id
+    hub.close_sup(game)
+    assert hub.confirm and not game.closing
+    hub.confirm.run()
+    hub.pump()
+    assert game.closing and not asked(hub)
+
+
+def test_a_pushback_for_a_closed_supervisor_stays_red_and_is_not_kept(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    say(hub, game, "write it")
+    end(game, f"```\n{OWN}```\n")
+    hub.pump()
+    choose(hub, "DOWN", "ENTER")
+    (cos,) = [r for r in hub.m.roots if r.team]
+    taken(hub, cos)
+    hub.close_sup(game)
+    end(cos, "PUSHBACK_ALERT\nno")
+    hub.enter("")
+    hub.pump()
+    assert not hub.m.pool._push and hub.m.pool.alerted  # Telegram gets it
+    assert "1 PUSHBACK" in header_line(hub) and "pushback" not in rows(hub)  # not on the row of another

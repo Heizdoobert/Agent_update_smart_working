@@ -39,6 +39,8 @@ PIPELINE = (
     ("reviewer", "QA", "purple"),
 )
 KINDS = tuple(SHORT)
+ADD = "+"  # the last row of the Supervisors
+SHOWN = 3  # rows of Supervisors at most, then the list scrolls
 # who has the keys; "input" is the text box and, while it is empty, the list above it
 AREAS = ("input", "platforms", "supervisor", "roles", "tabs", "binding", "gate")
 TABS = ("Flow", "Diff/Term", "QA Trace", "Kanban")
@@ -610,6 +612,7 @@ class Hub:
         self.scroll = 0  # of the tabs 2 and 3
         self.platform = 0
         self.sup_shown = False  # the left panel of the last frame had the whole row of the Supervisor
+        self.sup_at = ""  # the marked row of the Supervisors while they have the keys: a `tag`, or ADD
         self.role = KINDS.index("builder")  # whose binding is shown
         self.only = False  # the middle shows that role alone
         self.face = 0  # of the chat of that role: 0 = Chat, 1 = Diff
@@ -716,7 +719,7 @@ class Hub:
                     v.msg = f"not started, no git worktree for it: {bad}"
                     return False
             if not root:
-                root = Live(len(roots) + 1, be, cwd, extra, app.m.conv_event)
+                root = Live(app.m.number(), be, cwd, extra, app.m.conv_event)
                 roots.append(root)
             root.backend, root.extra, root.cwd, root.duty = be, extra, cwd, _wteam.duty(cfg, self.kind)
             root.egg = _wteam.egg(self.cfg) if self.kind != "eggbot" else None
@@ -1107,6 +1110,9 @@ class Hub:
             self._move(1 if k == "DOWN" else -1)
         elif k in ("LEFT", "RIGHT"):
             self._side(1 if k == "RIGHT" else -1)
+        elif k in ("RENAME", "CLOSE") and self.area == "supervisor":
+            if sup := self.sup_marked():
+                self._sup_key(k, sup)
         elif k == "ENTER" and self.pool and self.area == "input":
             pass  # the list is not on the screen: no row of it is opened
         elif k == "ENTER" and self.area != "input":
@@ -1118,6 +1124,19 @@ class Hub:
             return False
         return True
 
+    def _sup_key(self, k: str, sup: Any) -> None:
+        """Ctrl+R names it anew; Ctrl+X stops its turn, and a second one right after closes it."""
+        app, v = self.app, self.app.v
+        if k == "RENAME":
+            app.rename_form(sup)
+        elif app._again(f"CLOSE {sup.tag}"):
+            app.close_sup(sup)
+        else:
+            stops = sup.busy
+            if stops:
+                sup.stop()
+            v.msg = f"{'stopping its turn. ' if stops else ''}Press Ctrl+X again to close {sup.name}"
+
     def _marked(self) -> Any:
         job = self.app.selected()
         return self.app.v.sel if wb.is_fold(self.app.v.sel) else job and job.id, self.scroll
@@ -1126,15 +1145,20 @@ class Hub:
         """Up and Down: inside a panel, and from its first or last row to the next one."""
         if self.area == "platforms":
             if self.platform + step >= len(self.scan.rows):
-                self.area = "supervisor"
+                self.area, self.sup_at = "supervisor", self.sup_keys()[0]
             self.platform = max(0, min(len(self.scan.rows) - 1, self.platform + step))
         elif self.area == "supervisor":
-            self.area = "platforms" if step < 0 else "roles"
-            if step > 0:  # down from above the list is its first row, not the one that was marked before
-                self._to_role(0)
+            keys = self.sup_keys()
+            at = keys.index(self.sup_cursor()) + step
+            if 0 <= at < len(keys):
+                self.sup_at = keys[at]
+            else:
+                self.area = "platforms" if step < 0 else "roles"
+                if step > 0:  # down from above the list is its first row, not the one that was marked before
+                    self._to_role(0)
         elif self.area == "roles":
             if self.role + step < 0:
-                self.area = "supervisor"
+                self.area, self.sup_at = "supervisor", self.sup_home()
             elif self.role + step < len(KINDS):
                 self._to_role(self.role + step)
         elif self.area == "binding":
@@ -1211,7 +1235,12 @@ class Hub:
         if self.area == "platforms":
             self.open(self.scan.rows[self.platform].name)
         elif self.area == "supervisor":
-            self.open_supervisor()
+            if self.sup_cursor() == ADD:
+                app.add_form()
+            elif sup := self.sup_marked():
+                self.show_sup(sup)
+            else:
+                self.open_supervisor()
         elif self.area == "roles":
             self.show_team()
         elif self.area == "tabs":
@@ -1247,13 +1276,34 @@ class Hub:
                 app.team = _wteam.Editor(app, self.cfg, self.kind, kind)
 
     def open_supervisor(self) -> None:
-        """Its conversation, the one with the oldest brief that waits first. It answers no request."""
+        """The one whose brief waits longest, else the last used. It answers no request."""
         app = self.app
         roots = getattr(app.m, "roots", ())
         held = [ask for root in roots for ask in root.asks if ask.held]
         if target := min(held, key=lambda ask: ask.since).who if held else app.supervisor():
-            app.v.only_run = self.only = False  # else its row may be hidden on the way back
-            app.enter(target.id)
+            self.show_sup(target)
+
+    def show_sup(self, sup: Any) -> None:
+        app = self.app
+        app.v.only_run = self.only = False  # else its row may be hidden on the way back
+        app.enter(sup.id)
+
+    def sup_keys(self) -> list[str]:
+        """The rows of the Supervisors as they are drawn; "" = the one that is not there yet."""
+        app = self.app
+        return [*([s.tag for s, _ in sup_order(app, app.everyone())] or [""]), ADD]
+
+    def sup_home(self) -> str:
+        """The row that is marked when nobody has chosen one: the last used."""
+        keys = self.sup_keys()
+        return self.app.last_sup if self.app.last_sup in keys else keys[0]
+
+    def sup_cursor(self) -> str:
+        return self.sup_at if self.sup_at in self.sup_keys() else self.sup_home()
+
+    def sup_marked(self) -> Any:
+        at = self.sup_cursor() if self.area == "supervisor" else self.sup_home()
+        return next((s for s in open_sups(self.app) if s.tag == at), None)
 
     def open_row(self) -> None:
         app = self.app
@@ -1533,64 +1583,128 @@ def _sup_choice(sup: Any) -> tuple[str, str]:
     return wb.short_model(kept["model"]), kept["effort"]
 
 
+def open_sups(app: Any) -> list[Any]:
+    """The Supervisors of this window, in the order in which they were added."""
+    return [r for r in getattr(app.m, "roots", ()) if r.supervisor and not r.closing]
+
+
+def _standing(app: Any, sup: Any, jobs: Sequence[Any], alone: bool) -> tuple[int, str, str, str]:
+    """(how much it needs the user, the less the more; sign; word; style) of one Supervisor; None = not there yet."""
+
+    def mine(j: Any) -> bool:
+        """A pushback is of the Supervisor that wrote the brief; else of the one of that folder, or of the only one."""
+        run = app.m.pool.runs.get(app.m.pool._key(j.conv)) if j.conv else None
+        if run and run.brief_by:
+            return bool(run.brief_by == sup.tag)
+        if alone:
+            return True
+        if run and run.brief_external:
+            return False
+        folder = app.folder(j)
+        return bool(folder) and bool(_wpool.where(folder) == _wpool.where(sup.project))
+
+    if sup and any(ask.held for ask in sup.asks):
+        return 0, "needs", "brief waits", NEEDS
+    if any(getattr(j, "alert", "") and j.new and mine(j) for j in jobs):
+        return 1, "failed", "pushback", BAD
+    if not sup or (sup.state == "new" and not sup.proc):
+        return 5, "idle", "not started", "comment"
+    if sup.state == "failed":
+        return 2, "failed", "failed", BAD
+    if sup.busy:
+        return 3, "running", "working", BUSY
+    if sup.state != "done":
+        return 5, "idle", "idle", "comment"
+    unread = any(j.conv is sup and j.new for j in jobs)
+    return (4, "done", "done", GOOD) if unread else (5, "done", "done", "comment")
+
+
+def sup_order(app: Any, jobs: Sequence[Any]) -> list[tuple[Any, tuple[int, str, str, str]]]:
+    """The open Supervisors, what needs the user first."""
+    sups = open_sups(app)
+    return sorted(((s, _standing(app, s, jobs, len(sups) == 1)) for s in sups), key=lambda one: one[1][0])
+
+
 def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> int:
-    """The Supervisor, outside the team, above the roles; the rows used. A low window cuts it before a role."""
+    """The Supervisors, outside the team, above the roles; the rows used. A low window cuts them before a role."""
     y, x, height, width = r
     app, mine, end = hub.app, hub.area == "supervisor", x + width
+    order = sup_order(app, jobs)
+    rows: list[tuple[str, Any, Any]] = [(s.tag, s, stand) for s, stand in order]
+    if not rows:
+        rows = [("", None, _standing(app, None, jobs, True))]
+    keys = [key for key, _, _ in rows] + [ADD]
+    at = hub.sup_cursor() if mine else hub.sup_home()
+    detail = mine or bool(order)  # of the marked row: model, effort and folder
+    more = len(rows) > SHOWN
+    body = min(len(rows), SHOWN) + more + 1 + detail
     for per in (3, 2, 1):
-        used = 1 + gap + per + gap
-        if height - used - 1 - gap >= per * len(KINDS) + 1:
+        if height - (1 + gap + body + gap) - 1 - gap >= per * len(KINDS) + 1:
+            room = body
             break
     else:
-        if not mine:
-            return 0
-        gap, per, used = 0, 1, 2  # it has the keys: it has to be seen
-    roots = getattr(app.m, "roots", ())
-    sup = next((root for root in roots if root.supervisor and not root.closing), None)
-    if any(getattr(j, "alert", "") and j.new for j in jobs):
-        sign, word, style = "failed", "pushback", BAD
-    elif any(ask.held for root in roots for ask in root.asks):
-        sign, word, style = "needs", "brief waiting", NEEDS
-    elif not sup:
-        sign, word, style = "idle", "not open", "comment"
-    elif sup.state == "failed":
-        sign, word, style = "failed", "failed", BAD
-    elif sup.busy:
-        sign, word, style = "running", "working", BUSY
+        room = height - 3 * gap - len(KINDS) - 3
+        if room < 2:  # a blank row less, so that `+ add` is seen under the first one
+            gap = 0
+            room = height - len(KINDS) - 3
+        if room < 1:
+            if not mine:
+                return 0
+            gap, room = 0, max(1, min(body, height - 3))  # it has the keys: it has to be seen
+    if room < body and detail and room >= body - 1:
+        detail, body = False, body - 1
+    mark = keys.index(at) if at in keys else 0
+    if room >= body:
+        first = _first(min(mark, len(rows) - 1), len(rows), SHOWN)
+        shown = [*(key for key, _, _ in rows[first : first + SHOWN]), ADD]
+        hidden = len(rows) - min(len(rows), SHOWN)
     else:
-        sign, word, style = "idle", "idle", "comment"
-    c.put(y, x + 1, _title("SUPERVISOR", "purple", mine), end)
-    y += 1 + gap
-    bg = "_sel" if mine else ""
-    if mine:
-        c.raw(y, x, " " * width, "base" + bg)
-    mark, colour = SIGNS[sign]
-    tag = "[Claude]"
-    at = c.put(
-        y,
-        x + 1,
-        [(mark + " ", (colour if not mine or colour != "dim" else "comment") + bg), (word, style + bg)],
-        end - len(tag) - 1,
-    )
-    c.put(y, end - len(tag) - 1, [(tag, "comment" + bg)], end)
-    model, effort = _sup_choice(sup)
-    folder = _wpool.bound(app, sup)
-    if per == 3:
-        below = [wb.setup_of(model, effort), wb.tail(folder, width - 4)]
-    elif per == 2:
-        what = f"{model or 'default'}/{clean(effort) or 'default'}"
-        below = [f"{what} {wb.tail(folder, max(6, width - 5 - wid(what)))}"]
-    else:
-        below = []
-        if model and at + wid(model) + 1 < end - len(tag) - 1:
-            c.put(y, at + 1, [(model, "comment" + bg)], end)
-    for text in below:
-        y += 1
-        if mine:
+        n = max(1, room - 1)
+        detail = False
+        first = _first(mark, len(keys), n)
+        shown = keys[first : first + n]
+        hidden = len(rows) - sum(key != ADD for key in shown) if room > 1 else 0
+    title = f"SUPERVISOR {len(order)}" if len(order) > 1 else "SUPERVISOR"
+    c.put(y, x + 1, _title(title, "purple", mine), end)
+    top_, y = y, y + 1 + gap
+    of = {key: (sup, stand) for key, sup, stand in rows}
+    for key in shown:
+        me = mine and key == at
+        bg = "_sel" if me else ""
+        if me:
             c.raw(y, x, " " * width, "base" + bg)
-        c.put(y, x + 3, [(wb._cut(text, width - 4), "comment" + bg)], end)
-    hub.sup_shown = per > 1
-    return used
+        if key == ADD:
+            if hidden:
+                c.put(y, x + 3, [(f"… {hidden} more", "comment")], end)
+                y, hidden = y + 1, 0
+                if me:
+                    c.raw(y, x, " " * width, "base" + bg)
+            c.put(y, x + 3, [("+ add", ("" if me else "comment") + bg)], end)
+        else:
+            sup, (_, sign, word, style) = of[key]
+            name = sup.name if sup else os.path.basename(app.v.cwd) or app.v.cwd
+            icon, colour = SIGNS[sign]
+            word_at = end - wid(word) - 1
+            colour = colour if not me or colour != "dim" else "comment"
+            c.put(y, x + 1, [(icon + " ", colour + bg), (wb._cut(name, max(1, word_at - x - 4)), bg and "bold" + bg)], end)
+            c.put(y, word_at, [(word, style + bg)], end)
+        app.v.spots.append((y, x, end, f"sup:{key}"))
+        y += 1
+        if detail and key == at and key != ADD:
+            sup = of[key][0]
+            model, effort = _sup_choice(sup)
+            what = f"{model or 'default'}/{clean(effort) or 'default'}"
+            below = f"{what} {wb.tail(_wpool.bound(app, sup), max(6, width - 5 - wid(what)))}"
+            if me:
+                c.raw(y, x, " " * width, "base" + bg)
+            c.put(y, x + 3, [(wb._cut(below, width - 4), "comment" + bg)], end)
+            app.v.spots.append((y, x, end, f"sup:{key}"))
+            y += 1
+    if hidden:
+        c.put(y, x + 3, [(f"… {hidden} more", "comment")], end)
+        y += 1
+    hub.sup_shown = detail or (not order and room >= body)
+    return y - top_ + gap
 
 
 def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> None:
@@ -1604,8 +1718,18 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
     if room > len(KINDS):
         room -= 1
         row = y + room
-        c.put(row, x + 1, [("[0] Global Flow View", "cyan")], end)
-        hub.app.v.spots.append((row, x, end, "flow"))
+        sups = open_sups(hub.app)
+        waits = sum(any(a.held for a in sup.asks) for sup in sups)
+        if not used and (len(sups) > 1 or waits):  # no room for their rows: one line says that they are there
+            text = f"SUPERVISOR {len(sups)}"
+            if waits:
+                said = f"{text} · {waits} brief{'s wait' if waits > 1 else ' waits'}"
+                text = said if wid(said) + 4 <= width else f"{text} · {waits} waits"
+            c.put(row, x + 1, _title(text, "purple", False), end)
+            hub.app.v.spots.append((row, x, end, "sup:*"))
+        else:
+            c.put(row, x + 1, [("[0] Global Flow View", "cyan")], end)
+            hub.app.v.spots.append((row, x, end, "flow"))
     per = 3 if room >= 3 * len(KINDS) else 2 if room >= 2 * len(KINDS) else 1  # rows of a role
     first = _first(hub.role, len(KINDS), room)
     for i, kind in enumerate(KINDS[first : first + room], first):
@@ -2372,7 +2496,7 @@ def _status(c: wb._Canvas, app: Any) -> None:
     if sum(wb._width(ln) + 5 for ln in left) + wb._width(usual) + 3 * len(usual) > c.w + 1:
         hints, gap = [("[↑↓] Choose", "") if h[0] == "[↑/↓] Switch Chat" else h for h in hints], "  "
     # in a narrow window the keys stay, those that matter most the longest
-    order = [*(BADGES[k] for k in "EX10D2NRY"), "GPU", "Ollama", "[↑]", "Claude", "[←]", "[Enter]"]
+    order = [*(BADGES[k] for k in "EX10D2NRY"), "Ctrl+R", "Ctrl+X", "GPU", "Ollama", "[↑]", "Claude", "[←]", "[Enter]"]
     if app.hub.armed:  # the keys are what action mode is for: the state of the platforms goes first
         order = ["GPU", "Ollama", "Claude", *order]
     for gone in order:
@@ -2405,7 +2529,9 @@ def _hints(app: Any) -> Line:
         does = "" if entry[0] == "find" else "[Enter] Start it" if starts else "[Enter] Change"
         keys = {
             "platforms": ["[↑↓] Choose", act, "[→] Back to the list"],
-            "supervisor": ["Alt+P model", "[↑↓] Choose", "[Enter] Open", "[Esc] Back to the list"],
+            "supervisor": ["[↑↓] Choose", "[Enter] Add", "[Esc] Back to the list"]
+            if hub.area == "supervisor" and hub.sup_cursor() == ADD
+            else ["Alt+P model", "Ctrl+R name", "Ctrl+X close", "[↑↓] Choose", "[Enter] Open", "[Esc] Back to the list"],
             "roles": ["[↑↓] Choose", "[→] BINDING: model, prompt", "[Esc] Back to the list"],
             "tabs": ["[←→] View", "[↓] Into it"],
             "binding": ["[↑↓] Choose", does, "[Esc] Clear the search" if hub.find else "[Esc] Back"],
@@ -2540,19 +2666,21 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
     Each row leads to its conversation. Returns the rows it took; 0 if there is nothing to tell of or the window is low."""
     y, x, height, width = r
     roots = getattr(app.m, "roots", ())
-    sup = next((root for root in roots if root.supervisor and not root.closing), None)
+    order = sup_order(app, jobs)
+    sup = order[0][0] if order else None  # the one that needs the user most
     alerted = [j for j in jobs if getattr(j, "alert", "")]
     inbox = getattr(getattr(app.m, "pool", None), "inbox", None)
     if height < 12 or not (sup or getattr(inbox, "uid", None) is not None or alerted):
         return 0
     rows: list[tuple[str, Line]] = []
-    if not app.hub.sup_shown:
+    if not app.hub.sup_shown or len(order) > 1:
         state: Line = [("○ not started: /supervisor", "comment")]
         if sup and sup.state == "failed":
             state = [("✖ failed", BAD)]
         elif sup:
             now = "running" if sup.busy else sup.state  # not a green "done" while its helpers run
-            state = [(f"● {sup.backend.name} #{sup.n} {now}", GOOD if now == "done" else "")]
+            name = f"{sup.name}: " if len(order) > 1 else ""
+            state = [(f"● {name}{sup.backend.name} #{sup.n} {now}", GOOD if now == "done" else "")]
         rows.append((sup.id if sup else "", [("SUPERVISOR ", "purpleb"), *state]))
         setup = wb.setup_of(*_sup_choice(sup))
         folder = wb.tail(_wpool.bound(app, sup), width - wid(setup) - 5)
@@ -2562,7 +2690,8 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
     if held:
         first = min(held, key=lambda ask: ask.since)
         more = f" (+{len(held) - 1})" if len(held) > 1 else ""
-        rows.append((first.who.id, [(f"WAITING_HUMAN_APPROVAL {_wsuper.brief_id(first.body)}{more}", NEEDS + "b")]))
+        of = f" · {first.who.name}" if len(order) > 1 else ""
+        rows.append((first.who.id, [(f"WAITING_HUMAN_APPROVAL {_wsuper.brief_id(first.body)}{more}{of}", NEEDS + "b")]))
     elif running:
         rows.append((running.id, [(f"brief {running.brief} running · CoS #{running.n}", "")]))
     if new := [j for j in alerted if j.new]:

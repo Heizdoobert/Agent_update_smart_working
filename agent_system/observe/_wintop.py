@@ -73,9 +73,11 @@ KEY_NAMES = {
     "\x0e": "DOWN",
     "\x0f": "EXPAND",
     "\x10": "UP",
+    "\x12": "RENAME",
     "\x14": "TODOS",
     "\x15": "CLEAR",
     "\x17": "WORD",
+    "\x18": "CLOSE",
     "\x19": "YANK",
     "\t": "TAB",
     "\r": "ENTER",
@@ -287,6 +289,7 @@ def _ordered(trees: list[_Node]) -> list[Job]:
 
 class Model(top.Model):
     def __init__(self, spools: list[str], flow_logs: dict[str, str], bridge: str) -> None:
+        self.gone = 0  # conversations taken out of `roots`
         self.roots: list[Live] = []
         self.looked: dict[str, object] = {}
         self.recent: dict[str, deque[tuple[str, str]]] = {}  # row id -> (tool, detail) of its last calls
@@ -311,6 +314,10 @@ class Model(top.Model):
 
     def aside(self) -> None:
         _wpool.refresh()
+
+    def number(self) -> int:
+        """That of the next conversation of this window; none is given twice, also after one was taken out."""
+        return len(self.roots) + self.gone + 1
 
     @property
     def convs(self) -> list[chat.Conv]:
@@ -540,7 +547,9 @@ class Model(top.Model):
             prepares=prepares,
             under=under,
             session=root.id,
-            session_title=" · ".join(filter(None, (root.title, _wrole._base(root.cwd)))),
+            session_title=root.name + (" · closed" if root.closing else "")
+            if root.supervisor
+            else " · ".join(filter(None, (root.title, _wrole._base(root.cwd)))),
         )
 
     def _now(self, c: chat.Conv, root: Live, asks: list[Ask], running: list[chat.Item], silent: float) -> str:
@@ -829,6 +838,7 @@ class App(top.App):
         self.killed = ""  # what Ctrl+K, U or W took last
         self.cleared = False  # the last key cleared the text
         self.help = False  # the shortcuts are on the screen
+        self.last_sup = ""  # `tag` of the Supervisor that was on the screen last
         self.confirm: _whub.Confirm | None = None
         self._entered = 0.0  # the last Enter of any kind, and whether it came alone and not from a held key
         self._single = False
@@ -922,6 +932,8 @@ class App(top.App):
             self.fresh = v.target
         v.chat, v.target, v.scroll = bool(job_id), job_id or self.fresh, 0
         v.sel = job_id or v.sel
+        if sup := next((r for r in self.m.roots if r.id == job_id and r.supervisor), None):
+            self.last_sup = sup.tag
         (v.buf, v.pos), self.hidx = self.drafts.pop(job_id, ("", 0)), len(self.hist)
         hub.area, hub.tab, hub.kanban = "input", 0, False
         self.focus = False
@@ -1205,7 +1217,7 @@ class App(top.App):
             self.hub.area = "input"  # typed text is text, whoever has the keys
             super()._insert(k)
             self.comp_row, self._comp_name = 0, ("", "")
-        elif p.tab == "new" and k.isprintable():
+        elif p.tab in ("new", "add", "rename") and k.isprintable():
             if p.field == 1:
                 p.model = (p.model + k)[:100]
             elif p.field == 2:
@@ -1213,7 +1225,7 @@ class App(top.App):
 
     def _key(self, k: str) -> None:
         v = self.v
-        if k not in ("CANCEL", "EOF", "ESC", "REDRAW", "NONE"):
+        if k not in ("CANCEL", "EOF", "ESC", "REDRAW", "NONE", "CLOSE"):
             self.armed = None
         if k == "ENTER":
             now = time.monotonic()
@@ -1284,7 +1296,10 @@ class App(top.App):
         elif k == "TODOS":
             v.todos = not v.todos
         elif k == "LEFT" and v.chat and not v.buf:  # as `claude attach` does; what runs there goes on
+            sup = self._in_supervisor()
             self.enter("")
+            if sup and len(_whub.open_sups(self)) > 1:  # back on its row: the next one is an arrow away
+                self.hub.area, self.hub.sup_at = "supervisor", sup.tag
         elif k == "ESC" and v.chat and (self._asks_here() or getattr(self._target(), "busy", False)):
             self._stop()
         elif k == "ESC" and not v.buf and (post := self._post_here()) and not post.pane:
@@ -1431,6 +1446,15 @@ class App(top.App):
             self.hub.show_face(int(hit[5:]))
         elif hit == "flow":  # the last row of the roles
             self.hub.flow()
+        elif hit == "sup:*":
+            self.hub.open_supervisor()
+        elif hit == f"sup:{_whub.ADD}":
+            self.add_form()
+        elif hit.startswith("sup:"):
+            if sup := next((s for s in _whub.open_sups(self) if s.tag == hit[4:]), None):
+                self.hub.show_sup(sup)
+            else:
+                self.hub.open_supervisor()
         elif _winboard.is_fold(hit):
             self._select(hit)
             self.toggle_fold()
@@ -1525,7 +1549,7 @@ class App(top.App):
             "start": ("new conversation: platform, model, folder, playbook", self._pick_open),
             "steps": ("the steps of this session, or its text", steps),
             "stop": ("stop this session or the marked row", self.stop_row),
-            "supervisor": ("talk to the Supervisor: no tools, its briefs wait for your Approve; help = Telegram", self.hub.open_supervisor),
+            "supervisor": ("a Supervisor (no tools, you Approve): new [name], name, close, help", self.hub.open_supervisor),
             "team": ("the roles of the team, their models and prompts", team),
             "trace": ("Flow: what the reviewer checked", flow(2)),
         }
@@ -1536,6 +1560,10 @@ class App(top.App):
         if not m:
             return False
         theirs, name = self._theirs(), m[1]
+        if name == "rename" and (sup := self._in_supervisor()):
+            if self.rename_sup(sup, text[m.end() :]):
+                self._drop_text()
+            return True
         if name in theirs:
             return False
         if name.startswith("hub-") and (name[4:] in theirs or name == "hub-cd"):
@@ -1545,9 +1573,9 @@ class App(top.App):
             return False
         if name == "cd":
             self._cd("/cd " + text[m.end() :])
-        elif name == "supervisor" and text[m.end() :].strip() == "help":
+        elif name == "supervisor" and (arg := text[m.end() :].strip()):
             self._drop_text()
-            self.telegram_help()
+            self._supervisor_command(arg)
         elif text[m.end() :].strip():
             v.msg = f"/{m[1]} takes nothing after its name"
         else:
@@ -1574,15 +1602,19 @@ class App(top.App):
         super().send()
         if sup and v.buf:  # refused: the message says why
             v.cwd = was
+        elif sup and (other := self.sup_of(v.cwd)) and other is not sup:
+            v.cwd, v.msg = was, f"not changed: {other.name} has the folder {v.cwd}"
         elif sup:
             sup.project, v.msg = v.cwd, f"the Supervisor's briefs and new conversations go to {v.cwd}"
+            if not sup.renamed:
+                sup.name = self._free_name(os.path.basename(v.cwd) or v.cwd, sup)
 
     def telegram_help(self) -> None:
         """`/supervisor help`: whether Telegram is on and how to set it up, as a note in the Supervisor conversation."""
         said = _wtele.help_text(self.tele, self.tele_why)
         if sup := self.supervisor():
             sup.add(chat.Item("note", said))
-            self.hub.open_supervisor()
+            self.hub.show_sup(sup)
         self.v.msg = said.split("\n")[0]
 
     def stop_row(self) -> None:
@@ -1779,7 +1811,9 @@ class App(top.App):
             v.msg = "a request waits: answer it first"
             return
         if self.hub.area == "supervisor" and not v.chat:
-            if sup := self.supervisor():
+            if self.hub.sup_cursor() == _whub.ADD:
+                v.msg = "Enter adds a Supervisor: Alt+P on its row then"
+            elif sup := self.hub.sup_marked() or self.supervisor():
                 self._tune_conv(sup)
             return
         if self.hub.chatting and not v.chat:
@@ -1912,6 +1946,11 @@ class App(top.App):
             elif k == "ENTER":
                 self.picker = None
                 p.apply(p.row, p.effort)
+        elif p.tab in ("add", "rename"):
+            if k in ("BACKSPACE", "CLEAR", "WORD"):
+                p.folder = p.folder[:-1] if k == "BACKSPACE" else ""
+            elif k == "ENTER":
+                self._sup_form_enter()
         elif p.field < 0:  # its two tabs
             if k in ("LEFT", "RIGHT"):
                 p.tab = "switch" if p.tab == "new" else "new"
@@ -2082,7 +2121,7 @@ class App(top.App):
         if k != "TAB":
             return False
         if p:
-            if p.tab != "new" or p.field != 2:
+            if p.tab not in ("new", "add") or p.field != 2:
                 return False
             text, at = p.folder, 0
         else:
@@ -2267,6 +2306,9 @@ class App(top.App):
             v.msg = f"not sent: {why}"
             return
         root = conv.root if isinstance(conv, Kid) else cast(Live, conv)
+        if root.supervisor and root.closing:
+            v.msg = f"not sent: {root.name} is closed. /supervisor new opens another"
+            return
         m = _SLASH.match(text)
         if m and isinstance(conv, Kid) and m[1] in root.backend.own:  # relayed, it would be plain text to the lead
             v.msg = f"nothing sent: /{m[1]} is for the main conversation, {root.backend.name} #{root.n}, not for a sub-agent"
@@ -2358,7 +2400,7 @@ class App(top.App):
             t, (role, team) = self.m.transcript(main), self._role(main)
             be = cast(Driver, self.m.backends["claude"])
             extra = _wteam.solo_args(team, role) if team else list(self.extra.get(be.name, []))
-            conv = Live(len(self.m.roots) + 1, be, cwd, extra, self.m.conv_event, sid=sid)
+            conv = Live(self.m.number(), be, cwd, extra, self.m.conv_event, sid=sid)
             conv.duty = _wteam.duty(team, role) if team else None
             if t:
                 from agent_system.observe import _wtrans
@@ -2391,7 +2433,7 @@ class App(top.App):
                 v.msg = f"the playbook cannot be used: {e}"
                 return None
             self.choice[name] = (model, "")
-        conv = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
+        conv = Live(self.m.number(), be, v.cwd, extra, self.m.conv_event)
         conv.team = playbook == _wteam.NAME
         conv.away = _wteam.away(cfg) if conv.team else {}
         conv.trees = conv.team and any(own.get("worktree") for own in cfg.values())
@@ -2400,11 +2442,25 @@ class App(top.App):
         v.msg = bad
         return conv
 
-    def supervisor(self) -> Live | None:
-        """The Supervisor of this window, made if there is none; no process starts before its first message. None = it cannot
-        be, and the status line says why."""
-        if sup := next((r for r in self.m.roots if r.supervisor and not r.closing), None):
-            return sup
+    def sup_of(self, folder: str) -> Live | None:
+        """The open Supervisor of that project folder."""
+        here = _wpool.where(folder, True)
+        return next((s for s in _whub.open_sups(self) if _wpool.where(s.project, True) == here), None)
+
+    def supervisor(self, folder: str = "") -> Live | None:
+        """The one of that project folder, else the last used, else the first; made if there is none. No process starts before
+        its first message. None = it cannot be, and the status line says why."""
+        sups = _whub.open_sups(self)
+        if sups:
+            used = next((s for s in sups if s.tag == self.last_sup), sups[0])
+            return folder and self.sup_of(folder) or used
+        return self.add_supervisor(self.v.cwd)
+
+    def add_supervisor(self, folder: str, name: str = "") -> Live | None:
+        """A new Supervisor for that project folder; if the folder has one, that one. The status line says which it was."""
+        if old := self.sup_of(folder):
+            self.v.msg = f"{old.name} has the folder {folder} already: that one is opened"
+            return old
         if why := self.hub.no_claude:
             self.v.msg = f"claude is not available: {why}"
             return None
@@ -2421,10 +2477,124 @@ class App(top.App):
             self.v.msg = f"no Supervisor, {cwd}: {e.strerror}"
             return None
         args = [*_wsuper.ARGS, *_wteam.flags(_wteam.chosen())]  # shown, and passed at each start of this window
-        sup = Live(len(self.m.roots) + 1, cast(Driver, self.m.backends["claude"]), cwd, args, self.m.conv_event)
-        sup.supervisor, sup.project = True, self.v.cwd
+        def inside(a: str, b: str) -> bool:
+            return a.startswith(b.rstrip(os.sep) + os.sep)
+
+        new = _whub._place(folder)
+        sups = [(s, _whub._place(s.project)) for s in _whub.open_sups(self)]
+        near = next((s for s, old in sups if inside(new, old) or inside(old, new)), None)
+        sup = Live(self.m.number(), cast(Driver, self.m.backends["claude"]), cwd, args, self.m.conv_event)
+        sup.supervisor, sup.project, sup.renamed = True, folder, bool(name)
+        sup.name = self._free_name(name or os.path.basename(folder) or folder)
         self.m.roots.append(sup)
+        if near:
+            self.v.msg = f"added {sup.name}. Its folder and that of {near.name} lie one inside the other"
         return sup
+
+    def _free_name(self, name: str, mine: Live | None = None) -> str:
+        """At most 24 columns, no name of a command, and unlike that of another: else with a number after it."""
+        name = _winboard._cut(chat.clean(name).strip(), 24)
+        taken = {"help", "new", "close"} | {s.name.casefold() for s in _whub.open_sups(self) if s is not mine}
+        out, n = name, 1
+        while out.casefold() in taken:
+            n += 1
+            out = f"{_winboard._cut(name, 23 - len(str(n)))} {n}"
+        return out
+
+    def rename_sup(self, sup: Live, name: str) -> bool:
+        name = name.strip()
+        if not name:
+            self.v.msg = f"usage: /rename NAME. It is {sup.name} now"
+        elif name.casefold() in ("help", "new", "close"):
+            self.v.msg = "help, new and close are commands: choose another name"
+        else:
+            sup.name, sup.renamed = self._free_name(name, sup), True
+            self.v.msg = f"renamed: {sup.name}"
+            return True
+        return False
+
+    def add_form(self) -> None:
+        self.picker = Picker(tab="add", field=2, folder=self.v.cwd)
+
+    def rename_form(self, sup: Live) -> None:
+        self.picker = Picker(tab="rename", field=2, folder=sup.name, who=sup.tag)
+
+    def _sup_form_enter(self) -> None:
+        p, v = self.picker, self.v
+        assert p
+        if p.tab == "rename":
+            sup = next((s for s in _whub.open_sups(self) if s.tag == p.who), None)
+            if not sup or self.rename_sup(sup, p.folder):
+                self.picker = None
+            return
+        folder = os.path.abspath(os.path.join(v.cwd, os.path.expanduser(p.folder.strip() or "~")))
+        if not os.path.isdir(folder):
+            v.msg = f"no such directory: {folder}"
+            return
+        self.picker = None
+        if sup := self.add_supervisor(folder):
+            said = v.msg
+            self.hub.show_sup(sup)
+            v.msg = said or v.msg
+
+    def _supervisor_command(self, arg: str) -> None:
+        """`/supervisor new [NAME]`, `close`, `help` or the name of one."""
+        v, word, rest = self.v, arg.split()[0], arg.partition(" ")[2].strip()
+        if arg == "help":
+            self.telegram_help()
+        elif word == "new":
+            if rest.casefold() in ("help", "new", "close"):
+                v.msg = "help, new and close are commands: choose another name"
+            elif sup := self.add_supervisor(v.cwd, rest):
+                said = v.msg
+                self.hub.show_sup(sup)
+                v.msg = said or v.msg
+        elif arg == "close":
+            if sup := self._in_supervisor() or self.hub.sup_marked():
+                self.close_sup(sup)
+            else:
+                v.msg = "no Supervisor is marked or open"
+        elif sup := next((s for s in _whub.open_sups(self) if s.name.casefold() == arg.casefold()), None):
+            self.hub.show_sup(sup)
+        else:
+            v.msg = f"no Supervisor {arg}. /supervisor new {arg} adds one"
+
+    def close_sup(self, sup: Live) -> None:
+        """End that Supervisor and no other. With a brief that waits, asked or not yet, the user is asked first."""
+        offers = self.m.pool._offers  # a brief without its id yet waits there
+        if not (any(a.held for a in sup.asks) or any(o[0] is sup and o[2] for o in offers)):
+            self._end_sup(sup)
+            return
+
+        def run() -> None:
+            for ask in [a for a in sup.asks if a.held]:
+                sup.answer(ask, False)  # as Deny: nothing is sent
+            self.m.pool._offers = [o for o in self.m.pool._offers if o[0] is not sup]
+            self._end_sup(sup)
+
+        self.confirm = _whub.Confirm(
+            [f"Close {sup.name}? A brief of it waits for your answer.", "Closing denies that brief: nothing is sent."],
+            "Close",
+            "kept open",
+            lambda: not sup.closing,
+            run,
+            self._asks(),
+            keep="Keep it open",
+        )
+
+    def _end_sup(self, sup: Live) -> None:
+        v = self.v
+        if v.chat and v.target == sup.id:
+            self.enter("")
+        self.drafts.pop(sup.id, None)
+        sup.quit()  # its process ends; `closing`: none is started again
+        if not (sup.proc or sup.sid) and _whub.blank(sup):  # nothing to read later
+            self.m.roots.remove(sup)
+            self.m.gone += 1
+            if v.sel == sup.id:
+                v.sel = None
+        self.hub.sup_at = ""
+        v.msg = f"closed: {sup.name}"
 
     # -- messages to background sessions --
 
@@ -2617,7 +2787,7 @@ class App(top.App):
         if not root:
             model = self.choice.get(be.name, ("", ""))[0]
             extra = self._new_args(be.name, model)
-            root = Live(len(self.m.roots) + 1, be, v.cwd, extra, self.m.conv_event)
+            root = Live(self.m.number(), be, v.cwd, extra, self.m.conv_event)
         root.backend = be  # of ollama it may be another model now
         self._open_window(root, "")
 
@@ -2999,7 +3169,7 @@ class App(top.App):
         elif c:
             live = cast(Live, c)
             kind = live.duty.kind if live.duty else _wteam.CHIEF if live.team else ""
-            role = "Supervisor" if live.supervisor else _wrole.SHORT.get(kind, kind)
+            role = f"Supervisor {live.name}" if live.supervisor else _wrole.SHORT.get(kind, kind)
             folder = _wpool.bound(self, live) if live.supervisor else c.cwd
             name = " · ".join(filter(None, (f"{c.backend.name} #{c.n}", role)))
             return fit(name, _winboard.setup_of(_winboard.model_of(c), c.effort), folder)
