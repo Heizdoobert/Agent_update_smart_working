@@ -203,11 +203,12 @@ PROTOCOL = f"""
 
 Execution protocol:
 - A job that was prepared for you needs no role-play ceremony: go straight to the technical work.
-- Your brief is a proposal. If evidence shows that its goal, facts or method are wrong, or that the prepared notes or the \
-data of the pool are wrong, lack context or conflict with the real code or database (path mismatch, missing vector, schema \
-conflict), STOP: do not continue or guess, and never use --confirm or --force. Do not carry out the wrong part. What your \
-job asks you to find, such as a defect under review, goes in your normal report and is no pushback.
-- Then report, in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
+- Your brief is a proposal. If evidence shows that its goal cannot be reached as briefed, or that it, the prepared notes or \
+the data of the pool are wrong in a way that matters (path mismatch, missing vector, schema conflict), skip the wrong part: do \
+not guess, and never use --confirm or --force. If only a detail is off, do the job and report it. Before a step that cannot be undone \
+or that others see (delete, push, release, deploy, database, settings), a wrong brief means stop and push back, not skip and \
+go on. A defect your job asks you to find goes in your normal report and is no pushback.
+- To push back, report in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
 reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [better way]."""
 # what every lead is told
 ON_PUSHBACK = f"- On {_wsuper.ALERT} start no further step: {_wsuper.ANSWER}."
@@ -243,8 +244,7 @@ have arrived. Within a step, several agents may run at once if they do not write
 - An agent knows only its brief: give it the goal, the paths, the results so far and what counts as done.
 - Never ask coder for a document such as a README, even if the user wants both: documents are written by docs, in its own step.
 - If a check fails, go back to the step that can mend it and go on from there.
-- On PUSHBACK_ALERT start no further step: check its evidence, then correct the brief or refute it with evidence; \
-if you still disagree, ask the user.
+{ON_PUSHBACK}
 - Leave out a step only if there is nothing for it to act on; a small task is no reason. Tell the user "skip [step]: reason".
 - A message that is no such task, like a greeting or a follow-up question, needs no steps.
 - Commit, push or publish only if the user asks for it.

@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wsuper, _wtree, top
 from agent_system.observe._winlive import Duty
-from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, PROTOCOL, READ, SHELL
+from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, ON_PUSHBACK, PROTOCOL, READ, SHELL
 from agent_system.observe._wrole import TEAM
 from agent_system.observe.chat import Line, clean, clip
 
