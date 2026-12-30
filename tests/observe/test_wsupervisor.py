@@ -6,6 +6,7 @@ with a real second uid is not tested here.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -296,11 +297,13 @@ def test_a_ledger_that_cannot_be_read_turns_intake_off(hub: _wintop.App) -> None
 def test_a_folder_named_like_a_brief_leaks_no_fd(hub: _wintop.App) -> None:  # noqa: F811
     box, cos = link(hub), chief(hub)
     (box / "x.md").mkdir(mode=0o755)
-    look(hub)
-    before = len(os.listdir("/proc/self/fd"))
     for _ in range(5):
         look(hub)
-    assert len(os.listdir("/proc/self/fd")) == before
+    held = []  # of the inbox alone: the rest of the process opens and closes its own at any time
+    for fd in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):  # the one of this listing is gone by now
+            held.append(os.readlink(f"/proc/self/fd/{fd}"))
+    assert not [f for f in held if f.startswith(os.path.realpath(box))]
     assert notes(cos).count("x.md refused: it is no regular file") == 1
 
 
