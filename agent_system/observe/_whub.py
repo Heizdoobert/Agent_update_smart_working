@@ -781,16 +781,19 @@ class Hub:
         """BINDING gets the keys, for that Supervisor."""
         self.area, self.of_sup, self.sup_at, self.find, self._mark = "binding", sup.tag, sup.tag, "", ("start", "")
 
-    def click_binding(self, at: int) -> None:
-        """On an entry of BINDING: as if it was marked with the arrows and Enter."""
-        if self.area != "binding":
+    def click_binding(self, kind: str, text: str) -> None:
+        """A click on an entry of BINDING. Without the keys it only gives them to BINDING and marks the entry; with them it
+        is Enter on it. The entry is found by what it says: the list may be another one than the one that was drawn."""
+        had = self.area == "binding"
+        if not had:
             if sup := self.bound_sup():
                 self.bind_sup(sup)
-            else:
+            elif self.bound is None:
                 self.show_team()
-        if at < len(self.entries()):
-            self.bind = at
-            self._enter()
+        if any(e[:2] == (kind, text) for e in self.entries()):
+            self._mark = (kind, text)
+            if had:
+                self._enter()
 
     def _sup_entries(self, sup: Any) -> list[tuple[str, str, bool, str]]:
         effort = _sup_choice(sup)[1] or "default"
@@ -813,8 +816,9 @@ class Hub:
 
     def entries(self) -> list[tuple[str, str, bool, str]]:
         """(kind, text, chosen, why it cannot be used) of what BINDING lets one choose."""
-        if sup := self.bound_sup():
-            return self._sup_entries(sup)
+        if self.bound is not None:  # a Supervisor, or none where one was: never a role in its place
+            sup = self.bound_sup()
+            return self._sup_entries(sup) if sup else []
         own, scan = self.cfg[self.kind], self.scan
         name = _wteam.platform(own)
         out = [("start", "", False, "")]
@@ -864,12 +868,15 @@ class Hub:
     def bind(self) -> int:
         """Where the marked entry stands now: its list may have come late or be another one. Gone, it is the model in use."""
         entries = self.entries()
+        if not entries:
+            return 0
         at = [i for i, e in enumerate(entries) if e[:2] == self._mark]
         return at[0] if at else next((i for i, e in enumerate(entries) if e[0] == "model" and e[2]), entries.index(("find", "", False, "")))
 
     @bind.setter
     def bind(self, at: int) -> None:
-        self._mark = self.entries()[at][:2]
+        for entry in self.entries()[at : at + 1]:
+            self._mark = entry[:2]
 
     def _tree(self) -> None:
         own, v = dict(self.cfg[self.kind]), self.app.v
@@ -1215,7 +1222,7 @@ class Hub:
             elif self.role + step < len(KINDS):
                 self._to_role(self.role + step)
         elif self.area == "binding":
-            self.bind = (self.bind + step) % len(self.entries())  # a list of models can be long: up from the top is the end
+            self.bind = (self.bind + step) % max(1, len(self.entries()))  # a list of models can be long: up from the top is the end
         elif self.area == "tabs":
             self.area = "input" if step > 0 else "tabs"
         elif self.area == "gate":
@@ -1302,8 +1309,8 @@ class Hub:
             self.area = "input"
         elif self.area == "gate":
             self._gate_enter()
-        elif self.area == "binding":
-            kind, text, chosen, why = self.entries()[self.bind]
+        elif self.area == "binding" and (entries := self.entries()):
+            kind, text, chosen, why = entries[self.bind]
             sup = self.bound_sup()
             if why:
                 v.msg = why
@@ -1915,7 +1922,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     who: Line = [(TEAM[hub.kind][0], "orange"), ("  on" if on else "  off", "green" if on else "comment")]
     if of_sup:
         who = [("Supervisor ", "orange"), (sup.name if sup else "", "bold")]
-    if mine and hub.find:  # here it is on the screen in every window, wherever the list stands
+    if mine and hub.find and (sup or not of_sup):  # here it is on the screen in every window, wherever the list stands
         names = hub.models()
         count = f"  {sum(map(hub._found, names))} of {len(names)}"
         typed = hub.find[-max(1, width - 9 - len(count) - 11 * tight) :]
@@ -1949,7 +1956,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         return
     lines: list[tuple[Line, str]] = [(ln, "") for ln in _telemetry(hub, width)]  # and the background of its row
     lines += [([], "")] * gap
-    clicks: dict[int, int] = {}  # line -> entry
+    clicks: dict[int, str] = {}  # line -> `kind:text` of its entry; a heading has none
     at, before = 0, ""
     marked = hub.bind if mine else -1
     for i, (kind, text, chosen, why) in enumerate(hub.entries()):
@@ -1959,7 +1966,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
             before = "model"  # `find` has its heading
         if kind != before:
             lines += [([], "")] * (gap if before else 0)
-        start = len(lines)
+        start, entry = len(lines), f"{kind}:{text}"  # `text` is another one further down
         if kind == "find":
             at = len(lines) if me else at
             lines.append(([("MODEL", "comment"), ("" if hub.find else "  type to search", "cyan" + bg)], bg))
@@ -1969,6 +1976,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         elif kind in ("platform", "model", "effort"):
             if kind != before:
                 lines.append(([(kind.upper(), "comment")], ""))
+                start = len(lines)
             at = len(lines) if me else at
             best = "  recommended" if not sup and where == "claude" and text == _wteam.ROLES[hub.kind].model else ""
             lines.append(([("▶ " if chosen else "  ", bg), (text, ("comment" if why else "") + bg), (best, "comment" + bg)], bg))
@@ -1981,6 +1989,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
             at = len(lines) if me else at
             if kind == "constraints":
                 lines.append(([("ACTIONS & RULES", "comment")], ""))
+                start = len(lines)
                 at = len(lines) if me else at
             name = {"start": "START", "constraints": "RULES", "reset": "Reset Role Context"}.get(kind, "PROMPT")
             if hub.chatting and hub.armed and kind in ("prompt", "reset"):
@@ -1995,7 +2004,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
                 text = clean(rule.strip().removeprefix("-").strip())
                 for k, (a, b) in enumerate(wb._layout(text, width - 4) if text else ()):
                     lines.append(([(mark if k == 0 else "  ", "comment"), (text[a:b], "")], ""))
-        clicks.update((n, i) for n in range(start, len(lines)))
+        clicks.update((n, entry) for n in range(start, len(lines)))
         before = kind
     room = max(0, stop - y)
     first = max(0, min(at - room // 2, len(lines) - room)) if mine else 0
@@ -2657,9 +2666,10 @@ def _hints(app: Any) -> Line:
         keys = ["[Enter] Start it", "[Esc Esc] Clear"]
     else:
         act = "" if hub.area == "platforms" and hub.closed(hub.scan.rows[hub.platform]) else "[Enter] Open"
-        entry = hub.entries()[hub.bind][:2] if hub.area == "binding" else ("", "")
+        entry = next((e[:2] for e in hub.entries()[hub.bind :]), ("", "")) if hub.area == "binding" else ("", "")
         starts = entry in (("start", ""), ("team", ROWS["start"]))
-        does = "" if entry[0] == "find" else "[Enter] Open" if starts and hub.of_sup else "[Enter] Start it" if starts else "[Enter] Change"
+        none = entry[0] == "find" or hub.area == "binding" and not entry[0]  # nothing here for Enter
+        does = "" if none else "[Enter] Open" if starts and hub.of_sup else "[Enter] Start it" if starts else "[Enter] Change"
         keys = {
             "platforms": ["[↑↓] Choose", act, "[→] Back to the list"],
             "supervisor": ["[↑↓] Choose", "[Enter] Add", "[Esc] Back to the list"]

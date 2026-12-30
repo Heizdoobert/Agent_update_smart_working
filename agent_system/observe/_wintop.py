@@ -1479,7 +1479,8 @@ class App(top.App):
         elif hit == "flow":  # the last row of the roles
             self.hub.flow()
         elif hit.startswith("bind:"):
-            self.hub.click_binding(int(hit[5:]))
+            kind, _, text = hit[5:].partition(":")
+            self.hub.click_binding(kind, text)
         elif hit.startswith("supset:"):
             if sup := next((s for s in _whub.open_sups(self) if s.tag == hit[7:]), None):
                 self.hub.bind_sup(sup)
@@ -2250,7 +2251,7 @@ class App(top.App):
         if text in ("/model", "/effort"):  # as in Claude Code: the picker of Alt+P
             job = self.selected() if self.in_role_view() else None
             conv = job.conv if job else self._target()
-            has = text == "/model" or bool(getattr(getattr(conv, "backend", None), "efforts", ()))
+            has = text == "/model" or not conv or bool(getattr(conv.backend, "efforts", ()))  # no conversation: no process
             if has and not self.one_brief(conv):  # else `_say` says why, and the text stays
                 self._drop_text()
                 self._tune()
@@ -2949,6 +2950,9 @@ class App(top.App):
 
     def pump(self) -> bool:
         changed = any([r.pump() for r in self.m.roots]) | self.hub.pump()
+        for root in self.m.roots:  # beside a brief that waits, the chat may not show why a command was refused
+            if (why := root.mem.pop("refused", "")) and any(a.held for a in root.asks):
+                self.v.msg, changed = chat.clean(" ".join(why.split())), True
         changed |= self.usage.dirty
         self.usage.dirty = False
         changed |= self.m.pool.pump(self)

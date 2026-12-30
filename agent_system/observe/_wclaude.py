@@ -225,6 +225,8 @@ class Claude(_winlive.Driver):
 
     def _local(self, conv: _winlive.Live, note: str, failed: bool = False) -> None:
         """The answer to a command that costs no turn."""
+        if failed or note.startswith("usage:"):
+            conv.mem["refused"] = note  # for the status line
         conv.add(chat.Item("note", note, status="fail" if failed else "hint"))
         conv.turn_done()
 
