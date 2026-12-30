@@ -30,7 +30,7 @@ def prepare(role: str) -> tuple[str, str]:
 
 def footer(tail: str) -> list[str]:
     lines = ["[TRACE_FOOTER]", *tail.rsplit(MARK, 1)[1].split("\n")]
-    assert 5 <= len(lines) <= 8
+    assert len(lines) == 3
     return lines
 
 
@@ -86,4 +86,4 @@ def test_the_board_shows_what_he_wrote_and_his_footer() -> None:
     kid.add, kid.end = got.append, lambda *a: None  # type: ignore[method-assign,assignment]
     kid.egg_done(text[len(BRIEF) :].strip(), True)
     shown = got[0].text
-    assert SAID + MARK in shown and shown.endswith("left: none") and EGG_HEAD not in shown
+    assert SAID + MARK in shown and shown.endswith("gave: builder=notes, skill") and EGG_HEAD not in shown

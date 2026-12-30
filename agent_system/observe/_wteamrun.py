@@ -17,7 +17,7 @@ import sys
 import threading
 from typing import Any
 
-from agent_system.observe import _wclaude, _wcodex, _whold, _wopencode, _wpool, _wtail, _wteam, _wtree, chat, redact
+from agent_system.observe import _wclaude, _wcodex, _whold, _wopencode, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Duty
 from agent_system.observe._wrole import TEAM
 
@@ -28,7 +28,6 @@ CLIS: dict[str, Any] = {"claude": _wclaude, "codex": _wcodex, "opencode": _wopen
 BEAT = 20.0  # seconds between signs of life, so that claude does not take a long job for a dead one
 LATE = 5.0  # seconds for the last output; one that could not be ended may keep the pipe open for ever
 MOST = 1_000_000  # bytes of an answer: a job that writes more is ended
-POOL = _wpool.RESULT * 3 // 2  # characters of the results of other roles that a job gets
 LOG = 1 << 16  # bytes kept of the start and of the end of its log
 SCHEMA = {
     "type": "object",
@@ -162,9 +161,8 @@ def run(kind: str, r: dict[str, Any], brief: str, job: Job, beat: Any) -> tuple[
     return f"{head}\n\n{said}", True
 
 
-def main(raw: str, pool: str = '""') -> int:
+def main(raw: str) -> int:
     roles: dict[str, Any] = json.loads(raw)
-    folder = str(json.loads(pool))  # with what the other roles reported
     lock, jobs = threading.Lock(), dict[Any, Job]()
 
     def say(d: dict[str, Any]) -> None:
@@ -189,20 +187,10 @@ def main(raw: str, pool: str = '""') -> int:
                 why = ""
                 if r.get("worktree"):
                     job.cwd, why = _wtree.make(os.getcwd(), str(kind))
-                # nothing goes below the tail of Dr. Eggbot: he had the results, and wrote what of them this job needs
-                tailed = f"\n{_wtail.TAIL_START}\n" in brief and brief.rstrip().endswith("</eggbot>")
-                known = _wpool.digest(_wpool.read(folder), POOL)[0] if folder and not tailed else ""
-                # the hook says in a field of its own that the pair is there: marker lines in the text may be quoted ones
-                if not known:
-                    given = brief
-                elif p["arguments"].get("tailed") is True:
-                    given = f"{brief}\n\n{_wtail.unmarked(known)}"
-                else:
-                    given = _wtail.below(brief, known)
                 if why:  # never in the shared folder instead
                     text, ok = f"the job was not started, no git worktree for it: {why}", False
                 else:
-                    text, ok = run(str(kind), r, given, job, beat)
+                    text, ok = run(str(kind), r, brief, job, beat)
             except Exception as e:  # unanswered, the lead would wait for ever
                 text, ok = f"the job could not be run: {type(e).__name__}", False
             text = f"{text}\n\n{_wtree.note(job.cwd or '')}".strip()

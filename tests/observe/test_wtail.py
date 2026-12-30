@@ -26,7 +26,7 @@ def hub(tmp_path: Path) -> Path:
 
 
 def make(head: str = HEAD, **kw: Any) -> str:
-    return _wtail.assemble(head, **{"read": ["runs"], "gave": {"builder": "brief"}, "left": [], **kw})
+    return _wtail.assemble(head, **{"gave": {"builder": "brief"}, **kw})
 
 
 def rest(out: str, head: str = HEAD) -> str:
@@ -65,11 +65,11 @@ def test_dynamic_tail_order(hub: Path) -> None:
 
 
 def test_caps_enforced(hub: Path) -> None:
-    # 2 marker lines + data + 5 footer lines <= 50
-    out = make(data="d\n" * 43)
+    # 2 marker lines + data + 3 footer lines <= 50
+    out = make(data="d\n" * 45)
     assert len(rest(out).split("\n")) == 50
     with pytest.raises(TailOverflow):
-        make(data="d\n" * 44)
+        make(data="d\n" * 46)
     # characters, newlines counted
     free = 4000 - len(rest(make(data="d"))) + 1
     assert len(rest(make(data="d" * free))) == 4000
@@ -77,7 +77,7 @@ def test_caps_enforced(hub: Path) -> None:
         make(data="d" * (free + 1))
     # the skill has its own cap and does not take from the rest
     (hub / "big.md").write_text("s\n" * 49, encoding="utf-8", newline="\n")
-    assert make(data="d\n" * 43, skill="big", hub=hub).count("s\n") >= 49
+    assert make(data="d\n" * 45, skill="big", hub=hub).count("s\n") >= 49
     (hub / "big.md").write_text("s\n" * 50, encoding="utf-8", newline="\n")
     with pytest.raises(TailOverflow):
         make(skill="big", hub=hub)
@@ -109,32 +109,29 @@ def test_skill_inject_single_discarded(hub: Path, tmp_path: Path) -> None:
 
 
 def test_trace_footer_fields() -> None:
-    out = make(read=["runs", "pool.json"], gave={"builder": "brief", "researcher": "data"}, left=["tests"])
-    assert out.endswith(
-        "[TRACE_FOOTER]\nskill: none\nread: runs, pool.json\ngave: builder=brief; researcher=data\nleft: tests\n"
-    )
-    assert make(read=[], gave={}).endswith("skill: none\nread: none\ngave: none\nleft: none\n")
-    # many keys stay on one line, or raise; never cut
-    keys = [f"k{n}" for n in range(300)]
-    footer = make(read=keys).split("[TRACE_FOOTER]")[1]
-    assert 5 <= len(("[TRACE_FOOTER]" + footer).removesuffix("\n").split("\n")) <= 8
-    assert ", ".join(keys) in footer
+    out = make(gave={"builder": "brief", "researcher": "data"})
+    assert out.endswith("[TRACE_FOOTER]\nskill: none\ngave: builder=brief; researcher=data\n")
+    assert make(gave={}).endswith("skill: none\ngave: none\n")
+    # many parts stay on one line, or raise; never cut
+    keys = {f"k{n}": "p" for n in range(300)}
+    footer = make(gave=keys).split("[TRACE_FOOTER]\n")[1]
+    assert footer.count("\n") == 2 and "; ".join(f"{k}=p" for k in keys) in footer
     with pytest.raises(TailOverflow):
-        make(read=keys * 10)
+        make(gave={f"{k}-{n}": "p" for n in range(3) for k in keys})
     # nothing that the caller passes can forge a marker or add a line
     for bad in (END, TAIL, *(f"a{c}b" for c in SEPARATORS + "\n")):
-        for kw in ({"read": [bad]}, {"left": [bad]}, {"gave": {bad: "p"}}, {"gave": {"w": bad}}):
+        for gave in ({bad: "p"}, {"w": bad}):
             with pytest.raises(ForgedText):
-                make(**kw)
+                make(gave=gave)
     for bad in (END, TAIL, *(f"a{c}b" for c in SEPARATORS)):
         with pytest.raises(ForgedText):
             make(data=bad)
 
 
 def test_no_dynamic_above_section_5(hub: Path) -> None:
-    out = make(data="DYN-DATA", skill="tdd", hub=hub, read=["DYN-KEY"], gave={"DYN-WHO": "DYN-PART"}, left=["DYN-LEFT"])
+    out = make(data="DYN-DATA", skill="tdd", hub=hub, gave={"DYN-WHO": "DYN-PART"})
     above, below = out.split(f"{END}\n{TAIL}\n")
     assert above == HEAD
-    for piece in ("SKILL LINE", "DYN-DATA", "DYN-KEY", "DYN-WHO", "DYN-PART", "DYN-LEFT", "[TRACE_FOOTER]"):
+    for piece in ("SKILL LINE", "DYN-DATA", "DYN-WHO", "DYN-PART", "[TRACE_FOOTER]"):
         assert piece in below and piece not in above
 

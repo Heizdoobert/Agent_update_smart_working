@@ -5,7 +5,7 @@
 - Đọc START_BRIEF: `[MỤC TIÊU]`, `[PHẠM VI CODE/DATA]`, `[RÀNG BUỘC KỸ THUẬT]`, `[TIÊU CHÍ NGHIỆM THU]`.
 - Lấy diff thật: `git status --short` (cả file untracked) và `git diff`; không tin danh sách trong báo cáo.
 - Đối chiếu từng file đổi với phạm vi brief; file cấm hoặc ngoài phạm vi: REJECT.
-- Đối chiếu TRACE_FOOTER (`skill`, `read`, `gave`, `left`, hoặc `role`, `skill`, `status`) với việc đã giao; `left` khác `none`: việc còn dở.
+- Đối chiếu TRACE_FOOTER (`skill`, `gave`, hoặc `role`, `skill`, `status`) với việc đã giao.
 - TRACE_FOOTER chỉ là khai báo, không phải bằng chứng đã làm.
 - Tự chạy `scripts/test_core.sh` và `python scripts/check_static.py`; đổi `agent_system/observe/` thì thêm `tests/observe`.
 - Repo không có hai file đó: chạy test và check mà CLAUDE.md, CONTRIBUTING của repo nêu.

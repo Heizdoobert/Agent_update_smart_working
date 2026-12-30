@@ -203,8 +203,8 @@ PROTOCOL = f"""
 
 Execution protocol:
 - A job that was prepared for you needs no role-play ceremony: go straight to the technical work.
-- Your brief is a proposal. If evidence shows that its goal cannot be reached as briefed, or that it, the prepared notes or \
-the data of the pool are wrong in a way that matters (path mismatch, missing vector, schema conflict), skip the wrong part: do \
+- Your brief is a proposal. If evidence shows that its goal cannot be reached as briefed, or that it or the prepared notes are \
+wrong in a way that matters (path mismatch, missing vector, schema conflict), skip the wrong part: do \
 not guess, and never use --confirm or --force. If only a detail is off, do the job and report it. Before a step that cannot be undone \
 or that others see (delete, push, release, deploy, database, settings), a wrong brief means stop and push back, not skip and \
 go on. A defect your job asks you to find goes in your normal report and is no pushback.

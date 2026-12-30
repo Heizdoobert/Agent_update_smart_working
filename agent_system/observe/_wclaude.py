@@ -550,7 +550,7 @@ class Claude(_winlive.Driver):
         given = next(i.text for i in egg.items if i.kind == "user")
         text = str(new.get("brief") or new.get("prompt") or new.get("message"))
         said = text[len(given) :]
-        at = _winlive.EGG_PART.search(said)  # the names of what is in the pool may stand before it
+        at = _winlive.EGG_PART.search(said)  # the marker lines may stand before it
         egg.egg_done(said[at.start() if at else 0 :].strip(), m[1] == "prepared")
         if role := conv.kids.get(m[2]):  # its row stands since the call: it shows what the role really gets
             next(i for i in role.items if i.kind == "user").text = text
