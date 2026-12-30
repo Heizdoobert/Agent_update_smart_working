@@ -19,7 +19,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
 from agent_system.observe import _wrole, chat, top
-from agent_system.observe._wintui import BAD, BUSY, GOOD, NEEDS, OF_STATE
+from agent_system.observe._wintui import BAD, BUSY, GOOD, NEEDS, OF_STATE, ROLE
 from agent_system.observe._wrole import GROUPS, TIERS
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -261,7 +261,9 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
             (sum(j.state in ("idle", "stale") and not j.needs_you for j in mine), "idle", "comment"),
             (sum(j.state in FINISHED and not j.needs_you for j in mine), "done", done_colour(mine)),
         ):
-            if n:
+            if n and style == NEEDS + "b":
+                counts += [("  ", ""), (f" {n} {word} ", NEEDS + "_chip")]
+            elif n:
                 counts.append((f"  {n} {word}", style))
         if TIERS.get(role, "") != tier:  # what is urgent goes first, so a tier can come twice
             tier = TIERS.get(role, "")
@@ -274,7 +276,7 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
             fold += "  shown · Enter folds" if role in app.opened else "  Enter shows"
         if tight and old:
             counts = [c for c in counts if not c[0].endswith("done")] + [("  " + fold, "comment")]
-        out.append(Row(OLD + role if tight and old else "", text=[(role.upper(), "purpleb"), (" ", ""), *counts]))
+        out.append(Row(OLD + role if tight and old else "", text=[(f" {role.upper()} ", ROLE.get(role, "comment") + "_chip"), *counts]))
         sessions: dict[str, list[Job]] = {}
         for j in sorted(shown, key=key):
             sessions.setdefault(getattr(j, "session", ""), []).append(j)
@@ -523,10 +525,6 @@ def gauge(j: Job, frame: int, cells: int = 8) -> tuple[str, str, str]:
     return f"[{' ' * at}=={' ' * (span - at)}]", "", word
 
 
-# the title of a sub-agent by how deep it is, so parent, child and grandchild differ; no colour that tells a state
-_DEPTH = ("cyan", "purple", "pink")
-
-
 def _count(n: int) -> str:
     return f"{n / 1e6:.3g}M" if n >= 999_500 else f"{n / 1000:.0f}k" if n >= 1000 else str(n)
 
@@ -560,7 +558,7 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
         tail.append((f" {count:>10}", "comment" + bg))
         tail.append((f" {ctx or '-':>8}", "comment" + bg))
     size = 8 if wide else 6
-    tail.append((f" {clip(_tier(clean(j.model or '')), size):<{size}}", "cyan" + bg))
+    tail.append((f" {clip(_tier(clean(j.model or '')), size):<{size}}", "model" + bg))
     tail.append((f" {_ago(secs) if secs is not None else '':>6}", "comment" + bg))
     tx = end - _width(tail)
     c.put(y, tx, tail, end)
@@ -572,10 +570,7 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     turn = getattr(j, "turn", "")
     new = " NEW" if j.new and (j.state in FINISHED or turn) else ""
     strong = me or j.state not in FINISHED or j.new
-    if j.depth:
-        style = _DEPTH[min(j.depth, len(_DEPTH)) - 1] + ("b" if strong else "")
-    else:
-        style = "bold" if strong else "comment"
+    style = ROLE.get(team(j), "" if strong else "comment") + ("b" if strong else "")  # the colour of its role
     left = c.put(
         y,
         left,
@@ -785,7 +780,7 @@ def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
             parts.append(one_of[kind].format(n=n) + s)
     bad = [(sum(status == st for *_, status in tools), word, style) for st, word, style in _STATUS]
     mark, style = next(((_MARK[w], s) for n, w, s in bad if n), ("+", GOOD))
-    flags: Line = [(f"  {n} {w}", s) for n, w, s in bad if n]
+    flags: Line = [seg for n, w, s in bad if n for seg in (("  ", ""), (f" {n} {w} ", BAD + "_chip" if s == BAD else s))]
     head = f"{mark} {len(tools)} step{'s' if len(tools) > 1 else ''}: "
     hint = "   (Ctrl+O opens)"
     room = width - 2 - len(head) - _width(flags) - len(hint)
@@ -802,7 +797,8 @@ _MARK = {"denied": "!", "failed": "-", "running": "*"}
 @lru_cache(maxsize=8192)
 def _prompt(text: str, width: int, who: str) -> list[Line]:
     body = [ln for raw in text.strip("\n").split("\n") for ln in chat.wrap([(clean(raw), "bold")], width - len(who) - 3)]
-    return [[], *([(f"{who} > " if i == 0 else " " * (len(who) + 3), "pinkb"), *ln] for i, ln in enumerate(body)), []]
+    rows: list[Line] = [[(f"{who} > " if i == 0 else " " * (len(who) + 3), ""), *ln] for i, ln in enumerate(body)]
+    return [[], *([*((t, "bold_row") for t, _ in ln), (" " * (width - _width(ln)), "base_row")] for ln in rows), []]
 
 
 def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str, role: str = "") -> list[list[Line]]:
@@ -860,7 +856,7 @@ def _step(app: App, it: chat.Item, width: int) -> Line:
 _MARKS = {
     "done": ("+", GOOD),
     "quiet": ("?", "yel"),
-    "running": ("*", "bold"),
+    "running": ("*", BUSY + "b"),
     "failed": ("-", BAD + "b"),
     "needs": ("!", NEEDS + "b"),
     "stopped": ("x", "comment"),
@@ -903,7 +899,7 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
         title, role = clip(clean(p.title), tw), clip(clean(p.role), rw)
         line: Line = [(f" {sign} ", style), (title + " " * (tw - wid(title)), "bold" if p.state in ("running", "needs") else "comment")]
         if rw:
-            line.append(("  " + role + " " * (rw - wid(role)), "cyan"))
+            line.append(("  " + role + " " * (rw - wid(role)), ROLE.get(clean(p.role), "comment")))
         line.append((f"  {p.detail}", BAD if p.state == "failed" else ""))
         c.put(y, x, line, end - len(ago))
         c.put(y, end - len(ago), [(ago, "comment")], end)
@@ -931,9 +927,10 @@ def _conversation(
     sign, colour, word = _sign(job)
     secs = _secs(job, dt.datetime.now(dt.UTC))
     head: Line = [(" · ", "comment"), (name, "bold")]
-    for text, style in ((team(job), "purple"), (job.model, "cyan"), (f"{word} {_ago(secs) if secs is not None else ''}".rstrip(), colour)):
+    chips = (f" {team(job)} ", ROLE.get(team(job), "comment") + "_chip"), (f" {word} ", (colour.replace("yel", "") or "comment") + "_chip")
+    for text, style in (chips[0], (job.model, "model"), chips[1], (_ago(secs) if secs is not None else "", "")):
         if text:
-            head += [(" · ", "comment"), (text, style)]
+            head += [(" ", ""), (text, style)]  # a label sets itself apart: no dot, the row is short
     others = sum(bool(j.needs_you) and j.id != job.id for j in app.everyone())
     right: Line = [(f"  {others} other{'s need' if others > 1 else ' needs'} you", NEEDS + "b")] if others else []
     c.put(y, end - _width(right), right, end)

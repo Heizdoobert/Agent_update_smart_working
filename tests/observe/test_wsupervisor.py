@@ -25,7 +25,21 @@ if sys.platform != "win32":
     import fcntl
 from test_wpool import KEY, add, app, chief, config, end, got, hub, job, press, say  # noqa: F401
 
-from agent_system.observe import _wclaude, _whub, _winboard, _winlive, _wintop, _wpool, _wsuper, _wteam, _wteamrun, _wtrans, chat, top
+from agent_system.observe import (
+    _wclaude,
+    _whub,
+    _winboard,
+    _winlive,
+    _wintop,
+    _wintui,
+    _wpool,
+    _wsuper,
+    _wteam,
+    _wteamrun,
+    _wtrans,
+    chat,
+    top,
+)
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: intake is off on Windows")
 linux = pytest.mark.skipif(sys.platform != "linux", reason="intake needs /proc to see the mount of a file")
@@ -1429,7 +1443,7 @@ def test_the_supervisor_has_a_heading_of_its_own(hub: _wintop.App, first: str) -
     assert [j.group for j in jobs if j.conv is sup] == ["Supervisor"]
     assert {_whub.state_of(kind, jobs) for kind in _whub.KINDS} == {"idle"}
     rows = _winboard._role_rows(hub, hub.jobs(), None)  # type: ignore[arg-type]
-    assert [r.text[0][0] for r in rows if r.text and r.text[0][1] == "purpleb"] == ["SUPERVISOR"]
+    assert [r.text[0][0] for r in rows if r.text and r.text[0][1] == "sup_chip"] == [" SUPERVISOR "]
 
 
 @pytest.mark.parametrize("to", ["@builder", "@eggbot", "@lead", "@research", "@qa", "@cos"])
@@ -2189,6 +2203,17 @@ def test_after_esc_or_a_failure_only_the_user_sends_it(hub: _wintop.App, state: 
     assert "1 NEED YOU" in header_line(hub) and "brief paused" in rows(hub)
     send_now(hub)
     assert got(hub, cos)[-1] == text
+
+
+def test_a_waiting_brief_is_yellow_only_when_it_is_paused(hub: _wintop.App) -> None:  # noqa: F811
+    busy_chief(hub)
+    approved(hub)
+    wait = hub.m.pool.waits[0]
+    for wait.paused, row, box in (("", _wintui.BUSY, "bold_gate"), ("you stopped the CoS", _wintui.NEEDS + "b", "goldb_gate")):
+        hub.enter("")
+        assert {s for _, _, t, s in hub.draw(45, 160) if t.startswith(f"{wait.brief} ") and " min" in t} == {row}
+        hub.enter(wait.sup.id)
+        assert {s for _, _, t, s in hub.draw(45, 160) if "APPROVED, NOT SENT" in t} == {box}
 
 
 def test_it_waits_for_background_sub_agents_and_says_so(hub: _wintop.App) -> None:  # noqa: F811

@@ -2915,6 +2915,7 @@ class App(top.App):
                 a.__dict__["beeped"] = True
                 news.append(f"{a.who.backend.name} #{a.who.n} needs you")
         if news:  # one bell for all that came at once
+            news.sort(key=lambda n: not n.endswith("needs you"))  # the one shown is the one to act on
             changed = True
             self.beep()
             if self.v.msg in ("", self._alert):  # what answers a key stays

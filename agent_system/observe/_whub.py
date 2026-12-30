@@ -27,16 +27,16 @@ from typing import Any
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wpool, _wsuper, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Driver, Live
-from agent_system.observe._wintui import BAD, BUSY, GOOD, NEEDS, OF_STATE
+from agent_system.observe._wintui import BAD, BUSY, GOOD, NEEDS, OF_STATE, ROLE
 from agent_system.observe._wplaybook import PROTOCOL
 from agent_system.observe._wrole import SHORT, SUPERVISOR, TEAM
 from agent_system.observe.chat import Line, clean, clip, wid
 
 PIPELINE = (
-    (_wteam.CHIEF, "CoS", "cyan"),
-    ("engineering-lead", "Lead", "cyan"),
-    ("builder", "Build", "purple"),
-    ("reviewer", "QA", "purple"),
+    (_wteam.CHIEF, "CoS", "cos"),
+    ("engineering-lead", "Lead", "lead"),
+    ("builder", "Build", "build"),
+    ("reviewer", "QA", "qa"),
 )
 KINDS = tuple(SHORT)
 ADD = "+"  # the last row of the Supervisors
@@ -1484,8 +1484,8 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
         if state == "done":
             colour = wb.done_colour([j for j in jobs if getattr(j, "group", "") == TEAM[kind][0]])
         if i:
-            pipe.append((" ➔ " if c.w >= 90 else "➔", "purple" if i == len(PIPELINE) - 1 else "cyan"))
-        pipe += [(name + " ", style), (sign, colour)]
+            pipe.append((" ➔ " if c.w >= 90 else "➔", "comment"))
+        pipe += [(name, style + "_chip"), (" ", ""), (sign, colour)]
     needs = away + sum(bool(j.needs_you) for j in jobs)
     # a paused brief stays until the user acts; one with an open request is counted as that
     needs += sum(not s.asks and any(w.paused for w in app.m.pool.waits_of(s)) for s in open_sups(app))
@@ -1499,15 +1499,17 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
     scan = app.hub.scan
     repo, branch = wb._cut(scan.repo or "—", 24), wb._cut(scan.branch or "—", 24)
     parts: dict[str, Line] = {
-        "title": [("⚡", "gold"), (" AGENT HUB", "cyanb")],
+        # PDCurses holds the wide ⚡ in one cell and writes cells of one colour in one go, which moves what follows by one:
+        # the sign keeps a colour of its own
+        "title": [("⚡", "comment"), (" AGENT HUB", "cyanb")],
         "repo": [("📁 " + repo, "")],
         "branch": [(f" ({branch})", "comment")],
-        "push": [(f"{pushed} PUSHBACK", BAD + "b")] if pushed else [],
+        "push": [(f"{pushed} PUSHBACK", BAD + "_chip")] if pushed else [],
         "pipe": pipe,
-        "need": [(f"{needs} NEED YOU", NEEDS + "b") if needs else ("0 need you" if app.m.loaded else "— need you", "dim")],
+        "need": [(f"{needs} NEED YOU", NEEDS + "_chip") if needs else ("0 need you" if app.m.loaded else "— need you", "dim")],
         "turn": [(f"{turns} your turn", "purpleb")] if turns else [],
         "tasks": [("Tasks ", "comment"), (done, "")],
-        "cost": [("$—" if cost is None else f"${cost:.2f}", "green")],
+        "cost": [("$—" if cost is None else f"${cost:.2f}", "cost")],
         "took": [("selected ", "comment"), (took, "")] if took else [("—", "")],
     }
 
@@ -1533,7 +1535,7 @@ def _first(at: int, total: int, room: int) -> int:
 
 
 def _title(text: str, style: str, mine: bool) -> Line:
-    return [("▶ " if mine else "◈ ", style + "b"), (text, style + "b")]
+    return [("▶ " if mine else "◈ ", style + "b_bar"), (text, style + "b_bar")]
 
 
 def _count(hub: Hub, p: Platform) -> str:
@@ -1553,6 +1555,7 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
     """The list from row r[0] on; the rows used."""
     y, x, height, width = r
     mine, end, at = hub.area == "platforms", x + width, y
+    c.raw(y, x, " " * width, "base_bar")
     c.put(y, x + 1, _title("PLATFORMS (PC LOCAL)", "cyan", mine), end)
     y += 1 + gap
     rows, room = hub.scan.rows, max(0, height - 1 - gap)
@@ -1565,7 +1568,7 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
         c.put(
             y,
             x + 1,
-            [("● " if p.ok else "○ ", (GOOD if p.ok else "comment") + bg), (p.label, ("" if p.ok else "comment") + bg)],
+            [("● " if p.ok else "○ ", ("" if p.ok else "comment") + bg), (p.label, ("" if p.ok else "comment") + bg)],
             end,
             "",
         )
@@ -1579,7 +1582,7 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
         be = hub.app.m.backends.get(p.name)
         about = p.about + (f". @{p.name} in the text box: a message to it" if be and not be.why else "")
         for a, b in wb._layout(about, width - 4)[:2]:
-            c.put(y, x + 3, [(about[a:b], GOOD if p.ok else BUSY if p.ok is None else NEEDS)], end)
+            c.put(y, x + 3, [(about[a:b], "" if p.ok else BUSY if p.ok is None else NEEDS)], end)
             y += 1
     return y - at
 
@@ -1678,7 +1681,8 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
         shown = keys[first : first + n]
         hidden = len(rows) - sum(key != ADD for key in shown) if room > 1 else 0
     title = f"SUPERVISOR {len(order)}" if len(order) > 1 else "SUPERVISOR"
-    c.put(y, x + 1, _title(title, "purple", mine), end)
+    c.raw(y, x, " " * width, "base_bar")
+    c.put(y, x + 1, _title(title, "sup", mine), end)
     top_, y = y, y + 1 + gap
     of = {key: (sup, stand) for key, sup, stand in rows}
     more_line = f"… {hidden} more"
@@ -1703,8 +1707,8 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
             icon, colour = SIGNS[sign]
             word_at = end - wid(word) - 1
             colour = colour if not me or colour != "dim" else "comment"
-            c.put(y, x + 1, [(icon + " ", colour + bg), (wb._cut(name, max(1, word_at - x - 4)), bg and "bold" + bg)], end)
-            c.put(y, word_at, [(word, style + bg)], end)
+            c.put(y, x + 1, [(icon + " ", colour + bg), (wb._cut(name, max(1, word_at - x - 4)), ("supb" if bg else "sup") + bg)], end)
+            c.put(y, word_at - 1, [(f" {word} ", style + bg if style == "comment" else f"{style}_chip")], end)
         app.v.spots.append((y, x, end, f"sup:{key}"))
         y += 1
         if detail and key == at and key != ADD:
@@ -1713,10 +1717,10 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
             what = f"{model or 'default'}/{clean(effort) or 'default'}"
             if not effort and width - 5 - wid(what) < 10:  # a narrow panel: the folder goes before "/default"
                 what = model or "default"
-            below = f"{what} {wb.tail(_wpool.bound(app, sup), max(6, width - 5 - wid(what)))}"
+            below: Line = [(what, "model" + bg), (" " + wb.tail(_wpool.bound(app, sup), max(6, width - 5 - wid(what))), "folder" + bg)]
             if me:
                 c.raw(y, x, " " * width, "base" + bg)
-            c.put(y, x + 3, [(wb._cut(below, width - 4), "comment" + bg)], end)
+            c.put(y, x + 3, below, end - 1)
             app.v.spots.append((y, x, end, f"sup:{key}"))
             y += 1
     if hidden:
@@ -1731,6 +1735,7 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
     y, x, height, width = r
     y, height = y + used, height - used
     mine, end = hub.area == "roles", x + width
+    c.raw(y, x, " " * width, "base_bar")
     c.put(y, x + 1, _title("TEAM ROLES (PLAYBOOK)", "purple", mine), end)
     y += 1 + gap
     room = max(0, height - 1 - gap)
@@ -1744,7 +1749,7 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
             if waits:
                 said = f"{text} · {waits} brief{'s wait' if waits > 1 else ' waits'}"
                 text = said if wid(said) + 4 <= width else f"{text} · {waits} waits"
-            c.put(row, x + 1, _title(text, "purple", False), end)
+            c.put(row, x + 1, _title(text, "sup", False), end)
             hub.app.v.spots.append((row, x, end, "sup:*"))
         else:
             c.put(row, x + 1, [("[0] Global Flow View", "cyan")], end)
@@ -1760,7 +1765,7 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
         sign, style = SIGNS[state]
         if state == "done":
             style = wb.done_colour([j for j in jobs if getattr(j, "group", "") == TEAM[kind][0]])
-        text = NEEDS if state == "needs" else "" if on else "comment"
+        text = ROLE[SHORT[kind]] if on else "comment"
         tag = f"[{_wteam.PLATFORMS[_wteam.platform(hub.cfg[kind])]}]" if on else "[off]"
         name: Line = [(sign + " ", (style if bg != "_sel" or style != "dim" else "comment") + bg), (SHORT[kind], text + bg)]
         name += [(" PIP", "red" + bg)] if kind in hub.pip else []
@@ -1769,17 +1774,17 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
         model, effort, folder = hub.role_setup(kind)
         if per > 1:
             if per == 3:
-                below = [wb.setup_of(model, effort), wb.tail(folder, width - 4)]
+                lines = [[(wb.setup_of(model, effort), "model")], [(wb.tail(folder, width - 4), "folder")]]
             else:  # model/effort folder
                 what = f"{model}/{clean(effort) or 'default'}"
-                below = [f"{what} {wb.tail(folder, max(6, width - 5 - wid(what)))}"]
-            for text in below:
+                lines = [[(what, "model"), (" " + wb.tail(folder, max(6, width - 5 - wid(what))), "folder")]]
+            for below in lines:
                 y += 1
                 if me:
                     c.raw(y, x, " " * width, "base" + bg)
-                c.put(y, x + 3, [(wb._cut(text, width - 4), "comment" + bg)], end)
+                c.put(y, x + 3, below, end - 1, bg)
         elif at + wid(model) + 1 < end - len(tag) - 1:
-            c.put(y, at + 1, [(model, "comment" + bg)], end)
+            c.put(y, at + 1, [(model, "model" + bg)], end)
         y += 1
 
 
@@ -1821,10 +1826,10 @@ def _telemetry(hub: Hub, width: int) -> list[Line]:
     cost = job.conv.cost if job and job.conv else None  # only a conversation started here has one
     place = "Worktree: " if folder and _wtree.note(folder) else "Folder: "
     return [
-        [(place, "comment"), (wb._cut(tree, width - len(place) - 2), "")],
+        [(place, "comment"), (wb._cut(tree, width - len(place) - 2), "folder")],
         [("Ctx: ", "comment"), (bar, "")],
         [("Tokens: ", "comment"), (tokens, "")],
-        [("Cost: ", "comment"), ("—" if cost is None else f"${cost:.2f}", "green")],
+        [("Cost: ", "comment"), ("—" if cost is None else f"${cost:.2f}", "cost")],
     ]
 
 
@@ -1835,14 +1840,18 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     y, x, width, stop = y + 1, x + 1, width - 2, y + height - 1
     end, gap, on = x + width, int(height >= 27), own["active"]
     tight = height < 14  # what can be chosen needs the rows
-    who: Line = [(TEAM[hub.kind][0], "orange"), ("  on" if on else "  off", "green" if on else "comment")]
+    state, name = "  on" if on else "  off", TEAM[hub.kind][0]
+    if len(name) + 2 + len(state) >= width:  # the long name would push on/off out
+        name = SHORT[hub.kind]
+    who: Line = [(f" {name} ", ROLE[TEAM[hub.kind][0]] + "_chip"), (state, "" if on else "comment")]
     if mine and hub.find:  # here it is on the screen in every window, wherever the list stands
         names = hub.models()
         count = f"  {sum(map(hub._found, names))} of {len(names)}"
         typed = hub.find[-max(1, width - 9 - len(count) - 11 * tight) :]
         who = [("Find: ", "cyan"), (typed + "_", "bold"), (count, "comment")]
     title = "BINDING" if tight else "BINDING & TELEMETRY"
-    c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb"), (title, "orangeb"), *([("  ", ""), *who] if tight else [])], end)
+    c.raw(y, x, " " * width, "base_bar")
+    c.put(y, x + 1, [("▶ " if mine else "⚙ ", "orangeb_bar"), (title, "orangeb_bar"), *([("  ", ""), *who] if tight else [])], end)
     if not tight:
         c.put(y + 1, x + 1, who, end)
     # what the role can do is always there as a whole: one with a shell must not look as if it could only read
@@ -1886,7 +1895,8 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
                 lines.append(([(kind.upper(), "comment")], ""))
             at = len(lines) if me else at
             best = "  recommended" if where == "claude" and text == _wteam.ROLES[hub.kind].model else ""
-            lines.append(([("▶ " if chosen else "  ", bg), (text, ("comment" if why else "") + bg), (best, "comment" + bg)], bg))
+            tone = "comment" if why else "model" if kind == "model" else ""
+            lines.append(([("▶ " if chosen else "  ", bg), (text, tone + bg), (best, "comment" + bg)], bg))
         elif kind == "team":
             at = len(lines) if me else at
             text = ("switch it off" if on else "switch it on") if text == ROWS["switch"] else text
@@ -2078,7 +2088,7 @@ def _role_chat(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
         return
     role, folder = SHORT[hub.kind], app.folder(job) if job else ""
     at = max(x, end - 17)  # both tabs
-    c.put(y, x, [(wb._cut(f"▣ {role.upper()} CHAT & VERIFY", at - x - 1), "cyanb")], at)
+    c.put(y, x, [(wb._cut(f"▣ {role.upper()} CHAT & VERIFY", at - x - 1), ROLE.get(role, "") + "b")], at)
     for face, name in enumerate(("[1] Chat", "[2] Diff")):
         stop = c.put(y, at, [(name, "bold_row" if face == hub.face else "comment")], end)
         app.v.spots.append((y, at, stop, f"face:{face}"))
@@ -2235,7 +2245,8 @@ def _kanban(c: wb._Canvas, hub: Hub, jobs: Sequence[Any], job: Any, r: Rect) -> 
             for yy in range(y, y + height):
                 c.raw(yy, at - 1, "│", "dark")
         style = wb.done_colour(column) if name == "DONE" else style
-        c.put(y, at, [(name, style + "b"), (f" {len(column)}", "comment")], end)
+        c.raw(y, at, " " * (end - at), style + "_chip")
+        c.put(y, at, [(name, style + "_chip"), (f" {len(column)}", style + "_chip")], end)
         # a card has a frame where the column has the rows and cells for one; in a lower window it goes without
         edge = int(height >= 6 and end - at >= 6)
         inner = end - at - 2 * edge
@@ -2267,19 +2278,20 @@ def _kanban(c: wb._Canvas, hub: Hub, jobs: Sequence[Any], job: Any, r: Rect) -> 
             j, bg = column[i], "_row" if job and column[i].id == job.id else ""
             lines, keys = cards[i]
             if edge:
+                tint = ROLE.get(wb.team(j), "comment")
                 frame, label = NEEDS if j.needs_you else "border", labels.get(j.group, "")
-                top: Line = [(label, NEEDS + "b" if j.needs_you else "purpleb")] if label and wid(label) + 6 <= end - at else []
+                top: Line = [(label, tint + "_chip")] if label and wid(label) + 6 <= end - at else []
                 c.box(yy, at, sizes[i], end - at, frame, top, [])
             if bg:
                 for n in range(yy + edge, yy + sizes[i] - edge):
                     c.raw(n, at + edge, " " * inner, "base_row")
             left, right, row = at + edge, end - edge, yy + edge
             for text in lines:
-                c.put(row, left, [(text, "bold" + bg)], right)
+                c.put(row, left, [(text, ROLE.get(wb.team(j), "") + "b" + bg)], right)
                 row += 1
             sign, colour, _ = wb._sign(j)
             secs = wb._secs(j, now)
-            what: Line = [(wb._ROUND.get(sign, sign + " "), colour + bg), (wb.team(j, True), "purple" + bg)]
+            what: Line = [(wb._ROUND.get(sign, sign + " "), colour + bg), (wb.team(j, True), ROLE.get(wb.team(j), "comment") + bg)]
             what += [
                 (f" {wb._ago(secs)}" if secs is not None else "", "comment" + bg),
                 (f" {j.needs_you or j.now or j.result}", "comment" + bg),
@@ -2310,8 +2322,9 @@ def _pool(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
     for run in pool.shown(cwd):
         sign, style = SIGNS.get("needs" if run.needs else run.state, ("○", "comment"))
         secs = _clock((run.ended or time.time()) - run.began)
-        lines.append([(f"{sign} ", style), (SHORT.get(run.role, run.role), "purpleb"), (f"  {run.platform} {run.model}", "comment")])
-        lines[-1] += [(f"  {run.needs or run.state} {secs}", style), (f"  {wb._cut(run.folder, 40)}", "dim")]
+        name, tint = SHORT.get(run.role, run.role), ROLE.get(SHORT.get(run.role, ""), "")
+        lines.append([(f"{sign} ", style), (name, tint + "b"), (f"  {run.platform} {run.model}", "comment")])
+        lines[-1] += [(f"  {run.needs or run.state} {secs}", style), (f"  {wb._cut(run.folder, 40)}", "folder")]
         lines.append([(f"  {run.title}", "bold")])
         if said := [ln for ln in run.result.split("\n") if ln.strip()]:
             text = " / ".join(said)
@@ -2393,11 +2406,13 @@ def _waiting(c: wb._Canvas, app: Any, r: Rect, waits: Sequence[Any]) -> int:
         app.wait_seen = (first, time.monotonic())
     more = f" (+{len(waits) - 1} more)" if len(waits) > 1 else ""
     why = app.m.pool.waits_for(app, first)
-    lines: list[Line] = [[(f"◈ APPROVED, NOT SENT · {first.brief}{more}", "goldb_gate")]]
-    lines += [[(why[a:b], "gold_gate")] for a, b in wb._layout(why, width - 8)[:2]]
+    # yellow only for a paused one: the others are sent by themselves
+    head, tone, frame = ("goldb_gate", "gold_gate", "gold_gate") if first.paused else ("bold_gate", "_gate", "comment_gate")
+    lines: list[Line] = [[(f"◈ APPROVED, NOT SENT · {first.brief}{more}", head)]]
+    lines += [[(why[a:b], tone)] for a, b in wb._layout(why, width - 8)[:2]]
     lines.append([(clean(_wsuper.title(first.text)), "comment_gate")])
     lines.append([(send, "bold_gate"), ("   ", "_gate"), (back, "bold_gate"), ("   or Enter on an empty line", "comment_gate")])
-    size = _shade(c, r, lines)
+    size = _shade(c, r, lines, frame)
     row, at = y + height - 2, x + 3  # the last line inside the frame of `_shade`
     app.v.spots.append((row, at, at + len(send), "wait:send"))
     app.v.spots.append((row, at + len(send) + 3, at + len(send) + 3 + len(back), "wait:back"))
@@ -2454,18 +2469,18 @@ def _help(c: wb._Canvas, app: Any, r: Rect) -> None:
     _shade(c, r, [[(("".join(t + " " * (most - wid(t)) for t in rows[i::high])).rstrip(), "_gate")] for i in range(high)])
 
 
-def _shade(c: wb._Canvas, r: Rect, lines: Sequence[Line]) -> int:
+def _shade(c: wb._Canvas, r: Rect, lines: Sequence[Line], frame: str = "gold_gate") -> int:
     """The gate at the bottom of `r`, framed, on its own background; the rows used."""
     y, x, height, width = r
     size, left, end = len(lines) + 2, x + 1, x + width - 2
     y += height - size
     for i in range(size):
         c.raw(y + i, x, " " * width, "base_gate")
-    c.raw(y, left, "╭" + "─" * (width - 4) + "╮", "gold_gate")
-    c.raw(y + size - 1, left, "╰" + "─" * (width - 4) + "╯", "gold_gate")
+    c.raw(y, left, "╭" + "─" * (width - 4) + "╮", frame)
+    c.raw(y + size - 1, left, "╰" + "─" * (width - 4) + "╯", frame)
     for i, ln in enumerate(lines, y + 1):
-        c.raw(i, left, "│", "gold_gate")
-        c.raw(i, end, "│", "gold_gate")
+        c.raw(i, left, "│", frame)
+        c.raw(i, end, "│", frame)
         c.put(i, x + 3, ln, end - 1)
     return size
 
@@ -2476,7 +2491,7 @@ def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], 
     mine = hub.area == "input" and not app.picker and not app.bar.state and not app.confirm
     keys = _fit(_box_keys(app), w - 8)
     armed = hub.armed
-    c.box(y, 0, height, w, "gold" if armed else "cyan" if mine else "border", [], [(keys, "dim")] if keys else [])
+    c.box(y, 0, height, w, "gold" if armed else "active" if mine else "border", [], [(keys, "dim")] if keys else [])
     app.header_width = w - 8
     info: Line = [(wb._cut(app.header(), w - 8), "dim")]
     c.put(y, w - 4 - wb._width(info), [(" ", ""), *info, (" ", "")], w - 1)
@@ -2484,7 +2499,7 @@ def _input(c: wb._Canvas, app: Any, y: int, height: int, text: tuple[list[str], 
     body = height - 2
     first = max(0, min(row - body + 1, len(rows) - body))
     if not first:
-        c.put(y + 1, 2, [("❯ ", "green"), (who, "cyan")], w - 2)
+        c.put(y + 1, 2, [("❯ ", "b"), (who, "")], w - 2)
     for i, ln in enumerate(rows[first : first + body]):
         c.put(y + 1 + i, x, [(ln, "")], w - 1)
     if not v.buf and not app.picker and not app.confirm:
@@ -2511,6 +2526,14 @@ def _box_keys(app: Any) -> list[str]:
     return [] if app.picker or app.confirm else ["/ for commands", "@ for files", "Alt+P model", "? for shortcuts"]
 
 
+# the messages that ask the user to act; at the end only, a title or an error text may hold the same words
+_ACT = re.compile(
+    r"needs you( \(\+\d+ more\))?$|^a request (waits|came up): |a brief waits: answer it first$"
+    r"|: a session waits for your permission first$|^it waits for your answer: "
+    r"|send it( on)? or take it back( at Supervisor .*)?$"
+)
+
+
 def _status(c: wb._Canvas, app: Any) -> None:
     scan, v, y = app.hub.scan, app.v, c.h - 1
     if app.focus:
@@ -2519,12 +2542,13 @@ def _status(c: wb._Canvas, app: Any) -> None:
     queued = app.queued()
     if v.msg or queued:
         room = c.w - 2 - (wid(queued) + 3 if queued else 0)
-        c.put(y, 1, [(wb._cut(v.msg, room), "yel"), ("   " if v.msg and queued else "", ""), (queued, "cyan")], c.w - 1)
+        tone = NEEDS if _ACT.search(v.msg) else "yel"  # what the user has to act on
+        c.put(y, 1, [(wb._cut(v.msg, room), tone), ("   " if v.msg and queued else "", ""), (queued, "cyan")], c.w - 1)
         return
     bar = ("  │  ", "dark")
     why = app.hub.no_claude
     ready = "checking" if why == "checking" else "off" if why else "Ready"
-    dot = GOOD if not why else BUSY if why == "checking" else "comment"
+    dot = "" if not why else BUSY if why == "checking" else "comment"
     left: list[Line] = [[("● " if not why else "○ ", dot), (f"Claude: {ready}", "")]]
     if scan.ollama.about != "not installed":
         left.append([(f"Ollama: {'Ready' if scan.ollama.ok else 'checking' if scan.ollama.ok is None else 'off'}", "")])
@@ -2722,28 +2746,29 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
         elif sup:
             now = "running" if sup.busy else sup.state  # not a green "done" while its helpers run
             name = f"{sup.name}: " if len(order) > 1 else ""
-            state = [(f"● {name}{sup.backend.name} #{sup.n} {now}", GOOD if now == "done" else "")]
-        rows.append((sup.id if sup else "", [("SUPERVISOR ", "purpleb"), *state]))
+            state = [(f"● {name}{sup.backend.name} #{sup.n} {now}", {"done": GOOD, "running": BUSY}.get(now, ""))]
+        rows.append((sup.id if sup else "", [("SUPERVISOR ", "supb"), *state]))
         setup = wb.setup_of(*_sup_choice(sup))
         folder = wb.tail(_wpool.bound(app, sup), width - wid(setup) - 5)
-        rows.append((sup.id if sup else "", [(f"  {setup} · {folder}", "comment")]))
+        rows.append((sup.id if sup else "", [(f"  {setup}", "model"), (" · ", "comment"), (folder, "folder")]))
     held = [ask for root in roots for ask in root.asks if ask.held]
     running = next((root for root in roots if root.team and root.brief and root.busy), None)
     if held:
         first = min(held, key=lambda ask: ask.since)
         more = f" (+{len(held) - 1})" if len(held) > 1 else ""
         of = f" · {first.who.name}" if len(order) > 1 else ""
-        rows.append((first.who.id, [(f"WAITING_HUMAN_APPROVAL {_wsuper.brief_id(first.body)}{more}{of}", NEEDS + "b")]))
+        which = f" {_wsuper.brief_id(first.body)}{more}{of}"
+        rows.append((first.who.id, [("WAITING_HUMAN_APPROVAL", NEEDS + "_chip"), (which, NEEDS + "b")]))
     elif waits := getattr(getattr(app.m, "pool", None), "waits", []):
         wait = next((w for w in waits if w.paused), waits[0])
         said = f"{wait.brief} {app.m.pool.waits_for(app, wait)}"
-        rows.append((wait.sup.id, [(said, NEEDS + "b" if wait.paused else "")]))
+        rows.append((wait.sup.id, [(said, NEEDS + "b" if wait.paused else BUSY)]))
     elif running:
-        rows.append((running.id, [(f"brief {running.brief} running · CoS #{running.n}", "")]))
+        rows.append((running.id, [(f"brief {running.brief} running · CoS #{running.n}", BUSY)]))
     if new := [j for j in alerted if j.new]:
         j = max(new, key=lambda j: j.active)
         what = " · ".join(filter(None, (j.alert_id, j.brief, f"{j.role}: {_masked(j.description)}")))
-        rows.append((j.id, [(f"PUSHBACK_ALERT {what}", BAD)]))
+        rows.append((j.id, [("PUSHBACK_ALERT", BAD + "_chip"), (f" {what}", BAD)]))
     for n, (target, line) in enumerate(rows):
         c.put(y + n, x, line, x + width)
         if target:
