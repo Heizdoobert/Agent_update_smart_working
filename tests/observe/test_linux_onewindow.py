@@ -256,8 +256,8 @@ def test_a_letter_whose_bytes_come_apart_is_not_lost(tmp_path: Path) -> None:
     try:
         until(lambda: b"?2004h" in said, read)
         read(0.5)
-        # Telex as an input method sends it: raw letters, Backspace, the new letters. \xff is a broken byte
-        for byte in "d\x7fđuo\x7f\x7fườ".encode() + b"\xffng!":
+        # Telex as fcitx5-lotus sends it: raw letters, U+202F, Backspaces, the new letters. \xff is a broken byte
+        for byte in "ta d\u202f\x7f\x7fđuo\x7f\x7fườ".encode() + b"\xffng!":
             os.write(master, bytes([byte]))
             read()
         until(lambda: child.poll() is not None, read)
@@ -265,4 +265,4 @@ def test_a_letter_whose_bytes_come_apart_is_not_lost(tmp_path: Path) -> None:
         child.kill()
         child.wait()
         os.close(master)
-    assert (tmp_path / "typed").read_text("utf-8") == "đường!", said[-2000:]
+    assert (tmp_path / "typed").read_text("utf-8") == "ta đường!", said[-2000:]

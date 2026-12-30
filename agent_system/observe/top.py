@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -781,6 +782,12 @@ def _uid() -> int | str:
     return os.getuid()
 
 
+def typed(k: str) -> bool:
+    """A character that goes into a text. Also every space: fcitx5-lotus types U+202F and takes it back with a Backspace,
+    which would else delete the letter before it."""
+    return k.isprintable() or unicodedata.category(k) == "Zs"
+
+
 class App:
     """Keys and conversations; no curses in here. Keys are single characters or the names used in `feed`."""
 
@@ -820,7 +827,7 @@ class App:
 
     def _insert(self, k: str) -> None:
         v = self.v
-        if k and (k.isprintable() or k in "\n\t") and len(v.buf) < 100_000:
+        if k and (typed(k) or k in "\n\t") and len(v.buf) < 100_000:
             v.buf, v.pos = v.buf[: v.pos] + k + v.buf[v.pos :], v.pos + 1
 
     def _key(self, k: str) -> None:

@@ -1193,7 +1193,7 @@ class App(top.App):
                 self.v.msg = ""
             if k in KEY_NAMES or len(k) > 1:
                 self._key(KEY_NAMES.get(k, k))
-            elif k.isprintable():
+            elif top.typed(k):
                 self._insert(k)
 
     def _searching(self) -> bool:
@@ -1225,7 +1225,7 @@ class App(top.App):
             self.hub.area = "input"  # typed text is text, whoever has the keys
             super()._insert(k)
             self.comp_row, self._comp_name = 0, ("", "")
-        elif p.tab in ("new", "add", "rename") and k.isprintable():
+        elif p.tab in ("new", "add", "rename") and top.typed(k):
             if p.field == 1:
                 p.model = (p.model + k)[:100]
             elif p.field == 2:
@@ -2711,7 +2711,7 @@ class App(top.App):
         from agent_system.observe import _wtrans
 
         self.m.waits = _wtrans.waiting()
-        text = "".join(c for c in text if c.isprintable() or c in "\n\t")  # nothing in it may end the paste
+        text = "".join(c for c in text if top.typed(c) or c in "\n\t")  # nothing in it may end the paste
         old = self.posts.get(sid.lower())
         if why := self.refusal(row):
             v.msg = f"not sent: {why}"
