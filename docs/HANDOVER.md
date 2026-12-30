@@ -91,7 +91,7 @@ python scripts/check_static.py   # Ruff, mypy, imports
 python -B -m pytest -q deploy/trust_boundary/tests   # Linux only
 ```
 
-CI runs on Linux, macOS and Windows. For a change of the screen, also open the hub at 160x45 and 80x24.
+CI runs on Linux and Windows. For a change of the screen, also open the hub at 160x45 and 80x24.
 
 ## Known limits
 
