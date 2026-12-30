@@ -12,7 +12,7 @@ agent-top.** The intake of files is Linux only (it reads `/proc`). Code: `agent_
   was scrolled to its end. A held Enter does not count. Esc, quitting agent-top or an end of the CLI send nothing and deny nothing.
 - Deny drops it. A brief file that was denied is written to the ledger and never asked again.
 - Approve sends it to the CoS of that folder. With none open one is started in that folder, whatever folder the window is in.
-  If the folder is gone, nothing is sent, the reason is said and the request stays.
+  If the folder is gone, or now is a link that leads elsewhere, nothing is sent, the reason is said and the request stays.
 - While a request waits the box takes no text: answer it first, then ask the Supervisor for a change. No brief goes to a
   role other than the CoS.
 
@@ -34,10 +34,12 @@ or `/effort LEVEL`; `/effort default` resets the effort to the CLI's default. Wh
 The Supervisor of agent-top is bound to a project folder when it is made: the folder of new conversations at that moment. Its
 briefs go to the CoS of that folder, wherever the window is when its turn starts or ends. `/cd` elsewhere does not change it.
 `/cd` typed in its own conversation binds it to the new folder (and moves the window there), only while it is idle and no
-brief waits; else it says why not. A relative path there counts from its folder. The header, the `SUPERVISOR` row and the area
+brief waits; else it says why not. A relative path there counts from its folder; a bare `/cd` binds it to the home folder. In that chat `/cd` is always
+agent-top's, also if claude has a `cd` command of its own. The header, the `SUPERVISOR` row and the area
 above the list show the bound folder. Its process still runs in the empty folder, without tools. A brief that waits counts as
 "need you" on the top line from any folder; its cost counts in the total of its project folder. A file of an inbox goes to the
-folder of its pool, as before.
+folder of its pool, as before. Only a pushback of its project folder is sent to it; one of another folder stays on the board
+and goes to Telegram, and waits until the Supervisor is bound to that folder.
 
 ## Starting another Supervisor
 

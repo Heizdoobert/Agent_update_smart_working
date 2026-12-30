@@ -1432,6 +1432,13 @@ def test_cd_elsewhere_does_not_move_the_supervisor(hub: _wintop.App, tmp_path: P
     hub.enter(sup.id)
     assert hub.header().endswith(top._tilde(home))
     assert _winboard.tail(home, 12)[1:] in header_line(hub)
+    hub.enter("")
+    # the SUPERVISOR row of the left panel; in a low window the area above the list instead
+    for size, head in (((45, 160), "◈ SUPERVISOR"), ((24, 160), "SUPERVISOR ●")):
+        lines = top.plain(hub.draw(*size), *size).split("\n")
+        at = next(n for n, line in enumerate(lines) if head in line)
+        shown = "\n".join(lines[at : at + 4])
+        assert re.search(r"not_mov0(?![/\w])", shown), shown  # its folder, not that of the window, ".../other"
 
 
 def test_cd_in_the_supervisor_binds_it_only_while_it_is_free(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
@@ -1474,3 +1481,58 @@ def test_a_stray_file_in_the_supervisor_folder_is_named(hub: _wintop.App, config
     folder.mkdir(parents=True)
     (folder / "notes.txt").write_text("x")
     assert hub.supervisor() is None and "notes.txt" in hub.v.msg and str(folder) in hub.v.msg
+
+
+def test_the_supervisor_is_told_only_pushbacks_of_its_project(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    home = sup.project
+    there = another(hub, tmp_path)
+    away = job(hub, "builder", "PUSHBACK_ALERT\nthe other project", name="claude", cwd=there)
+    job(hub, "builder", "PUSHBACK_ALERT\nits own project", name="claude", cwd=home)
+    hub.pump()
+    (told_,) = alerts(hub, sup)
+    assert "its own project" in told_
+    end(sup, "noted")
+    hub.pump()
+    assert len(alerts(hub, sup)) == 1 and [r.folder for r in hub.m.pool._push.values()] == [there]  # it waits
+    assert there in [r.folder for r in hub.m.pool.alerted]  # Telegram gets it all the same
+    j = next(j for j in hub.m.jobs() if j.conv is away)
+    assert _winboard._sign(j)[1:] == ("red", "pushback")
+
+
+def test_a_pushback_after_cd_gets_no_brief_for_the_new_folder(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = told(hub, OWN)
+    choose(hub, "DOWN", "ENTER")
+    (cos,) = [r for r in hub.m.roots if r.team]
+    other = another(hub, tmp_path)
+    hub.enter(sup.id)
+    send(hub, f"/cd {other}")  # while the Chief of Staff of the old folder still works
+    assert sup.project == other and cos.state == "running"
+    end(cos, "PUSHBACK_ALERT\nno")
+    hub.pump()
+    assert hub.m.pool.alerted and not alerts(hub, sup)
+
+
+def test_cd_in_the_supervisor_is_ours_also_if_claude_has_one(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    sup.commands = {"cd": "Move this session to a new working directory"}
+    home, other = sup.project, another(hub, tmp_path)
+    hub.v.cwd = home
+    hub.enter(sup.id)
+    send(hub, f"/cd {other}")
+    assert sup.project == other and not got(hub, sup)
+    send(hub, f"/hub-cd {home}")
+    assert sup.project == home and not got(hub, sup)
+
+
+def test_approve_refuses_a_folder_that_became_a_link(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    home = another(hub, tmp_path, "a")
+    told(hub, OWN)
+    other = another(hub, tmp_path, "b")
+    os.rmdir(home)
+    os.symlink(other, home)
+    choose(hub, "DOWN", "ENTER")
+    assert f"now leads to {os.path.realpath(other)}" in hub.v.msg and [a.body for a in asked(hub)] == [OWN]
+    assert not [r for r in hub.m.roots if r.team]

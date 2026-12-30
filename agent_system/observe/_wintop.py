@@ -1535,7 +1535,7 @@ class App(top.App):
         theirs, name = self._theirs(), m[1]
         if name in theirs:
             return False
-        if name.startswith("hub-") and name[4:] in theirs:
+        if name.startswith("hub-") and (name[4:] in theirs or name == "hub-cd"):
             name = name[4:]
         name = "exit" if name == "quit" else name  # as in Claude Code
         if name not in (own := self._mine()):
@@ -1977,7 +1977,10 @@ class App(top.App):
         where = "takes this terminal" if sys.platform == "win32" else "opens here"  # no pty in the stdlib of Windows
         opens = {n: f"{be.name} {where}: {h}" for n, h in getattr(be, "opens", {}).items()} if be else {}
         own = getattr(be, "own", {})  # /model is ours: it is there before the CLI has reported anything
-        return {**opens, **({"model": own["model"]} if "model" in own else {}), **known}
+        out = {**opens, **({"model": own["model"]} if "model" in own else {}), **known}
+        if self._in_supervisor():
+            out.pop("cd", None)  # there it binds the Supervisor, so it is always ours
+        return out
 
     def _agents(self, typed: str) -> list[tuple[str, str]]:
         """(`role: title`, id) of the sub-agents of this session, to name one in a message; in Flow a new one of each platform."""
