@@ -19,8 +19,9 @@ import sys
 from pathlib import Path
 b = Path(__file__).resolve().parent / ".venv/bin"
 b.mkdir(parents=True, exist_ok=True)
-if not (b / "python").exists():
-    (b / "python").symlink_to(sys.executable)
+# pip and grammar downloads are recorded, never run
+(b / "python").write_text(f'#!/bin/sh\\n[ "$2" != pip ] || {{ echo "$*" >"$0.pip"; exit ${{PIP_RC:-0}}; }}\\ncase "$*" in *prefetch*) echo "$*" >"$0.prefetch"; exit ${{PREFETCH_RC:-0}};; esac\\nexec "{sys.executable}" "$@"\\n')
+(b / "python").chmod(0o755)
 for n in ("flow-task", "agent-system", "agent-top"):
     (b / n).write_text('#!/bin/sh\\n[ "$3" != "$FAIL_TARGET" ] || { echo boom; exit 3; }\\n')
     (b / n).chmod(0o755)
@@ -104,6 +105,16 @@ def test_fresh_install_then_second_run_changes_nothing(box: Box) -> None:
     rc, out = box.run()
     assert rc == 0, out
     assert box.snapshot() == before and "originals are in" not in out
+
+
+@pytest.mark.parametrize(("pip_rc", "prefetch_rc"), [("0", "0"), ("1", "0"), ("0", "1")])
+def test_symbols_extra_is_installed_and_optional(box: Box, pip_rc: str, prefetch_rc: str) -> None:
+    rc, out = box.run(PIP_RC=pip_rc, PREFETCH_RC=prefetch_rc)
+    assert rc == 0, out
+    bin_ = box.flow / ".venv/bin"
+    assert (bin_ / "python.pip").read_text(encoding="utf-8") == f"-m pip install -q -e {box.agent}[symbols]\n"
+    assert (bin_ / "python.prefetch").exists() == (pip_rc == "0")  # no download without the package
+    assert ("skipped   symbols" in out) == ("1" in (pip_rc, prefetch_rc))
 
 
 def test_check_changes_nothing(box: Box) -> None:
