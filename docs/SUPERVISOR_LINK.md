@@ -17,6 +17,25 @@ agent-top.** The intake of files is Linux only (it reads `/proc`). Code: `agent_
 - While a request waits the box takes no text: answer it first, then ask the Supervisor for a change. No brief goes to a
   role other than the CoS.
 
+## While the Chief of Staff works
+
+An approved brief does not enter a running turn by itself. It waits while the CoS runs a turn, has sub-agents at work or waits
+for your answer, and is sent once, exactly as approved, when the CoS is idle. Several for one CoS go in the order of approval,
+one for each turn, before the results of the pool. With an idle CoS it is sent at once.
+
+- It is shown at its Supervisor: in its chat as `APPROVED, NOT SENT` with why it waits and for how long, `[Send now]` and
+  `[Take back]` (click them, or press Enter on an empty line), and on its row as `brief queued` or `brief paused`.
+- `Send now` sends it into the running turn. `Take back` sends nothing, leaves a note in the Supervisor session and writes an
+  inbox brief to the ledger as denied.
+- Esc on the CoS's turn, or a CoS that failed, pauses it: from then on only `Send now` sends it. A paused one holds up no other.
+- Its author, id, title and the `unconfirmed` mark are set when it is sent, not when it is approved: a pushback of the running
+  turn still belongs to the brief before. Sending needs no second approval, but if the approved CoS is closed, or the folder
+  is gone or leads elsewhere, nothing is sent and you are asked to approve again. An inbox file that is gone or changed is not
+  sent; a newer file with its id withdraws it.
+- A newer brief of the same Supervisor does not replace it; the box of the newer one says that it still waits. `/cd` in that
+  Supervisor's chat is refused, and closing it asks first.
+- It is not saved. Quitting agent-top says so and sends nothing; an inbox file is asked for again after a restart.
+
 ## The Supervisor of agent-top
 
 `/supervisor` opens its session: claude with `--tools "" --strict-mcp-config --safe-mode` and a prompt of its own, in the empty
@@ -68,7 +87,7 @@ is the folder name, at most 24 columns, unlike the others (a number is added); `
 Supervisor's chat is refused for a folder that another one has. Nothing starts before the first message.
 
 Closing ends the process of that Supervisor and no other. With a brief that waits you are asked, `Keep it open` is chosen, and
-`Close` denies the brief. A team at work goes on; its pushback stays red and goes to Telegram, and no other Supervisor is told.
+`Close` denies the brief, or takes back one that was approved and still waits. A team at work goes on; its pushback stays red and goes to Telegram, and no other Supervisor is told.
 A brief of an inbox is asked in the Supervisor of its folder; if there is none, in the last used one, or a new one is made.
 
 A second agent-top window has its own Supervisors. The code allows this, but it is not documented or tested as supported.
@@ -133,7 +152,7 @@ folder. So after your own message, a pushback on an external brief can reach the
 ## Brief files
 
 - `<pool>/inbox/*.md`: UTF-8, begins with `START_BRIEF`, at most 50 lines and 8192 bytes. It is asked for as above; once approved
-  it goes to the CoS, into its queue while that works. Without a CoS it stays. Anything else is refused and said once, never cut.
+  it goes to the CoS, and waits while that works (see above). Without a CoS it stays. Anything else is refused and said once, never cut.
 - A new version of a brief id in an inbox withdraws the older one that waits, with a note; it is written to the ledger. Approve
   of a file that is gone or was changed since it was asked for sends nothing.
 - Taken only if the folder `inbox` and the file belong to the Supervisor uid, neither is writable by group or others, the file

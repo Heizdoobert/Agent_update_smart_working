@@ -1614,6 +1614,10 @@ def _standing(app: Any, sup: Any, jobs: Sequence[Any], alone: bool) -> tuple[int
         return 0, "needs", "brief waits", NEEDS
     if any(getattr(j, "alert", "") and j.new and mine(j) for j in jobs):
         return 1, "failed", "pushback", BAD
+    if waits := sup and app.m.pool.waits_of(sup):
+        if any(w.paused for w in waits):
+            return 0, "needs", "brief paused", NEEDS
+        return 3, "running", "brief queued", BUSY
     if not sup or (sup.state == "new" and not sup.proc):
         return 5, "idle", "not started", "comment"
     if sup.state == "failed":
@@ -1732,7 +1736,7 @@ def _roles(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> N
         room -= 1
         row = y + room
         sups = open_sups(hub.app)
-        waits = sum(any(a.held for a in sup.asks) for sup in sups)
+        waits = sum(any(a.held for a in sup.asks) or bool(hub.app.m.pool.waits_of(sup)) for sup in sups)
         if not used and (len(sups) > 1 or waits):  # no room for their rows: one line says that they are there
             text = f"SUPERVISOR {len(sups)}"
             if waits:
@@ -2353,6 +2357,8 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
         size = _shade(c, r, [*text, *([(t, "bold_gate")] for t in p.options()), [(p.keys, "comment_gate" if p.choices else "bold_gate")]])
         app.panel_drawn(first, min(len(rows), first + body), len(rows), width - 4)  # wrapped narrower than by `_panel`
         return size
+    if waits := app.v.chat and not app.confirm and app.m.pool.waits_of(app._in_supervisor()):  # else its frame shows below
+        return _waiting(c, app, r, waits)
     pull = hub.repo.pull(app.folder(job)) if job and height >= 12 else None
     if not pull:
         return 0
@@ -2375,6 +2381,23 @@ def _gate(c: wb._Canvas, app: Any, r: Rect, job: Any) -> int:
     else:
         lines.append([(f"↓ below the last row: {', '.join(hub.choices())}", "comment_gate")])
     return _shade(c, r, lines)
+
+
+def _waiting(c: wb._Canvas, app: Any, r: Rect, waits: Sequence[Any]) -> int:
+    """The approved brief that waits, at the bottom of the chat of its Supervisor, with its two choices; the rows used."""
+    y, x, height, width = r
+    first, send, back = waits[0], "[Send now]", "[Take back]"
+    more = f" (+{len(waits) - 1} more)" if len(waits) > 1 else ""
+    why = app.m.pool.waits_for(app, first)
+    lines: list[Line] = [[(f"◈ APPROVED, NOT SENT · {first.brief}{more}", "goldb_gate")]]
+    lines += [[(why[a:b], "gold_gate")] for a, b in wb._layout(why, width - 8)[:2]]
+    lines.append([(clean(_wsuper.title(first.text)), "comment_gate")])
+    lines.append([(send, "bold_gate"), ("   ", "_gate"), (back, "bold_gate"), ("   or Enter on an empty line", "comment_gate")])
+    size = _shade(c, r, lines)
+    row, at = y + height - 2, x + 3  # the last line inside the frame of `_shade`
+    app.v.spots.append((row, at, at + len(send), "wait:send"))
+    app.v.spots.append((row, at + len(send) + 3, at + len(send) + 3 + len(back), "wait:back"))
+    return size
 
 
 def _confirm(c: wb._Canvas, app: Any, r: Rect) -> None:
@@ -2533,6 +2556,8 @@ def _hints(app: Any) -> Line:
         runs = getattr(getattr(app.selected(), "conv", None), "busy", False)
         keys = [*([] if v.buf else ["[←] Back to Flow"]), *(["[Esc] Interrupt"] if runs else [])]
         keys += [] if app.panel() else ["[↑↓] Scroll" if view_only and not v.buf else "[↑↓] History"]
+        if not (v.buf or app.panel()) and app.m.pool.waits_of(app._in_supervisor()):
+            keys.insert(0, "[Enter] Send or take back")
     elif v.buf:
         keys = ["[Enter] Start it", "[Esc Esc] Clear"]
     else:
@@ -2705,6 +2730,10 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
         more = f" (+{len(held) - 1})" if len(held) > 1 else ""
         of = f" · {first.who.name}" if len(order) > 1 else ""
         rows.append((first.who.id, [(f"WAITING_HUMAN_APPROVAL {_wsuper.brief_id(first.body)}{more}{of}", NEEDS + "b")]))
+    elif waits := getattr(getattr(app.m, "pool", None), "waits", []):
+        wait = next((w for w in waits if w.paused), waits[0])
+        said = f"{wait.brief} {app.m.pool.waits_for(app, wait)}"
+        rows.append((wait.sup.id, [(said, NEEDS + "b" if wait.paused else "")]))
     elif running:
         rows.append((running.id, [(f"brief {running.brief} running · CoS #{running.n}", "")]))
     if new := [j for j in alerted if j.new]:
