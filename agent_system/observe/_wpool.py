@@ -78,6 +78,9 @@ class Run:
     alert: str = ""  # its PUSHBACK_ALERT, masked; "" = none. With it go `brief`, `role` and, as the job, `title`
     alert_id: str = ""  # the stem of its file in the outbox, "" = it could not be written
     brief: str = ""  # the id of the brief of the Supervisor it works for (`_wsuper.brief_id`), "" = none
+    brief_by: str = ""  # the `tag` of the Supervisor of agent-top that wrote it, "" = not known
+    brief_title: str = ""
+    brief_external: bool = False  # its pushback is not for a Supervisor of agent-top
 
 
 # alone on its line, dressed up with anything but letters; a mention within a sentence is none. No part crosses a line: linear
@@ -342,8 +345,11 @@ class Pool:
         self._stamps: dict[str, int] = {}  # pool folder -> its mtime when it was read for those
         self._watched = 0.0
         self.inbox = _wsuper.Inbox()  # reads who the Supervisor is once, now
-        # brief sent, not yet taken: key -> (folder, chief, text, name); folder "" = written by the Supervisor of this window
-        self._flying: dict[str, tuple[str, Live, str, str]] = {}
+        # brief sent, not yet taken: key -> (folder, chief, text, name, `tag` of the Supervisor that wrote it)
+        # folder "" = written by a Supervisor of this window, and only then is there a tag
+        self._flying: dict[str, tuple[str, Live, str, str, str]] = {}
+        self._tried = 0.0  # no brief id could be made: not before this time again
+        self._unnamed: set[str] = set()  # `tag` of the Supervisors whose brief waits for an id, so that it is said once
         # of the answers of the Supervisor, not yet asked: (it, the brief or why there is none, is it a brief)
         self._offers: list[tuple[Live, str, bool]] = []
 
@@ -368,8 +374,11 @@ class Pool:
         key = self._key(conv)
         if key not in self.runs:
             began = time.time() - (time.monotonic() - conv.started)
-            brief = (conv.root if isinstance(conv, Kid) else conv).brief
-            self.runs[key] = Run(key, conv.id, lead, role, conv.cwd, began, brief=brief)
+            top = conv.root if isinstance(conv, Kid) else conv
+            self.runs[key] = Run(
+                key, conv.id, lead, role, conv.cwd, began,
+                brief=top.brief, brief_by=top.brief_by, brief_title=top.brief_title, brief_external=top.brief_external,
+            )  # fmt: skip
             self._dirty.add(conv.cwd)
             over = [k for k, r in self.runs.items() if r.state in OVER and r.chief not in ("waiting", "sent")]
             for old in over[: max(0, len(self.runs) - MEMORY)]:
@@ -422,16 +431,21 @@ class Pool:
         said = "\n".join(i.text for i in sup.items[at + 1 :] if i.kind == "text")
         try:
             if text := _wsuper.found(said):
+                older = [o for o in self._offers if o[0] is sup and o[2]]  # they still wait for an id
+                for o in older:
+                    self._offers.remove(o)
+                    gone = f"The brief without an id, {chat.clean(_wsuper.title(o[1]))}, is replaced by the newer one"
+                    sup.add(chat.Item("note", gone))
                 self._offers.append((sup, text, True))
         except _wsuper.BriefError as e:
             self._offers.append((sup, f"no brief to approve: {e}", False))
 
     def _fate(self, chief: Live, text: str, what: str) -> None:
         """An event named a message of this Chief of Staff; only that moves a brief out of `_flying`, never how a turn ended."""
-        key = next((k for k, (_, c, t, _) in self._flying.items() if c is chief and t == text), "")
+        key = next((k for k, (_, c, t, _, _) in self._flying.items() if c is chief and t == text), "")
         if not key:
             return
-        folder, _, _, name = self._flying.pop(key)
+        folder, _, _, name, by = self._flying.pop(key)
         if what == "dropped":
             if folder:
                 self.inbox.drop(folder, key)
@@ -439,7 +453,13 @@ class Pool:
                 chief.add(chat.Item("note", f"Brief {name} was not received: ask the Supervisor again", status="fail"))
             return
         if what == "taken":
-            chief.brief = _wsuper.brief_id(text)
+            chief.brief, chief.brief_by = _wsuper.brief_id(text), by
+            chief.brief_title, chief.brief_external = chat.clip(masked(chat.clean(_wsuper.title(text))), 100), bool(folder)
+        if what != "refused":
+            try:  # what was sent, for the warning on the same text, also of a later agent-top
+                _remember(chief.cwd, text)
+            except OSError as e:
+                self.why = e.strerror or type(e).__name__
         if what == "refused":
             chief.add(chat.Item("note", f"Brief {name} refused by a hook: it is not sent again", status="fail"))
         elif what == "unconfirmed":
@@ -517,7 +537,8 @@ class Pool:
         key = run.alert_id or run.key
         if run.alert and key not in self._queued:
             self._queued.add(key)
-            self._push[key] = run
+            if not run.brief_external:  # who wrote that brief is outside agent-top and reads the outbox
+                self._push[key] = run
             self.alerted.append(run)
 
     def _watch(self, app: Any) -> bool:
@@ -549,20 +570,34 @@ class Pool:
         return changed
 
     def _tell(self, app: Any) -> bool:
-        """The oldest pushback of its project that waits goes to the Supervisor, if one is open and idle. None is ever started
-        for it. One of another folder stays queued: its corrected brief would be asked for the wrong project."""
-        sup = next((r for r in app.m.roots if r.supervisor and not r.closing), None)
-        if not (self._push and sup) or sup.state not in ("new", "done") or sup.asks or sup.waiting or self._elsewhere(app, sup):
+        """The oldest pushback that can be told goes to the Supervisor that wrote its brief, if that one is open and idle; none
+        is started for it. Only if the author is not known, to the one of its project folder. One that has nobody to take it
+        stays queued and holds up no other."""
+        sups = [r for r in app.m.roots if r.supervisor and not r.closing]
+        free = [
+            s for s in sups
+            if s.state in ("new", "done") and not (s.asks or s.waiting or self._elsewhere(app, s))
+        ]  # fmt: skip
+        if not free:
             return False
-        mine = where(sup.project)
-        first = next((k for k, r in self._push.items() if where(r.folder) == mine), "")
-        # the memory of `where` can be older than a changed link: ask the disk before it is sent
-        if not first or where(self._push[first].folder, True) != where(sup.project, True):
-            return False
-        run = self._push.pop(first)
-        ids = f"alert_id={run.alert_id} brief_id={run.brief} role={run.role} job={chat.clean(run.title)}"
-        sup.send(f"[agent-top] {_wsuper.ALERT} {ids}\n{run.alert}", f"[agent-top] {_wsuper.ALERT} {ids}")
-        return True
+        for key, run in self._push.items():
+            if run.brief_by:
+                sup = next((s for s in free if s.tag == run.brief_by), None)
+            else:  # the memory of `where` can be older than a changed link: ask the disk before it is sent
+                sup = next((s for s in free if where(s.project) == where(run.folder)), None)
+                if sup and where(run.folder, True) != where(sup.project, True):
+                    sup = None
+            if not sup:
+                continue
+            del self._push[key]
+            ids = f"alert_id={run.alert_id} brief_id={run.brief} role={run.role} job={chat.clean(run.title)}"
+            if run.brief_title:
+                ids += f"\nbrief_title={run.brief_title}"
+                if where(run.folder) != where(sup.project):  # `/cd` since the brief was sent
+                    ids += f"\nThat brief was for {chat.clean(run.folder)}; your briefs now go to {chat.clean(sup.project)}"
+            sup.send(f"[agent-top] {_wsuper.ALERT} {ids}\n{run.alert}", f"[agent-top] {_wsuper.ALERT} {ids}")
+            return True
+        return False
 
     # -- who gets what --
 
@@ -584,6 +619,8 @@ class Pool:
     def send(self, conv: Live, text: str) -> bool:
         """A message of the user, with the results that this conversation does not have yet."""
         self.auto.pop(conv.id, None)
+        if conv.team and not conv.busy and not text.startswith("/"):  # the user's own work from here: route by folder
+            conv.brief_by, conv.brief_external = "", False
         news = [] if text.startswith("/") else self._for(conv, (conv,)) if conv.team else self._news(conv) if conv.duty else []
         more, used = digest(news)
         if not used:
@@ -602,6 +639,10 @@ class Pool:
         for r in runs:  # before it is sent: a process that does not start fails at once
             r.chief, r.to = "sent", chief.id
             self._dirty.add(r.folder)
+
+    def unnamed(self, sup: Live) -> bool:
+        """A brief of that Supervisor waits for its id, not yet asked."""
+        return any(s is sup and brief for s, _, brief in self._offers)
 
     def held(self, app: Any, chief: Live) -> str:
         """Why nothing is sent to it now without the user, "" if it can be."""
@@ -633,14 +674,40 @@ class Pool:
         took |= self._tell(app)
         offers, self._offers = self._offers, []
         for sup, text, is_brief in offers:
-            took = True
+            waited, took = took, True
             if sup.closing:
+                if is_brief:
+                    app.v.msg = f"Brief {chat.clean(_wsuper.title(text))} is not asked: its Supervisor was closed"
                 continue
             if not is_brief:
                 sup.add(chat.Item("note", text, status="fail"))
                 app.v.msg = text
                 continue
-            brief = _wsuper.brief_id(text)
+            if time.monotonic() < self._tried:
+                self._offers.append((sup, text, True))
+                took = waited  # nothing changed
+                continue
+            try:
+                _private(where(sup.project))
+                brief = _wsuper.new_id(os.path.dirname(where(sup.project)))
+            except OSError as e:  # the brief is kept and tried again
+                self._tried = time.monotonic() + 1
+                self._offers.append((sup, text, True))
+                if sup.tag not in self._unnamed:
+                    self._unnamed.add(sup.tag)
+                    why = f"No brief id can be made ({e.strerror or type(e).__name__}): the brief is kept and asked for once one can"
+                    sup.add(chat.Item("note", why, status="fail"))
+                    app.v.msg = why
+                continue
+            self._unnamed.discard(sup.tag)
+            text = _wsuper.named(text, brief)
+            try:
+                _wsuper.check(text)  # the id counts too
+            except _wsuper.BriefError as e:
+                why = f"no brief to approve, with its id: {e}"
+                sup.add(chat.Item("note", why, status="fail"))
+                app.v.msg = why
+                continue
             self._hold(app, sup, text, brief, "", sup.project, f"brief:{brief}")
         changed = bool(self._dirty)
         if changed and time.monotonic() - self._written >= 0.5:
@@ -658,7 +725,7 @@ class Pool:
             self.inbox.settle()
         except OSError as e:
             self.why = e.strerror or type(e).__name__
-        for key, (folder, chief, _, _) in list(self._flying.items()):
+        for key, (folder, chief, _, _, _) in list(self._flying.items()):
             if chief not in app.m.roots:  # the conversation is gone, with no event any more
                 del self._flying[key]
                 if folder:
@@ -695,13 +762,17 @@ class Pool:
 
     def _hold(self, app: Any, sup: Live, text: str, name: str, folder: str, cwd: str, key: str) -> None:
         """Ask the user, in the conversation of the Supervisor, whether that brief goes to the Chief of Staff. `folder` is the
-        pool of an inbox brief, "" = the Supervisor wrote it here; then a new version of an id replaces the old one."""
+        pool of an inbox brief, "" = the Supervisor wrote it here; then it replaces the one of that Supervisor that waits."""
         brief = _wsuper.brief_id(text)
         cos = _chiefs(app, True).get(where(cwd, True))  # the box names the one that `_deliver` would pick now
         to = f"claude #{cos.n}" if cos else "none is open yet: Approve starts one"
-        why = f"to the Chief of Staff of {cwd}: {to}"
+        by = "external Supervisor" if folder else f"Supervisor {chat.clean(os.path.basename(sup.project) or sup.project)}"
+        why = f"{by} · to the Chief of Staff of {cwd}: {to}"
         if any(r.brief == brief for r in app.m.roots):
             why = f"THIS ID WAS SENT BEFORE · {why}"
+        mark = _wsuper.same(text)
+        if mark in _remembered(cwd) or any(_wsuper.same(f[2]) == mark for f in self._flying.values()):
+            why = f"THE SAME TEXT WAS SENT BEFORE · {why}"
 
         real = os.path.realpath(cwd)  # the folder that the box shows; it can be turned into a link while the brief waits
 
@@ -719,7 +790,7 @@ class Pool:
                 return
             now = os.path.realpath(cwd)
             moved = "" if now == real else f"{cwd} now leads to {now}, not to {real} as when it was asked"
-            if bad := moved or self._deliver(app, text, name, folder, cwd, key):
+            if bad := moved or self._deliver(app, text, name, folder, cwd, key, "" if folder else sup.tag):
                 sup.ask(dataclasses.replace(ask, since=time.monotonic()))  # a new one: the choice starts over
                 app.v.msg = f"not sent: {bad}"
 
@@ -728,6 +799,12 @@ class Pool:
         if folder:
             ask.inbox = (folder, name, key)
             self._replaced(app, folder, brief, key)
+        else:  # the one of this Supervisor that waits
+            for old in [a for a in sup.asks if a.held and not a.inbox]:
+                sup.drop_ask(old.id)
+                gone = f"Brief {_wsuper.brief_id(old.body)} withdrawn, not sent: {brief} replaces it"
+                sup.add(chat.Item("note", gone))
+                app.v.msg = gone
         sup.drop_ask(ask.id)
         sup.ask(ask)
 
@@ -737,12 +814,15 @@ class Pool:
             for old in list(root.asks):
                 if old.inbox and old.inbox[0] == folder and old.inbox[2] != key and _wsuper.brief_id(old.body) == brief:
                     root.drop_ask(old.id)
+                    gone = f"Brief {brief} of {old.inbox[1]} withdrawn, not sent: a newer file has that id"
+                    root.add(chat.Item("note", gone))
+                    app.v.msg = gone
                     try:
                         self.inbox.consume(folder, old.inbox[2], "replaced")  # also gives up its lock
                     except OSError as e:
                         self.why = e.strerror or type(e).__name__
 
-    def _deliver(self, app: Any, text: str, name: str, folder: str, cwd: str, key: str) -> str:
+    def _deliver(self, app: Any, text: str, name: str, folder: str, cwd: str, key: str, by: str) -> str:
         """Send an approved brief; the only way one reaches a Chief of Staff. "" = it is on its way, else why it is not."""
         if not os.path.isdir(cwd):
             return f"the folder {cwd} is gone"
@@ -759,7 +839,7 @@ class Pool:
             except OSError as e:
                 return e.strerror or type(e).__name__
         flight = key if folder else f"{key}@{time.monotonic_ns()}"
-        self._flying[flight] = (folder, chief, text, name)  # before it is sent: a process that does not start fails at once
+        self._flying[flight] = (folder, chief, text, name, by)  # before it is sent: a process that does not start fails at once
         chief.fate = functools.partial(self._fate, chief)
         chief.send(text, f"[from the Supervisor: {name}]\n{text}")
         app.v.msg = f"Brief {name} approved: sent to the Chief of Staff, {chief.backend.name} #{chief.n}"
@@ -811,6 +891,25 @@ class Pool:
         if r.key not in self.runs:
             return "never received"
         return f"waiting, {self.held(app, chief) or 'now'}" if chief else "waiting, none in this folder: /start, playbook team"
+
+
+def _sent_file(cwd: str) -> str:
+    return os.path.join(os.path.dirname(where(cwd)), "supervisor.sent")  # one for all pools
+
+
+# ponytail: a line of 65 bytes for each brief that was ever sent, read whole when one is asked for
+def _remembered(cwd: str) -> set[str]:
+    try:
+        with open(os.open(_sent_file(cwd), _wsuper._OPEN), encoding="ascii", errors="replace") as f:
+            return set(f.read().split())
+    except OSError:
+        return set()
+
+
+def _remember(cwd: str, text: str) -> None:
+    _private(where(cwd))
+    with open(os.open(_sent_file(cwd), os.O_WRONLY | os.O_CREAT | os.O_APPEND | _wsuper._OPEN, 0o600), "a", encoding="ascii") as f:
+        f.write(f"{_wsuper.same(text)}\n")
 
 
 def _chiefs(app: Any, fresh: bool = False) -> dict[str, Live]:
