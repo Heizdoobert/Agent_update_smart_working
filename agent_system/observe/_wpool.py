@@ -151,9 +151,25 @@ def masked(text: str) -> str:
     return redact.mask_text("\n".join(chat.clean(ln) for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))
 
 
-def where(cwd: str) -> str:
-    """The folder of the pool for a work folder; a role in a worktree of its own shares that of the folder it was made for."""
-    real = os.path.normcase(_wtree.home(os.path.realpath(cwd)))
+_REAL: dict[str, str] = {}  # work folder -> the true one; the screen asks in every frame
+
+
+def _real(cwd: str) -> str:
+    _REAL[cwd] = real = os.path.normcase(_wtree.home(os.path.realpath(cwd)))
+    return real
+
+
+def refresh() -> None:
+    """Look up again where the folders that `where` knows lead, so that a renamed one or a changed link is seen. Not for the
+    thread of the screen."""
+    for cwd in list(_REAL):
+        _real(cwd)
+
+
+def where(cwd: str, fresh: bool = False) -> str:
+    """The folder of the pool for a work folder; a role in a worktree of its own shares that of the folder it was made for.
+    Only the first question about a folder looks at the disk, unless `fresh`."""
+    real = (None if fresh else _REAL.get(cwd)) or _real(cwd)
     name = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()[:16]
     return os.path.join(os.path.dirname(_wteam.path()), "pool", name)
 
@@ -717,7 +733,7 @@ class Pool:
 
     def _deliver(self, app: Any, text: str, name: str, folder: str, cwd: str, key: str) -> str:
         """Send an approved brief; the only way one reaches a Chief of Staff. "" = it is on its way, else why it is not."""
-        chief = _chiefs(app).get(where(cwd))
+        chief = _chiefs(app, True).get(where(cwd, True))  # a brief goes where the folders lead now
         if not chief:
             if app.v.cwd != cwd:
                 return f"there is no Chief of Staff in {cwd}, and the folder of new conversations is another: /cd there"
@@ -786,9 +802,9 @@ class Pool:
         return f"waiting, {self.held(app, chief) or 'now'}" if chief else "waiting, none in this folder: /start, playbook team"
 
 
-def _chiefs(app: Any) -> dict[str, Live]:
+def _chiefs(app: Any, fresh: bool = False) -> dict[str, Live]:
     """The pool folder -> the Chief of Staff of it that started last."""
-    return {where(r.cwd): r for r in sorted(app.m.roots, key=lambda r: r.started) if r.team and not r.closing}
+    return {where(r.cwd, fresh): r for r in sorted(app.m.roots, key=lambda r: r.started) if r.team and not r.closing}
 
 
 def cos_folder(app: Any, cwd: str) -> str:

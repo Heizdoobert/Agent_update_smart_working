@@ -16,11 +16,13 @@ import datetime as dt
 import importlib
 import json
 import os
+import queue
 import re
 import select
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
@@ -135,15 +137,66 @@ class Model:
         self._direct: set[str] = set()  # sessions that are read as their lines come
         self._recent = ""  # what sent an event since then is at work, or was a moment ago
         self.untyped = 0  # characters appended live; the TUI takes them over into its typing effect
+        self._aside: queue.Queue[tuple[list[dict[str, Any]], bool, dict[str, bool]]] | None = None  # from `read_aside`
+        self._flow_ok: dict[str, bool] = {}  # which flow logs that thread could read
+        self._late = 0  # characters of history that it brought: not typed
+        self._resort = False
 
     def sources(self) -> list[tuple[str, bool]]:
         out = [
             (f"spool:{os.path.basename(d) if d.startswith('/var') else 'home'}", os.access(d, os.R_OK | os.X_OK)) for d in self.args.spool
         ]
-        out += [(n, os.access(p, os.R_OK)) for n, p in self.args.flow_logs.items()]
+        if self._aside is None:
+            out += [(n, os.access(p, os.R_OK)) for n, p in self.args.flow_logs.items()]
+        else:
+            out += list(self._flow_ok.items())
         if self.args.bridge:
             out.append(("bridge", os.access(os.path.join(self.args.bridge, "reports"), os.R_OK | os.X_OK)))
         return out
+
+    def read_aside(self) -> None:
+        """From now on a thread of its own reads the flow logs: a slow disk must not keep the screen and the keys waiting."""
+        if self._aside is None:
+            self._aside = queue.Queue(4)  # a full one stops the reading until the screen has taken some
+            threading.Thread(target=self._read_flows, daemon=True, name="agent-top-flow").start()
+
+    def _read_flows(self) -> None:
+        assert self._aside is not None
+        args = argparse.Namespace(spool=[], flow_logs=self.args.flow_logs, bridge="")
+        files: dict[str, Any] = {}  # of the flow logs only, and of this thread only
+        ok: dict[str, bool] = {}
+        history = True
+        while True:
+            evs: list[dict[str, Any]] = []
+            moved, now = False, ok
+            try:
+                evs, new = forwarder.collect(args, {"files": files})
+                moved = any(files.get(p) != st for p, st in new.items())
+                files = {p: s for p, s in {**files, **new}.items() if os.path.exists(p)}
+                now = {n: os.access(p, os.R_OK) for n, p in args.flow_logs.items()}
+            except (OSError, ValueError):  # the next round tries again
+                pass
+            if evs or now != ok:
+                ok = now
+                self._aside.put((evs, history, ok))
+            if not evs and not moved:
+                history = False
+                self.aside()
+                time.sleep(0.5)
+
+    def aside(self) -> None:
+        """What else that thread looks up, between two looks at the flow logs."""
+
+    def _take_aside(self) -> None:
+        for _ in range(self._aside.qsize() if self._aside else 0):
+            assert self._aside is not None
+            evs, history, self._flow_ok = self._aside.get_nowait()
+            n = len(self.new)
+            for ev in evs:
+                self.ingest(ev)
+            if history and self.loaded:
+                self._late += sum(map(len, self.new[n:]))
+                self._resort = True
 
     def poll(self, max_batches: int = 50) -> bool:
         """Read new events. False if the batch limit was hit: call again soon, there may be more."""
@@ -151,8 +204,10 @@ class Model:
             self.look_up_alive()
         since = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=roster.STALE_MIN)
         self._recent, batches = forwarder.iso(since.isoformat()), 0.0
+        self._take_aside()
+        args = self.args if self._aside is None else argparse.Namespace(**{**vars(self.args), "flow_logs": {}})
         while batches < max_batches:
-            evs, new = forwarder.collect(self.args, self.state, self._take)
+            evs, new = forwarder.collect(args, self.state, self._take)
             moved = any(self.state["files"].get(p) != st for p, st in new.items())
             self.state["files"].update(new)
             for ev in evs:
@@ -166,8 +221,11 @@ class Model:
         if not read and not self.loaded:
             return False
         self.stream.extend(sorted(self.new, key=lambda e: e.ts))
-        self.untyped += sum(map(len, self.new)) if self.loaded else 0
+        self.untyped += sum(map(len, self.new)) - self._late if self.loaded else 0
         self.new.clear()
+        if self._resort:  # history that came after the first frame goes where it belongs
+            self.stream = deque(sorted(self.stream, key=lambda e: e.ts), maxlen=STREAM_CAP)
+        self._late, self._resort = 0, False
         now = forwarder.iso(dt.datetime.now(dt.UTC).isoformat())
         roster.prune(self.rows, self.pending, now)
         roster.sweep(self.rows, now)
@@ -1047,6 +1105,7 @@ def run_tui(app: App) -> None:
     def loop(scr: Any) -> None:
         if hasattr(curses, "set_escdelay"):  # windows-curses has none
             curses.set_escdelay(25)
+        m.read_aside()
         st = palette()
         other: Callable[[str], int] = lambda _: st[""]  # noqa: E731
         draw = getattr(app, "draw", None)  # the all-in-one-window app
