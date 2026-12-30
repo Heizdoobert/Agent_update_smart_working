@@ -13,7 +13,7 @@ Running record of every requirement captured during discovery (Phase B, 2026-12-
 | R-01 | 1 | agent-system ships a CLI `agent-system` and a stdio MCP server exposing 15 tools | `pyproject.toml:14`; `agent_system/mcp/tools.py:41-277` | Code-confirmed |
 | R-02 | 1 | Zero runtime dependencies; optional extras `embed`, `test`, `mutation` | `pyproject.toml` (`dependencies`, `[project.optional-dependencies]`) | Code-confirmed |
 | R-03 | 5 | SQLite store (WAL, busy_timeout 5000 ms) with tables sessions, traces, memories, memory_vectors, semantic_memories, checkout_documents, recovery_recipes, plus optional FTS5 `semantic_fts` | `agent_system/storage/sqlite_store.py:40-42,102-176`; `agent_system/memory/episodic.py:25`; `agent_system/memory/semantic.py:273` | Code-confirmed |
-| R-04 | 6 | CI: static gate, then pytest on a 3-OS matrix, plus a doctor gate | `.github/workflows/ci.yml` | Code-confirmed |
+| R-04 | 6 | CI: static gate, then pytest on a Linux + Windows matrix, plus a doctor gate | `.github/workflows/ci.yml` | Code-confirmed |
 | R-05 | 1 | Results of `agent-system memory search` are not used as a documentation source (store contains other projects' material) | Docs/history audit | Decision |
 | R-06 | 1 | "Close_workflow" is the GitHub name of the FLOW_SKILL repo; the `closed-loop-task-engine` skill in `~/.claude/skills` is byte-identical to `FLOW_SKILL/skills/closed-loop-task-engine/SKILL.md` | `AGENT_SETUP.md:10` (worktree 4fc4-base); `diff -q` | Code-confirmed |
 | R-07 | 3 | agent-system ↔ FLOW_SKILL wiring: 12 wired, 3 partial, 1 missing of 16 rows; score = (12 + 0.5 × 3) / 16 = 13.5 / 16 ≈ 84% (a partial row counts half); ≈90% once row 16 is resolved by A-3.0 | Wiring matrix (discovery Q1.3) | Discovery-derived |
@@ -65,7 +65,7 @@ Running record of every requirement captured during discovery (Phase B, 2026-12-
 | A-6.2 | 6 | Secrets only from environment variables, never written to logs or memory; the `claude.real` path becomes configurable via `AGENT_SYSTEM_CLAUDE` | Owner (default) | Answered / Gap |
 | A-6.3 | 6 | Append-only JSON-lines audit log in `plans/<pid>/journal` for approval, push, PR, cancel and budget stop (who, what, when, commit SHA) | Owner (default) | Answered / Gap |
 | A-6.4 | 6 | Performance: non-FLOW MCP call ≤ 1 s; memory search over 10k items ≤ 200 ms; plan runtime bounded by budget and timeout | Owner (default) | Answered |
-| A-6.5 | 6 | CI: Windows and Linux required, macOS allowed to fail; add FLOW_SKILL tests with `FLOW_PARALLEL=3`; add pip-audit; mutation testing stays manual | Owner (default) | Answered / Gap |
+| A-6.5 | 6 | CI: Windows and Linux required, macOS allowed to fail; add FLOW_SKILL tests with `FLOW_PARALLEL=3`; add pip-audit; mutation testing stays manual | Owner (default) | Answered / Gap; "macOS allowed to fail" superseded (Owner, 2026-12-30): macOS is not needed and CI no longer runs on it |
 | A-6.6 | 6 | Repo-only install via `~/.local/bin/agent-system` → main checkout; single version source `pyproject.toml`; CHANGELOG entry and git tag per release; owner owns CHANGELOG | Owner (default) | Answered |
 | A-6.7 | 6 | No MCP auth and no rate limit (stdio parent is trusted); load bounded by `FLOW_MAX_AGENTS=4` and budgets | Owner (default) | Answered |
 | A-7.1 | 7 | The orchestrator never commits, pushes or opens PRs; only sub-agents do, after owner approval (Evaluator D4) | Owner, 2026-12-15 | Answered |

@@ -351,7 +351,7 @@ flowchart LR
 | Item | As-Is (`.github/workflows/ci.yml`) | To-Be (A-6.5) |
 |---|---|---|
 | Static gate | `scripts/check_static.py` on Ubuntu, py3.14 (lines 10-19) | unchanged |
-| Tests | `pytest -q` on Ubuntu, macOS, Windows, `fail-fast: false` (lines 21-34) | Required: Windows + Linux. macOS runs but does not block |
+| Tests | `pytest -q` on Ubuntu, Windows, `fail-fast: false` (lines 21-34) | Required: Windows + Linux. macOS is not run in CI (owner, 2026-12-30) |
 | Doctor gate | `agent-system doctor --json` (lines 36-40) | unchanged |
 | FLOW_SKILL tests | Not run in this repo's CI. In FLOW's own suite the fixture removes `FLOW_PARALLEL`/`FLOW_MAX_AGENTS` so defaults apply (`conftest.py:92-99`), and `test_plan.py:82-95` covers concurrent steps; overlapping-`files` steps are not tested (R-10) | Run FLOW_SKILL tests in CI on Windows + Linux; add a test for concurrent steps with overlapping `files` |
 | Dependency audit | None | Add `pip-audit` |
