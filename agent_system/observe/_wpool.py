@@ -151,6 +151,7 @@ def masked(text: str) -> str:
     return redact.mask_text("\n".join(chat.clean(ln) for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))
 
 
+# ponytail: never shrinks, one entry per folder ever asked about, and `refresh` looks at each; drop the unused ones if that grows
 _REAL: dict[str, str] = {}  # work folder -> the true one; the screen asks in every frame
 
 
@@ -690,7 +691,7 @@ class Pool:
         """Ask the user, in the conversation of the Supervisor, whether that brief goes to the Chief of Staff. `folder` is the
         pool of an inbox brief, "" = the Supervisor wrote it here; then a new version of an id replaces the old one."""
         brief = _wsuper.brief_id(text)
-        cos = _chiefs(app).get(where(cwd))
+        cos = _chiefs(app, True).get(where(cwd, True))  # the box names the one that `_deliver` would pick now
         to = f"claude #{cos.n}" if cos else "none is open yet: Approve starts one"
         why = f"to the Chief of Staff of {cwd}: {to}"
         if any(r.brief == brief for r in app.m.roots):

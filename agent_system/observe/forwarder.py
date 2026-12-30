@@ -612,14 +612,17 @@ def collect(
         budget -= sum(len(line) + 1 for _, line in t.lines)
         for off, line in t.lines:
             fp = _fp(t.head[: min(FP_LEN, off + len(line) + 1)])[:16]
-            evs: Sequence[dict[str, Any] | None]
-            if pool is None:
-                evs = [take(line, t.uid, path, off, owner)]
-            elif pool == LEDGER_POOL:
-                eid = hashlib.sha256(f"{path}:{t.st['inode']}:{fp}:{off}".encode()).hexdigest()[:32]
-                evs = ledger_events(args.bridge, path, eid, line, who, cache)
-            else:
-                evs = [flow_event(pool, path, t.st["inode"], off, line, who, cache, fp)]
+            evs: Sequence[dict[str, Any] | None] = []
+            try:
+                if pool is None:
+                    evs = [take(line, t.uid, path, off, owner)]
+                elif pool == LEDGER_POOL:
+                    eid = hashlib.sha256(f"{path}:{t.st['inode']}:{fp}:{off}".encode()).hexdigest()[:32]
+                    evs = ledger_events(args.bridge, path, eid, line, who, cache)
+                else:
+                    evs = [flow_event(pool, path, t.st["inode"], off, line, who, cache, fp)]
+            except (ValueError, RecursionError) as e:  # nesting without end, a lone surrogate: left out, the rest goes on
+                _skip(path, f"a bad line ({type(e).__name__})")
             events += [ev for ev in evs if ev]
         if t.more:
             break

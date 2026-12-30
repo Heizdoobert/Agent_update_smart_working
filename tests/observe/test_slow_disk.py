@@ -3,9 +3,12 @@ the speed of the machine."""
 
 from __future__ import annotations
 
+import argparse
 import builtins
+import contextlib
 import json
 import os
+import select
 import subprocess
 import sys
 import threading
@@ -116,15 +119,111 @@ def test_flow_events_come_whole_in_order_and_once(tmp_path: Path) -> None:
     got(many + 6)
 
 
-def test_history_that_comes_late_goes_to_its_place_and_is_not_typed(tmp_path: Path) -> None:
-    log = tmp_path / "flow_engine.log"
-    put(log, range(2))
+def test_nothing_is_pruned_before_the_history_is_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log, more, calls = tmp_path / "flow_engine.log", threading.Event(), []
+    plan = {"event": "plan", "plan": "p", "status": "running", "ts": "2026-01-01T00:00:00Z"}
+    now = {**plan, "status": "approved", "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    log.write_text(f"{json.dumps(plan)}\n{json.dumps(now)}\n", encoding="utf-8")
+    real = forwarder.collect
+
+    def in_parts(args: Any, *a: Any) -> Any:
+        if args.flow_logs:
+            calls.append(1)
+            if len(calls) == 2:
+                more.wait(20)
+        return real(args, *a)
+
+    monkeypatch.setattr(forwarder, "collect", in_parts)
+    monkeypatch.setattr(forwarder, "MAX_EVENTS", 1)
     m = top.Model([], {"flow": str(log)}, "")
-    m.stream.append(top.Entry("2027-01-01T00:00:00.000Z", "newer", [("x", "")]))
-    m.loaded = True
     m.read_aside()
-    until(m, lambda: len(m.stream) == 3)
-    assert seen(m) == ["flow:flow:task:t00000", "flow:flow:task:t00001", "newer"] and m.untyped == 0
+    row = "flow:flow:plan:p"
+    until(m, lambda: row in m.rows)
+    assert m.rows[row]["started_at"].startswith("2026-01-01")
+    more.set()
+    until(m, lambda: m.rows[row]["updated_at"][:10] == now["ts"][:10])
+    assert m.rows[row]["started_at"].startswith("2026-01-01")
+
+
+def test_a_folder_that_hangs_does_not_stop_the_flow_events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hung, free = threading.Event(), threading.Event()
+    monkeypatch.setattr(_wpool, "refresh", lambda: (hung.set(), free.wait()))
+    log = tmp_path / "flow_engine.log"
+    put(log, range(1))
+    m = _wintop.Model([], {"flow": str(log)}, "")
+    m.read_aside()
+    until(m, lambda: "flow:flow:task:t00000" in seen(m))
+    assert hung.wait(20)
+    time.sleep(1)  # a quiet round of the reader is over, so it would hang too if it did the looking
+    put(log, range(1, 2))
+    until(m, lambda: "flow:flow:task:t00001" in seen(m))
+    free.set()
+
+
+def test_a_bad_line_is_left_out_and_the_next_ones_come(tmp_path: Path) -> None:
+    log = tmp_path / "flow_engine.log"
+    deep = '{"event":"exec","x":' + "[" * 100_000 + "]" * 100_000 + "}\n"
+    lone = '{"event":"exec","task_id":"a\\ud800b"}\n'
+    log.write_text(line(0) + deep + lone + line(1), encoding="utf-8")
+    events, new = forwarder.collect(argparse.Namespace(spool=[], flow_logs={"flow": str(log)}, bridge=""), {"files": {}})
+    assert [e["meta"]["task_id"] for e in events] == ["t00000", "t00001"]
+    assert new[str(log)]["offset"] == log.stat().st_size
+
+
+_TUI = """
+import os, sys, threading
+from agent_system.observe import _wintop, _wpool, forwarder, top
+
+mode, a, b, link = sys.argv[1:]
+if mode == "dies":
+    real = forwarder.collect
+    def collect(*args):
+        if threading.current_thread() is not threading.main_thread():
+            raise RuntimeError("boom")
+        return real(*args)
+    forwarder.collect = collect
+assert _wpool.where(link) == _wpool.where(a)
+os.unlink(link)
+os.symlink(b, link)
+
+class App(_wintop.App):
+    def pump(self):
+        if mode == "dies":
+            self.quit = "agent-top-flow stopped" in self.v.msg
+        else:  # only the thread beside the screen looks again where a folder that is known leads
+            self.quit = _wpool.where(link) == _wpool.where(b)
+        return super().pump()
+
+top.run_tui(App(_wintop.Model([], {"flow": "no-log"}, ""), a))
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pseudo terminal")
+@pytest.mark.parametrize("mode", ["reads", "dies"])
+def test_the_screen_reads_aside_and_says_when_that_stops(tmp_path: Path, mode: str) -> None:
+    a, b, link = tmp_path / "a", tmp_path / "b", tmp_path / "link"
+    a.mkdir()
+    b.mkdir()
+    link.symlink_to(a, target_is_directory=True)
+    env = {**os.environ, "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "TERM": "xterm"}
+    master, slave = os.openpty()
+    argv = [sys.executable, "-c", _TUI, mode, str(a), str(b), str(link)]
+    env["PYTHONPATH"] = str(Path(__file__).parents[2])
+    with open(tmp_path / "err", "w+b") as err:
+        child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=err, env=env, cwd=tmp_path, start_new_session=True)
+        os.close(slave)
+        end = time.monotonic() + 30
+        try:
+            while child.poll() is None and time.monotonic() < end:
+                if select.select([master], [], [], 0.1)[0]:
+                    with contextlib.suppress(OSError):  # it has closed its side
+                        os.read(master, 1 << 16)
+        finally:
+            child.kill()
+            child.wait()
+            os.close(master)
+        err.seek(0)
+        assert child.returncode == 0, err.read().decode(errors="replace")[-2000:]
 
 
 def test_a_reading_that_hangs_does_not_keep_the_program(tmp_path: Path) -> None:

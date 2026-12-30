@@ -1320,3 +1320,22 @@ def test_a_low_window_cuts_the_supervisor_before_a_role(hub: _wintop.App) -> Non
     assert seen == set(_whub.KINDS)
     hub.hub.area = "supervisor"
     assert "○ not open" in top.plain(hub.draw(14, 160), 14, 160)  # it has the keys
+
+
+def test_the_box_and_the_delivery_follow_a_link_that_changed(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    a, b, way = tmp_path / "a", tmp_path / "b", tmp_path / "way"
+    a.mkdir()
+    b.mkdir()
+    way.symlink_to(a, target_is_directory=True)
+    first, second = add(hub, cwd=str(a)), add(hub, cwd=str(b))
+    sup = hub.supervisor()
+    assert sup and _wpool.where(str(way)) == _wpool.where(str(a))  # remembered from here on
+    way.unlink()
+    way.symlink_to(b, target_is_directory=True)
+    hub.m.pool._hold(hub, sup, OWN, "1.md", "", str(way), "k")
+    ask = asked(hub)[0]
+    assert f"claude #{second.n}" in ask.why
+    way.unlink()
+    way.symlink_to(a, target_is_directory=True)  # changed again while the box is open
+    ask.reply(True, "")
+    assert got(hub, first) and not got(hub, second)
