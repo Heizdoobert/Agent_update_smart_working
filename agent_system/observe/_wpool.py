@@ -348,7 +348,7 @@ class Pool:
         # brief sent, not yet taken: key -> (folder, chief, text, name, `tag` of the Supervisor that wrote it)
         # folder "" = written by a Supervisor of this window, and only then is there a tag
         self._flying: dict[str, tuple[str, Live, str, str, str]] = {}
-        self._tried = 0.0  # no brief id could be made: not before this time again
+        self._tried: dict[str, float] = {}  # `tag` -> no id could be made for it: not before this time again
         self._unnamed: set[str] = set()  # `tag` of the Supervisors whose brief waits for an id, so that it is said once
         # of the answers of the Supervisor, not yet asked: (it, the brief or why there is none, is it a brief)
         self._offers: list[tuple[Live, str, bool]] = []
@@ -686,7 +686,7 @@ class Pool:
                 sup.add(chat.Item("note", text, status="fail"))
                 app.v.msg = text
                 continue
-            if time.monotonic() < self._tried:
+            if time.monotonic() < self._tried.get(sup.tag, 0.0):
                 self._offers.append((sup, text, True))
                 took = waited  # nothing changed
                 continue
@@ -694,7 +694,7 @@ class Pool:
                 _private(where(sup.project))
                 brief = _wsuper.new_id(os.path.dirname(where(sup.project)))
             except OSError as e:  # the brief is kept and tried again
-                self._tried = time.monotonic() + 1
+                self._tried[sup.tag] = time.monotonic() + 1
                 self._offers.append((sup, text, True))
                 if sup.tag not in self._unnamed:
                     self._unnamed.add(sup.tag)

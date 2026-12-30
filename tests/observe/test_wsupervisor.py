@@ -1596,7 +1596,7 @@ def test_agent_top_gives_each_brief_its_id(hub: _wintop.App) -> None:  # noqa: F
     Path(pool, "ids").unlink()
     Path(pool, "ids").mkdir()
     Path(pool, "ids", _wsuper.brief_id(owned())).touch()  # another window, or an earlier start, has the first one
-    hub.m.pool._tried = 0.0
+    hub.m.pool._tried.clear()
     hub.pump()
     (ask,) = asked(hub)
     assert ask.body == owned(2) and ask.tool == f"START_BRIEF {_wsuper.brief_id(owned(2))}"
@@ -1934,3 +1934,14 @@ def test_a_brief_of_the_supervisor_leaves_the_one_from_the_inbox_waiting(hub: _w
     end(sup, OWN)
     hub.pump()
     assert [a.body for a in asked(hub)] == [BRIEF, owned()]
+
+
+def test_a_brief_without_an_id_holds_up_no_other_supervisor(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    Path(_wpool.where(one.project)).parent.mkdir(parents=True, exist_ok=True)
+    Path(_wpool.where(one.project)).write_text("in the way")  # the pool of its folder cannot be made
+    for s in (one, game):
+        say(hub, s, "write it")
+        end(s, f"```\n{OWN}```\n")
+        hub.pump()
+    assert [a.who for a in asked(hub)] == [game]
