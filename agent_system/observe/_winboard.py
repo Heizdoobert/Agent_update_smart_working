@@ -930,7 +930,7 @@ def _conversation(
     chips = (f" {team(job)} ", ROLE.get(team(job), "comment") + "_chip"), (f" {word} ", (colour.replace("yel", "") or "comment") + "_chip")
     for text, style in (chips[0], (job.model, "model"), chips[1], (_ago(secs) if secs is not None else "", "")):
         if text:
-            head += [(" · ", "comment"), (text, style)]
+            head += [(" ", ""), (text, style)]  # a label sets itself apart: no dot, the row is short
     others = sum(bool(j.needs_you) and j.id != job.id for j in app.everyone())
     right: Line = [(f"  {others} other{'s need' if others > 1 else ' needs'} you", NEEDS + "b")] if others else []
     c.put(y, end - _width(right), right, end)

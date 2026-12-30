@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_hub_sizes import crowd, job, make, own_config  # noqa: F401  (own_config is a fixture)
+from test_hub_sizes import Curses, crowd, job, make, own_config  # noqa: F401  (own_config is a fixture)
 
 from agent_system.observe import _whub, _winboard, _winlive, _wintop, _wintui, _wrole, chat
 
@@ -48,6 +48,46 @@ def test_styles() -> None:
     assert colours["active"] == (p["fg"], p["bg"]) and bool(st["active"] & 1 << 30) == (sys.platform != "win32")  # no bold there: it is another colour
 
 
+@pytest.mark.parametrize("colours", [8, 256])
+def test_labels_are_bold_only_with_enough_colours(colours: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    st = _wintui.theme(Curses(colours))
+    assert {bool(a & Curses.A_BOLD) for name, a in st.items() if "_chip" in name} == {colours >= 256}
+
+
+def test_each_role_has_a_colour_of_its_own() -> None:
+    colours = [_wintui.PALETTE[_wintui.ROLE[name]] for name, _ in _wrole.TEAM.values()]
+    assert len(set(colours)) == len(colours) and _wintui.PALETTE[_wintui.NEEDS] not in colours
+
+
+@pytest.mark.parametrize(
+    ("msg", "asks"),
+    [
+        ("claude #2 needs you", True),
+        ("claude #2 needs you (+1 more)", True),
+        ("a request waits: answer it first", True),
+        ("a request came up: look at it first", True),
+        ("not merged: a session waits for your permission first", True),
+        (_wintop.NEEDS_YOU, True),
+        ("Fix the needs you label: finished", False),
+        ("error: nothing needs you here", False),
+    ],
+)
+def test_the_status_line_is_yellow_only_to_ask(tmp_path: Path, msg: str, asks: bool) -> None:
+    a = make(tmp_path, [])
+    a.v.msg = msg
+    said = [style for y, _, text, style in a.draw(30, 160) if y == 29 and text == msg]
+    assert said == [_wintui.NEEDS if asks else "yel"]
+
+
+def test_of_all_news_the_one_that_needs_you_is_shown(tmp_path: Path) -> None:
+    a = make(tmp_path, [])
+    a._news = lambda: ["task: finished", "claude #2 needs you"]  # type: ignore[method-assign]
+    a._waited = 0.0
+    a.pump()
+    assert a.v.msg == "claude #2 needs you (+1 more)"
+
+
 def _xterm(n: int) -> int:
     """The RGB value of a fixed colour of the 256-colour table."""
     if n >= 232:
@@ -62,7 +102,7 @@ def test_contrast(colours: int, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every text the theme can draw, chips, selected rows and the question box too; frames are lines, not text."""
     monkeypatch.setattr(sys, "platform", "linux")
     st, pairs = _theme(colours)
-    assert len(pairs) < (96 if colours == 256 else 4096)  # `child_colours` has the pairs from 96 up
+    assert len(pairs) < 96  # `child_colours` has the pairs from 96 up
     for name, attribute in st.items():
         if name.split("_")[0] in ("dark", "border"):
             continue

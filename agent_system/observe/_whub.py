@@ -1832,7 +1832,8 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     y, x, width, stop = y + 1, x + 1, width - 2, y + height - 1
     end, gap, on = x + width, int(height >= 27), own["active"]
     tight = height < 14  # what can be chosen needs the rows
-    who: Line = [(f" {TEAM[hub.kind][0]} ", ROLE[TEAM[hub.kind][0]] + "_chip"), ("  on" if on else "  off", "" if on else "comment")]
+    name = SHORT[hub.kind] if width < 28 else TEAM[hub.kind][0]  # the long one would push on/off out
+    who: Line = [(f" {name} ", ROLE[TEAM[hub.kind][0]] + "_chip"), ("  on" if on else "  off", "" if on else "comment")]
     if mine and hub.find:  # here it is on the screen in every window, wherever the list stands
         names = hub.models()
         count = f"  {sum(map(hub._found, names))} of {len(names)}"
@@ -2492,6 +2493,13 @@ def _box_keys(app: Any) -> list[str]:
     return [] if app.picker or app.confirm else ["/ for commands", "@ for files", "Alt+P model", "? for shortcuts"]
 
 
+# the messages that ask the user to act; at the end only, a title or an error text may hold the same words
+_ACT = re.compile(
+    r"needs you( \(\+\d+ more\))?$|^a request (waits|came up): |a brief waits: answer it first$"
+    r"|: a session waits for your permission first$|^it waits for your answer: "
+)
+
+
 def _status(c: wb._Canvas, app: Any) -> None:
     scan, v, y = app.hub.scan, app.v, c.h - 1
     if app.focus:
@@ -2500,7 +2508,7 @@ def _status(c: wb._Canvas, app: Any) -> None:
     queued = app.queued()
     if v.msg or queued:
         room = c.w - 2 - (wid(queued) + 3 if queued else 0)
-        tone = NEEDS if "needs you" in v.msg else "yel"  # what the user has to act on
+        tone = NEEDS if _ACT.search(v.msg) else "yel"  # what the user has to act on
         c.put(y, 1, [(wb._cut(v.msg, room), tone), ("   " if v.msg and queued else "", ""), (queued, "cyan")], c.w - 1)
         return
     bar = ("  │  ", "dark")

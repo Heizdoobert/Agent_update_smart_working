@@ -288,7 +288,8 @@ def theme(curses: Any) -> dict[str, int]:
             st[name + suffix] = pair(colour, bg) | (bold if b else 0)
     for name in ("comment", *(*PALETTE,)[8:]):
         for bg in ("", "_row", "_sel"):
-            st[f"{name}_chip{bg}"] = pair("bg", name) | bold
+            # with 8 colours bold black is dark grey on some consoles
+            st[f"{name}_chip{bg}"] = pair("bg", name) | (bold if curses.COLORS >= 256 else 0)
     st["code"] = pair("fg", "line")
     for name in _ON_GATE:
         st[f"{name}_gate"] = pair(_STYLES[name][0], "gate") | (bold if _STYLES[name][1] else 0)
