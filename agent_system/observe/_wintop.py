@@ -840,6 +840,7 @@ class App(top.App):
         self.help = False  # the shortcuts are on the screen
         self.last_sup = ""  # `tag` of the Supervisor that was on the screen last
         self.confirm: _whub.Confirm | None = None
+        self.wait_seen: tuple[Any, float] = (None, 0.0)  # the waiting brief that was drawn, and since when
         self._entered = 0.0  # the last Enter of any kind, and whether it came alone and not from a held key
         self._single = False
         self._stopping: list[Any] | None = None  # job, id, title, end of the wait, output of `claude stop`
@@ -1448,7 +1449,7 @@ class App(top.App):
         self.confirm = _whub.Confirm(
             [f"Brief {wait.brief} is approved and not sent.", pool.waits_for(self, wait)],
             "Send now",
-            "kept waiting",
+            "nothing changed",
             lambda: wait in pool.waits,
             lambda: pool.send_now(self, wait),
             self._asks(),
@@ -1460,8 +1461,12 @@ class App(top.App):
         """On a row of the board: as if it was chosen with the arrows and Enter."""
         hit = next((i for row, a, b, i in self.v.spots if row == y and a <= x < b), "")
         if hit.startswith("wait:"):
-            if waits := self.m.pool.waits_of(self._in_supervisor()):
-                (self.m.pool.send_now if hit == "wait:send" else self.m.pool.take_back)(self, waits[0])
+            waits, (seen, at) = self.m.pool.waits_of(self._in_supervisor()), self.wait_seen
+            if not waits or waits[0] is not seen or time.monotonic() - at < MIN_SHOWN:  # not the one that was aimed at
+                self.v.msg = "not done: that brief has only just appeared, or is gone. Click again"
+                return
+            self.wait_seen = (None, 0.0)  # the second click of a double click is for no brief
+            (self.m.pool.send_now if hit == "wait:send" else self.m.pool.take_back)(self, seen)
         elif hit.startswith("face:"):  # the tabs of the chat of a role
             self.hub.show_face(int(hit[5:]))
         elif hit == "flow":  # the last row of the roles
@@ -2974,12 +2979,12 @@ class App(top.App):
     def close(self) -> None:
         """End every process started here; curses has ended by now, so this may print. A second Ctrl+C ends them at once."""
         self.usage.close()
-        for w in self.m.pool.waits:
+        for r in sorted(self.m.roots, key=lambda r: r.supervisor):  # they last: a brief that was queued goes back to them
+            r.quit()
+        for w in self.m.pool.waits:  # after that: what was queued is among them
             later = "its file stays in the inbox and is asked for again" if w.folder else "ask the Supervisor again"
             with contextlib.suppress(OSError):
                 print(f"Brief {w.brief} was approved and not sent: {later}")
-        for r in self.m.roots:
-            r.quit()
         self.m.pool.save()
         panes = [p for p in (self.pane, *(post.pane for post in self.posts.values())) if p]
         for p in panes:

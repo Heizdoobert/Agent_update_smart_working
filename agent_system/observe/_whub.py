@@ -1487,6 +1487,8 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
             pipe.append((" ➔ " if c.w >= 90 else "➔", "purple" if i == len(PIPELINE) - 1 else "cyan"))
         pipe += [(name + " ", style), (sign, colour)]
     needs = away + sum(bool(j.needs_you) for j in jobs)
+    # a paused brief stays until the user acts; one with an open request is counted as that
+    needs += sum(not s.asks and any(w.paused for w in app.m.pool.waits_of(s)) for s in open_sups(app))
     pushed = far + sum(bool(getattr(j, "alert", "")) and j.new for j in jobs)
     # sessions that ended their turn and that nobody opened since; the results of helpers are for their lead
     turns = sum(j.new and (wb._own(j) or bool(getattr(j, "turn", ""))) for j in jobs)
@@ -2387,6 +2389,8 @@ def _waiting(c: wb._Canvas, app: Any, r: Rect, waits: Sequence[Any]) -> int:
     """The approved brief that waits, at the bottom of the chat of its Supervisor, with its two choices; the rows used."""
     y, x, height, width = r
     first, send, back = waits[0], "[Send now]", "[Take back]"
+    if app.wait_seen[0] is not first:  # a click counts for this one only, and not at once
+        app.wait_seen = (first, time.monotonic())
     more = f" (+{len(waits) - 1} more)" if len(waits) > 1 else ""
     why = app.m.pool.waits_for(app, first)
     lines: list[Line] = [[(f"◈ APPROVED, NOT SENT · {first.brief}{more}", "goldb_gate")]]

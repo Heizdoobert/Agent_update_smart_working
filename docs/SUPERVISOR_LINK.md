@@ -28,9 +28,14 @@ one for each turn, before the results of the pool. With an idle CoS it is sent a
 - `Send now` sends it into the running turn. `Take back` sends nothing, leaves a note in the Supervisor session and writes an
   inbox brief to the ledger as denied.
 - Esc on the CoS's turn, or a CoS that failed, pauses it: from then on only `Send now` sends it. A paused one holds up no other.
+- A click counts only for the brief that was on the screen for 0.5 s, so a double click acts on one brief.
+- A brief that was sent and for certain not received (the CoS could not start, or gave it back after Esc) waits again as
+  paused, `it was not received`. An inbox brief is asked for again. One whose fate is not known is never sent again.
+- A paused brief counts as `NEED YOU` on the top line.
 - Its author, id, title and the `unconfirmed` mark are set when it is sent, not when it is approved: a pushback of the running
   turn still belongs to the brief before. Sending needs no second approval, but if the approved CoS is closed, or the folder
-  is gone or leads elsewhere, nothing is sent and you are asked to approve again. An inbox file that is gone or changed is not
+  is gone or leads elsewhere, nothing is sent and you are asked to approve again; a changed folder can be approved only once it
+  leads there again. A CoS in a worktree of that folder that agent-top made counts as in it. An inbox file that is gone or changed is not
   sent; a newer file with its id withdraws it.
 - A newer brief of the same Supervisor does not replace it; the box of the newer one says that it still waits. `/cd` in that
   Supervisor's chat is refused, and closing it asks first.

@@ -369,9 +369,7 @@ class Pool:
         self._stamps: dict[str, int] = {}  # pool folder -> its mtime when it was read for those
         self._watched = 0.0
         self.inbox = _wsuper.Inbox()  # reads who the Supervisor is once, now
-        # brief sent, not yet taken: key -> (folder, chief, text, name, `tag` of the Supervisor that wrote it)
-        # folder "" = written by a Supervisor of this window, and only then is there a tag
-        self._flying: dict[str, tuple[str, Live, str, str, str]] = {}
+        self._flying: dict[str, Wait] = {}  # brief sent, not yet taken; an own one has its send time in the key
         self._tried: dict[str, float] = {}  # `tag` -> no id could be made for it: not before this time again
         self._unnamed: set[str] = set()  # `tag` of the Supervisors whose brief waits for an id, so that it is said once
         # of the answers of the Supervisor, not yet asked: (it, the brief or why there is none, is it a brief)
@@ -464,17 +462,27 @@ class Pool:
         except _wsuper.BriefError as e:
             self._offers.append((sup, f"no brief to approve: {e}", False))
 
-    def _fate(self, chief: Live, text: str, what: str) -> None:
+    def _fate(self, app: Any, chief: Live, text: str, what: str) -> None:
         """An event named a message of this Chief of Staff; only that moves a brief out of `_flying`, never how a turn ended."""
-        key = next((k for k, (_, c, t, _, _) in self._flying.items() if c is chief and t == text), "")
+        key = next((k for k, w in self._flying.items() if w.chief is chief and w.text == text), "")
         if not key:
             return
-        folder, _, _, name, by = self._flying.pop(key)
-        if what == "dropped":
+        w = self._flying.pop(key)
+        folder, name, by = w.folder, w.name, w.by
+        if what == "dropped":  # for certain not received; any other end may have been
             if folder:
                 self.inbox.drop(folder, key)
-            else:
+                said = f"Brief {w.brief} was not received: it is asked for again"
+            elif w.sup.closing:  # nobody is left to send it on
                 chief.add(chat.Item("note", f"Brief {name} was not received: ask the Supervisor again", status="fail"))
+                return
+            else:
+                w.paused = "it was not received"
+                self.waits.append(w)
+                self.waits.sort(key=lambda one: one.since)  # in the order of approval
+                said = f"Brief {w.brief} was not received: it is paused, send it on or take it back"
+            w.sup.add(chat.Item("note", said, status="fail"))
+            app.v.msg = said
             return
         if what == "taken":
             chief.brief, chief.brief_by = _wsuper.brief_id(text), by
@@ -753,11 +761,11 @@ class Pool:
             self.inbox.settle()
         except OSError as e:
             self.why = e.strerror or type(e).__name__
-        for key, (folder, chief, _, _, _) in list(self._flying.items()):
-            if chief not in app.m.roots:  # the conversation is gone, with no event any more
+        for key, w in list(self._flying.items()):
+            if w.chief not in app.m.roots:  # the conversation is gone, with no event any more
                 del self._flying[key]
-                if folder:
-                    self.inbox.drop(folder, key)
+                if w.folder:
+                    self.inbox.drop(w.folder, key)
         for folder, chief in _chiefs(app).items():
             # not after Esc or a failure: it goes with the next turn, never again and again
             if self._elsewhere(app, chief) or chief.backend.why or chief.state in ("stopped", "failed"):
@@ -801,7 +809,7 @@ class Pool:
             why = f"THIS ID WAS SENT BEFORE · {why}"
         mark = _wsuper.same(text)
         if mark in _remembered(cwd) or any(
-            _wsuper.same(t) == mark for t in [*(f[2] for f in self._flying.values()), *(w.text for w in self.waits)]
+            _wsuper.same(t) == mark for t in [*(w.text for w in [*self._flying.values(), *self.waits])]
         ):
             why = f"THE SAME TEXT WAS SENT BEFORE · {why}"
         for w in self.waits_of(sup):  # an approval is not taken back by a text that nobody has approved
@@ -886,9 +894,9 @@ class Pool:
         app.v.msg = f"Brief {w.name} approved: it waits for the Chief of Staff, {chief.backend.name} #{chief.n}"
         return ""
 
-    def _send(self, app: Any, w: Wait) -> str:
+    def _send(self, app: Any, w: Wait, note: str = "") -> str:
         """The only way a brief reaches a Chief of Staff; while that one works it enters the running turn. "" = it is on
-        its way, else why it is not."""
+        its way, else why it is not. `note`: for its Supervisor, ahead of anything that says it was not received."""
         chief = w.chief
         assert chief
         if self._elsewhere(app, chief) or chief.backend.why:
@@ -899,10 +907,12 @@ class Pool:
             except OSError as e:
                 return e.strerror or type(e).__name__
         flight = w.key if w.folder else f"{w.key}@{time.monotonic_ns()}"
-        self._flying[flight] = (w.folder, chief, w.text, w.name, w.by)  # before it is sent: a failed start says so at once
-        chief.fate = functools.partial(self._fate, chief)
-        chief.send(w.text, f"[from the Supervisor: {w.name}]\n{w.text}")
+        self._flying[flight] = w  # before it is sent: a failed start says so at once
+        chief.fate = functools.partial(self._fate, app, chief)
         app.v.msg = f"Brief {w.name} approved: sent to the Chief of Staff, {chief.backend.name} #{chief.n}"
+        if note:
+            w.sup.add(chat.Item("note", note))
+        chief.send(w.text, f"[from the Supervisor: {w.name}]\n{w.text}")
         return ""
 
     def waits_of(self, sup: Live | None) -> list[Wait]:
@@ -933,11 +943,12 @@ class Pool:
             return
         if w.folder and not self.inbox.has(w.folder, w.key):
             self._gone(app, w)
-        elif bad := self._send(app, w):
-            app.v.msg = f"not sent: {bad}"
         else:
-            self.waits.remove(w)
-            w.sup.add(chat.Item("note", f"Brief {w.brief} sent to the Chief of Staff"))
+            at = self.waits.index(w)
+            self.waits.remove(w)  # before it is sent: a start that fails puts it back at once
+            if bad := self._send(app, w, f"Brief {w.brief} sent to the Chief of Staff"):
+                self.waits.insert(at, w)  # nothing was sent
+                app.v.msg = f"not sent: {bad}"
 
     def take_back(self, app: Any, w: Wait) -> None:
         """The user withdraws it: nothing is sent, and an inbox brief is never asked for again."""
@@ -967,14 +978,19 @@ class Pool:
         assert chief
         if chief not in app.m.roots or chief.closing:
             why = "the Chief of Staff that you approved is closed"
-        elif not os.path.isdir(w.cwd) or {os.path.realpath(w.cwd), os.path.realpath(chief.cwd)} != {w.real}:
-            why = f"{w.cwd} is gone or leads elsewhere"
+        elif not os.path.isdir(w.cwd) or os.path.realpath(w.cwd) != w.real:
+            why = ""
+        elif where(chief.cwd, True) != where(w.cwd, True):  # one in a worktree of the folder is at home there
+            why = f"the Chief of Staff that you approved no longer works for {w.cwd}"
         else:
             return False
         self.waits.remove(w)
-        said = f"Brief {w.brief} not sent: {why}. Approve it again"
+        if why:
+            said = f"Brief {w.brief} not sent: {why}. Approve it again"
+        else:
+            said = f"Brief {w.brief} not sent: {w.cwd} is gone or leads elsewhere. It cannot be approved until it leads there again"
         w.sup.add(chat.Item("note", said, status="fail"))
-        if chief not in app.m.roots or chief.closing:  # the box names the Chief of Staff of now
+        if why:  # the box names the Chief of Staff of now
             self._hold(app, w.sup, w.text, w.name, w.folder, w.cwd, w.key, again=True)
         else:
             w.sup.ask(dataclasses.replace(w.ask, since=time.monotonic()))
@@ -998,7 +1014,7 @@ class Pool:
                 app.v.msg, changed = said, True
             if not w.paused and not (_at_work(chief) or self._elsewhere(app, chief) or chief.backend.why):
                 self.send_now(app, w)
-                if w in self.waits:  # not sent: the message says why
+                if w in self.waits and not w.paused:  # not sent: the message says why
                     w.paused = app.v.msg
                 changed = True
         return changed

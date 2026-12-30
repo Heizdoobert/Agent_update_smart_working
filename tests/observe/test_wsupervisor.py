@@ -1087,7 +1087,10 @@ def test_a_chief_of_staff_is_started_in_the_folder_of_the_supervisor(hub: _winto
     assert got(hub, cos) == [owned()] and cos.cwd == home and hub.v.cwd == other
 
 
-def test_a_brief_of_the_supervisor_that_is_not_received_is_said(hub: _wintop.App) -> None:  # noqa: F811
+def test_a_brief_of_the_supervisor_that_is_not_received_waits_again(
+    hub: _wintop.App,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cos = add(hub)
     say(hub, cos, "busy now")
     told(hub, OWN)
@@ -1095,8 +1098,20 @@ def test_a_brief_of_the_supervisor_that_is_not_received_is_said(hub: _wintop.App
     send_now(hub)
     assert [p for _, p in cos.waiting] == [owned()]
     cos._unqueue()
-    assert "ask the Supervisor again" in notes(cos) and not hub.m.pool._flying
-    assert not list(Path().glob("unconfirmed-*"))
+    (wait,) = hub.m.pool.waits
+    assert wait.paused == "it was not received" and "was not received" in notes(wait.sup) and not hub.m.pool._flying
+    end(cos, "done")
+    hub.pump()
+    assert owned() not in got(hub, cos)  # only the user sends it on
+    start, cos.proc = cos._start, None
+    monkeypatch.setattr(cos, "_start", lambda: False)  # as with a session that is live in another terminal
+    send_now(hub)  # it cannot start: not received, said at once
+    assert hub.m.pool.waits == [wait] and "not received" in hub.v.msg and not hub.m.pool._flying
+    monkeypatch.setattr(cos, "_start", start)
+    cos.state = "done"
+    send_now(hub)
+    cos.fate(owned(), "unconfirmed")  # it may have been received: it is never sent again
+    assert not hub.m.pool.waits and not hub.m.pool._flying and got(hub, cos).count(owned()) == 1
 
 
 # -- the pushback on the board -------------------------------------------------
@@ -2022,8 +2037,9 @@ def approved(hub: _wintop.App, how: str = "own") -> str:  # noqa: F811
     return text
 
 
-def click(hub: _wintop.App, word: str) -> None:  # noqa: F811
+def click(hub: _wintop.App, word: str, late: float = 1.0) -> None:  # noqa: F811
     hub.draw(24, 80)
+    hub.wait_seen = (hub.wait_seen[0], hub.wait_seen[1] - late)
     y, x = next((y, a) for y, a, _, hit in hub.v.spots if hit == f"wait:{word}")
     press(hub, f"CLICK {y} {x}")
 
@@ -2037,15 +2053,34 @@ def test_approved_briefs_wait_and_go_one_per_turn_in_their_order(hub: _wintop.Ap
     first, second = owned(), owned(2, "START_BRIEF\nsecond\n")
     assert got(hub, cos) == ["the goal", "busy now"] and not cos.waiting and not cos.unread
     assert [w.text for w in hub.m.pool.waits] == [first, second] and not cos.brief  # not its author yet
+    job(hub)  # a result that the Chief of Staff does not have yet
     end(cos, "done")
     hub.pump()
     hub.pump()
-    assert got(hub, cos)[2:] == [first]
+    assert got(hub, cos)[2:] == [first]  # the brief goes before pool results
     taken(hub, cos)
     assert cos.brief == _wsuper.brief_id(first) and cos.brief_by == hub.supervisor().tag  # type: ignore[union-attr]
     end(cos, "done")
     hub.pump()
     assert got(hub, cos)[2:] == [first, second] and not hub.m.pool.waits
+
+
+def test_a_double_click_acts_on_one_brief(hub: _wintop.App) -> None:  # noqa: F811
+    cos = busy_chief(hub)
+    for text in (OWN, "START_BRIEF\nsecond\n"):
+        told(hub, text)
+        choose(hub, "DOWN", "ENTER")
+    hub.enter(hub.supervisor().id)  # type: ignore[union-attr]
+    click(hub, "back")
+    y, x = next((y, a) for y, a, _, hit in hub.v.spots if hit == "wait:back")
+    press(hub, f"CLICK {y} {x}")  # on the old frame
+    assert len(hub.m.pool.waits) == 1
+    click(hub, "back", late=0.0)  # the next brief has only just appeared
+    assert len(hub.m.pool.waits) == 1 and "Click again" in hub.v.msg
+    end(cos, "done")
+    hub.pump()
+    press(hub, f"CLICK {y} {x}")  # it went by itself
+    assert not hub.m.pool.waits and got(hub, cos)[-1] == owned(2, "START_BRIEF\nsecond\n")
 
 
 @linux
@@ -2084,12 +2119,31 @@ def test_an_inbox_brief_that_changed_while_it_waited_is_not_sent(hub: _wintop.Ap
 
 @pytest.mark.parametrize("how", ["own", pytest.param("inbox", marks=linux)])
 @pytest.mark.parametrize("word", ["send", "back"])
-def test_send_now_and_take_back_on_the_screen_of_its_supervisor(hub: _wintop.App, how: str, word: str) -> None:  # noqa: F811
+def test_send_now_and_take_back_on_the_screen_of_its_supervisor(
+    hub: _wintop.App,  # noqa: F811
+    tmp_path: Path,
+    how: str,
+    word: str,
+) -> None:
     cos = busy_chief(hub)
+    one, game = two(hub, tmp_path)
+    say(hub, game, "write it")
+    end(game, "```\nSTART_BRIEF\nof the other\n```\n")
+    hub.pump()
+    choose(hub, "DOWN", "ENTER")  # it starts a Chief of Staff of `game`, which is at work: its own brief waits next
+    (other,) = [r for r in hub.m.roots if r.team and r is not cos]
+    told_ = "START_BRIEF\nfor game\n"
+    say(hub, game, "another")
+    end(game, told_)
+    hub.pump()
+    choose(hub, "DOWN", "ENTER")
+    hub.v.cwd = one.project
+    hub.enter(one.id)
     text = approved(hub, how)
-    hub.enter(hub.supervisor().id)  # type: ignore[union-attr]
+    text = owned(3) if how == "own" else text  # the other two have the first ids
+    hub.enter(one.id)
     click(hub, word)
-    assert not hub.m.pool.waits and not asked(hub)
+    assert [w.sup for w in hub.m.pool.waits] == [game] and not asked(hub)
     assert [p for _, p in cos.waiting] == ([text] if word == "send" else [])  # `Said` cannot steer: it is queued
     if word == "back":
         assert "taken back by you: not sent" in notes(hub.supervisor())  # type: ignore[arg-type]
@@ -2128,6 +2182,8 @@ def test_after_esc_or_a_failure_only_the_user_sends_it(hub: _wintop.App, state: 
     end(cos, "done")
     hub.pump()
     assert text not in got(hub, cos) and hub.m.pool.waits[0].paused
+    hub.enter("")
+    assert "1 NEED YOU" in header_line(hub) and "brief paused" in rows(hub)
     send_now(hub)
     assert got(hub, cos)[-1] == text
 
@@ -2161,7 +2217,8 @@ def test_a_chief_of_staff_or_folder_that_changed_asks_again(hub: _wintop.App, tm
     end(cos, "done")
     hub.pump()
     assert got(hub, cos) == ["the goal", "busy now"] and not hub.m.pool.waits
-    assert [a.body for a in asked(hub)] == [owned()] and "Approve it again" in notes(hub.supervisor())  # type: ignore[arg-type]
+    again = "Approve it again" if what == "closed" else "until it leads there again"
+    assert [a.body for a in asked(hub)] == [owned()] and again in notes(hub.supervisor())  # type: ignore[arg-type]
 
 
 def test_a_newer_brief_leaves_the_approved_one_and_cd_and_close_ask(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
@@ -2180,7 +2237,12 @@ def test_a_newer_brief_leaves_the_approved_one_and_cd_and_close_ask(hub: _wintop
 
 
 @linux
-def test_quitting_says_it_and_a_restart_sends_nothing_by_itself(hub: _wintop.App, capsys: pytest.CaptureFixture[str]) -> None:  # noqa: F811
+def test_quitting_says_it_and_a_restart_sends_nothing_by_itself(
+    hub: _wintop.App,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(_wintop, "EXIT_SECS", 0)  # no process is there to wait for
     cos = busy_chief(hub)
     text = approved(hub, "inbox")
     hub.enter("")
