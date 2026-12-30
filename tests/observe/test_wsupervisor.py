@@ -6,6 +6,7 @@ with a real second uid is not tested here.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -101,6 +102,12 @@ def look(hub: _wintop.App) -> None:  # noqa: F811
     approve(hub)
 
 
+def send_now(hub: _wintop.App) -> None:  # noqa: F811
+    """Approved while the Chief of Staff works, a brief waits; this is the user's "Send now"."""
+    for w in list(hub.m.pool.waits):
+        hub.m.pool.send_now(hub, w)
+
+
 def taken(hub: _wintop.App, conv: _winlive.Live) -> None:  # noqa: F811
     """The CLI echoes what it was prompted with; `Said` has no uids of its own."""
     for text in got(hub, conv):
@@ -136,7 +143,7 @@ def test_supervisor_start_brief_intake(hub: _wintop.App) -> None:  # noqa: F811
     say(hub, cos, "busy now")
     drop(box, "2.md", "START_BRIEF\nsecond\n")
     look(hub)
-    assert [p for _, p in cos.waiting] == ["START_BRIEF\nsecond\n"]  # queued
+    assert not cos.waiting and [w.text for w in hub.m.pool.waits] == ["START_BRIEF\nsecond\n"]  # not into the running turn
 
 
 @linux
@@ -290,11 +297,13 @@ def test_a_ledger_that_cannot_be_read_turns_intake_off(hub: _wintop.App) -> None
 def test_a_folder_named_like_a_brief_leaks_no_fd(hub: _wintop.App) -> None:  # noqa: F811
     box, cos = link(hub), chief(hub)
     (box / "x.md").mkdir(mode=0o755)
-    look(hub)
-    before = len(os.listdir("/proc/self/fd"))
     for _ in range(5):
         look(hub)
-    assert len(os.listdir("/proc/self/fd")) == before
+    held = []  # of the inbox alone: the rest of the process opens and closes its own at any time
+    for fd in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):  # the one of this listing is gone by now
+            held.append(os.readlink(f"/proc/self/fd/{fd}"))
+    assert not [f for f in held if f.startswith(os.path.realpath(box))]
     assert notes(cos).count("x.md refused: it is no regular file") == 1
 
 
@@ -379,6 +388,7 @@ def test_a_brief_that_was_not_received_is_sent_again(hub: _wintop.App, monkeypat
     say(hub, cos, "busy now")
     drop(box)
     look(hub)
+    send_now(hub)
     look(hub)
     queued = [p for _, p in cos.waiting]
     assert queued == [BRIEF]  # once
@@ -392,6 +402,7 @@ def test_a_brief_that_was_not_received_is_sent_again(hub: _wintop.App, monkeypat
         end(cos)
         look(hub)
         assert got(hub, cos) == ["the goal", "busy now"] and not cos.waiting  # not against the Esc
+        assert not hub.m.pool.waits
     monkeypatch.setattr(cos.backend, "steer", lambda conv, text: "")  # `undo` would undo the fixtures too
     say(hub, cos, "go on")
     end(cos)
@@ -411,6 +422,7 @@ def test_a_steered_brief_is_consumed_only_after_it_was_taken(hub: _wintop.App, m
     say(hub, cos, "busy now")
     drop(box)
     look(hub)
+    send_now(hub)
     ledger = Path(_wpool.where(hub.v.cwd)).parent / _wsuper.LEDGER
     cos.finish("done")  # the turn ends, the CLI starts another one for what is unread
     cos.wake()
@@ -431,7 +443,7 @@ def test_two_agent_top_do_not_send_the_same_brief(hub: _wintop.App) -> None:  # 
     first, hub.m.pool = hub.m.pool, _wpool.Pool()  # another one, while the first is alive
     link(hub)
     look(hub)
-    assert len(cos.waiting) == 1 and first.inbox.locks
+    assert len(first.waits) == 1 and not hub.m.pool.waits and first.inbox.locks
 
 
 @linux
@@ -496,6 +508,7 @@ def real(hub: _wintop.App) -> tuple[Path, _winlive.Live, _wclaude.Claude]:  # no
     cos.backend.why = ""  # not "checking"
     drop(box)
     look(hub)
+    send_now(hub)  # into the running turn
     return box, cos, cos.backend  # type: ignore[return-value]
 
 
@@ -1077,15 +1090,31 @@ def test_a_chief_of_staff_is_started_in_the_folder_of_the_supervisor(hub: _winto
     assert got(hub, cos) == [owned()] and cos.cwd == home and hub.v.cwd == other
 
 
-def test_a_brief_of_the_supervisor_that_is_not_received_is_said(hub: _wintop.App) -> None:  # noqa: F811
+def test_a_brief_of_the_supervisor_that_is_not_received_waits_again(
+    hub: _wintop.App,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cos = add(hub)
     say(hub, cos, "busy now")
     told(hub, OWN)
     choose(hub, "DOWN", "ENTER")
+    send_now(hub)
     assert [p for _, p in cos.waiting] == [owned()]
     cos._unqueue()
-    assert "ask the Supervisor again" in notes(cos) and not hub.m.pool._flying
-    assert not list(Path().glob("unconfirmed-*"))
+    (wait,) = hub.m.pool.waits
+    assert wait.paused == "it was not received" and "was not received" in notes(wait.sup) and not hub.m.pool._flying
+    end(cos, "done")
+    hub.pump()
+    assert owned() not in got(hub, cos)  # only the user sends it on
+    start, cos.proc = cos._start, None
+    monkeypatch.setattr(cos, "_start", lambda: False)  # as with a session that is live in another terminal
+    send_now(hub)  # it cannot start: not received, said at once
+    assert hub.m.pool.waits == [wait] and "not received" in hub.v.msg and not hub.m.pool._flying
+    monkeypatch.setattr(cos, "_start", start)
+    cos.state = "done"
+    send_now(hub)
+    cos.fate(owned(), "unconfirmed")  # it may have been received: it is never sent again
+    assert not hub.m.pool.waits and not hub.m.pool._flying and got(hub, cos).count(owned()) == 1
 
 
 # -- the pushback on the board -------------------------------------------------
@@ -1992,3 +2021,240 @@ def test_the_top_line_counts_a_pushback_of_another_folder(hub: _wintop.App, tmp_
     hub.enter("")
     hub.pump()
     assert "1 PUSHBACK" in header_line(hub)
+
+
+# -- a brief approved while the Chief of Staff works ---------------------------
+
+
+def busy_chief(hub: _wintop.App) -> _winlive.Live:  # noqa: F811
+    cos = chief(hub)
+    say(hub, cos, "busy now")
+    return cos
+
+
+def approved(hub: _wintop.App, how: str = "own") -> str:  # noqa: F811
+    """A brief of that kind, approved by the keys; its text."""
+    text = offer(hub, how)
+    choose(hub, "DOWN", "ENTER")
+    assert not asked(hub), hub.v.msg
+    return text
+
+
+def click(hub: _wintop.App, word: str, late: float = 1.0) -> None:  # noqa: F811
+    hub.draw(24, 80)
+    hub.wait_seen = (hub.wait_seen[0], hub.wait_seen[1] - late)
+    y, x = next((y, a) for y, a, _, hit in hub.v.spots if hit == f"wait:{word}")
+    press(hub, f"CLICK {y} {x}")
+
+
+def test_approved_briefs_wait_and_go_one_per_turn_in_their_order(hub: _wintop.App) -> None:  # noqa: F811
+    cos = busy_chief(hub)
+    told(hub, OWN)
+    choose(hub, "DOWN", "ENTER")
+    told(hub, "START_BRIEF\nsecond\n")
+    choose(hub, "DOWN", "ENTER")
+    first, second = owned(), owned(2, "START_BRIEF\nsecond\n")
+    assert got(hub, cos) == ["the goal", "busy now"] and not cos.waiting and not cos.unread
+    assert [w.text for w in hub.m.pool.waits] == [first, second] and not cos.brief  # not its author yet
+    job(hub)  # a result that the Chief of Staff does not have yet
+    end(cos, "done")
+    hub.pump()
+    hub.pump()
+    assert got(hub, cos)[2:] == [first]  # the brief goes before pool results
+    taken(hub, cos)
+    assert cos.brief == _wsuper.brief_id(first) and cos.brief_by == hub.supervisor().tag  # type: ignore[union-attr]
+    end(cos, "done")
+    hub.pump()
+    assert got(hub, cos)[2:] == [first, second] and not hub.m.pool.waits
+
+
+def test_a_double_click_acts_on_one_brief(hub: _wintop.App) -> None:  # noqa: F811
+    cos = busy_chief(hub)
+    for text in (OWN, "START_BRIEF\nsecond\n"):
+        told(hub, text)
+        choose(hub, "DOWN", "ENTER")
+    hub.enter(hub.supervisor().id)  # type: ignore[union-attr]
+    click(hub, "back")
+    y, x = next((y, a) for y, a, _, hit in hub.v.spots if hit == "wait:back")
+    press(hub, f"CLICK {y} {x}")  # on the old frame
+    assert len(hub.m.pool.waits) == 1
+    click(hub, "back", late=0.0)  # the next brief has only just appeared
+    assert len(hub.m.pool.waits) == 1 and "Click again" in hub.v.msg
+    end(cos, "done")
+    hub.pump()
+    press(hub, f"CLICK {y} {x}")  # it went by itself
+    assert not hub.m.pool.waits and got(hub, cos)[-1] == owned(2, "START_BRIEF\nsecond\n")
+
+
+@linux
+def test_an_inbox_brief_is_marked_only_when_it_is_really_sent(hub: _wintop.App) -> None:  # noqa: F811
+    cos = busy_chief(hub)
+    text = approved(hub, "inbox")
+    look(hub)
+    assert not marks(hub) and not ledger(hub) and not asked(hub)  # not asked a second time either
+    end(cos, "done")
+    hub.pump()
+    assert got(hub, cos)[-1] == text and marks(hub)
+    taken(hub, cos)
+    assert ledger(hub).count("\n") == 1 and not marks(hub)
+
+
+@linux
+@pytest.mark.parametrize("change", ["removed", "newer"])
+def test_an_inbox_brief_that_changed_while_it_waited_is_not_sent(hub: _wintop.App, change: str) -> None:  # noqa: F811
+    cos = busy_chief(hub)
+    box = link(hub)
+    drop(box, text=OWN)
+    peek(hub)
+    choose(hub, "DOWN", "ENTER")
+    assert hub.m.pool.waits
+    if change == "removed":
+        (box / "1.md").unlink()
+    else:
+        drop(box, "2.md", OWN + "again\n")
+        peek(hub)
+        assert not hub.m.pool.waits and ledger(hub).count("\n") == 1  # withdrawn at once
+    end(cos, "done")
+    hub.pump()
+    assert got(hub, cos) == ["the goal", "busy now"] and not hub.m.pool.waits
+    assert ("gone or was changed" if change == "removed" else "a newer file has that id") in notes(hub.supervisor())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("how", ["own", pytest.param("inbox", marks=linux)])
+@pytest.mark.parametrize("word", ["send", "back"])
+def test_send_now_and_take_back_on_the_screen_of_its_supervisor(
+    hub: _wintop.App,  # noqa: F811
+    tmp_path: Path,
+    how: str,
+    word: str,
+) -> None:
+    cos = busy_chief(hub)
+    one, game = two(hub, tmp_path)
+    say(hub, game, "write it")
+    end(game, "```\nSTART_BRIEF\nof the other\n```\n")
+    hub.pump()
+    choose(hub, "DOWN", "ENTER")  # it starts a Chief of Staff of `game`, which is at work: its own brief waits next
+    (other,) = [r for r in hub.m.roots if r.team and r is not cos]
+    told_ = "START_BRIEF\nfor game\n"
+    say(hub, game, "another")
+    end(game, told_)
+    hub.pump()
+    choose(hub, "DOWN", "ENTER")
+    hub.v.cwd = one.project
+    hub.enter(one.id)
+    text = approved(hub, how)
+    text = owned(3) if how == "own" else text  # the other two have the first ids
+    hub.enter(one.id)
+    click(hub, word)
+    assert [w.sup for w in hub.m.pool.waits] == [game] and not asked(hub)
+    assert [p for _, p in cos.waiting] == ([text] if word == "send" else [])  # `Said` cannot steer: it is queued
+    if word == "back":
+        assert "taken back by you: not sent" in notes(hub.supervisor())  # type: ignore[arg-type]
+        if how == "inbox":
+            assert ledger(hub).count("\n") == 1 and not hub.m.pool.inbox.locks
+
+
+def test_enter_on_an_empty_line_chooses_for_a_waiting_brief(hub: _wintop.App) -> None:  # noqa: F811
+    cos = busy_chief(hub)
+    text = approved(hub)
+    hub.enter(hub.supervisor().id)  # type: ignore[union-attr]
+    hub._entered = 0.0
+    press(hub, "\r")
+    assert hub.confirm and hub.confirm.keep == "Keep it waiting"
+    hub.draw(24, 80)
+    hub.confirm.since -= 1.0
+    press(hub, "DOWN")
+    hub.draw(24, 80)
+    hub.confirm.since -= 1.0
+    hub._entered = 0.0
+    press(hub, "\r")
+    assert [p for _, p in cos.waiting] == [text] and not hub.m.pool.waits
+
+
+@pytest.mark.parametrize("state", ["stopped", "failed"])
+def test_after_esc_or_a_failure_only_the_user_sends_it(hub: _wintop.App, state: str) -> None:  # noqa: F811
+    cos = busy_chief(hub)
+    text = approved(hub)
+    if state == "stopped":
+        cos.stop_at = time.monotonic() + 9  # Esc: the turn has not ended yet
+        hub.pump()
+        assert hub.m.pool.waits[0].paused
+    end(cos, "", "boom" if state == "failed" else "")
+    hub.pump()
+    say(hub, cos, "go on")
+    end(cos, "done")
+    hub.pump()
+    assert text not in got(hub, cos) and hub.m.pool.waits[0].paused
+    hub.enter("")
+    assert "1 NEED YOU" in header_line(hub) and "brief paused" in rows(hub)
+    send_now(hub)
+    assert got(hub, cos)[-1] == text
+
+
+def test_it_waits_for_background_sub_agents_and_says_so(hub: _wintop.App) -> None:  # noqa: F811
+    cos = busy_chief(hub)
+    kid = cos.kid("k1", role="builder")
+    kid.wake()
+    end(cos, "started them")
+    text = approved(hub)
+    assert "sub-agent builder" in hub.m.pool.waits_for(hub, hub.m.pool.waits[0])
+    kid.end()
+    hub.pump()
+    assert got(hub, cos)[-1] == text
+
+
+@pytest.mark.parametrize("what", ["closed", "moved"])
+def test_a_chief_of_staff_or_folder_that_changed_asks_again(hub: _wintop.App, tmp_path: Path, what: str) -> None:  # noqa: F811
+    real_, other = tmp_path / "real", tmp_path / "other"
+    real_.mkdir()
+    other.mkdir()
+    (tmp_path / "work").symlink_to(real_)
+    hub.v.cwd = str(tmp_path / "work")
+    cos = busy_chief(hub)
+    approved(hub)
+    if what == "closed":
+        cos.closing = True
+    else:
+        (tmp_path / "work").unlink()
+        (tmp_path / "work").symlink_to(other)
+    end(cos, "done")
+    hub.pump()
+    assert got(hub, cos) == ["the goal", "busy now"] and not hub.m.pool.waits
+    again = "Approve it again" if what == "closed" else "until it leads there again"
+    assert [a.body for a in asked(hub)] == [owned()] and again in notes(hub.supervisor())  # type: ignore[arg-type]
+
+
+def test_a_newer_brief_leaves_the_approved_one_and_cd_and_close_ask(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    cos = busy_chief(hub)
+    approved(hub)
+    sup = told(hub, "START_BRIEF\nsecond\n")
+    assert len(hub.m.pool.waits) == 1 and "IS APPROVED AND STILL WAITS" in asked(hub)[0].why
+    choose(hub, "ENTER")  # Deny the newer one
+    was = sup.project
+    say(hub, sup, f"/cd {another(hub, tmp_path)}")
+    assert sup.project == was and "send it or take it back" in hub.v.msg
+    hub.close_sup(sup)
+    assert hub.confirm and not sup.closing
+    hub.confirm.run()
+    assert sup.closing and not hub.m.pool.waits and got(hub, cos) == ["the goal", "busy now"]
+
+
+@linux
+def test_quitting_says_it_and_a_restart_sends_nothing_by_itself(
+    hub: _wintop.App,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(_wintop, "EXIT_SECS", 0)  # no process is there to wait for
+    cos = busy_chief(hub)
+    text = approved(hub, "inbox")
+    hub.enter("")
+    press(hub, "CANCEL")
+    assert "an approved brief that waits is not sent" in hub.v.msg
+    hub.close()
+    assert "was approved and not sent" in capsys.readouterr().out
+    quit_(hub)
+    hub.m.roots.clear()
+    cos = chief(hub)
+    peek(hub)
+    assert text not in got(hub, cos) and [a.body for a in asked(hub)] == [text]  # asked anew
