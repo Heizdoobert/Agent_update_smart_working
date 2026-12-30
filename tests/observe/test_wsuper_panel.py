@@ -194,3 +194,23 @@ def test_alt_p_for_a_closed_supervisor_opens_no_other(hub: _wintop.App, tmp_path
     hub.hub.of_sup = "gone"
     hub._tune()
     assert not hub.picker
+
+
+def test_alt_p_with_no_supervisor_yet_makes_one(hub: _wintop.App) -> None:  # noqa: F811
+    claude = hub.m.backends["claude"] = _wclaude.Claude()  # type: ignore[assignment]
+    claude.why = ""
+    hub.hub.area, hub.hub.sup_at = "supervisor", ""
+    hub._tune()
+    assert hub.picker and len(_wsupers.load()[0]) == 1
+
+
+def test_clicks_on_the_model_heading_choose_nothing(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = added(hub, tmp_path)
+    press(hub, "RIGHT")
+    hub.hub._look_for("h")
+    screen(hub, 44, 160)
+    y, x = next((row, a) for row, a, _, hit in hub.v.spots if hit == "bind:find:")
+    for _ in range(3):
+        hub._click(y, x)
+        screen(hub, 44, 160)
+    assert [e.get("model", "") for e in _wsupers.load()[0]] == [""] and sup.proc is None

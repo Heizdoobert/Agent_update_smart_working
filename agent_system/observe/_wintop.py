@@ -1859,7 +1859,7 @@ class App(top.App):
         if self.hub.bound is not None and not v.chat:  # its row, or BINDING for it
             if self.hub.bound == _whub.ADD:
                 v.msg = "Enter adds a Supervisor: Alt+P on its row then"
-            elif sup := self.hub.bound_sup():
+            elif sup := self.hub.bound_sup() or (None if self.hub.bound else self.supervisor()):
                 self._tune_conv(sup)
             return
         if self.hub.chatting and not v.chat:

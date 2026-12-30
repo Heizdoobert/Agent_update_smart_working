@@ -1973,7 +1973,7 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         if kind == "find":
             at = len(lines) if me else at
             lines.append(([("MODEL", "comment"), ("" if hub.find else "  type to search", "cyan" + bg)], bg))
-            if hub.find and me:
+            if hub.find and me and not any(map(hub._found, hub.models())):
                 lines.append(([("  none found, Esc clears", "comment")], ""))
                 at += 1
         elif kind in ("platform", "model", "effort"):
