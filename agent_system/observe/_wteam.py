@@ -408,7 +408,7 @@ def egg_hook(mode: str = "") -> dict[str, Any]:
     hook = {"type": "command", "command": sys.executable, "args": ["-I", "-c", EGG, root, *([mode] if mode else [])]}
     hooks = {"PreToolUse": [{"matcher": f"Agent|SendMessage|mcp__{SERVER}__.*", "hooks": [{**hook, "timeout": EGG_SECS + 60}]}]}
     if mode:
-        hooks["SubagentStop"] = [{"matcher": "", "hooks": [{**hook, "timeout": 15}]}]
+        hooks["SubagentStop"] = [{"matcher": "", "hooks": [{**hook, "timeout": 60}]}]
     return {"hooks": hooks}
 
 
