@@ -145,6 +145,8 @@ The table is for roles on Claude. Codex and OpenCode have other limits: see [Rol
 
 ## agent-top (terminal dashboard)
 
+Supervisor briefs, approval and setup: [docs/SUPERVISOR_LINK.md](docs/SUPERVISOR_LINK.md).
+
 One window, the AGENT HUB, shows the agents that are live on this computer. You can open a session, talk to it, answer its questions and start new ones. It runs on Linux and Windows and needs a terminal of at least 60x14 characters.
 
 ```bash

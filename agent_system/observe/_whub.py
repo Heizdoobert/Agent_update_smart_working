@@ -1520,6 +1520,14 @@ def _platforms(c: wb._Canvas, hub: Hub, r: Rect, gap: int) -> int:
     return y - at
 
 
+def _sup_choice(sup: Any) -> tuple[str, str]:
+    """(model, effort) of the Supervisor; with none open, what one would start with."""
+    if sup:
+        return wb.model_of(sup), sup.effort
+    kept = _wteam.chosen()
+    return wb.short_model(kept["model"]), kept["effort"]
+
+
 def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) -> int:
     """The Supervisor, outside the team, above the roles; the rows used. A low window cuts it before a role."""
     y, x, height, width = r
@@ -1560,7 +1568,7 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
         end - len(tag) - 1,
     )
     c.put(y, end - len(tag) - 1, [(tag, "comment" + bg)], end)
-    model, effort = wb.model_of(sup), sup.effort if sup else ""
+    model, effort = _sup_choice(sup)
     folder = _wpool.cos_folder(app, app.v.cwd)
     if per == 3:
         below = [wb.setup_of(model, effort), wb.tail(folder, width - 4)]
@@ -2383,7 +2391,7 @@ def _hints(app: Any) -> Line:
         does = "" if entry[0] == "find" else "[Enter] Start it" if starts else "[Enter] Change"
         keys = {
             "platforms": ["[↑↓] Choose", act, "[→] Back to the list"],
-            "supervisor": ["[↑↓] Choose", "[Enter] Open", "[Esc] Back to the list"],
+            "supervisor": ["Alt+P model", "[↑↓] Choose", "[Enter] Open", "[Esc] Back to the list"],
             "roles": ["[↑↓] Choose", "[→] BINDING: model, prompt", "[Esc] Back to the list"],
             "tabs": ["[←→] View", "[↓] Into it"],
             "binding": ["[↑↓] Choose", does, "[Esc] Clear the search" if hub.find else "[Esc] Back"],
@@ -2531,7 +2539,7 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
         elif sup:
             state = [(f"● {sup.backend.name} #{sup.n} {sup.state}", "")]
         rows.append((sup.id if sup else "", [("SUPERVISOR ", "purpleb"), *state]))
-        setup = wb.setup_of(wb.model_of(sup), sup.effort if sup else "")
+        setup = wb.setup_of(*_sup_choice(sup))
         folder = wb.tail(_wpool.cos_folder(app, app.v.cwd), width - wid(setup) - 5)
         rows.append((sup.id if sup else "", [(f"  {setup} · {folder}", "comment")]))
     held = [ask for root in roots for ask in root.asks if ask.held]
