@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 HEAD_END = "[STATIC HEAD END - CẤM SỬA ĐỔI PHÍA TRÊN DÒNG NÀY]"
-TAIL_START = "[DYNAMIC TAIL - EGGBOT NỐI SKILL, DỮ LIỆU BỂ VÀ TRACE_FOOTER VÀO DƯỚI DÒNG NÀY]"
+TAIL_START = "[DYNAMIC TAIL - EGGBOT NỐI SKILL VÀ TRACE_FOOTER VÀO DƯỚI DÒNG NÀY]"
 HUB = Path(__file__).resolve().parents[2] / "skill_hub"
 SKILL_LINES = 49
 SKILL_CHARS = 4000

@@ -161,7 +161,7 @@ def run(kind: str, r: dict[str, Any], brief: str, job: Job, beat: Any) -> tuple[
     return f"{head}\n\n{said}", True
 
 
-def main(raw: str) -> int:
+def main(raw: str, *_: str) -> int:  # an agent-top from before an update passes one argument more
     roles: dict[str, Any] = json.loads(raw)
     lock, jobs = threading.Lock(), dict[Any, Job]()
 

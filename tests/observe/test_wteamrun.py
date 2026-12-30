@@ -257,3 +257,8 @@ def _alive(pid: int) -> bool:
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
         return str(pid) in out
     return Path(f"/proc/{pid}").exists()
+
+
+def test_an_agent_top_from_before_an_update_still_starts_the_server() -> None:
+    done = subprocess.run([sys.executable, "-c", _wteam.BOOT, str(Path(__file__).parents[2]), "{}", "pool-folder"], input=b"", capture_output=True)
+    assert (done.returncode, done.stderr) == (0, b"")

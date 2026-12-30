@@ -11,7 +11,7 @@ from agent_system.observe import _wtail
 from agent_system.observe._wtail import ForgedText, SkillError, TailOverflow
 
 END = "[STATIC HEAD END - CẤM SỬA ĐỔI PHÍA TRÊN DÒNG NÀY]"
-TAIL = "[DYNAMIC TAIL - EGGBOT NỐI SKILL, DỮ LIỆU BỂ VÀ TRACE_FOOTER VÀO DƯỚI DÒNG NÀY]"
+TAIL = "[DYNAMIC TAIL - EGGBOT NỐI SKILL VÀ TRACE_FOOTER VÀO DƯỚI DÒNG NÀY]"
 HEAD = "Do the job.\r\nKeep  this.   \n\n"
 SEPARATORS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 

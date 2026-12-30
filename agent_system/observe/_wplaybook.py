@@ -80,7 +80,7 @@ ROLES: dict[str, Role] = {
         "opus",
         "Reviews a change or a plan and tries to break it. Read-only.",
         "Look for what is wrong, risky or not needed, measured against the stated goal. Use the shell only for commands that change "
-        "nothing, such as git diff. Return the findings that matter, each with path:line and how it fails. Your verdict is "
+        "nothing, such as git diff or tests. Return the findings that matter, each with path:line and how it fails. Your verdict is "
         "pass if nothing must be mended, findings if something must, failed only if you could not review. No findings is a valid result.",
         (*READ, *SHELL),
     ),

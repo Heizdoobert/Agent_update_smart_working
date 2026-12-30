@@ -410,8 +410,17 @@ def egg_hook(mode: str = "") -> dict[str, Any]:
     return {"hooks": hooks}
 
 
+# team.json keeps the whole prompt of a saved team, so an old "pass or fail" in it needs this after it
+REVIEW = (
+    "\nFor your review, whatever is said above: pass = nothing must be mended, findings = faults that must be mended, "
+    "failed = you could not do the job."
+)
+
+
 def _protocol(kind: str) -> str:
-    return SHORT_REPORT if kind == "eggbot" else PROTOCOL + SHORT_REPORT + VERDICT
+    if kind == "eggbot":
+        return SHORT_REPORT
+    return PROTOCOL + SHORT_REPORT + VERDICT + (REVIEW if kind == "reviewer" else "")
 
 
 def duty(cfg: Config, kind: str) -> Duty:
@@ -484,7 +493,7 @@ def brief(cfg: Config, pool: str = "") -> str:
         "researcher": "does the research tasks.",
         "builder": "does the build tasks, one agent per task.",
         "reviewer": "checks the result. Give it the goal, the branch or paths and the checks, not the words of the author. "
-        "If it fails, hand the findings back: each one is mended or turned down with a reason. Then have the result "
+        "If it has findings, hand them back: each one is mended or turned down with a reason. Then have the result "
         "checked again; if a disagreement stays, ask the user.",
     }
     flow = [f"{k} {text}" for k, text in steps.items() if k in on]
