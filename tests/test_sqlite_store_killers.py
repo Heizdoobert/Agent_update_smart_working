@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,7 +26,8 @@ def store(tmp_path: Path) -> SQLiteStore:
 @pytest.fixture
 def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     recorded: list[float] = []
-    monkeypatch.setattr(mod.time, "sleep", lambda s: recorded.append(s))
+    # the name in the store's module only: `mod.time.sleep` is the sleep of every thread in the process
+    monkeypatch.setattr(mod, "time", SimpleNamespace(sleep=recorded.append))
     return recorded
 
 
