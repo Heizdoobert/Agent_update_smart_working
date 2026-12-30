@@ -466,6 +466,8 @@ class Model(top.Model):
     def _conv_job(self, c: chat.Conv, clock: float) -> Job:
         root = c.root if isinstance(c, Kid) else cast(Live, c)
         state = _WORDS.get(c.state, c.state)
+        if state == "done" and c.busy:  # the turn of a lead has ended, not its work
+            state = "running"
         tools = [i for i in c.items if i.kind == "tool"]
         last = [(i.name, _detail(i.inp[:2000])) for i in tools[-20:]]
         desc = c.desc if isinstance(c, Kid) else c.title
@@ -542,6 +544,12 @@ class Model(top.Model):
             return "waiting for your answer"
         if any(k.next is c and k.state == "running" for k in root.kids.values()):
             return "waiting for Dr. Eggbot"
+        if c is root and c.state != "running":  # it may have asked the user something: that must show while helpers go on
+            n = root.helpers
+            said = next((i.text for i in reversed(c.items) if i.kind == "text" and i.text.strip()), "")
+            last = chat.clean(said.strip().rsplit("\n", 1)[-1])
+            also = f", {n} helper{'s' if n > 1 else ''} still running" if n else ""  # none: its report is about to be read
+            return f"turn ended{also}" + (f": {last}" if last else "")
         helpers = sum(k.state == "running" and k.parent is c for k in root.kids.values())
         if helpers and (not running or running[-1].name.lower() in ("agent", "task")):
             return f"waiting for {helpers} helper{'s' if helpers > 1 else ''}"
@@ -1273,7 +1281,7 @@ class App(top.App):
             v.todos = not v.todos
         elif k == "LEFT" and v.chat and not v.buf:  # as `claude attach` does; what runs there goes on
             self.enter("")
-        elif k == "ESC" and v.chat and (self._asks_here() or getattr(self._target(), "state", "") == "running"):
+        elif k == "ESC" and v.chat and (self._asks_here() or getattr(self._target(), "busy", False)):
             self._stop()
         elif k == "ESC" and not v.buf and (post := self._post_here()) and not post.pane:
             del self.posts[post.sid.lower()]
@@ -1321,7 +1329,7 @@ class App(top.App):
         if self.help or self.picker or self.bar.state:
             self.help, self.picker, self.bar.state = False, None, ""
         elif k == "CANCEL" and not self.team:
-            if v.chat and (self._asks_here() or getattr(self._target(), "state", "") == "running"):
+            if v.chat and (self._asks_here() or getattr(self._target(), "busy", False)):
                 self._stop()
                 did = f"{v.msg} "
             elif v.buf:
@@ -2515,7 +2523,7 @@ class App(top.App):
         elif root:
             if why := self.one_brief(job.conv if job else None):
                 v.msg = f"view only: {why}"
-            elif root.state == "running":
+            elif root.busy:
                 v.msg = "still running: stop it with Esc before opening it in the real CLI"
             elif not root.sid and not _whub.blank(root):
                 v.msg = "this conversation has no session id: Enter in PLATFORMS opens a new one"
@@ -2585,7 +2593,7 @@ class App(top.App):
         if why := root.backend.no_window(root):
             v.msg = why
             return
-        if root.state == "running":
+        if root.busy:
             v.msg = f"/{command} opens {name} itself: wait for the turn to end or stop it with Esc, then press Enter again"
             return
         if root not in self.m.roots:

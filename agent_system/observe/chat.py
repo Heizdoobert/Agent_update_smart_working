@@ -254,6 +254,11 @@ class Conv:
 
     # -- process --
 
+    @property
+    def busy(self) -> bool:
+        """Work goes on; of a lead also while only its sub-agents run (`_winlive.Live`)."""
+        return self.state == "running"
+
     def send(self, prompt: str) -> bool:
         if self.state == "running":
             return False

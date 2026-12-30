@@ -54,6 +54,11 @@ def test_the_hook_keeps_the_request_and_adds_what_eggbot_wrote(monkeypatch: Any,
     [
         ("builder", "Check line 5.", "code-mutation"),
         ("worker", "Check line 5.", "code-mutation"),
+        ("worker-sonnet", "Check line 5.", "code-mutation"),
+        ("worker-opus", "Check line 5.", None),
+        ("worker-haiku", "Check line 5.", None),
+        ("worker-opus", "SKILL: deep-recon\nCheck line 5.", "deep-recon"),
+        ("worker-haiku", "SKILL: code-mutation\nCheck line 5.", "code-mutation"),
         ("worker-sonnet", "SKILL: none\nCheck line 5.", None),
         ("researcher", "Check line 5.", "deep-recon"),
         ("reviewer", "Check line 5.", "review-gate"),
@@ -71,6 +76,10 @@ def test_the_skill_of_the_job_goes_below_the_marker(monkeypatch: Any, role: str,
     assert ok and head == f"{BRIEF}\n\n<eggbot>\n{EGG_HEAD}\n{_wtail.HEAD_END}\n"
     body = (_wtail.HUB / f"{skill}.md").read_text(encoding="utf-8") if skill else ""
     assert tail.startswith(f"{body}Check line 5.\n[TRACE_FOOTER]\nskill: {skill or 'none'}\n")
+
+
+def test_eggbot_is_told_to_add_no_limit_of_his_own() -> None:
+    assert "at most 120 words" in _wegg.TASK and "State no limit, budget" in _wegg.TASK
 
 
 def test_a_default_skill_that_is_not_in_the_hub_is_left_out(monkeypatch: Any, tmp_path: Path) -> None:

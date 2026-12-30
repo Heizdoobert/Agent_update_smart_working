@@ -471,7 +471,7 @@ class Claude(_winlive.Driver):
             it.text = (it.text + ev["delta"]["text"])[-chat.CONV_CAP :]
 
     def _woke(self, conv: _winlive.Live) -> None:
-        if not conv.leaving:
+        if not conv.leaving or conv.hang_up_at:
             conv.wake()
 
     def _agent(self, conv: _winlive.Live, d: dict[str, Any]) -> chat.Conv:
@@ -617,7 +617,11 @@ class Claude(_winlive.Driver):
             if task and state and task.state == "running":
                 task.state, task.ended = state, time.time()
                 self.peek(conv, task)  # now, while there is a process that can be asked
+                if conv.halted and task.kind == "shell" and state != "stopped":  # the turn for it is ended at once (`Live.wake`)
+                    conv.add(chat.Item("note", f"a command in the background has ended, ask for its result: {task.what}", status="hint"))
             if kid and state:
+                if kid.state == "running":
+                    conv.kid_ended()
                 kid.end(state, str(patch.get("error") or "") if state == "failed" else "")
 
     def _started(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
@@ -644,7 +648,7 @@ class Claude(_winlive.Driver):
                 if getattr(c, "model", "") == model and isinstance(use.get("contextWindow"), int):
                     c.window = use["contextWindow"]
         self._taken(conv, d.get("user_message_uuids") or [])
-        own = (d.get("origin") or {}).get("kind") != "task-notification"
+        own = (d.get("origin") or {}).get("kind") not in ("task-notification", "peer")  # "peer": the report of a sub-agent
         if not own and (conv.mem.get("user") or conv.mem.get("cmd")) and not conv.stop_at:
             return  # what the user sent is still to be answered
         conv.mem["user"] = None
