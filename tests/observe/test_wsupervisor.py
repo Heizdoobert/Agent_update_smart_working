@@ -1060,13 +1060,13 @@ def test_approve_starts_a_chief_of_staff_with_the_brief_alone(hub: _wintop.App) 
     assert got(hub, cos) == [OWN] and hub.v.target == sup.id and not asked(hub)
 
 
-def test_no_chief_of_staff_is_started_in_another_folder(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+def test_a_chief_of_staff_is_started_in_the_folder_of_the_supervisor(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    # was: refused with "/cd there". The Supervisor is bound to its folder, so where the window is does not matter.
     told(hub, OWN)
-    other = tmp_path / "other"
-    other.mkdir()
-    hub.v.cwd = str(other)
+    home, other = hub.v.cwd, another(hub, tmp_path)
     choose(hub, "DOWN", "ENTER")
-    assert [a.body for a in asked(hub)] == [OWN] and not [r for r in hub.m.roots if r.team] and "/cd" in hub.v.msg
+    (cos,) = [r for r in hub.m.roots if r.team]
+    assert got(hub, cos) == [OWN] and cos.cwd == home and hub.v.cwd == other
 
 
 def test_a_brief_of_the_supervisor_that_is_not_received_is_said(hub: _wintop.App) -> None:  # noqa: F811
@@ -1320,3 +1320,219 @@ def test_a_low_window_cuts_the_supervisor_before_a_role(hub: _wintop.App) -> Non
     assert seen == set(_whub.KINDS)
     hub.hub.area = "supervisor"
     assert "○ not open" in top.plain(hub.draw(14, 160), 14, 160)  # it has the keys
+
+
+# -- the Supervisor is no role of the team, and it keeps its folder ------------
+
+
+def another(hub: _wintop.App, tmp_path: Path, name: str = "other") -> str:  # noqa: F811
+    """The window is now in another folder."""
+    folder = tmp_path / name
+    folder.mkdir(exist_ok=True)
+    hub.v.cwd = str(folder)
+    return str(folder)
+
+
+def send(hub: _wintop.App, text: str) -> None:  # noqa: F811
+    hub.v.buf, hub.v.pos = text, len(text)
+    hub.send()
+
+
+def said(conv: _winlive.Live) -> list[str]:
+    return [i.text for i in conv.items if i.kind == "user"] + [shown for shown, _ in conv.waiting]
+
+
+def header_line(hub: _wintop.App) -> str:  # noqa: F811
+    return top.plain(hub.draw(45, 160), 45, 160)
+
+
+@pytest.mark.parametrize("first", ["fix the login bug", "review the plan", "hello"])
+def test_the_supervisor_has_a_heading_of_its_own(hub: _wintop.App, first: str) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    say(hub, sup, first)
+    jobs = hub.everyone()
+    assert [j.group for j in jobs if j.conv is sup] == ["Supervisor"]
+    assert {_whub.state_of(kind, jobs) for kind in _whub.KINDS} == {"idle"}
+    rows = _winboard._role_rows(hub, hub.jobs(), None)  # type: ignore[arg-type]
+    assert [r.text[0][0] for r in rows if r.text and r.text[0][1] == "purpleb"] == ["SUPERVISOR"]
+
+
+@pytest.mark.parametrize("to", ["@builder", "@eggbot", "@lead", "@research", "@qa", "@cos"])
+def test_a_message_to_a_role_never_reaches_the_supervisor(hub: _wintop.App, to: str) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    say(hub, sup, "fix and review the plan, research it")
+    end(sup, "ok")
+    hub.enter(sup.id)
+    send(hub, f"{to} go on")
+    assert got(hub, sup) == ["fix and review the plan, research it"] and not sup.waiting
+    (new,) = [r for r in hub.m.roots if r is not sup]
+    assert said(new) == ["go on"]  # shown in it, also while Dr. Eggbot still prepares it
+
+
+def test_an_open_role_gets_it_not_the_newer_supervisor(hub: _wintop.App) -> None:  # noqa: F811
+    send(hub, "@builder one")
+    builder = hub.m.roots[-1]
+    sup = hub.supervisor()
+    assert sup
+    say(hub, sup, "fix the build")
+    send(hub, "@builder two")
+    assert "two" in said(builder) and got(hub, sup) == ["fix the build"]
+    assert len(hub.m.roots) == 2
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_waiting_brief_needs_you_and_the_cost_counts(hub: _wintop.App, tmp_path: Path, moved: bool) -> None:  # noqa: F811
+    sup = told(hub, OWN)
+    sup.cost = 1.25
+    if moved:
+        another(hub, tmp_path)
+    hub.enter("")  # Flow: its top line
+    assert "1 NEED YOU" in header_line(hub)
+    assert hub.cost() == (None if moved else 1.25)  # the total is that of the folder of the top line
+
+
+def test_a_brief_goes_to_the_folder_of_the_supervisor_not_of_the_window(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    cos = chief(hub)
+    sup = hub.supervisor()
+    assert sup and sup.project == hub.v.cwd
+    say(hub, sup, "write it")
+    other = another(hub, tmp_path)
+    say(hub, sup, "and add tests")  # steered into the running turn
+    end(sup, f"Here it is:\n```\n{OWN}```\n")
+    hub.pump()
+    there = chief(hub)
+    assert there.cwd == other and f"to the Chief of Staff of {cos.cwd}" in asked(hub)[0].why
+    choose(hub, "DOWN", "ENTER")
+    assert got(hub, cos) == ["the goal", OWN] and got(hub, there) == ["the goal"]
+
+
+def test_a_pushback_while_the_window_is_elsewhere_gets_a_brief_for_its_folder(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    home = hub.v.cwd
+    another(hub, tmp_path)
+    hub.m.pool._watched = 0.0
+    hub.m.pool._stamps.clear()
+    Path(_wpool.where(home)).mkdir(parents=True, exist_ok=True)
+    hub.pump()
+    assert _wpool.where(home) in hub.m.pool._stamps  # its pushbacks from outside are looked for
+    told(hub, OWN)
+    assert f"of {home}:" in asked(hub)[0].why
+
+
+def test_cd_elsewhere_does_not_move_the_supervisor(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    home = sup.project
+    hub.enter("")
+    send(hub, f"/cd {another(hub, tmp_path)}")
+    assert sup.project == home and hub.v.cwd != home
+    hub.enter(sup.id)
+    assert hub.header().endswith(top._tilde(home))
+    assert _winboard.tail(home, 12)[1:] in header_line(hub)
+    hub.enter("")
+    # the SUPERVISOR row of the left panel; in a low window the area above the list instead
+    for size, head in (((45, 160), "◈ SUPERVISOR"), ((24, 160), "SUPERVISOR ●")):
+        lines = top.plain(hub.draw(*size), *size).split("\n")
+        at = next(n for n, line in enumerate(lines) if head in line)
+        shown = "\n".join(lines[at : at + 4])
+        assert re.search(r"not_mov0(?![/\w])", shown), shown  # its folder, not that of the window, ".../other"
+
+
+def test_cd_in_the_supervisor_binds_it_only_while_it_is_free(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    home, other = sup.project, str(tmp_path / "other")
+    Path(home, "sub").mkdir()
+    another(hub, tmp_path)
+    hub.enter(sup.id)
+    send(hub, "/cd sub")  # from its folder, not from that of the window
+    assert sup.project == hub.v.cwd == os.path.join(home, "sub") and not hub.v.buf
+    say(hub, sup, "write it")
+    send(hub, f"/cd {other}")
+    assert sup.project == os.path.join(home, "sub") and "turn" in hub.v.msg and hub.v.buf
+    end(sup, f"```\n{OWN}```\n")
+    hub.pump()
+    hub._cd(f"/cd {other}")
+    assert sup.project == os.path.join(home, "sub") and "brief" in hub.v.msg
+    hub.v.buf = ""
+    choose(hub, "ENTER")  # denied
+    send(hub, "/cd /nowhere-at-all")
+    assert sup.project == hub.v.cwd == os.path.join(home, "sub") and "no such directory" in hub.v.msg
+    hub.v.buf = ""
+    send(hub, f"/cd {other}")
+    assert sup.project == other
+
+
+def test_a_brief_for_a_folder_that_is_gone_is_kept(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    home = another(hub, tmp_path, "gone")
+    told(hub, OWN)
+    another(hub, tmp_path)
+    os.rmdir(home)
+    choose(hub, "DOWN", "ENTER")
+    assert f"{home} is gone" in hub.v.msg and [a.body for a in asked(hub)] == [OWN]
+    assert not [r for r in hub.m.roots if r.team]
+
+
+def test_a_stray_file_in_the_supervisor_folder_is_named(hub: _wintop.App, config: Path) -> None:  # noqa: F811
+    folder = config.parent / "supervisor"
+    folder.mkdir(parents=True)
+    (folder / "notes.txt").write_text("x")
+    assert hub.supervisor() is None and "notes.txt" in hub.v.msg and str(folder) in hub.v.msg
+
+
+def test_the_supervisor_is_told_only_pushbacks_of_its_project(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    home = sup.project
+    there = another(hub, tmp_path)
+    away = job(hub, "builder", "PUSHBACK_ALERT\nthe other project", name="claude", cwd=there)
+    job(hub, "builder", "PUSHBACK_ALERT\nits own project", name="claude", cwd=home)
+    hub.pump()
+    (told_,) = alerts(hub, sup)
+    assert "its own project" in told_
+    end(sup, "noted")
+    hub.pump()
+    assert len(alerts(hub, sup)) == 1 and [r.folder for r in hub.m.pool._push.values()] == [there]  # it waits
+    assert there in [r.folder for r in hub.m.pool.alerted]  # Telegram gets it all the same
+    j = next(j for j in hub.m.jobs() if j.conv is away)
+    assert _winboard._sign(j)[1:] == ("red", "pushback")
+
+
+def test_a_pushback_after_cd_gets_no_brief_for_the_new_folder(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = told(hub, OWN)
+    choose(hub, "DOWN", "ENTER")
+    (cos,) = [r for r in hub.m.roots if r.team]
+    other = another(hub, tmp_path)
+    hub.enter(sup.id)
+    send(hub, f"/cd {other}")  # while the Chief of Staff of the old folder still works
+    assert sup.project == other and cos.state == "running"
+    end(cos, "PUSHBACK_ALERT\nno")
+    hub.pump()
+    assert hub.m.pool.alerted and not alerts(hub, sup)
+
+
+def test_cd_in_the_supervisor_is_ours_also_if_claude_has_one(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = hub.supervisor()
+    assert sup
+    sup.commands = {"cd": "Move this session to a new working directory"}
+    home, other = sup.project, another(hub, tmp_path)
+    hub.v.cwd = home
+    hub.enter(sup.id)
+    send(hub, f"/cd {other}")
+    assert sup.project == other and not got(hub, sup)
+    send(hub, f"/hub-cd {home}")
+    assert sup.project == home and not got(hub, sup)
+
+
+def test_approve_refuses_a_folder_that_became_a_link(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    home = another(hub, tmp_path, "a")
+    told(hub, OWN)
+    other = another(hub, tmp_path, "b")
+    os.rmdir(home)
+    os.symlink(other, home)
+    choose(hub, "DOWN", "ENTER")
+    assert f"now leads to {os.path.realpath(other)}" in hub.v.msg and [a.body for a in asked(hub)] == [OWN]
+    assert not [r for r in hub.m.roots if r.team]

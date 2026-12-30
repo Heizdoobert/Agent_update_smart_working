@@ -30,7 +30,8 @@ SHORT = {
     "reviewer": "QA Reviewer",
 }
 TIERS = dict(TEAM.values())  # name -> tier
-GROUPS = (*TIERS, "other")  # headings of the board
+SUPERVISOR = "Supervisor"  # no role of the team: no agent type and no message leads to its heading
+GROUPS = (SUPERVISOR, *TIERS, "other")  # headings of the board
 _HEADING = {
     **{kind: name for kind, (name, _) in TEAM.items()},
     **dict.fromkeys(("lead", "orchestrator"), "Chief of Staff"),

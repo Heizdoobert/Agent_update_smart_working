@@ -508,7 +508,7 @@ class Pool:
         if time.monotonic() - self._watched < 1:
             return False
         self._watched, changed = time.monotonic(), False
-        for folder in {where(app.v.cwd), *(where(r.cwd) for r in app.m.roots if not r.supervisor)}:
+        for folder in {where(app.v.cwd), *(where(r.project or r.cwd) for r in app.m.roots)}:
             try:
                 stamp = os.stat(folder).st_mtime_ns
             except OSError:
@@ -532,11 +532,16 @@ class Pool:
         return changed
 
     def _tell(self, app: Any) -> bool:
-        """The oldest pushback that waits goes to the Supervisor, if one is open and idle. None is ever started for it."""
+        """The oldest pushback of its project that waits goes to the Supervisor, if one is open and idle. None is ever started
+        for it. One of another folder stays queued: its corrected brief would be asked for the wrong project."""
         sup = next((r for r in app.m.roots if r.supervisor and not r.closing), None)
         if not (self._push and sup) or sup.state not in ("new", "done") or sup.asks or sup.waiting or self._elsewhere(app, sup):
             return False
-        run = self._push.pop(next(iter(self._push)))
+        mine = where(sup.project)
+        first = next((k for k, r in self._push.items() if where(r.folder) == mine), "")
+        if not first:
+            return False
+        run = self._push.pop(first)
         ids = f"alert_id={run.alert_id} brief_id={run.brief} role={run.role} job={chat.clean(run.title)}"
         sup.send(f"[agent-top] {_wsuper.ALERT} {ids}\n{run.alert}", f"[agent-top] {_wsuper.ALERT} {ids}")
         return True
@@ -618,7 +623,7 @@ class Pool:
                 app.v.msg = text
                 continue
             brief = _wsuper.brief_id(text)
-            self._hold(app, sup, text, brief, "", app.v.cwd, f"brief:{brief}")
+            self._hold(app, sup, text, brief, "", sup.project, f"brief:{brief}")
         changed = bool(self._dirty)
         if changed and time.monotonic() - self._written >= 0.5:
             self.save()
@@ -680,6 +685,8 @@ class Pool:
         if any(r.brief == brief for r in app.m.roots):
             why = f"THIS ID WAS SENT BEFORE · {why}"
 
+        real = os.path.realpath(cwd)  # the folder that the box shows; it can be turned into a link while the brief waits
+
         def reply(allow: bool, _: str) -> None:
             if not allow:
                 if folder:
@@ -692,7 +699,9 @@ class Pool:
                 self.inbox.release(key)
                 app.v.msg = f"not sent: the brief file {name} is gone or was changed"
                 return
-            if bad := self._deliver(app, text, name, folder, cwd, key):
+            now = os.path.realpath(cwd)
+            moved = "" if now == real else f"{cwd} now leads to {now}, not to {real} as when it was asked"
+            if bad := moved or self._deliver(app, text, name, folder, cwd, key):
                 sup.ask(dataclasses.replace(ask, since=time.monotonic()))  # a new one: the choice starts over
                 app.v.msg = f"not sent: {bad}"
 
@@ -717,11 +726,11 @@ class Pool:
 
     def _deliver(self, app: Any, text: str, name: str, folder: str, cwd: str, key: str) -> str:
         """Send an approved brief; the only way one reaches a Chief of Staff. "" = it is on its way, else why it is not."""
+        if not os.path.isdir(cwd):
+            return f"the folder {cwd} is gone"
         chief = _chiefs(app).get(where(cwd))
         if not chief:
-            if app.v.cwd != cwd:
-                return f"there is no Chief of Staff in {cwd}, and the folder of new conversations is another: /cd there"
-            chief = app.start_cos()
+            chief = app.start_cos(cwd)
             if not chief:
                 return app.v.msg or "no Chief of Staff can be started"
         elif self._elsewhere(app, chief) or chief.backend.why:
@@ -795,6 +804,11 @@ def cos_folder(app: Any, cwd: str) -> str:
     """Where a brief for that folder is worked in: that of its Chief of Staff, else the one in which Approve starts one."""
     cos = _chiefs(app).get(where(cwd))
     return str(cos.cwd if cos else cwd)
+
+
+def bound(app: Any, sup: Live | None) -> str:
+    """Where the next brief of the Supervisor is worked in; with none open, for one that would be made now."""
+    return cos_folder(app, sup.project if sup else app.v.cwd)
 
 
 def cos_lines(app: Any, cwd: str) -> list[str]:
