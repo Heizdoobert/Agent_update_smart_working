@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 from agent_system.observe import _winboard as wb
 from agent_system.observe import _wsuper, _wtree, top
 from agent_system.observe._winlive import Duty
-from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, ON_PUSHBACK, PROTOCOL, READ, SHELL
+from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, ON_PUSHBACK, PROTOCOL, READ, SHELL, SHORT_REPORT, VERDICT
 from agent_system.observe._wrole import TEAM
 from agent_system.observe.chat import Line, clean, clip
 
@@ -56,7 +56,6 @@ SUPERVISED = (
     f"- A message that begins with {_wsuper.BRIEF} is a goal the owner has approved: start on it without delay and without "
     f"asking what the goal is, whatever is said above. Hold back only to push back, if evidence shows that it is wrong.\n{ON_PUSHBACK}"
 )
-REPORT = "\n\nReport to your lead in at most 50 lines, technical bullet points only."
 MAX_FILE = 256 * 1024
 MAX_ARG = 130_000  # bytes: Linux takes 131072 for one argument
 MAX_LINE = 30_000  # UTF-16 units: Windows takes 32767 for the whole command
@@ -410,7 +409,7 @@ def egg_hook(mode: str = "") -> dict[str, Any]:
 
 
 def _protocol(kind: str) -> str:
-    return ("" if kind == "eggbot" else PROTOCOL) + REPORT
+    return SHORT_REPORT if kind == "eggbot" else PROTOCOL + SHORT_REPORT + VERDICT
 
 
 def duty(cfg: Config, kind: str) -> Duty:
