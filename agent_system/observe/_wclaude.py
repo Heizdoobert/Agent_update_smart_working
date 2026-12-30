@@ -261,6 +261,12 @@ class Claude(_winlive.Driver):
                 self._keep(conv, effort=conv.effort)
             self._local(conv, f"{'effort' if name == 'effort' else 'session renamed'}: {arg}")
 
+    def choose(self, conv: _winlive.Live, name: str, value: str) -> None:
+        """Model or effort of a Supervisor that has had no turn, "" = default: its start gets it."""
+        if name == "effort":
+            conv.effort = value
+        self._keep(conv, **{name: value})
+
     def _keep(self, conv: _winlive.Live, **change: str) -> None:
         """What the CLI took for the Supervisor holds for the next start of this window, and for new windows."""
         if conv.supervisor:
