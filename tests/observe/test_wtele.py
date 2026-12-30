@@ -196,7 +196,7 @@ def test_approve_goes_the_way_of_the_key_and_only_once(hub: _wintop.App) -> None
     api.press(data)
     round_(hub, bridge)
     sent = _wsuper.named(OWN, f"SB-{time.strftime('%Y%m%d')}-01")
-    assert f"Supervisor {Path(hub.v.cwd).name} · to the Chief of Staff of {hub.v.cwd}" in "".join(d.get("text", "") for _, d in api.calls)
+    assert f"Supervisor {hub.supervisor().name} · to the Chief of Staff of {hub.v.cwd}" in "".join(d.get("text", "") for _, d in api.calls)
     assert cos_got(hub) == [sent] and not asked(hub) and hub.current_ask() is None
     assert data.split(":")[1] not in bridge.pending  # the nonce is used up
     said = [d["text"] for m, d in api.calls if m == "answerCallbackQuery"]
