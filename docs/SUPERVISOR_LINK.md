@@ -78,7 +78,9 @@ folder of its pool, as before.
 One agent-top window has one Supervisor for each project folder. Each has its own row, name, state, model, brief and pushback.
 
 After a restart they are in the list again, "not started": name, folder, model and effort come back, never the conversation, a
-brief, a pushback or an approval. Nothing starts before the first message. The one of the folder of the window is marked.
+brief, a pushback or an approval. Nothing starts before your first message: a pushback that waits for it stays until then.
+`/supervisor` and inbox briefs never fall back to one of these for another folder: the folder of the window gets its own. The
+one of the folder of the window is marked.
 They are in `$XDG_CONFIG_HOME/agent-top/supervisors.json` (mode 600, else `~/.config`), written on add, rename, close, `/cd`
 and a change of model or effort.
 

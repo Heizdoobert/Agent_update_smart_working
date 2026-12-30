@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_wpool import Said
 
 from agent_system.observe import _wintop, _wpool, forwarder, top
 
@@ -68,14 +69,24 @@ def test_keys_and_screen_do_not_wait_for_a_slow_disk(tmp_path: Path, monkeypatch
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home" / ".config"))
     project, log = tmp_path / "disk" / "project", tmp_path / "disk" / "flow_engine.log"
     project.mkdir(parents=True)
+    kept = tmp_path / "home" / ".config" / "agent-top" / "supervisors.json"  # a Supervisor of the last time, on that disk
+    kept.parent.mkdir(parents=True)
+    kept.write_text(json.dumps({"supervisors": [{"name": "shop", "folder": str(tmp_path / "disk" / "shop")}]}))
+    (tmp_path / "disk" / "shop").mkdir()
     put(log, range(3))
     m = _wintop.Model([], {"flow": str(log)}, "")
+    m.backends = {"claude": Said("claude")}
     app = _wintop.App(m, str(project), {})
     getattr(m, "read_aside", lambda: None)()
     until(m, lambda: "flow:flow:task:t00002" in seen(m))
     app.pump()
     app.draw(40, 160)  # the first look at a folder may wait for the disk
     slow_down(monkeypatch, tmp_path / "disk")
+    began = time.monotonic()
+    app.restore_sups()  # a hung mount holds up neither the start nor a frame
+    app.pump()
+    app.draw(40, 160)
+    assert [r.name for r in m.roots] == ["shop"] and time.monotonic() - began < SLOW
     add = f"open({str(log)!r}, 'a').write({line(3)!r})"  # the writer is another program
     subprocess.run([sys.executable, "-c", add], check=True)
     worst, frames, end = 0.0, 0, time.monotonic() + 30

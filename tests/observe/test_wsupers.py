@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
 from typing import Any, cast
 
-from test_wpool import app, config, hub, press  # noqa: F401
+import pytest
+from test_wpool import Said, app, config, hub, press  # noqa: F401
 
-from agent_system.observe import _wclaude, _whub, _wintop, _wsupers, _wteam
+from agent_system.observe import _wclaude, _whub, _wintop, _wpool, _wsupers, _wteam, top
 
 
 def window(hub: _wintop.App, cwd: str) -> _wintop.App:  # noqa: F811
@@ -44,6 +46,7 @@ def test_name_folder_model_and_effort_come_back_not_started(hub: _wintop.App, tm
         ("levels", game, ["--model", "haiku"]),
     ]
     assert all(s.proc is None and s.state == "new" and not s.items for s in sups)
+    assert [s.renamed for s in sups] == [True, True]
     assert again.last_sup == sups[1].tag == again.hub.sup_marked().tag  # of the folder of the window
 
 
@@ -87,11 +90,106 @@ def test_a_missing_folder_is_shown_and_is_not_started_until_it_is_back(hub: _win
     os.rmdir(shop)
     again = window(hub, str(tmp_path))
     (sup,) = _whub.open_sups(again)
+    again.m.aside()
     assert _whub._standing(again, sup, [], True)[2] == "not found"
     again.enter(sup.id)
     press(again, *"hello", "\r")
     assert not sup.proc and "folder not found" in again.v.msg and not sup.send("hello")
     os.mkdir(shop)
+    again.m.aside()
     assert _whub._standing(again, sup, [], True)[2] == "not started" and sup.send("hello")
     again.close_sup(sup)
     assert stored() == []
+
+
+def pushback(of: str) -> _wpool.Run:
+    """One that a session outside agent-top left in the pool of that folder."""
+    return _wpool.Run(
+        _wpool.ALONE + "1", "x", "", "tester", of, 0.0, state="done", alert="PUSHBACK_ALERT", alert_id="a1"
+    )
+
+
+def test_a_kept_one_is_not_started_by_a_pushback_which_stays(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    shop = folder(tmp_path, "shop")
+    assert hub.add_supervisor(shop)
+    again = window(hub, shop)
+    (sup,) = _whub.open_sups(again)
+    again.m.pool._queue(pushback(shop))
+    assert not again.m.pool._tell(again) and sup.state == "new" and not sup.items and again.m.pool._push
+    sup.state = "done"  # it had its first message
+    os.rmdir(shop)
+    assert not again.m.pool._tell(again) and again.m.pool._push  # not taken, so not lost
+    os.mkdir(shop)
+    again.m.aside()
+    assert again.m.pool._tell(again) and not again.m.pool._push
+
+
+def test_a_kept_one_of_another_folder_is_never_fallen_back_to(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    shop, game = folder(tmp_path, "shop"), folder(tmp_path, "game")
+    assert hub.add_supervisor(shop)
+    again = window(hub, game)
+    (kept,) = _whub.open_sups(again)
+    again.last_sup = kept.tag  # also when it was looked at
+    sup = again.supervisor()
+    assert sup and sup.project == game and again.supervisor(str(tmp_path)) is sup and again.supervisor(shop) is kept
+
+
+def test_a_blank_name_and_keys_of_a_newer_version(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    shop = folder(tmp_path, "shop")
+    os.makedirs(os.path.dirname(_wsupers.path()), exist_ok=True)
+    d = {"v": 2, "supervisors": [{"name": "  ", "folder": shop, "renamed": True, "pinned": 1}]}
+    Path(_wsupers.path()).write_text(json.dumps(d), encoding="utf-8")
+    again = window(hub, shop)
+    (sup,) = _whub.open_sups(again)
+    assert sup.name == "shop" and not sup.renamed
+    again._cancel("CANCEL")
+    assert "quit" in again.v.msg and "started here" not in again.v.msg
+    assert again.rename_sup(sup, "store")
+    d = json.loads(Path(_wsupers.path()).read_text(encoding="utf-8"))
+    assert d["v"] == 2 and d["supervisors"][0]["pinned"] == 1 and d["supervisors"][0]["name"] == "store"
+
+
+def test_the_file_is_changed_under_its_lock_only(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    assert hub.add_supervisor(folder(tmp_path, "shop"))
+    with _wsupers._locked(_wsupers.path()):
+        assert hub.add_supervisor(folder(tmp_path, "game")) and "not written" in hub.v.msg
+    assert stored() == [("shop", "shop")]
+
+
+def test_a_replace_that_is_refused_for_a_moment_is_tried_again(
+    hub: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    real, refused = os.replace, [True]
+
+    def busy(a: str, b: str) -> None:  # Windows, while another window reads the file
+        if refused.pop() if refused else False:
+            raise PermissionError(13, "in use")
+        real(a, b)
+
+    monkeypatch.setattr(os, "replace", busy)
+    assert hub.add_supervisor(folder(tmp_path, "shop"))
+    assert stored() == [("shop", "shop")]
+
+
+def test_a_link_is_not_used(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    assert hub.add_supervisor(folder(tmp_path, "shop"))
+    os.replace(_wsupers.path(), tmp_path / "real.json")
+    try:
+        os.symlink(tmp_path / "real.json", _wsupers.path())
+    except OSError:
+        pytest.skip("no links here")
+    assert _wsupers.load() == ([], ["supervisors.json not used: it is a link"])
+
+
+def test_the_start_of_agent_top_lists_them(hub: _wintop.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    assert hub.add_supervisor(folder(tmp_path, "shop"))
+    args = argparse.Namespace(spool=[], flow_logs={}, bridge="", model=[], cwd=str(tmp_path), no_bell=True)
+    seen: list[str] = []
+    monkeypatch.setattr(top, "build_model", lambda a: argparse.Namespace(args=a))
+    monkeypatch.setattr(top, "run_tui", lambda a: seen.extend(s.name for s in _whub.open_sups(a)))
+    monkeypatch.setattr(_wintop, "drivers", lambda: {"claude": Said("claude")})
+    monkeypatch.setattr(_whub.Hub, "start", lambda self: None)
+    monkeypatch.setattr(_wintop._wusage.Usage, "start", lambda self: None)
+    monkeypatch.setattr(_wintop._wtele, "start", lambda: (None, ""))
+    _wintop.run(args)
+    assert seen == ["shop"]

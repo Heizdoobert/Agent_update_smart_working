@@ -163,11 +163,21 @@ def _real(cwd: str) -> str:
     return real
 
 
+def take_as_said(cwd: str) -> None:
+    """Take that folder as it is written until `refresh` has looked at it, so that `where` does not wait for its disk."""
+    _REAL.setdefault(cwd, os.path.normcase(cwd))
+
+
 def refresh() -> None:
     """Look up again where the folders that `where` knows lead, so that a renamed one or a changed link is seen. Not for the
     thread of the screen."""
     for cwd in list(_REAL):
         _real(cwd)
+
+
+def seen(cwd: str) -> str:
+    """Where that folder leads as far as is known, "" if it was never asked about. No look at the disk."""
+    return _REAL.get(cwd, "")
 
 
 def where(cwd: str, fresh: bool = False) -> str:
@@ -611,7 +621,7 @@ class Pool:
             del self._push[key]  # it stays red on the board, and Telegram has its own list
         free = [
             s for s in sups
-            if s.state in ("new", "done") and not (s.asks or s.waiting or self._elsewhere(app, s))
+            if s.state in ("new", "done") and not (s.unstarted or s.gone or s.asks or s.waiting or self._elsewhere(app, s))
         ]  # fmt: skip
         if not free:
             return False
@@ -624,14 +634,14 @@ class Pool:
                     sup = None
             if not sup:
                 continue
-            del self._push[key]
             ids = f"alert_id={run.alert_id} brief_id={run.brief} role={run.role} job={chat.clean(run.title)}"
             if run.brief_title:
                 ids += f"\nbrief_title={run.brief_title}"
                 if where(run.folder) != where(sup.project):  # `/cd` since the brief was sent
                     ids += f"\nThat brief was for {chat.clean(run.folder)}; your briefs now go to {chat.clean(sup.project)}"
-            sup.send(f"[agent-top] {_wsuper.ALERT} {ids}\n{run.alert}", f"[agent-top] {_wsuper.ALERT} {ids}")
-            return True
+            if sup.send(f"[agent-top] {_wsuper.ALERT} {ids}\n{run.alert}", f"[agent-top] {_wsuper.ALERT} {ids}"):
+                del self._push[key]  # only one that was taken
+                return True
         return False
 
     # -- who gets what --
