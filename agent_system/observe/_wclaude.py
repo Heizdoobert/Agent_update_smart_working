@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Any
 
-from agent_system.observe import _winlive, _wrole, _wteam, _wusage, chat
+from agent_system.observe import _winlive, _wrole, _wsupers, _wteam, _wusage, chat
 
 _ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}  # task status -> kid state
 _BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
@@ -272,6 +272,8 @@ class Claude(_winlive.Driver):
                 _wteam.keep(**choice)
             except OSError as e:
                 conv.add(chat.Item("note", f"not kept for the next start: {e.strerror}", status="fail"))
+            if why := _wsupers.remember(conv):
+                conv.add(chat.Item("note", why, status="fail"))
 
     def interrupt(self, conv: _winlive.Live) -> None:
         if conv.mem.pop("cmd", None) or conv.mem.pop("held", None):  # no turn runs that would end with a result

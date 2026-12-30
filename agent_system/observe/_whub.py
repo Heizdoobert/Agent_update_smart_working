@@ -1446,8 +1446,12 @@ PIPE_FRESH = 3600  # seconds; work of the top line that ended earlier is not the
 
 
 @lru_cache(maxsize=1024)
-def _place(folder: str) -> str:
+def _resolve(folder: str) -> str:
     return os.path.normcase(_wtree.home(os.path.realpath(folder)))
+
+
+def _place(folder: str) -> str:
+    return _wpool.seen(folder) or _resolve(folder)  # that of a kept Supervisor must not wait for its disk
 
 
 def here(app: Any, job: Any) -> bool:
@@ -1616,6 +1620,8 @@ def _standing(app: Any, sup: Any, jobs: Sequence[Any], alone: bool) -> tuple[int
         return 0, "needs", "brief waits", NEEDS
     if any(getattr(j, "alert", "") and j.new and mine(j) for j in jobs):
         return 1, "failed", "pushback", BAD
+    if sup and sup.gone:
+        return 2, "failed", "not found", BAD
     if waits := sup and app.m.pool.waits_of(sup):
         if any(w.paused for w in waits):
             return 0, "needs", "brief paused", NEEDS
