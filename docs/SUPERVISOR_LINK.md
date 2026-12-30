@@ -76,7 +76,19 @@ folder of its pool, as before.
 ## Starting another Supervisor
 
 One agent-top window has one Supervisor for each project folder. Each has its own row, name, state, model, brief and pushback.
-They are not saved: after a restart of agent-top they are gone.
+
+After a restart they are in the list again, "not started": name, folder, model and effort come back, never the conversation, a
+brief, a pushback or an approval. Nothing starts before your first message: a pushback that waits for it stays until then.
+`/supervisor` and inbox briefs never fall back to one of these for another folder: the folder of the window gets its own. The
+one of the folder of the window is marked.
+They are in `$XDG_CONFIG_HOME/agent-top/supervisors.json` (mode 600, else `~/.config`), written on add, rename, close, `/cd`
+and a change of model or effort.
+
+- A folder that is gone is shown as `not found`: it can be closed, and is started only once the folder is back.
+- A broken entry is left out and said; it stays in the file. A file that is damaged, too big, a link or of another kind is
+  not used and not written: repair or remove it.
+- A model or effort that is not a valid one is replaced by the default, and that is said. Whether claude still has a model of
+  that name is only seen at the first message.
 
 | Action | On the row | Command |
 |---|---|---|
@@ -119,7 +131,9 @@ An external Supervisor cannot be doubled: there is one `/etc/agent-top/superviso
 - With Telegram on, two windows take each other's button presses.
 - All windows share `$XDG_CONFIG_HOME/agent-top/supervisor.json` (the saved model and effort), written without a lock: the last
   change wins, and the file then holds that window's whole choice. An open Supervisor keeps its own choice and restarts with
-  it; the file only seeds a new one (a new window, agent-top restarted, or one opened after the old one was closed).
+  it; the file only seeds a new one (one added later).
+- `supervisors.json` is changed under a lock, one folder's entry at a time: no window loses what another one wrote, and of one
+  folder the last change wins. A window that changes a Supervisor which another one closed writes it down again.
 
 One inbox file is locked (`flock`), so two windows do not send it at the same time.
 

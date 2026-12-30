@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, cast
 
 from agent_system.observe import (
@@ -32,6 +32,7 @@ from agent_system.observe import (
     _wpool,
     _wrole,
     _wsuper,
+    _wsupers,
     _wteam,
     _wtele,
     _wusage,
@@ -313,6 +314,8 @@ class Model(top.Model):
         super().__init__(spools, flow_logs, bridge)
 
     def aside(self) -> None:
+        for root in list(self.roots):
+            root.look()
         _wpool.refresh()
 
     def number(self) -> int:
@@ -1342,7 +1345,8 @@ class App(top.App):
             else:
                 self.quit = True
             return
-        ends = f"quit; this ends the {len(self.m.roots)} started here" if self.m.roots else "quit"
+        n = sum(not r.unstarted for r in self.m.roots)
+        ends = f"quit; this ends the {n} started here" if n else "quit"
         ends += "; a message not sent yet is lost" if self.posts else ""
         ends += "; an approved brief that waits is not sent" if self.m.pool.waits else ""
         then = "close this without saving" if self.team else "go back to Flow" if v.chat else ends
@@ -1636,9 +1640,11 @@ class App(top.App):
         elif sup and (other := self.sup_of(v.cwd)) and other is not sup:
             v.cwd, v.msg = was, f"not changed: {other.name} has the folder {v.cwd}"
         elif sup:
-            sup.project, v.msg = v.cwd, f"the Supervisor's briefs and new conversations go to {v.cwd}"
+            old, sup.project, sup.gone = sup.project, v.cwd, False
+            v.msg = f"the Supervisor's briefs and new conversations go to {v.cwd}"
             if not sup.renamed:
                 sup.name = self._free_name(os.path.basename(v.cwd) or v.cwd, sup)
+            v.msg = _wsupers.remember(sup, old) or v.msg
 
     def telegram_help(self) -> None:
         """`/supervisor help`: whether Telegram is on and how to set it up, as a note in the Supervisor conversation."""
@@ -2340,6 +2346,9 @@ class App(top.App):
         if root.supervisor and root.closing:
             v.msg = f"not sent: {root.name} is closed. /supervisor new opens another"
             return
+        if root.look():
+            v.msg = f"not sent: folder not found: {chat.clean(root.project)}"
+            return
         m = _SLASH.match(text)
         if m and isinstance(conv, Kid) and m[1] in root.backend.own:  # relayed, it would be plain text to the lead
             v.msg = f"nothing sent: /{m[1]} is for the main conversation, {root.backend.name} #{root.n}, not for a sub-agent"
@@ -2479,20 +2488,40 @@ class App(top.App):
         return next((s for s in _whub.open_sups(self) if _wpool.where(s.project, True) == here), None)
 
     def supervisor(self, folder: str = "") -> Live | None:
-        """The one of that project folder, else the last used, else the first; made if there is none. No process starts before
-        its first message. None = it cannot be, and the status line says why."""
-        sups = _whub.open_sups(self)
-        if sups:
-            used = next((s for s in sups if s.tag == self.last_sup), sups[0])
-            return folder and self.sup_of(folder) or used
-        return self.add_supervisor(self.v.cwd)
+        """The one of that project folder, else the last used, else the first; one that is kept and not started is never taken
+        for another folder. Else that of the folder of the window, made if there is none. No process starts before its first
+        message. None = it cannot be, and the status line says why."""
+        if folder and (own := self.sup_of(folder)):
+            return own
+        if sups := [s for s in _whub.open_sups(self) if not s.unstarted]:
+            return cast(Live, next((s for s in sups if s.tag == self.last_sup), sups[0]))
+        return self.sup_of(self.v.cwd) or self.add_supervisor(self.v.cwd)
 
-    def add_supervisor(self, folder: str, name: str = "") -> Live | None:
-        """A new Supervisor for that project folder; if the folder has one, that one. The status line says which it was."""
-        if old := self.sup_of(folder):
+    def restore_sups(self) -> None:
+        """The Supervisors of the last time, none of them started. The one of the folder of the window is the marked one."""
+        entries, said = _wsupers.load()
+        was = self.v.msg
+        for e in entries:  # no look at their folders: one on a hung mount must not hold up the start
+            if any(os.path.normcase(s.project) == os.path.normcase(e["folder"]) for s in _whub.open_sups(self)):
+                said.append(f"{chat.clean(e['folder'])} has two Supervisors in supervisors.json: the first one is taken")
+            elif sup := self.add_supervisor(e["folder"], e["name"], e):
+                sup.renamed = e["renamed"] and bool(chat.clean(e["name"]).strip())
+                _wpool.take_as_said(e["folder"])
+            else:
+                said.append(self.v.msg)
+                break
+        here = _wpool.where(self.v.cwd)
+        if sup := next((s for s in _whub.open_sups(self) if _wpool.where(s.project) == here), None):
+            self.last_sup = sup.tag
+        self.v.msg = "; ".join(said) or was
+
+    def add_supervisor(self, folder: str, name: str = "", kept: Mapping[str, str] | None = None) -> Live | None:
+        """A new Supervisor for that project folder; if the folder has one, that one. The status line says which it was.
+        `kept` is its entry of the last time: its model and effort, and nothing is written."""
+        if kept is None and (old := self.sup_of(folder)):
             self.v.msg = f"{old.name} has the folder {folder} already: that one is opened"
             return old
-        if why := self.hub.no_claude:
+        if kept is None and (why := self.hub.no_claude):  # at the start it is still being checked
             self.v.msg = f"claude is not available: {why}"
             return None
         cwd = os.path.join(os.path.dirname(_wteam.path()), "supervisor")
@@ -2507,19 +2536,25 @@ class App(top.App):
         except OSError as e:
             self.v.msg = f"no Supervisor, {cwd}: {e.strerror}"
             return None
-        args = [*_wsuper.ARGS, *_wteam.flags(_wteam.chosen())]  # shown, and passed at each start of this window
+        choice = _wteam.chosen() if kept is None else {k: kept[k] for k in ("model", "effort")}
+        args = [*_wsuper.ARGS, *_wteam.flags(choice)]  # shown, and passed at each start of this window
         def inside(a: str, b: str) -> bool:
             return a.startswith(b.rstrip(os.sep) + os.sep)
 
-        new = _whub._place(folder)
-        sups = [(s, _whub._place(s.project)) for s in _whub.open_sups(self)]
-        near = next((s for s, old in sups if inside(new, old) or inside(old, new)), None)
+        near = None
+        if kept is None:
+            new = _whub._place(folder)
+            sups = [(s, _whub._place(s.project)) for s in _whub.open_sups(self)]
+            near = next((s for s, old in sups if inside(new, old) or inside(old, new)), None)
+        name = name if chat.clean(name).strip() else ""
         sup = Live(self.m.number(), cast(Driver, self.m.backends["claude"]), cwd, args, self.m.conv_event)
-        sup.supervisor, sup.project, sup.renamed = True, folder, bool(name)
+        sup.supervisor, sup.project, sup.renamed, sup.kept = True, folder, bool(name), kept is not None
         sup.name = self._free_name(name or os.path.basename(folder) or folder)
         self.m.roots.append(sup)
         if near:
             self.v.msg = f"added {sup.name}. Its folder and that of {near.name} lie one inside the other"
+        if kept is None and (why := _wsupers.remember(sup)):
+            self.v.msg = why
         return sup
 
     def _free_name(self, name: str, mine: Live | None = None) -> str:
@@ -2542,7 +2577,7 @@ class App(top.App):
             sup.name, sup.renamed = self._free_name(name, sup), True
             for ask in sup.asks:  # a box that waits must not name it as another one may be named now
                 ask.why = ask.why.replace(was, f"Supervisor {sup.name} · ", 1)
-            self.v.msg = f"renamed: {sup.name}"
+            self.v.msg = _wsupers.remember(sup) or f"renamed: {sup.name}"
             return True
         return False
 
@@ -2630,7 +2665,7 @@ class App(top.App):
             if v.sel == sup.id:
                 v.sel = None
         self.hub.sup_at = _whub.ADD  # not the next one: a key that is held would close that too
-        v.msg = f"closed: {sup.name}"
+        v.msg = _wsupers.forget(sup.project) or f"closed: {sup.name}"
 
     # -- messages to background sessions --
 
@@ -3273,5 +3308,6 @@ def run(args: argparse.Namespace) -> int:
     app.usage.start()
     app.tele, app.tele_why = _wtele.start()
     app.v.msg = app.tele_why or app.v.msg
+    app.restore_sups()
     top.run_tui(app)
     return 0
