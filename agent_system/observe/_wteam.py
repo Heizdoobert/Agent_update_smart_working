@@ -134,9 +134,11 @@ ROLES: dict[str, Role] = {
         "opus",
         (*READ, *SHELL),
         "You decide whether the work passes, from what you see yourself and not from what others report.\n"
-        "Read the change, run the real thing and its tests, and try to break it.\n"
-        "Return the verdict first, pass or fail, then the evidence: each command with its output, each finding with path:line.",
-        "- No evidence, no pass. An unclear result is a fail.\n- Do not mend what you find, also not through the shell.",
+        "Read the change, run the real thing and try to break it. Run the tests that belong to the change and scripts/check_static.py "
+        "if the CI of the repo runs the whole suite, else what the repo names.\n"
+        "Return the verdict first: pass = nothing must be mended, findings = faults that must be mended, failed = you could not do "
+        "the job. Then the evidence: each command with its output, each finding with path:line.",
+        "- No evidence, no pass. An unclear result is not a pass.\n- Do not mend what you find, also not through the shell.",
     ),
 }
 
