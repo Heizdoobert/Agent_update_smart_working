@@ -1,7 +1,7 @@
 # Supervisor link of agent-top
 
-A Supervisor hands a goal to the Chief of Staff (CoS) of a work folder. There are two: the one of agent-top (`/supervisor`), and
-a process under its own uid, outside agent-top, that writes files. **No brief reaches a CoS before the owner approves it on
+A Supervisor hands a goal to the Chief of Staff (CoS) of a work folder. There are two kinds: those of agent-top (`/supervisor`, one
+for each project folder), and a process under its own uid, outside agent-top, that writes files. **No brief reaches a CoS before the owner approves it on
 agent-top.** The intake of files is Linux only (it reads `/proc`). Code: `agent_system/observe/_wsuper.py`.
 
 ## Approve and Deny
@@ -34,13 +34,13 @@ waits, with a note in its conversation. A brief whose text, the id aside, was se
 `THE SAME TEXT WAS SENT BEFORE`; a hash of each sent brief is kept in `pool/supervisor.sent`, so this holds after a restart.
 A brief of the external Supervisor keeps its id as written.
 
-To choose its model and effort: Alt+P (on the `SUPERVISOR` row or in its chat), or in its chat a bare `/model`, `/model NAME`
+To choose its model and effort: Alt+P (on its row or in its chat), or in its chat a bare `/model`, `/model NAME`
 or `/effort LEVEL`; `/effort default` resets the effort to the CLI's default. What the CLI accepts is saved in
 `~/.config/agent-top/supervisor.json` (under `$XDG_CONFIG_HOME` if set) and survives a restart.
 
 ## The project folder of the Supervisor
 
-The Supervisor of agent-top is bound to a project folder when it is made: the folder of new conversations at that moment. Its
+A Supervisor of agent-top is bound to a project folder when it is made: the folder of new conversations at that moment, or the one typed after `+ add`. Its
 briefs go to the CoS of that folder, wherever the window is when its turn starts or ends. `/cd` elsewhere does not change it.
 `/cd` typed in its own conversation binds it to the new folder (and moves the window there), only while it is idle and no
 brief waits; else it says why not. A relative path there counts from its folder; a bare `/cd` binds it to the home folder. In that chat `/cd` is always
@@ -51,22 +51,38 @@ folder of its pool, as before.
 
 ## Starting another Supervisor
 
-**A second external Supervisor, under its own uid, is not supported.** `/supervisor` beside the external one is the documented
-pair (see the top of this page and the [operator setup](#setup-by-the-operator-agent-top-never-does-this); a machine without
-`/etc/agent-top` has no external one). An external brief keeps its id as written, so it can repeat an id; both briefs wait.
+One agent-top window has one Supervisor for each project folder. Each has its own row, name, state, model, brief and pushback.
+They are not saved: after a restart of agent-top they are gone.
 
-One agent-top window has one Supervisor of its own: `/supervisor` opens the one that is there.
+| Action | On the row | Command |
+|---|---|---|
+| Add | Enter or a click on `+ add` | `/supervisor new [NAME]` (for the folder of the window) |
+| Open, switch | Up/Down and Enter, or a click; Left goes back | `/supervisor NAME`; a bare `/supervisor`: the one whose brief waits longest, else the last used |
+| Rename | Ctrl+R | `/rename NAME` in its chat |
+| Stop the turn, then close | Ctrl+X, again within 2 seconds | `/stop`; `/supervisor close` |
+| Model, effort | Alt+P | `/model`, `/effort` |
 
-A second agent-top window has its own `/supervisor`. The code allows this, but it is not documented or tested as supported.
+`+ add` asks for the folder, with that of the window filled in; Ctrl+U clears it and Tab completes another one. A folder that has
+a Supervisor opens that one, and the status line says so; a folder inside that of another, or around it, gives a warning. A name
+is the folder name, at most 24 columns, unlike the others (a number is added); `help`, `new` and `close` are refused. `/cd` in a
+Supervisor's chat is refused for a folder that another one has. Nothing starts before the first message.
+
+Closing ends the process of that Supervisor and no other. With a brief that waits you are asked, `Keep it open` is chosen, and
+`Close` denies the brief. A team at work goes on; its pushback stays red and goes to Telegram, and no other Supervisor is told.
+A brief of an inbox is asked in the Supervisor of its folder; if there is none, in the last used one, or a new one is made.
+
+A second agent-top window has its own Supervisors. The code allows this, but it is not documented or tested as supported.
 Run it from the project folder whose CoS should get the briefs:
 
 ```sh
 cd /path/to/project && ~/.local/bin/agent-top
 ```
 
-Then type `/supervisor`; nothing starts before the first message. The folder matters: the Supervisor is bound to the folder of
-new conversations (the start folder, `--cwd`, or `/cd`) of the moment it is made.
+Then type `/supervisor`; nothing starts before the first message.
 
+**A second external Supervisor, under its own uid, is not supported.** `/supervisor` beside the external one is the documented
+pair (see the top of this page and the [operator setup](#setup-by-the-operator-agent-top-never-does-this); a machine without
+`/etc/agent-top` has no external one). An external brief keeps its id as written, so it can repeat an id; both briefs wait.
 An external Supervisor cannot be doubled: there is one `/etc/agent-top/supervisor_uid` and one `inbox` per pool.
 
 **Running two is not safe:**
@@ -88,12 +104,15 @@ the window that wrote the brief.
 
 ## The area on the board
 
-The left panel always has a `SUPERVISOR` row above the team roles: its state, model, effort and the folder whose CoS gets its
-briefs. In Flow its session has a `SUPERVISOR` heading of its own: it is no role of the team, and `@role` never reaches it. Enter opens its conversation or the brief that waits, Alt+P sets model and effort; a low window leaves it out before a
-role. While that row is whole, the area above the list leaves out the Supervisor session.
+The left panel has a `SUPERVISOR` group above the team roles: one line for each, the marked one with model, effort and the
+folder whose CoS gets its briefs, and `+ add` last. What needs you is first: `brief waits` (yellow), `pushback` (red, only the
+Supervisor whose brief was refused), then `failed`, `working`, `done` (green until it was opened). At most three are shown, then
+the list scrolls. It never takes the row of a role; where it has no room, one line `SUPERVISOR 3 · 1 brief waits` says that
+they are there. In Flow all of them stand under the `SUPERVISOR` heading: none is a role of the team, and `@role` never reaches
+one.
 
 Flow shows up to three rows above the list, once there is a Supervisor, a Supervisor uid or a pushback, and the window is high
-enough: the Supervisor session, the brief that waits (`WAITING_HUMAN_APPROVAL`) or runs, and the newest pushback not seen. A
+enough: the Supervisor that needs you most, the brief that waits (`WAITING_HUMAN_APPROVAL`) or runs, and the newest pushback not seen. A
 click on a row opens its conversation.
 
 ## Pushbacks
