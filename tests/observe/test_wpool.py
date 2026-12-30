@@ -1,4 +1,4 @@
-"""The pool: what a role reports reaches the Chief of Staff and the other roles, as data, and nothing goes round for ever."""
+"""The pool: what a role reports reaches the Chief of Staff, as data, and no other role; nothing goes round for ever."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from test_team import Fake, abroad, app, config, press, screen  # noqa: F401
 
-from agent_system.observe import _winlive, _wintop, _wplaybook, _wpool, _wsuper, _wteam, _wteamrun, _wtrans, _wtree, chat
+from agent_system.observe import _winlive, _wintop, _wplaybook, _wpool, _wsuper, _wteam, _wtrans, _wtree, chat
 
 KEY = "sk-ant-api03-" + "a1B2" * 24
 
@@ -201,18 +201,11 @@ def test_a_result_that_came_back_in_the_turn_is_not_sent_again(hub: _wintop.App)
     assert "the turn ended without its answer" in ping and "answer of a" not in ping
 
 
-def test_a_role_knows_what_the_others_reported(hub: _wintop.App, tmp_path: Path) -> None:
+def test_a_role_started_alone_gets_its_message_and_nothing_of_the_others(hub: _wintop.App) -> None:
     job(hub, said="the port is 4711")
-    job(hub, "builder", "secret of elsewhere", cwd=str(tmp_path.parent))
     reader = add(hub, "codex", "reviewer")
     say(hub, reader, "which port?")
-    (text,) = got(hub, reader)
-    assert text.startswith("which port?") and "the port is 4711" in text and "elsewhere" not in text
-    assert reader.items[0].text == "which port?\n[+ 1 result from the pool]"
-    end(reader, "4711")
-    say(hub, reader, "sure?")
-    assert got(hub, reader)[1] == "sure?"  # it has it already, and its own answer too
-    assert {r.title for r in hub.m.pool.runs.values()} >= {"which port?", "sure?"}
+    assert got(hub, reader) == ["which port?"] and reader.items[0].text == "which port?"
 
 
 def test_the_file_is_private_masked_and_for_one_folder(hub: _wintop.App, config: Path, tmp_path: Path) -> None:  # noqa: F811
@@ -246,7 +239,6 @@ def test_the_longest_results_still_reach_a_reader_and_their_file_is_read(tmp_pat
     _wpool._write(str(tmp_path), "1.json", "f", runs)
     assert len(_wpool.read(str(tmp_path))) == _wpool.KEEP
     assert len(_wpool.digest(runs)[1]) == 2
-    assert len(_wpool.digest(runs, _wteamrun.POOL)[0]) < _wteamrun.POOL + 1000
 
 
 def test_sizes_have_an_end(hub: _wintop.App) -> None:
@@ -254,8 +246,8 @@ def test_sizes_have_an_end(hub: _wintop.App) -> None:
         job(hub, said=f"{n}" + "x" * 50_000)
     runs = list(hub.m.pool.runs.values())
     assert all(len(r.result) < _wpool.RESULT + 100 for r in runs)
-    text, used = _wpool.digest(runs, 18_000)
-    assert used == runs[2:] and len(text) < 19_000
+    text, used = _wpool.digest(runs)
+    assert used == runs[2:] and len(text) < _wpool.ROOM + 1000
 
 
 def test_a_command_is_no_job(hub: _wintop.App) -> None:
@@ -265,14 +257,14 @@ def test_a_command_is_no_job(hub: _wintop.App) -> None:
     assert not hub.m.pool.runs
 
 
-def test_a_job_on_another_platform_gets_the_pool(config: Path, tmp_path: Path) -> None:  # noqa: F811
+def test_only_the_chief_of_staff_is_told_of_the_pool(config: Path, tmp_path: Path) -> None:  # noqa: F811
     cfg = abroad()
-    file = str(tmp_path / "a $HOME b" / "1.json")
+    file = str(tmp_path / "pool" / "1.json")
     args = [a for a in _wteam.launch_args(cfg, file) if a != "--include-hook-events"]  # it takes no value
     flags = dict(zip(args[::2], args[1::2], strict=True))
-    server = json.loads(flags["--mcp-config"])["mcpServers"][_wteam.SERVER]["args"]
-    assert "$" not in server[-1] and json.loads(server[-1]) == os.path.dirname(file)
-    assert file in flags["--append-system-prompt"] and file in json.loads(flags["--agents"])["researcher"]["prompt"]
+    said = flags["--append-system-prompt"]
+    assert file in said and "A role sees only its order" in said and "word for word" in said and "read it there" not in said
+    assert str(tmp_path / "pool") not in flags["--agents"] + flags["--mcp-config"]
     assert json.loads(flags["--settings"]).keys() == {"permissions", "hooks"} and "allow" not in flags["--settings"]
 
 
@@ -455,6 +447,15 @@ def test_a_turn_without_a_recorded_start_has_no_result(hub: _wintop.App) -> None
     kid.end()
     (run,) = hub.m.pool.runs.values()
     assert run.result == "" and outbox(hub.v.cwd) == []
+
+
+def test_a_handback_with_no_last_message_is_the_result(config: Path, tmp_path: Path) -> None:  # noqa: F811
+    use = {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "the report"}}
+    (log := tmp_path / "agent.jsonl").write_text(json.dumps({"type": "assistant", "message": {"content": [use]}}) + "\n")
+    _wpool.keep({"agent_type": "worker-haiku", "session_id": "s", "cwd": str(tmp_path), "agent_id": "a1",
+                 "agent_transcript_path": str(log), "last_assistant_message": ""})  # fmt: skip
+    (kept,) = Path(_wpool.where(str(tmp_path))).glob("*.json")
+    assert json.loads(kept.read_text(encoding="utf-8"))["runs"][0]["result"] == ["the report"]
 
 
 @pytest.mark.parametrize(("answered", "kept"), [(False, "the report"), (True, "")])

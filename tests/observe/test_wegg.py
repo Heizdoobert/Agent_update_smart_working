@@ -82,12 +82,16 @@ def test_eggbot_is_told_to_add_no_limit_of_his_own() -> None:
     assert "at most 120 words" in _wegg.TASK and "State no limit, budget" in _wegg.TASK
 
 
-def test_eggbot_still_gets_two_results_of_the_longest(monkeypatch: Any, tmp_path: Path) -> None:
-    said = _wpool._cut("x" * 20_000)
-    runs = [_wpool.Run(f"k{n}", "c", "", "builder", "f", 0.0, state="done", result=said, ended=float(n)) for n in range(3)]
-    monkeypatch.setattr(_wpool, "read", lambda *a: runs)
-    _, read, left = _wegg._results(str(tmp_path))
-    assert (read, left) == (["k2", "k1"], ["k0"])
+def test_eggbot_prepares_from_the_order_alone_and_adds_his_notes_and_the_skill(monkeypatch: Any, tmp_path: Path) -> None:
+    folder = _wpool.where(str(tmp_path))
+    _wpool._private(folder)
+    run = _wpool.Run("k1", "c", "", "builder", str(tmp_path), 1.0, state="done", result="DYN-RESULT", ended=time.time())
+    _wpool._write(folder, "1.json", str(tmp_path), [run])
+    asked: list[str] = []
+    monkeypatch.setattr(_wteamrun, "run", lambda kind, r, task, *a: (asked.append(task) or "Check line 5.", True))
+    text, ok = _wegg.prepare("builder", BRIEF, _wteamrun.Job(), cwd=str(tmp_path))
+    assert ok and "Check line 5." in text and "\nskill: code-mutation\ngave: builder=notes, skill\n" in text
+    assert "DYN-RESULT" not in asked[0] + text and folder not in asked[0] + text and "USED:" not in asked[0]
 
 
 def test_a_default_skill_that_is_not_in_the_hub_is_left_out(monkeypatch: Any, tmp_path: Path) -> None:
@@ -171,16 +175,13 @@ def feed(monkeypatch: pytest.MonkeyPatch, capsys: Any, d: dict[str, Any], mode: 
 
 
 @pytest.mark.parametrize("on", [True, False])
-def test_every_session_shares_the_pool_and_a_prompt_only_names_what_is_in_it(monkeypatch: Any, capsys: Any, tmp_path: Path, on: bool) -> None:
+def test_every_session_keeps_its_results_and_no_prompt_is_told_of_them(monkeypatch: Any, capsys: Any, tmp_path: Path, on: bool) -> None:
     monkeypatch.delenv(_wteam.HUB, raising=False)
     monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
     cfg = _wteam.defaults()
     cfg["eggbot"]["active"] = on
     _wteam.save(cfg, None)
     ask = {"tool_name": "Agent", "tool_use_id": "t1", "cwd": str(tmp_path), "tool_input": {"prompt": BRIEF, "subagent_type": "Explore"}}
-    first = feed(monkeypatch, capsys, ask, "all")
-    assert ("[agent-top] Results" in str(first)) is False and bool(first) == on
-
     secret = "hf_" + "a" * 34
     said = f"It is in a.py. {secret} " + "x" * 10_000
     assert feed(monkeypatch, capsys, ended(tmp_path, "a1", said), "all") == {}
@@ -193,11 +194,12 @@ def test_every_session_shares_the_pool_and_a_prompt_only_names_what_is_in_it(mon
     assert secret not in runs["a1"].result and "characters missing" in runs["a1"].result and runs["a1"].began < runs["a1"].ended
     assert _wpool.digest(runs.values()) == ("", [])  # no text of it goes into another prompt by itself
 
-    new = feed(monkeypatch, capsys, ask, "all")["hookSpecificOutput"]["updatedInput"]["prompt"]
-    assert new.startswith(BRIEF) and _wpool.where(str(tmp_path)) in new and "find the parser" in new and "It is in a.py" not in new
-    assert ("<eggbot>\n" in new) == on and len(new) < 1200
-    follow = feed(monkeypatch, capsys, {**ask, "tool_name": "SendMessage", "tool_input": {"to": "a1", "message": "go on"}}, "all")
-    assert "[agent-top] Results" not in str(follow)  # it had them with its first prompt
+    out = feed(monkeypatch, capsys, ask, "all")
+    if on:
+        new = out["hookSpecificOutput"]["updatedInput"]["prompt"]
+        assert new.startswith(BRIEF) and _wpool.where(str(tmp_path)) not in new and "find the parser" not in new
+    else:
+        assert out == {}
     monkeypatch.setenv(_wteam.HUB, "1")
     assert feed(monkeypatch, capsys, ask, "all") == {}
 
@@ -215,7 +217,7 @@ def test_a_follow_up_to_a_sub_agent_is_prepared_too(monkeypatch: Any, capsys: An
     call(be, c, "t1", "SendMessage", to="a1", message=BRIEF)
     be._system(c, {"subtype": "hook_response", "hook_event": "PreToolUse", "stdout": json.dumps(out)})
     egg = c.kids["egg:t1"]
-    tail = f"{_wtail.HEAD_END}\n{_wtail.TAIL_START}\nCheck line 5.\n[TRACE_FOOTER]\nskill: none\nread: none\ngave: sub-agent=notes\nleft: none"
+    tail = f"{_wtail.HEAD_END}\n{_wtail.TAIL_START}\nCheck line 5.\n[TRACE_FOOTER]\nskill: none\ngave: sub-agent=notes"
     assert egg.state == "done" and [i.text for i in egg.items if i.kind == "text"] == [tail]
 
 

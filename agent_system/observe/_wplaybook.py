@@ -80,8 +80,8 @@ ROLES: dict[str, Role] = {
         "opus",
         "Reviews a change or a plan and tries to break it. Read-only.",
         "Look for what is wrong, risky or not needed, measured against the stated goal. Use the shell only for commands that change "
-        "nothing, such as git diff. Return the findings that matter, each with path:line and how it fails, then a verdict: accept, or "
-        "what must change. No findings is a valid result.",
+        "nothing, such as git diff or tests. Return the findings that matter, each with path:line and how it fails. Your verdict is "
+        "pass if nothing must be mended, findings if something must, failed only if you could not review. No findings is a valid result.",
         (*READ, *SHELL),
     ),
     "docs": Role(
@@ -203,8 +203,8 @@ PROTOCOL = f"""
 
 Execution protocol:
 - A job that was prepared for you needs no role-play ceremony: go straight to the technical work.
-- Your brief is a proposal. If evidence shows that its goal cannot be reached as briefed, or that it, the prepared notes or \
-the data of the pool are wrong in a way that matters (path mismatch, missing vector, schema conflict), skip the wrong part: do \
+- Your brief is a proposal. If evidence shows that its goal cannot be reached as briefed, or that it or the prepared notes are \
+wrong in a way that matters (path mismatch, missing vector, schema conflict), skip the wrong part: do \
 not guess, and never use --confirm or --force. If only a detail is off, do the job and report it. Before a step that cannot be undone \
 or that others see (delete, push, release, deploy, database, settings), a wrong brief means stop and push back, not skip and \
 go on. A defect your job asks you to find goes in your normal report and is no pushback.

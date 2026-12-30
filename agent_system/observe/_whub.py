@@ -998,9 +998,8 @@ class Hub:
             return bool(found) and bool(told != text or args.get("--model", own["model"]) != own["model"])
         else:  # a role of a team: with claude in --agents, on another CLI in the server of those
             roles = json.loads(args.get("--agents", "{}"))
-            if kind in roles:  # `launch_args` names the pool file in the prompt, if it was given one
-                pools = ("", self.app.m.pool.file(root.cwd))
-                nows = {json.loads(_wteam.agents_json(self.cfg, [kind], p))[kind]["prompt"] for p in pools}
+            if kind in roles:
+                nows = {json.loads(_wteam.agents_json(self.cfg, [kind]))[kind]["prompt"]}
             elif "--mcp-config" in args:
                 roles = json.loads(json.loads(args["--mcp-config"])["mcpServers"][_wteam.SERVER]["args"][4])
                 nows = {_wteam.duty(self.cfg, kind).text}

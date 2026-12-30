@@ -21,7 +21,7 @@ def test_the_hub_has_these_skills_and_no_other() -> None:
 def test_a_skill_loads_under_the_caps_with_its_metadata(name: str) -> None:
     text = (_wtail.HUB / f"{name}.md").read_text(encoding="utf-8")
     assert len(text.splitlines()) < 45 and len(text) <= 4000
-    assert _wtail.assemble("x", read=[], gave={}, left=[], skill=name).count(text) == 1
+    assert _wtail.assemble("x", gave={}, skill=name).count(text) == 1
     cells = text.split("\n")[0].removeprefix("# ").split(" | ")
     assert cells[0] == name and len(cells) == 4 and all(cells)
     assert _wtail.labels(_wtail.HUB)[NAMES.index(name)] == " | ".join(cells)

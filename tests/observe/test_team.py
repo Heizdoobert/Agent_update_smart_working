@@ -282,6 +282,16 @@ def test_every_role_is_asked_for_a_verdict_first_but_not_eggbot() -> None:
     assert "VERDICT" not in _wteam.duty(cfg, "eggbot").text  # `_wegg` reads the first lines of what he says
 
 
+def test_a_saved_old_reviewer_prompt_is_still_told_what_each_verdict_means() -> None:
+    cfg = _wteam.defaults()
+    cfg["reviewer"]["prompt"] = "Return the verdict first, pass or fail."
+    for said in (_wteam.duty(cfg, "reviewer").text, args_of(cfg)[1]["reviewer"]["prompt"]):
+        assert said.index("pass or fail") < said.index(_wteam.REVIEW)
+    assert _wteam.REVIEW not in _wteam.duty(cfg, "builder").text
+    assert "If it has findings, hand them back" in _wteam.brief(cfg)
+    assert "git diff or tests" in json.loads(_wplaybook.agents_json())["reviewer"]["prompt"]
+
+
 def test_an_old_team_file_loads_and_a_start_brief_is_handed_out_all_the_same(config: Path) -> None:
     old = "Ask the user if the goal is unclear."
     cfg = _wteam.defaults()

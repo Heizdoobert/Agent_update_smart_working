@@ -5,7 +5,5 @@ Format of the footer that `agent_system/observe/_wtail.py` puts last in the dyna
 ```
 [TRACE_FOOTER]
 skill: <name | none>
-read: <keys | none>
 gave: <who=part; ... | none>
-left: <keys | none>
 ```

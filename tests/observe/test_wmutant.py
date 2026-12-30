@@ -15,7 +15,7 @@ def texts(cfg: _wteam.Config, kind: str) -> list[str]:
     server = json.loads(_wteam._server(away))["mcpServers"][_wteam.SERVER]["args"]
     alone = _wteam.solo_args(cfg, kind)
     return [
-        json.loads(_wteam.agents_json(cfg, [kind], "pool.json", True))[kind]["prompt"],
+        json.loads(_wteam.agents_json(cfg, [kind], True))[kind]["prompt"],
         json.loads(alone[alone.index("--agents") + 1])[kind]["prompt"],
         _wteam.duty(away, kind).text,
         json.loads(server[4])[kind]["text"],

@@ -7,11 +7,11 @@ Nothing is cached or stored here, so a skill is in a brief only when that call n
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 
 HEAD_END = "[STATIC HEAD END - CẤM SỬA ĐỔI PHÍA TRÊN DÒNG NÀY]"
-TAIL_START = "[DYNAMIC TAIL - EGGBOT NỐI SKILL, DỮ LIỆU BỂ VÀ TRACE_FOOTER VÀO DƯỚI DÒNG NÀY]"
+TAIL_START = "[DYNAMIC TAIL - EGGBOT NỐI SKILL VÀ TRACE_FOOTER VÀO DƯỚI DÒNG NÀY]"
 HUB = Path(__file__).resolve().parents[2] / "skill_hub"
 SKILL_LINES = 49
 SKILL_CHARS = 4000
@@ -102,16 +102,14 @@ def below(head: str, text: str) -> str:
 def assemble(
     head: str,
     *,
-    read: Sequence[str],
     gave: Mapping[str, str],
-    left: Sequence[str],
     data: str = "",
     skill: str | None = None,
     hub: Path = HUB,
 ) -> str:
     """`head` unchanged, whatever is in it, then the marker pair and the tail.
 
-    `read`: keys or tables read; `gave`: who got which part; `left`: not yet processed.
+    `gave`: who got which part.
     """
     marks = [HEAD_END, TAIL_START]
     injected = [] if skill is None else _skill(skill, hub)
@@ -119,9 +117,7 @@ def assemble(
     footer = [
         "[TRACE_FOOTER]",
         f"skill: {skill or 'none'}",
-        f"read: {', '.join(map(_item, read)) or 'none'}",
         f"gave: {'; '.join(f'{_item(who)}={_item(part)}' for who, part in gave.items()) or 'none'}",
-        f"left: {', '.join(map(_item, left)) or 'none'}",
     ]
     counted = [*marks, *payload, *footer]
     chars = len("\n".join(counted))
