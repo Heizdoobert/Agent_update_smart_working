@@ -62,7 +62,7 @@ class Job:
 
 class App:
     pane: Any = None
-    pane_job = pane_hint = ""
+    pane_job = pane_hint = last_sup = ""
     team: Any = None
     confirm: Any = None
     focus = ascii = help = False
