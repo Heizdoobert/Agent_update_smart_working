@@ -12,24 +12,15 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from test_hub_sizes import Curses
 
-from agent_system.observe import _wbar, _whub, chat, top
+from agent_system.observe import _wbar, _whub, _wintui, chat, top
 from agent_system.observe import _winboard as wb
 
 SIZES = [(14, 60), (24, 80), (30, 100), (50, 160), (90, 300)]
-NAMES = ("green", "orange", "purple", "cyan", "red", "comment", "gold")
 GATE = {n + "_gate" for n in ("", "bold", "comment", "gold", "goldb", "green", "red", "base")}
 SEL = {n + "_sel" for n in ("", "bold", "comment", "green", "purple", "cyan", "gold", "orange", "red", "base")}
-STYLES = (
-    {
-        k + s
-        for k in ("", "dim", "dark", "border", "bold", "pink", "pinkb", "yel", "hi", "fail", "code", *NAMES, *(n + "b" for n in NAMES))
-        for s in ("", "_row", "_bar")
-    }
-    | {"badge", "tab", "base_row", "base_bar"}
-    | GATE
-    | SEL
-)
+STYLES = set(_wintui.theme(Curses(256))) | GATE | SEL  # no label the theme lacks
 WHO = "@claude#1"
 
 
@@ -56,11 +47,13 @@ class Job:
     row: Any = None
     secs: float = 720.0
     platform: str = "claude"
+    old: bool = False
+    active: float = 0.0
 
 
 class App:
     pane: Any = None
-    pane_job = pane_hint = ""
+    pane_job = pane_hint = last_sup = ""
     team: Any = None
     confirm: Any = None
     focus = ascii = help = False
@@ -80,7 +73,9 @@ class App:
         self.ask: wb.Panel | None = None
         self.waiting = ""
         self.parts: list[wb.Part] = []
-        self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)}, transcript=lambda job: None)
+        self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)}, transcript=lambda job: None, roots=[])
+        self.m.pool = SimpleNamespace(waits_of=lambda sup: [])  # no approved brief waits
+        self.m.info = {j.id: {"cwd": self.v.cwd} for j in jobs}  # the top line counts only the work of its folder
         self.hub = _whub.Hub(self)
         self.bar = _wbar.Bar(self)
 
@@ -101,6 +96,9 @@ class App:
 
     def aimed(self) -> str:
         return ""
+
+    def _in_supervisor(self) -> None:
+        return None
 
     def folder(self, job: Job) -> str:
         return ""
@@ -226,7 +224,7 @@ def test_every_size_is_filled_and_nothing_passes_the_edge(h: int, w: int) -> Non
     app.v.chat = True
     out = render(app, h, w)
     rows = out.split("\n")[:-1]
-    assert rows[0].startswith(" Fix ") and "CLAUDE · " in rows[0] and "1 other needs you" in rows[0] and "TEAM ROLES" not in out
+    assert rows[0].startswith(" Fix ") and " · CLAUDE " in rows[0] and "1 other needs you" in rows[0] and "TEAM ROLES" not in out
     assert "The input line was cut off" in out and "[chat]" in out and "[←] Back to Flow" in rows[-1]
     assert (h < 24) or ("you > Make the chat" in out and "read 2 files, ran tests" in out)
 
@@ -417,7 +415,7 @@ def test_permission_panel_keeps_the_input_and_shows_the_whole_request(h: int, w:
         seen += out
         assert "keep me" in out and "y allow" in out and "1 of 2" in out
     assert all(f"line-{i:02d}" in seen for i in range(80))
-    assert any(style in ("orange", "gold_gate") for *_, style in draw(app, h, w))
+    assert any(style in ("gold", "gold_gate") for *_, style in draw(app, h, w))
 
 
 @pytest.mark.parametrize(("h", "w"), SIZES)

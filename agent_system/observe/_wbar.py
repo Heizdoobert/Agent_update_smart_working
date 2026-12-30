@@ -10,6 +10,7 @@ from typing import Any
 
 from agent_system.observe import _whub, _winboard, _wpool, top
 from agent_system.observe._winlive import Kid, Limit, Live, Task
+from agent_system.observe._wintui import BUSY, OF_STATE
 from agent_system.observe.chat import Line, clean, clip, wid
 
 OLD = 600  # seconds after which a usage window may have moved on: other sessions use the same account
@@ -19,7 +20,7 @@ DROPS = ("tokens", "7d reset", "5h reset", "words", "7d", "effort", "tasks")
 
 
 def _tint(percent: float) -> str:
-    return "green" if percent < 70 else "gold" if percent < 90 else "red"
+    return "" if percent < 70 else "b" if percent < 90 else "goldb"
 
 
 def ours(job: Any) -> bool:
@@ -78,7 +79,7 @@ def line(app: Any, job: Any, width: int, focused: bool = False) -> Line:
             tasks: Line = [("tasks ", "comment"), ("-", "comment")]
         else:
             n = sum(t.state == "running" for t in root.tasks.values())
-            tasks = [("tasks ", "comment" + bg), (f"{n}{'' if 'words' in gone else ' running'}", ("cyan" if n else "") + bg)]
+            tasks = [("tasks ", "comment" + bg), (f"{n}{'' if 'words' in gone else ' running'}", (BUSY if n else "") + bg)]
             if root.tasks:
                 tasks.append((" · Enter to view" if focused else " ↓", "comment" + bg))
         parts.append(("tasks", tasks))
@@ -192,10 +193,11 @@ class Bar:
                 c.raw(y, x, " " * width, "base_sel")
             sign, style = _whub.SIGNS.get(t.state, ("○", "comment"))
             secs = _whub._clock((t.ended or time.time()) - t.began) if t.began else "-"
-            tail = f"  {t.state:<7} {secs:>7}"
+            word, tail = f"  {t.state:<7}", f" {secs:>7}"
             what = " ".join(_whub._masked(t.what).split())
-            c.put(y, x, [(f"{sign} ", style + bg), (f"{clean(t.kind):<6} ", "purple" + bg), (what, "bold" + bg)], end - wid(tail))
-            c.put(y, end - wid(tail), [(tail, "comment" + bg)], end)
+            c.put(y, x, [(f"{sign} ", style + bg), (f"{clean(t.kind):<6} ", "purple" + bg), (what, "bold" + bg)], end - wid(word + tail))
+            said = [(word, OF_STATE.get(t.state, "comment") + bg), (tail, "comment" + bg)]
+            c.put(y, end - wid(word + tail), said, end)
         y, stop = y + 1, r[0] + height
         if stop - y < 2:
             return

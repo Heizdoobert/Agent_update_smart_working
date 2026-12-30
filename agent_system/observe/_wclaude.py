@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Any
 
-from agent_system.observe import _winlive, _wrole, _wteam, _wusage, chat
+from agent_system.observe import _winlive, _wrole, _wsupers, _wteam, _wusage, chat
 
 _ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}  # task status -> kid state
 _BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
@@ -27,11 +27,11 @@ _SLASH = re.compile(r"/([\w:.-]+)(?:\s+(.*))?\Z", re.S)  # "/usr/bin is broken" 
 TOOL = "mcp__agent-top-team__"  # of `_wteamrun`, and then the role
 _USED = re.compile(r"\[[^\]\n·]+ · (\S+) · ")  # the first line of its answers
 _HIDDEN = ("workflow-launch-exec", "agents")  # and names that start with "__"
-_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_EFFORTS = _wteam.EFFORTS
 _MAPPED = {  # the CLI refuses these as text ("isn't available in this environment"): each has a control request
     "plan": "[off] plan mode",
-    "effort": "|".join(_EFFORTS),
-    "model": "NAME switch the model",
+    "effort": "|".join((*_EFFORTS, "default")),
+    "model": "[NAME] switch the model",
     "btw": "QUESTION ask on the side",
     "diff": "changes in the workspace",
     "rename": "TITLE rename the session",
@@ -95,6 +95,7 @@ def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
 
 
 class Claude(_winlive.Driver):
+    efforts = _EFFORTS  # of /effort; its presence also says that /model is a command here
     opens = _OPENS
     own = _MAPPED
 
@@ -114,10 +115,13 @@ class Claude(_winlive.Driver):
 
     def extra(self, conv: _winlive.Live) -> list[str]:
         """With Dr. Eggbot before every sub-agent, as the team stands now. A team has him already, a role has no sub-agents."""
-        if conv.team or conv.duty:
+        if conv.supervisor or conv.team or conv.duty:
             return conv.extra
         conv.egg = _wteam.egg(_wteam.read()[0])
         return [*conv.extra, "--include-hook-events", "--settings", json.dumps(_wteam.egg_hook("hub"))]
+
+    def no_window(self, conv: _winlive.Live) -> str:
+        return "the Supervisor has no tools, and claude's own window would give it all: talk to it here" if conv.supervisor else ""
 
     def interactive(self, sid: str) -> list[str]:
         return ["claude", "--resume", sid]
@@ -128,8 +132,9 @@ class Claude(_winlive.Driver):
         else:
             conv.sid = str(uuid.uuid4())
             argv = ["claude", "--session-id", conv.sid]
-            if "--model" in conv.extra and not conv.duty:
-                argv += conv.extra[(at := conv.extra.index("--model")) : at + 2]
+            for flag in () if conv.duty else ("--model", "--effort"):
+                if flag in conv.extra:
+                    argv += conv.extra[(at := conv.extra.index(flag)) : at + 2]
         if conv.duty:
             argv += conv.extra  # its role, and with it its tools
         else:
@@ -169,21 +174,22 @@ class Claude(_winlive.Driver):
                 return
             if (m := _SLASH.match(text)) and self._command(conv, m.group(1), (m.group(2) or "").strip()):
                 return
-        conv.mem["user"] = self._say(conv, text)  # until the CLI echoes it: then a turn has taken it
+        conv.mem["user"] = uid = self._say(conv, text)  # until the CLI echoes it: then a turn has taken it
+        conv.mem.setdefault("sent", {})[uid] = text
 
     def steer(self, conv: _winlive.Live, text: str) -> str:
         """The CLI takes it when the running tool ends; if only text is still written, it starts a turn for it afterwards."""
         if text.lstrip().startswith("/") or "cmd" in conv.mem or "held" in conv.mem:  # a command, or no turn of the CLI runs
             return ""
-        uid = self._say(conv, text)
-        conv.mem.setdefault("sent", {})[uid] = text
-        return uid
+        return self._say(conv, text)
 
-    def _taken(self, conv: _winlive.Live, uids: list[Any]) -> None:
-        """The CLI is done with these: a turn has them, or a hook refused them."""
+    def _taken(self, conv: _winlive.Live, uids: list[Any], what: str = "taken") -> None:
+        """The CLI is done with these: a turn has them, or (`what` "refused") a hook refused them."""
         for uid in uids:
             if conv.unread.pop(str(uid), None) is not None:
                 conv.mem.pop("between", None)
+            if (text := conv.mem.get("sent", {}).pop(str(uid), None)) is not None:
+                conv.fate(text, what)
 
     def _say(self, conv: _winlive.Live, text: str) -> str:
         uid, msg = str(uuid.uuid4()), {"role": "user", "content": text}
@@ -192,14 +198,17 @@ class Claude(_winlive.Driver):
 
     def _command(self, conv: _winlive.Live, name: str, arg: str) -> bool:
         """A command that does not go to the CLI as text. False = send it."""
+        if name in ("effort", "model") and arg.lower() == "default":
+            arg = "default"  # the CLI takes it in any case
         if name == "help":
             self._local(conv, _HELP)
         elif name == "plan":
             self._ask_cli(conv, name, {"subtype": "set_permission_mode", "mode": "default" if arg == "off" else "plan"}, arg)
-        elif name in ("effort", "model", "btw", "rename") and (not arg or name == "effort" and arg not in _EFFORTS):
+        elif name in ("effort", "model", "btw", "rename") and (not arg or name == "effort" and arg not in (*_EFFORTS, "default")):
             self._local(conv, f"usage: /{name} {_MAPPED[name]}")
         elif name == "effort":
-            self._ask_cli(conv, name, {"subtype": "apply_flag_settings", "settings": {"effortLevel": arg}}, arg)
+            level = None if arg == "default" else arg  # None resets it, also over an --effort of the start
+            self._ask_cli(conv, name, {"subtype": "apply_flag_settings", "settings": {"effortLevel": level}}, arg)
         elif name == "model":
             self._ask_cli(conv, name, {"subtype": "set_model", "model": arg}, arg)
         elif name == "btw":
@@ -216,6 +225,8 @@ class Claude(_winlive.Driver):
 
     def _local(self, conv: _winlive.Live, note: str, failed: bool = False) -> None:
         """The answer to a command that costs no turn."""
+        if failed or note.startswith("usage:"):
+            conv.mem["refused"] = note  # for the status line
         conv.add(chat.Item("note", note, status="fail" if failed else "hint"))
         conv.turn_done()
 
@@ -233,7 +244,8 @@ class Claude(_winlive.Driver):
                 conv.waiting.insert(0, (rest, rest))
             self._local(conv, f"permission mode: {got.get('mode')}")
         elif name == "model":
-            conv.model, conv.effort = got.get("model") or arg, ""
+            conv.model = got.get("model") or arg  # the effort stays: set_model does not reset it
+            self._keep(conv, model="" if arg == "default" else arg)
             self._local(conv, f"model: {conv.model}")
         elif name == "btw":
             conv.add(chat.Item("text", str(got.get("response") or "no answer")))
@@ -246,16 +258,39 @@ class Claude(_winlive.Driver):
             else:
                 self._local(conv, f"no diff: {got.get('noDiffReason') or 'no changes'}")
         else:
-            conv.effort = arg if name == "effort" else conv.effort
+            if name == "effort":
+                conv.effort = "" if arg == "default" else arg
+                self._keep(conv, effort=conv.effort)
             self._local(conv, f"{'effort' if name == 'effort' else 'session renamed'}: {arg}")
+
+    def choose(self, conv: _winlive.Live, name: str, value: str) -> None:
+        """Model or effort of a Supervisor that has had no turn, "" = default: its start gets it."""
+        if name == "effort":
+            conv.effort = value
+        self._keep(conv, **{name: value})
+
+    def _keep(self, conv: _winlive.Live, **change: str) -> None:
+        """What the CLI took for the Supervisor holds for the next start of this window, and for new windows."""
+        if conv.supervisor:
+            said = dict(zip(conv.extra, conv.extra[1:]))
+            choice = {k: said.get(f"--{k}", "") for k in ("model", "effort")} | change
+            at = next((i for i, x in enumerate(conv.extra) if x in ("--model", "--effort")), len(conv.extra))
+            conv.extra = [*conv.extra[:at], *_wteam.flags(choice)]  # not the file: another window writes it too
+            try:
+                _wteam.keep(**choice)
+            except OSError as e:
+                conv.add(chat.Item("note", f"not kept for the next start: {e.strerror}", status="fail"))
+            if why := _wsupers.remember(conv):
+                conv.add(chat.Item("note", why, status="fail"))
 
     def interrupt(self, conv: _winlive.Live) -> None:
         if conv.mem.pop("cmd", None) or conv.mem.pop("held", None):  # no turn runs that would end with a result
             conv.turn_done()
             return
         for uid in conv.unread:  # an interrupt alone would make the CLI start a turn for them
-            self._request(conv, {"subtype": "cancel_async_message", "message_uuid": uid})
-        conv.drop_unread()
+            rid = self._request(conv, {"subtype": "cancel_async_message", "message_uuid": uid})
+            conv.mem.setdefault("cancels", {})[rid] = uid
+        conv.note_unread()  # not dropped: only the answer to the cancel says that
         self._request(conv, {"subtype": "interrupt"})
         if conv.mem.pop("between", None):  # no turn runs that would end with a result
             conv.turn_done()
@@ -319,6 +354,11 @@ class Claude(_winlive.Driver):
         if task := conv.mem.get("peeks", {}).pop(r.get("request_id"), None):
             if r.get("subtype") == "success":
                 task.out = str(r["response"].get("output") or "")[-_OUT:]
+            return
+        if uid := conv.mem.get("cancels", {}).pop(r.get("request_id"), None):
+            # false = a turn has it or gets it: the CLI names it later
+            if (r.get("response") or {}).get("cancelled") and (text := conv.mem.get("sent", {}).pop(uid, None)) is not None:
+                conv.fate(text, "dropped")
             return
         cmd = conv.mem.get("cmd")
         if cmd and r.get("request_id") == cmd[0]:
@@ -441,7 +481,7 @@ class Claude(_winlive.Driver):
             it.text = (it.text + ev["delta"]["text"])[-chat.CONV_CAP :]
 
     def _woke(self, conv: _winlive.Live) -> None:
-        if not conv.leaving:
+        if not conv.leaving or conv.hang_up_at:
             conv.wake()
 
     def _agent(self, conv: _winlive.Live, d: dict[str, Any]) -> chat.Conv:
@@ -518,7 +558,7 @@ class Claude(_winlive.Driver):
         given = next(i.text for i in egg.items if i.kind == "user")
         text = str(new.get("brief") or new.get("prompt") or new.get("message"))
         said = text[len(given) :]
-        at = _winlive.EGG_PART.search(said)  # the names of what is in the pool may stand before it
+        at = _winlive.EGG_PART.search(said)  # the marker lines may stand before it
         egg.egg_done(said[at.start() if at else 0 :].strip(), m[1] == "prepared")
         if role := conv.kids.get(m[2]):  # its row stands since the call: it shows what the role really gets
             next(i for i in role.items if i.kind == "user").text = text
@@ -564,9 +604,14 @@ class Claude(_winlive.Driver):
             self._woke(conv)
         elif sub == "informational" and (d.get("prompt_submit_outcome") or {}).get("kind") == "blocked_by_hook":
             said, sent = str(d.get("content")), conv.mem.get("sent", {})  # it names the message only by its text
-            if uid := next((u for u in conv.unread if said.endswith(sent[u])), ""):
+            if uid := next((u for u in sent if said.endswith(sent[u])), ""):
                 conv.add(chat.Item("note", said, status="fail"))
-                self._taken(conv, [uid])
+                self._taken(conv, [uid], "refused")
+        elif sub == "hook_started":
+            # The hooks of a prompt run before `init`, also for a turn that the CLI opens itself, and may take long. Whatever
+            # becomes of them (failed, blocked, timed out, interrupted), `init` and a result follow.
+            if d.get("hook_event") == "UserPromptSubmit":
+                self._woke(conv)
         elif sub == "hook_response":
             self._hook(conv, d)
         elif sub == "permission_denied":
@@ -587,7 +632,11 @@ class Claude(_winlive.Driver):
             if task and state and task.state == "running":
                 task.state, task.ended = state, time.time()
                 self.peek(conv, task)  # now, while there is a process that can be asked
+                if conv.halted and task.kind == "shell" and state != "stopped":  # the turn for it is ended at once (`Live.wake`)
+                    conv.add(chat.Item("note", f"a command in the background has ended, ask for its result: {task.what}", status="hint"))
             if kid and state:
+                if kid.state == "running":
+                    conv.kid_ended()
                 kid.end(state, str(patch.get("error") or "") if state == "failed" else "")
 
     def _started(self, conv: _winlive.Live, d: dict[str, Any]) -> None:
@@ -614,7 +663,7 @@ class Claude(_winlive.Driver):
                 if getattr(c, "model", "") == model and isinstance(use.get("contextWindow"), int):
                     c.window = use["contextWindow"]
         self._taken(conv, d.get("user_message_uuids") or [])
-        own = (d.get("origin") or {}).get("kind") != "task-notification"
+        own = (d.get("origin") or {}).get("kind") not in ("task-notification", "peer")  # "peer": the report of a sub-agent
         if not own and (conv.mem.get("user") or conv.mem.get("cmd")) and not conv.stop_at:
             return  # what the user sent is still to be answered
         conv.mem["user"] = None

@@ -273,10 +273,16 @@ def _adversarial() -> str:
     ids=["mixed", "redis-many", "redis-long-line", "plain", "pass-run", "token-run", "long-lines", "auth-spaces", "pem", "scheme"],
 )
 def test_mask_and_pack_are_fast_on_adversarial_input(text: str) -> None:
+    """Linear: four times the text takes about four times as long, a quadratic pattern sixteen. A ratio of CPU times, the
+    best of three, holds on a slow or busy runner; the 0.1 s is for what is too short to be measured."""
     for fn in (redact.mask_text, redact.pack_text):
-        t = time.perf_counter()
-        fn(text)
-        assert time.perf_counter() - t < 0.5, (fn.__name__, time.perf_counter() - t)
+        best = [float("inf"), float("inf")]
+        for _ in range(3):
+            for n, part in enumerate((text[: len(text) // 4], text)):
+                t = time.process_time()
+                fn(part)
+                best[n] = min(best[n], time.process_time() - t)
+        assert best[1] < max(8 * best[0], 0.1), (fn.__name__, best)
 
 
 def test_pack_text_caps_before_masking() -> None:

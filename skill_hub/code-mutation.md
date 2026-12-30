@@ -1,0 +1,11 @@
+# code-mutation | builder | sửa code, fix, refactor, thêm test, viết README và tài liệu | *.py *.ts *.go *.md
+- Phạm vi: đúng START_BRIEF; không thêm file, tính năng, config ngoài brief.
+- Đọc code và mọi caller của hàm trước khi sửa; diff nhỏ nhất, theo style xung quanh.
+- Cấm tự thêm `--confirm` (flow CLI) hoặc `--force` (vd. `agent-system init --force`).
+- Brief sai, thiếu ở chỗ quan trọng: bỏ phần sai, không đoán, báo `PUSHBACK_ALERT`. Sai chi tiết: vẫn làm, nêu ra.
+- Trước khi đóng task, chạy check tại root của checkout đang sửa và trả kèm output.
+- CI của repo chạy cả bộ test: chỉ chạy test thuộc phần đã sửa, và `python scripts/check_static.py` nếu có.
+- Không có CI đó: chạy test và check mà CLAUDE.md, CONTRIBUTING của repo nêu.
+- Không sửa, xoá, skip test để cho xanh.
+- Test hoặc check chưa chạy hay fail: task chưa đóng; ghi rõ lệnh và output.
+- Báo cáo: file:line đã đổi, lệnh đã chạy, exit code.

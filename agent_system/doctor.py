@@ -88,8 +88,9 @@ def run() -> DoctorReport:
     store: SQLiteStore | None = None
     try:
         from agent_system.memory.episodic import EpisodicMemory
+        from agent_system.memory.semantic import resolve_db_path
 
-        store = SQLiteStore()
+        store = SQLiteStore(resolve_db_path(Path.cwd()))
         EpisodicMemory(store)  # ensures `recovery_recipes` exists (schema-v2)
         
         db_ok = False
@@ -140,8 +141,9 @@ def run() -> DoctorReport:
     try:
         if store is None:
             from agent_system.memory.episodic import EpisodicMemory
+            from agent_system.memory.semantic import resolve_db_path
 
-            store = SQLiteStore()
+            store = SQLiteStore(resolve_db_path(Path.cwd()))
             EpisodicMemory(store)
         add("priors-smoke", True, _priors_smoke_detail(store))
     except Exception as e:

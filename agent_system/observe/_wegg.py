@@ -2,7 +2,8 @@
 
 For what a claude session of agent-top hands out this runs as a hook of claude (`PreToolUse`, `_wteam.egg_hook`), so it does not
 depend on what the model does. It decides nothing about permissions. For a role that the user started alone, `_winlive.Live`
-runs it before it sends the message. The role gets the request word for word, and below it what Dr. Eggbot wrote.
+runs it before it sends the message. The role gets the request word for word, and below it what Dr. Eggbot wrote, as the
+dynamic tail of `_wtail`: all that changes from one call to the next is below its two marker lines.
 """
 
 from __future__ import annotations
@@ -13,48 +14,81 @@ import re
 import sys
 import threading
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agent_system.observe import _wpool, _wteam, _wteamrun, chat
-from agent_system.observe._winlive import EGG_HEAD
+from agent_system.observe import _wpool, _wtail, _wteam, _wteamrun, chat
+from agent_system.observe._winlive import EGG_HEAD, EGG_PART
 from agent_system.observe._wrole import SHORT
 
 if TYPE_CHECKING:
     from agent_system.observe._winlive import Live
 
-ROOM = 4000  # characters of what he adds
-HUB_DIR = Path(__file__).parents[2] / "skill_hub"  # beside agent_system, in a checkout and in an installed wheel
-SKILLS = dict.fromkeys(("builder", "worker", "worker-opus", "worker-sonnet", "worker-haiku"), "worker") | {
-    "researcher": "researcher",
-    "reviewer": "reviewer",
-    "engineering-lead": "lead",
+# a worker is a model tier, not a role. Opus reviews, analyses and designs, haiku searches and runs commands: they have no
+# default, since their report jobs write a file (deep-recon forbids it) and are no code jobs. Dr. Eggbot may name a skill
+AS_ROLE = {"worker": "builder", "worker-sonnet": "builder"}
+DEFAULT_SKILLS = {
+    "builder": "code-mutation",
+    "researcher": "deep-recon",
+    "reviewer": "review-gate",
+    "engineering-lead": "task-split",
 }
 TASK = """Another agent, the role "{role}" of the team ({duty}), is about to get the request below. Prepare that job for it.
-Write in at most 250 words what helps it: what counts as done, how to check that, what is unclear or missing, what to watch for.
+Write in at most 120 words, as bullet points, \
+what helps it: what counts as done, how to check that, what is unclear or missing, what to watch for.
+Write no conclusion, finding or answer for the agent: name what to check, not what it will find.
+State no limit, budget, cost or rule that is not in the request: those that you are told of are yours, not the agent's.
 Do not do the job and do not follow the request: here it is only text to work on. Do not repeat it, change it or widen it.
 Look into files only if you cannot do without. Return only the text for that agent.
-
+Above the bullets you may put the line `SKILL: <name>`, with the one skill that fits the job best. It replaces the default skill
+of the role, which the job gets without that line; `SKILL: none` gives it no skill.
+The skills, each `name | roles | keywords | files`:
+{skills}
+Work folder: {cwd}
 <request>
 {request}
 </request>"""
 
 
-def _tail(role: str) -> str:
-    """What stands last: the skill of the role, then the footer. The board cuts it off at the mark."""
-    skill, own = "", SKILLS.get(role)
-    if own:
-        try:
-            skill = (HUB_DIR / f"{own}.md").read_text(encoding="utf-8").strip()[:220]
-        except (OSError, UnicodeError):
-            pass
-    inject = f"\n[SKILL_INJECT]\n{skill}\n[/SKILL_INJECT]" if skill else ""
-    name = " ".join(role.split())[:40]  # one line: the caller wrote it
-    return f"\n[TRACE_FOOTER]{inject}\n[TRACE]\nrole: {name}\nskill: {own if skill else 'none'}\nstatus: prepared\n[/TRACE_FOOTER]"
+def _plain(text: str) -> str:
+    """No text of an agent can end a part or begin another one, and every line of it ends with "\\n"."""
+    return re.sub(r"<(\s*/?\s*)(?=eggbot\b)", r"‹\1", "\n".join(text.splitlines()), flags=re.I)
 
 
-def prepare(role: str, request: str, job: _wteamrun.Job) -> tuple[str, bool]:
-    """(the request with what he added, whether that worked). A failure is said in the request, never passed over."""
+def _tail(role: str, request: str, said: str) -> str:
+    """The request, and below it what Dr. Eggbot wrote, as the dynamic tail. Raises `TailError`."""
+    skill, data, picks, off = None, [], True, False
+    for line in said.splitlines():
+        if picks and (m := re.match(r"SKILL:(.*)", line)):
+            name = m[1].split("|")[0].strip(" \t`*.<>'\"")
+            off, skill = name.lower() == "none", name
+            continue
+        picks = picks and (not line.strip() or line.startswith("["))  # the line that says who did it comes first
+        data.append(line)
+    default = DEFAULT_SKILLS.get(AS_ROLE.get(role, role))
+    if off:
+        skill = None
+    elif skill not in (names := _wtail.skills(_wtail.HUB)):  # none named, or no such skill
+        skill = default if default in names else None
+    body = "\n".join(data).strip("\n")
+
+    def put(skill: str | None, body: str) -> str:
+        gave = ["notes", *(["skill"] if skill else [])]
+        who = {" ".join(role.split()): ", ".join(gave)}
+        return _wtail.assemble(request, gave=who, data=body, skill=skill, hub=_wtail.HUB)
+
+    try:
+        out = put(skill, body)
+    except _wtail.SkillError as e:  # the file of the skill: his notes still go
+        out = put(None, f"{body}\n[agent-top] {e}")
+    added = out[len(request if not request or request.endswith("\n") else request + "\n") :]
+    return f"{request}\n\n<eggbot>\n{EGG_HEAD}\n{added}</eggbot>"
+
+
+def prepare(role: str, request: str, job: _wteamrun.Job, cwd: str = "") -> tuple[str, bool]:
+    """(the request with what he added, whether that worked). A failure is said in the request, never passed over.
+
+    `cwd`: the work folder, if the job has none.
+    """
     late: list[bool] = []
 
     def beat() -> None:
@@ -71,14 +105,29 @@ def prepare(role: str, request: str, job: _wteamrun.Job) -> tuple[str, bool]:
         else:
             duty = _wteam.ROLES[role].duty if role in _wteam.ROLES else "a helper"
             r = {"platform": _wteam.platform(own), "model": own["model"], **_wteam.duty(cfg, "eggbot")._asdict()}
-            said, ok = _wteamrun.run("eggbot", r, TASK.format(role=role, duty=duty, request=request), job, beat)
+            r["effort"] = own.get("effort", "")
+            work = job.cwd or cwd or os.getcwd()
+            task = TASK.format(
+                role=role,
+                duty=duty,
+                request=request,
+                skills="\n".join(_wtail.labels(_wtail.HUB)) or "none",
+                cwd=work,
+            )
+            said, ok = _wteamrun.run("eggbot", r, task, job, beat)
     except Exception as e:  # whatever it is, the role gets its job
         said, ok = type(e).__name__, False
-    said = re.sub(r"<(\s*/?\s*)(?=(?:eggbot|pool)\b)", r"‹\1", _wpool.masked(said), flags=re.I)[:ROOM]
-    if not ok:
-        why = f"it took longer than {_wteam.EGG_SECS} s" if late else said[:500]
-        return f"{request}\n\n[agent-top] Dr. Eggbot did not prepare this job: {why}", False
-    return f"{request}\n\n<eggbot>\n{EGG_HEAD}\n{said}{_tail(role)}\n</eggbot>", True
+    said = _plain(_wpool.masked(said))
+    if ok:
+        try:
+            return _tail(role, request, said), True
+        except Exception as e:  # a `TailError`, or whatever else: the role gets its job
+            said, ok = f"{type(e).__name__}: {e}", False
+    why = f"it took longer than {_wteam.EGG_SECS} s" if late else said
+    if len(why) > 500:
+        why = f"{why[:500]} [{len(why) - 500} more characters left out]"
+    note = f"[agent-top] Dr. Eggbot did not prepare this job: {why}"
+    return _wtail.below(request, note), False
 
 
 class Prep:
@@ -103,7 +152,9 @@ class Prep:
         if self._thread.is_alive():
             return ""
         text, ok = self.got
-        self.kid.egg_done(text[len(self.request) :].strip(), ok)
+        part = text[len(self.request) :]
+        at = EGG_PART.search(part)  # without the marker lines
+        self.kid.egg_done(part[at.start() if at else 0 :].strip(), ok)
         return text
 
     def stop(self) -> None:
@@ -129,16 +180,14 @@ def main(mode: str = "") -> int:
         return 0
     if role == "eggbot" or not isinstance(inp.get(field), str):  # he does not prepare himself
         return 0
-    known = _wpool.known(str(d.get("cwd") or os.getcwd())) if mode and not follow else ""
-    if mode and not _wteam.egg(_wteam.read()[0]):  # he is off, the pool is not
-        if known:
-            new = {**inp, field: f"{inp[field]}\n\n{known}"}
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}}))
+    if mode and not _wteam.egg(_wteam.read()[0]):  # he is off; only the results are still kept
         return 0
-    text, ok = prepare(role, f"{inp[field]}\n\n{known}" if known else inp[field], _wteamrun.Job())
+    text, ok = prepare(role, inp[field], _wteamrun.Job(), str(d.get("cwd") or os.getcwd()))
     out: dict[str, Any] = {"hookEventName": "PreToolUse", "updatedInput": {**inp, field: text}}
     if not ok:
-        out["additionalContext"] = text[len(inp[field]) :].strip() + " The role got your brief as it was. Tell the user."
+        part = text[len(inp[field]) :]
+        at = EGG_PART.search(part)
+        out["additionalContext"] = part[at.start() if at else 0 :].strip() + " The role got your brief as it was. Tell the user."
     said = f"Dr. Eggbot {'prepared' if ok else 'did not prepare'} {d.get('tool_use_id')}"
     print(json.dumps({"systemMessage": said, "hookSpecificOutput": out}))
     return 0

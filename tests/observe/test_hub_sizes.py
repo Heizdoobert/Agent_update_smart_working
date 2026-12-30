@@ -61,6 +61,7 @@ def make(tmp_path: Path, jobs: list[_wintop.Job]) -> _wintop.App:
     m.backends = {"claude": Fake("claude"), "codex": Fake("codex", "not on PATH")}
     m.poll()
     m.jobs = lambda only_run=False: list(jobs)  # type: ignore[assignment, misc, return-value]
+    m.info.update({j.id: {"cwd": str(tmp_path)} for j in jobs})  # the top line counts only the work of its folder
     a = _wintop.App(m, str(tmp_path))
     for p in a.hub.scan.rows:
         p.ok, p.about = True, "1.2.3"
@@ -113,6 +114,26 @@ def test_nothing_overlaps_or_leaves_the_window(tmp_path: Path, h: int, w: int, m
                 assert (" 1 NEED YOU" if many else " 0 need you") in out[0]
                 assert all(name in out[0] for name in ("CoS", "Lead", "Build", "QA"))
                 assert out[h - 1].strip()
+
+
+@pytest.mark.parametrize("h", [24, 45])
+def test_binding_says_on_or_off_in_a_narrow_column(tmp_path: Path, h: int) -> None:
+    a = make(tmp_path, [])
+    a.hub.area = "binding"
+    for i, kind in enumerate(_whub.KINDS):
+        a.hub.role = i
+        for on in (True, False):
+            a.hub.cfg[kind]["active"] = on
+            for w in range(90, 139):
+                label = rf"({_whub.SHORT[kind]}|{_wrole.TEAM[kind][0]}) +{'on' if on else 'off'}\b"
+                assert re.search(label, drawn(a, h, w)), (kind, on, w)
+
+
+@pytest.mark.parametrize(("w", "kept"), [(89, "  running "), (100, "  9h07m ")])
+def test_the_chat_header_keeps_state_and_time(tmp_path: Path, w: int, kept: str) -> None:
+    a = make(tmp_path, crowd())
+    show(a, "input", "chat")
+    assert kept in drawn(a, 30, w).split("\n")[0]
 
 
 def test_too_small_says_so_at_any_size(tmp_path: Path) -> None:
@@ -168,13 +189,13 @@ def test_the_note_about_the_filter_is_only_where_it_filters(tmp_path: Path) -> N
         assert ("only Builder" in drawn(a, 45, 160)) is there
         assert ("Esc shows all" in drawn(a, 45, 160)) is (view == "flow")  # elsewhere Esc closes the view first
     show(a, "input", "flow")
-    a.feed(["\x1b"])
+    a.feed(["\x1b", "\x1b"])
     assert "only Builder" not in drawn(a, 45, 160) and not a.hub.only
 
 
 # -- keys --
 
-SEQ = {"↑↓": "DOWN", "↑": "UP", "↓": "DOWN", "←": "LEFT", "→": "RIGHT", "←→": "RIGHT", "Enter": "\r", "Esc": "\x1b"}
+SEQ = {"↑/↓": "DOWN", "↑↓": "DOWN", "↑": "UP", "↓": "DOWN", "←": "LEFT", "→": "RIGHT", "←→": "RIGHT", "Enter": "\r", "Esc": "\x1b", **{k: k for k in "012DERXYN"}}
 
 
 def does(a: _wintop.App, hint: str, area: str, was: Any) -> bool:
@@ -189,18 +210,32 @@ def does(a: _wintop.App, hint: str, area: str, was: Any) -> bool:
         "[→] Back to the list": lambda: hub.area == "input" and not v.chat,
         "[Esc] Back to the list": lambda: hub.area == "input" and not v.chat,
         "[→] BINDING: model, prompt": lambda: hub.area == "binding",
+        "[→] BINDING": lambda: hub.area == "binding" and hub.of_sup != "",
         "[Enter] Start it": lambda: v.chat and a.m.roots[-1].duty is not None,
         "[Enter] Change": lambda: hub.cfg[hub.kind]["model"] == "haiku",
         "[Esc] Back": lambda: hub.area == "roles",
         "[Esc] Close this view": lambda: not hub.kanban and not hub.tab,
         "[←→] Column": lambda: v.sel != was[1][3],
         "[↑↓] Scroll": lambda: v.chat or hub.tab == 1,
+        "[↑/↓] Switch Chat": lambda: v.sel != was[1][3],
+        "[0] Global Flow": lambda: not (hub.only or hub.kanban or hub.tab or hub.pool),
+        "[1] Chat": lambda: hub.face == 0,
+        "[2] Diff": lambda: hub.face == 1,
+        "[D] Full Diff": lambda: hub.face == 1,
+        "[E] Prompt": lambda: a.team is not None,
+        "[R] Re-run": lambda: a.confirm is not None and a.confirm.row == 0,
+        "[X] Reset": lambda: a.confirm is not None and a.confirm.row == 0,
+        "[Y] Confirm & Pass": lambda: a.confirm is not None and a.confirm.row == 0,
+        "[N] Flag PIP": lambda: a.confirm is not None and a.confirm.row == 0,
+        "[Esc] Actions": lambda: hub.armed,
     }
     if hint in what:
         return bool(what[hint]())
     if hint == "[Enter] Open":
         return bool(a.open and a.m.roots[0].backend.name == "claude") if area == "platforms" else v.chat
     assert hint == "[↑↓] Choose", hint
+    if area == "supervisor":  # the key moves the mark in the rows of the Supervisors: from the one row to `+ add`
+        return hub.sup_at == _whub.ADD
     return (hub.platform, hub.role, hub.bind, v.sel) != was[1]
 
 
@@ -330,7 +365,7 @@ def test_only_the_names_of_the_team_are_shown(tmp_path: Path) -> None:
                     a.enter(j.id)
                 text = drawn(a, 45, 160)
                 assert "coder" not in text and "wrangler" not in text, (tree, view)
-                assert view != "chat" or f" · {name}" in text
+                assert view != "chat" or f"  {name} " in text  # its label has a space before it
                 assert view != "kanban" or all(
                     re.search(rf"[◐◈✔✖] {s} ", text) for s in ("Builder", "CoS", "Researcher", "QA Reviewer", "other")
                 )
@@ -395,9 +430,9 @@ class Curses:
 def test_selection_focus_and_every_style_in_any_terminal(tmp_path: Path, colours: int) -> None:
     curses = Curses(colours)
     st = _wintui.theme(curses)
-    assert len({st["base_row"], st[""]}) == len({st["base_sel"], st[""]}) == len({st["cyan"], st["border"]}) == 2
+    assert len({st["base_row"], st[""]}) == len({st["base_sel"], st[""]}) == len({st["active"], st["border"]}) == 2
     if not colours:
-        assert st["base_row"] & curses.A_REVERSE and st["_sel"] & curses.A_REVERSE and st["cyan"] & curses.A_BOLD
+        assert st["base_row"] & curses.A_REVERSE and st["_sel"] & curses.A_REVERSE and st["active"] & curses.A_BOLD
     assert all(fg != bg for fg, bg in curses.pairs.values())
     a = make(tmp_path, crowd())
     for area in _whub.AREAS:

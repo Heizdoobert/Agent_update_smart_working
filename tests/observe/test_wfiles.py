@@ -261,3 +261,17 @@ def test_a_program_named_by_the_repository_never_runs(tmp_path: Path, monkeypatc
         )
     assert "top.txt" in wf.load(str(repo))
     assert not ran.exists()
+
+
+def test_tab_on_a_folder_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    make(tmp_path, "alpha/x", "beta1/x", "beta2/x", ".hid/x", "bfile")
+    cwd = str(tmp_path)
+    assert wf.dirs(cwd, "al") == ("alpha/", "", [])
+    assert wf.dirs(cwd, "b") == ("beta", "", ["beta1/", "beta2/"])
+    assert wf.dirs(cwd, "")[2] == ["alpha/", "beta1/", "beta2/"] and wf.dirs(cwd, ".")[0] == ".hid/"
+    assert wf.dirs(cwd, "no/such") == ("no/such", "no/", []) and wf.dirs(cwd, "a\0/b")[2] == []
+    monkeypatch.setenv("HOME", cwd)
+    monkeypatch.setenv("USERPROFILE", cwd)
+    assert wf.dirs("/", "~")[0] == "~/" and wf.dirs("/", "~/al")[0] == "~/alpha/"
+    monkeypatch.setattr(wf, "DIR_SCAN", 0)
+    assert wf.dirs(cwd, "al") == ("al", "", [])

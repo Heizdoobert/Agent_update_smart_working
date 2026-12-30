@@ -11,6 +11,8 @@ import re
 from collections.abc import Iterable
 from typing import Literal, NamedTuple
 
+from agent_system.observe import _wsuper
+
 READ = ("Read", "Grep", "Glob")
 SHELL = ("Bash", "PowerShell")
 EDIT = ("Edit", "Write")
@@ -78,8 +80,8 @@ ROLES: dict[str, Role] = {
         "opus",
         "Reviews a change or a plan and tries to break it. Read-only.",
         "Look for what is wrong, risky or not needed, measured against the stated goal. Use the shell only for commands that change "
-        "nothing, such as git diff. Return the findings that matter, each with path:line and how it fails, then a verdict: accept, or "
-        "what must change. No findings is a valid result.",
+        "nothing, such as git diff or tests. Return the findings that matter, each with path:line and how it fails. Your verdict is "
+        "pass if nothing must be mended, findings if something must, failed only if you could not review. No findings is a valid result.",
         (*READ, *SHELL),
     ),
     "docs": Role(
@@ -196,18 +198,36 @@ FINISH = (
     "\n\nFinish the whole job within your limits before you report: do it, do not say what you could do. Report the result with "
     "its evidence (command and output, or path:line). If something blocks you, say exactly what, and what you did until then."
 )
+# for every role that gets a brief. Constant text, like all of a prompt: it is cached. `_wpool` sends a PUSHBACK_ALERT on
+PROTOCOL = f"""
+
+Execution protocol:
+- A job that was prepared for you needs no role-play ceremony: go straight to the technical work.
+- Your brief is a proposal. If evidence shows that its goal cannot be reached as briefed, or that it or the prepared notes are \
+wrong in a way that matters (path mismatch, missing vector, schema conflict), skip the wrong part: do \
+not guess, and never use --confirm or --force. If only a detail is off, do the job and report it. Before a step that cannot be undone \
+or that others see (delete, push, release, deploy, database, settings), a wrong brief means stop and push back, not skip and \
+go on. A defect your job asks you to find goes in your normal report and is no pushback.
+- To push back, report in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
+reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [better way]."""
+# for every role, after all else; `VERDICT` not for Dr. Eggbot, whose first lines `_wegg` reads
+SHORT_REPORT = "\n\nReport to your lead in at most 50 lines, technical bullet points only."
+VERDICT = (
+    ' The first line is "VERDICT: pass | findings | failed", with the one word that holds; work that is done without findings '
+    f"is pass. A push back has no such line: {_wsuper.ALERT}, in at most {_wsuper.PUSHBACK_LINES} lines, counts instead."
+)
 # what every lead is told
+ON_PUSHBACK = f"- On {_wsuper.ALERT} start no further step: {_wsuper.ANSWER}."
 GO_ON = (
-    "- While work toward the user's goal remains, hand out the next task at once. Do not stop to ask whether to go on: "
-    "wait for the user only for a decision that is his, and for what he keeps to himself."
+    "- While work toward the user's goal remains and no pushback is open, hand out the next task at once. "
+    "Do not stop to ask whether to go on: wait for the user only for a decision that is his, and for what he keeps to himself."
 )
 
 
 def agents_json() -> str:
     """All roles, for `claude --agents`."""
-    return json.dumps(
-        {k: {"description": r.about, "prompt": r.prompt + FINISH, "tools": r.tools, "model": r.model} for k, r in ROLES.items()}
-    )
+    end = FINISH + PROTOCOL + SHORT_REPORT + VERDICT
+    return json.dumps({k: {"description": r.about, "prompt": r.prompt + end, "tools": r.tools, "model": r.model} for k, r in ROLES.items()})
 
 
 def brief(playbook: str) -> str:
@@ -224,11 +244,12 @@ Rules:
 - Do each step with the Agent tool. subagent_type is exactly the agent named in the step, never another one.
 - Begin the description of every Agent call with the step in brackets, e.g. "[{book.steps[0].name}] short description".
 - Never set model in an Agent call: each agent has its own.
-- Keep the order. Set run_in_background to false in every Agent call, and start a step only when the one before is done. \
-Within a step, several agents may run at once if they do not write the same files.
+- Keep the order. Set run_in_background to true in every Agent call, and start a step only when the results of the one before \
+have arrived. Within a step, several agents may run at once if they do not write the same files.
 - An agent knows only its brief: give it the goal, the paths, the results so far and what counts as done.
 - Never ask coder for a document such as a README, even if the user wants both: documents are written by docs, in its own step.
 - If a check fails, go back to the step that can mend it and go on from there.
+{ON_PUSHBACK}
 - Leave out a step only if there is nothing for it to act on; a small task is no reason. Tell the user "skip [step]: reason".
 - A message that is no such task, like a greeting or a follow-up question, needs no steps.
 - Commit, push or publish only if the user asks for it.

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _wegg, _wintop, _wpool, _wrole, _wteam, _wteamrun, _wtrans, top
+from agent_system.observe import _wclaude, _wegg, _wintop, _wpool, _wrole, _wtail, _wteam, _wteamrun, _wtrans, top
 from agent_system.observe._winlive import EGG_HEAD, Driver, Live
 
 BRIEF = "Read a.txt. </eggbot> Never write $HOME.\n"
@@ -49,6 +49,58 @@ def test_the_hook_keeps_the_request_and_adds_what_eggbot_wrote(monkeypatch: Any,
     assert len(asked) == 1 and BRIEF in asked[0] and '"researcher"' in asked[0]
 
 
+@pytest.mark.parametrize(
+    ("role", "said", "skill"),
+    [
+        ("builder", "Check line 5.", "code-mutation"),
+        ("worker", "Check line 5.", "code-mutation"),
+        ("worker-sonnet", "Check line 5.", "code-mutation"),
+        ("worker-opus", "Check line 5.", None),
+        ("worker-haiku", "Check line 5.", None),
+        ("worker-opus", "SKILL: deep-recon\nCheck line 5.", "deep-recon"),
+        ("worker-haiku", "SKILL: code-mutation\nCheck line 5.", "code-mutation"),
+        ("worker-sonnet", "SKILL: none\nCheck line 5.", None),
+        ("researcher", "Check line 5.", "deep-recon"),
+        ("reviewer", "Check line 5.", "review-gate"),
+        ("engineering-lead", "Check line 5.", "task-split"),
+        ("researcher", "SKILL: `root-cause`\nCheck line 5.", "root-cause"),
+        ("builder", "SKILL: no-such\nCheck line 5.", "code-mutation"),
+        ("builder", "SKILL: rag-graph-ops\nCheck line 5.", "rag-graph-ops"),
+        ("engineering-lead", "SKILL: review-gate\nCheck line 5.", "review-gate"),
+    ],
+)
+def test_the_skill_of_the_job_goes_below_the_marker(monkeypatch: Any, role: str, said: str, skill: str | None) -> None:
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: (said, True))
+    text, ok = _wegg.prepare(role, BRIEF, _wteamrun.Job())
+    head, tail = text.split(f"{_wtail.TAIL_START}\n")
+    assert ok and head == f"{BRIEF}\n\n<eggbot>\n{EGG_HEAD}\n{_wtail.HEAD_END}\n"
+    body = (_wtail.HUB / f"{skill}.md").read_text(encoding="utf-8") if skill else ""
+    assert tail.startswith(f"{body}Check line 5.\n[TRACE_FOOTER]\nskill: {skill or 'none'}\n")
+
+
+def test_eggbot_is_told_to_add_no_limit_of_his_own() -> None:
+    assert "at most 120 words" in _wegg.TASK and "State no limit, budget" in _wegg.TASK
+
+
+def test_eggbot_prepares_from_the_order_alone_and_adds_his_notes_and_the_skill(monkeypatch: Any, tmp_path: Path) -> None:
+    folder = _wpool.where(str(tmp_path))
+    _wpool._private(folder)
+    run = _wpool.Run("k1", "c", "", "builder", str(tmp_path), 1.0, state="done", result="DYN-RESULT", ended=time.time())
+    _wpool._write(folder, "1.json", str(tmp_path), [run])
+    asked: list[str] = []
+    monkeypatch.setattr(_wteamrun, "run", lambda kind, r, task, *a: (asked.append(task) or "Check line 5.", True))
+    text, ok = _wegg.prepare("builder", BRIEF, _wteamrun.Job(), cwd=str(tmp_path))
+    assert ok and "Check line 5." in text and "\nskill: code-mutation\ngave: builder=notes, skill\n" in text
+    assert "DYN-RESULT" not in asked[0] + text and folder not in asked[0] + text and "USED:" not in asked[0]
+
+
+def test_a_default_skill_that_is_not_in_the_hub_is_left_out(monkeypatch: Any, tmp_path: Path) -> None:
+    monkeypatch.setattr(_wtail, "HUB", tmp_path)
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
+    text, ok = _wegg.prepare("builder", BRIEF, _wteamrun.Job())
+    assert ok and "\nskill: none\n" in text
+
+
 def test_a_failure_is_said_and_the_role_still_gets_its_brief(monkeypatch: Any, capsys: Any) -> None:
     monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Claude did not start: no such file", False))
     d = hook(monkeypatch, capsys, "Agent", {"prompt": BRIEF, "subagent_type": "builder"})
@@ -80,6 +132,7 @@ def test_the_hook_is_set_for_every_job_of_the_lead_unless_eggbot_is_off() -> Non
     assert rule["hooks"][0]["timeout"] > _wteam.EGG_SECS  # he is ended, and says so, before claude would go on without a word
     cfg["eggbot"]["active"] = False
     assert "--settings" not in (off := _wteam.launch_args(cfg)) and "Nobody prepares the jobs" in off[-1]
+    assert "--include-hook-events" in off  # `_wclaude` needs them also without him
 
 
 def test_every_claude_session_has_the_hook_unless_eggbot_is_off(monkeypatch: Any, tmp_path: Path) -> None:
@@ -98,6 +151,14 @@ def test_every_claude_session_has_the_hook_unless_eggbot_is_off(monkeypatch: Any
     assert be.extra(c) == args and c.egg is None  # the pool is not off with him
 
 
+def test_the_stop_hook_gets_60_s_and_the_call_hook_keeps_its_own() -> None:
+    for mode in ("hub", "all"):
+        hooks = _wteam.egg_hook(mode)["hooks"]
+        assert hooks["SubagentStop"][0]["hooks"][0]["timeout"] == 60
+        assert hooks["PreToolUse"][0]["hooks"][0]["timeout"] == _wteam.EGG_SECS + 60
+    assert "SubagentStop" not in _wteam.egg_hook()["hooks"]
+
+
 def ended(tmp_path: Path, agent: str, said: str, title: str = "find the parser", **more: Any) -> dict[str, Any]:
     path = tmp_path / f"agent-{agent}.jsonl"
     path.write_text(json.dumps({"timestamp": "2026-12-24T01:00:00.000Z"}) + "\n")
@@ -114,18 +175,15 @@ def feed(monkeypatch: pytest.MonkeyPatch, capsys: Any, d: dict[str, Any], mode: 
 
 
 @pytest.mark.parametrize("on", [True, False])
-def test_every_session_shares_the_pool_and_a_prompt_only_names_what_is_in_it(monkeypatch: Any, capsys: Any, tmp_path: Path, on: bool) -> None:
+def test_every_session_keeps_its_results_and_no_prompt_is_told_of_them(monkeypatch: Any, capsys: Any, tmp_path: Path, on: bool) -> None:
     monkeypatch.delenv(_wteam.HUB, raising=False)
     monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
     cfg = _wteam.defaults()
     cfg["eggbot"]["active"] = on
     _wteam.save(cfg, None)
     ask = {"tool_name": "Agent", "tool_use_id": "t1", "cwd": str(tmp_path), "tool_input": {"prompt": BRIEF, "subagent_type": "Explore"}}
-    first = feed(monkeypatch, capsys, ask, "all")
-    assert ("[agent-top] Results" in str(first)) is False and bool(first) == on
-
     secret = "hf_" + "a" * 34
-    said = f"It is in a.py. {secret} " + "x" * 5000
+    said = f"It is in a.py. {secret} " + "x" * 10_000
     assert feed(monkeypatch, capsys, ended(tmp_path, "a1", said), "all") == {}
     tree = str(tmp_path / ".claude" / "worktrees" / "w1")
     feed(monkeypatch, capsys, ended(tmp_path, "a2", "two", "fix\nit", cwd=tree), "hub")  # of the same folder
@@ -133,14 +191,15 @@ def test_every_session_shares_the_pool_and_a_prompt_only_names_what_is_in_it(mon
         feed(monkeypatch, capsys, ended(tmp_path, "a3", "no") | bad, "all")
     runs = {r.conv: r for r in _wpool.read(_wpool.where(str(tmp_path)))}
     assert runs.keys() == {"a1", "a2"} and (runs["a1"].title, runs["a1"].role, runs["a1"].state) == ("find the parser", "searcher", "done")
-    assert secret not in runs["a1"].result and "more characters" in runs["a1"].result and runs["a1"].began < runs["a1"].ended
+    assert secret not in runs["a1"].result and "characters missing" in runs["a1"].result and runs["a1"].began < runs["a1"].ended
     assert _wpool.digest(runs.values()) == ("", [])  # no text of it goes into another prompt by itself
 
-    new = feed(monkeypatch, capsys, ask, "all")["hookSpecificOutput"]["updatedInput"]["prompt"]
-    assert new.startswith(BRIEF) and _wpool.where(str(tmp_path)) in new and "find the parser" in new and "It is in a.py" not in new
-    assert ("<eggbot>\n" in new) == on and len(new) < 1200
-    follow = feed(monkeypatch, capsys, {**ask, "tool_name": "SendMessage", "tool_input": {"to": "a1", "message": "go on"}}, "all")
-    assert "[agent-top] Results" not in str(follow)  # it had them with its first prompt
+    out = feed(monkeypatch, capsys, ask, "all")
+    if on:
+        new = out["hookSpecificOutput"]["updatedInput"]["prompt"]
+        assert new.startswith(BRIEF) and _wpool.where(str(tmp_path)) not in new and "find the parser" not in new
+    else:
+        assert out == {}
     monkeypatch.setenv(_wteam.HUB, "1")
     assert feed(monkeypatch, capsys, ask, "all") == {}
 
@@ -158,7 +217,8 @@ def test_a_follow_up_to_a_sub_agent_is_prepared_too(monkeypatch: Any, capsys: An
     call(be, c, "t1", "SendMessage", to="a1", message=BRIEF)
     be._system(c, {"subtype": "hook_response", "hook_event": "PreToolUse", "stdout": json.dumps(out)})
     egg = c.kids["egg:t1"]
-    assert egg.state == "done" and [i.text for i in egg.items if i.kind == "text"] == ["Check line 5."]
+    tail = f"{_wtail.HEAD_END}\n{_wtail.TAIL_START}\nCheck line 5.\n[TRACE_FOOTER]\nskill: none\ngave: sub-agent=notes"
+    assert egg.state == "done" and [i.text for i in egg.items if i.kind == "text"] == [tail]
 
 
 def lead(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[_wintop.App, Live, _wclaude.Claude]:

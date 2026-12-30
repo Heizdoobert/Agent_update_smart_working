@@ -121,7 +121,7 @@ def test_effort_changes_only_when_the_cli_took_it(tmp_path: Path) -> None:
     c.state = "running"
     be.prompt(c, "/model other")
     be.read(c, {"type": "control_response", "response": {"subtype": "success", "request_id": sent(c)[-1]["request_id"]}})
-    assert c.effort == ""  # another model can have another one
+    assert c.effort == "high"  # set_model keeps the effort in the CLI
 
 
 def test_a_usage_window_that_may_be_old_is_marked_or_left_out(tmp_path: Path) -> None:
@@ -536,3 +536,15 @@ def test_the_usage_of_codex_is_asked_for_only_when_it_is_shown(tmp_path: Path) -
     assert "24h 30%" in bar(a)
     assert be.metered({"id": 2, "error": {"code": -32600, "message": "authentication required"}})
     assert "5h - │ 7d - " in bar(a)
+
+
+def test_the_supervisor_hint_names_alt_p(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    a, _ = make(tmp_path)
+    screen(a)
+    a.feed(["LEFT", "LEFT"])  # back to Flow, then to the roles
+    a.feed(["UP"] * (a.hub.role + 1))  # past the roles above the one the cursor starts on
+    assert a.hub.area == "supervisor"
+    assert "Alt+P model" in screen(a)[44]  # the status line
+    a.feed(["\x1b", "p"])
+    assert a.picker and a.picker.who.startswith(f"claude #{a.supervisor().id[-1]}"), a.v.msg  # type: ignore[union-attr]

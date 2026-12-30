@@ -880,8 +880,8 @@ def test_a_helpers_result_folds_by_itself_but_a_failure_stays(tmp_path: Path) ->
 
 def test_your_turn_is_told_apart_from_idle(tmp_path: Path) -> None:
     a = app(tmp_path)
-    a.m.ingest(own_event("UserPromptSubmit", 50, input="go"))
-    a.m.ingest(own_event("Stop", 20, output="\nThe report is ready\nmore"))
+    a.m.ingest(own_event("UserPromptSubmit", 50, cwd=str(tmp_path), input="go"))
+    a.m.ingest(own_event("Stop", 20, cwd=str(tmp_path), output="\nThe report is ready\nmore"))
     j = jobs(a)[0]
     assert (j.state, j.turn, j.new) == ("idle", "The report is ready", True)
     out = screen(a)
@@ -893,7 +893,7 @@ def test_your_turn_is_told_apart_from_idle(tmp_path: Path) -> None:
     screen(a)
     a.feed(["LEFT"])
     assert not jobs(a)[0].new and "1 your turn" not in screen(a)
-    a.m.ingest(own_event("UserPromptSubmit", 10, input="again"))
+    a.m.ingest(own_event("UserPromptSubmit", 10, cwd=str(tmp_path), input="again"))
     assert not jobs(a)[0].turn
     b = app(tmp_path)
     b.m.ingest({**own_event("UserPromptSubmit", 10, input="go"), "uid": OTHER})
@@ -905,7 +905,7 @@ def test_a_session_elsewhere_that_waits_needs_you(tmp_path: Path, monkeypatch: p
     from agent_system.observe import _wtrans
 
     a = app(tmp_path)
-    a.m.ingest(own_event("UserPromptSubmit", 50, input="go"))
+    a.m.ingest(own_event("UserPromptSubmit", 50, cwd=str(tmp_path), input="go"))
     waits = {"for": "permission prompt", "kind": "interactive", "cwd": str(tmp_path), "started": time.time() - 9}
     silent = "00000000-1111-2222-3333-444444444444"
     monkeypatch.setattr(_wtrans, "waiting", lambda: {SESSION.lower(): waits, silent: {**waits, "for": "some new word", "kind": "bg"}})
@@ -944,7 +944,7 @@ def test_text_for_a_waiting_session_starts_nothing(tmp_path: Path) -> None:
 @pytest.mark.parametrize("state", ["stale", "idle"])
 def test_running_only_keeps_who_needs_you(tmp_path: Path, state: str) -> None:
     a = app(tmp_path)
-    a.m.ingest(own_event("UserPromptSubmit", 2400, input="go"))
+    a.m.ingest(own_event("UserPromptSubmit", 2400, cwd=str(tmp_path), input="go"))
     a.m.rows[f"main:{SESSION}"]["status"] = state
     assert not a.m.jobs(only_run=True)
     a.m.waits = {SESSION: {"for": "permission prompt", "kind": "interactive", "cwd": "", "started": 0.0}}
@@ -1828,6 +1828,7 @@ def test_what_opens_the_cli_from_a_sub_agent_names_the_main_conversation(tmp_pat
     conv = started(a)
     kid = conv.kid("k1", role="coder", desc="do it")
     conv.sid, conv.state = SESSION, "done"
+    kid.end("done")  # over a running sub-agent the CLI is not opened (test_background)
     a.enter(kid.id)
     say(a, f"/{command}")
     assert f"opening the main conversation, claude #{conv.n}," in a.v.msg

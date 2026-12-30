@@ -85,6 +85,11 @@ def _pack() -> Any:
     return tslp.pack_with_config(tslp.PackConfig())
 
 
+def prefetch() -> None:
+    """Download the grammars of every extension in ``_LANG``: for install.sh and CI, never called by the hook."""
+    _pack().download(sorted(set(_LANG.values())))
+
+
 def _ts_language(name: str) -> Any | None:
     """Grammar from the local cache only; the hook must never touch the network. None if unavailable."""
     if os.environ.get("GREPHOOK_NO_TREE_SITTER"):  # force the ast fallback (benchmarks, debugging)

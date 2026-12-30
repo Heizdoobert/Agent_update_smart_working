@@ -1105,12 +1105,23 @@ def _sql_rows(db, query: str, args: tuple = ()) -> list[tuple]:
     return _sql(db, query, args)
 
 
-def test_keyword_pool_is_top_25_and_category_filter_applies(tmp_path, no_embed, monkeypatch) -> None:
+def test_keyword_pool_is_max_of_25_and_top_k_and_category_filter_applies(tmp_path, no_embed, monkeypatch) -> None:
     monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
     mem = SemanticMemory(SQLiteStore(tmp_path / "pool.db"))
-    for i in range(30):
+    for i in range(45):
         mem.index_document(f"p{i}", f"alpha item {i}", category="ops" if i % 2 == 0 else "recipe")
-    assert len(mem.search("alpha", top_k=40, expand_parents=False)) == 25  # documented top-25 keyword pool
+    pools: list[int] = []
+    real = mem._keyword_search
+
+    def spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+        found = real(*args, **kwargs)
+        pools.append(len(found))
+        return found
+
+    monkeypatch.setattr(mem, "_keyword_search", spy)
+    assert len(mem.search("alpha", top_k=10, expand_parents=False)) == 10
+    assert len(mem.search("alpha", top_k=40, expand_parents=False)) == 40
+    assert pools == [25, 40]  # pool = max(25, top_k)
     ops = mem.search("alpha", category="ops", top_k=40, expand_parents=False)
     assert ops and all(item.category == "ops" for item in ops)
 
@@ -1162,15 +1173,25 @@ def test_index_document_item_fields_visible_in_memory_search(tmp_path, no_embed,
     assert (item.source_task_id, item.source_issue_key, item.reinforcement_count) == ("S-F", "SI-F", 1)
 
 
-def test_rrf_scores_are_exact_sums_of_reciprocal_ranks(tmp_path, monkeypatch) -> None:
+def test_rrf_scores_are_exact_sums_of_reciprocal_ranks(tmp_path, no_embed, monkeypatch) -> None:
+    monkeypatch.setattr(SemanticMemory, "_check_and_init_fts5", lambda self: False)
+    mem = SemanticMemory(SQLiteStore(tmp_path / "kw.db"))
+    mem.index_document("shared", "alpha shared")
+    mem.index_document("other", "alpha other padded with more words")
+    by_id = {i.item_id: i for i in mem.search("alpha", top_k=5, expand_parents=False)}
+    assert by_id["shared"].score == pytest.approx(round(1 / 61, 6))  # keyword rank 1
+    assert by_id["other"].score == pytest.approx(round(1 / 62, 6))  # keyword rank 2
+
+
+def test_vector_scores_are_exact_cosines(tmp_path, monkeypatch) -> None:
     table = {"alpha shared": [1.0, 0.0, 0.0], "beta other": [0.5, 0.866025, 0.0], "alpha": [1.0, 0.0, 0.0]}
     _vectors(monkeypatch, table)
     mem = SemanticMemory(SQLiteStore(tmp_path / "rrf.db"))
     mem.index_document("shared", "alpha shared")
     mem.index_document("other", "beta other")
     by_id = {i.item_id: i for i in mem.search("alpha", top_k=5, expand_parents=False)}
-    assert by_id["shared"].score == pytest.approx(round(2 / 61, 6))  # rank 1 in keyword AND vector lists
-    assert by_id["other"].score == pytest.approx(round(1 / 62, 6))  # rank 2 in the vector list only
+    assert by_id["shared"].score == pytest.approx(1.0)  # cosine, no edges: centrality 0
+    assert by_id["other"].score == pytest.approx(0.5, abs=1e-4)
 
 
 def test_rrf_list_position_drives_the_rank_four_clamp(tmp_path, no_embed, monkeypatch) -> None:
@@ -1386,16 +1407,25 @@ def test_search_category_filter_also_applies_to_vector_branch(tmp_path, monkeypa
     assert [h.item_id for h in hits] == ["rec1"]
 
 
-def test_vector_branch_is_capped_at_25_candidates(tmp_path, monkeypatch) -> None:
-    # Orthogonal unit vectors: no pair is near-duplicate (dedupe stays out of the way).
-    table = {f"vec {i}": [1.0 if j == i else 0.0 for j in range(27)] for i in range(27)}
-    table["Q"] = [1.0] * 27
+def test_vector_branch_pool_is_max_of_25_and_top_k(tmp_path, monkeypatch) -> None:
+    # Orthogonal unit vectors: no pair is near-duplicate. Cosine to Q falls strictly from v0 to v41.
+    table = {f"vec {i}": [1.0 if j == i else 0.0 for j in range(42)] for i in range(42)}
+    table["Q"] = [float(42 - i) for i in range(42)]
     _vectors(monkeypatch, table)
     mem = SemanticMemory(SQLiteStore(tmp_path / "vcap.db"))
-    for i in range(27):
+    for i in range(42):
         mem.index_document(f"v{i}", f"vec {i}")
-    hits = mem.search("Q", top_k=40, expand_parents=False)  # no keyword match: vector branch only
-    assert len(hits) == 25
+
+    def top_ids(top_k: int, boosted: str) -> list[str]:
+        # A huge centrality puts ``boosted`` first, but only if it made it into the pool.
+        monkeypatch.setattr(semantic_mod, "centrality", lambda store: {boosted: 100.0})
+        # no keyword match: vector branch only
+        return [h.item_id for h in mem.search("Q", top_k=top_k, expand_parents=False)]
+
+    assert top_ids(5, "v24")[0] == "v24"  # 25th candidate is in
+    assert top_ids(5, "v25") == ["v0", "v1", "v2", "v3", "v4"]  # 26th is out
+    assert top_ids(40, "v39")[0] == "v39"  # 40th is in
+    assert top_ids(40, "v40") == [f"v{i}" for i in range(40)]  # 41st is out
 
 
 def test_rank_three_keeps_parent_expansion_and_timestamps_are_preserved(tmp_path, no_embed, monkeypatch) -> None:

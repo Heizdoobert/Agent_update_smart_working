@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _whub, _winboard, _wintop, chat, top
+from agent_system.observe import _whub, _winboard, _wintop, _wintui, chat, top
 
 ME = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always")
 
@@ -358,6 +358,7 @@ def test_a_slow_folder_holds_nobody(folder: Path, tmp_path: Path, monkeypatch: p
     time.sleep(1.8)
     text, _, _ = screen(str(slow), repo)
     assert "reading… 2 s" in text and "Nothing here" not in text
+    assert {style for _, _, said, style in screen(str(slow), repo)[1] if "reading…" in said} == {_wintui.BUSY}
     repo.look(str(folder), True)
     while str(folder) not in repo.changes and time.monotonic() - began < 10:
         time.sleep(0.02)

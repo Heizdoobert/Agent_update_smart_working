@@ -10,7 +10,7 @@ from typing import Any
 
 from agent_system.cli.commands.common import _read_input
 from agent_system.memory.episodic import EpisodicMemory
-from agent_system.memory.semantic import SemanticMemory, checkout_of
+from agent_system.memory.semantic import SemanticMemory, checkout_of, resolve_db_path
 from agent_system.reasoning.astar import AStarPlanner
 from agent_system.reasoning.mcts import MCTSPlanner
 from agent_system.reasoning.transition import (
@@ -20,6 +20,7 @@ from agent_system.reasoning.transition import (
     goal_predicate,
 )
 from agent_system.sdk.registry import PluginRegistry
+from agent_system.storage.sqlite_store import SQLiteStore
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -87,9 +88,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
     priors: PriorEstimationResult = PriorEstimationResult()
     if not args.no_memory_priors:
         try:
+            store = SQLiteStore(resolve_db_path(Path.cwd()))
             estimator = MemoryPriorEstimator(
-                semantic_memory=SemanticMemory(store=None),
-                episodic_memory=EpisodicMemory(store=None, checkout=checkout_of(Path.cwd())),
+                semantic_memory=SemanticMemory(store=store),
+                episodic_memory=EpisodicMemory(store=store, checkout=checkout_of(Path.cwd())),
             )
             priors = estimator.estimate(action_defs, goal_context=goal_key)
         except Exception:

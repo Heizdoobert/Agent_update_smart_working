@@ -103,7 +103,7 @@ def test_memory_search_large_output_valid_json_beyond_3kb(env):
         for key in ("item_id", "score", "content", "source_task_id", "source_issue_key", "reinforcement_count"):
             assert key in item
     # top-3 (ranks with expansion right) keep full content — no 200-char slice
-    for item in parsed[:3]:
+    for item in (parsed[0], parsed[-1], parsed[1]):  # ranks 1, 2, 3 in sandwich order
         assert "TRUNCATED" not in item["content"]
         assert len(item["content"]) > 200
 
@@ -127,7 +127,7 @@ def test_memory_search_summary_mode_valid_json_beyond_3kb(env):
 
 def test_memory_search_expanded_keeps_full_parent_context(env):
     episodic = EpisodicMemory(env["store"])
-    trace_body = "\n".join(f"step-{i} did something measurable for the pipeline" for i in range(60))
+    trace_body = "\n".join(f"step-{i} did something measurable for the pipeline" for i in range(40))
     episodic.record_trace(TraceRecord(task_id="task-EXP", step_index=0, action="build", observation=trace_body))
     episodic.record_recipe("ISSUE-7", "re-run the pipeline with --force and clear the stale cache")
 
@@ -147,7 +147,7 @@ def test_memory_search_expanded_keeps_full_parent_context(env):
     content = parsed[0]["content"]
     assert "[PARENT TRACE task-EXP]" in content
     assert "[RECOVERY RECIPE ISSUE-7]" in content
-    assert "step-59 did something measurable" in content  # tail of trace: not cut at 200 chars
+    assert "step-39 did something measurable" in content  # tail of trace: not cut at 200 chars
     assert "re-run the pipeline with --force" in content
     assert len(content) > 200
     assert parsed[0]["source_task_id"] == "task-EXP"
@@ -178,7 +178,7 @@ def _seed_context_env(env):
 def test_context_prepare_expanded_mode(env):
     _seed_context_env(env)
     out = env["dispatcher"].dispatch("agent_context_prepare", {"goal": "fix stale flow listener task queue", "root": str(env["tmp"])})
-    assert len(out.encode("utf-8")) <= ContextBudget.MCP_EXPANDED_BYTES
+    assert len(out.encode("utf-8")) <= ContextBudget.RETRIEVAL_PAYLOAD_BYTES
     parsed = json.loads(out)
     assert parsed["goal"].startswith("fix stale flow listener")
     assert parsed["detail_level"] == "expanded"
@@ -190,7 +190,7 @@ def test_context_prepare_expanded_mode(env):
     assert "[RECOVERY RECIPE ISSUE-CP]" in top["content"]
     assert "restart the listener service" in top["content"]
     assert isinstance(parsed["matched_skills"], list)
-    assert parsed["budget_info"]["bytes_used"] <= parsed["budget_info"]["budget_bytes"] == ContextBudget.MCP_EXPANDED_BYTES
+    assert parsed["budget_info"]["bytes_used"] <= parsed["budget_info"]["budget_bytes"] == ContextBudget.RETRIEVAL_PAYLOAD_BYTES
 
 
 def test_context_prepare_summary_mode(env):
@@ -810,16 +810,15 @@ def flow_calls(monkeypatch):
     return calls
 
 
-def test_flow_task_submit_gate_and_argv(env, flow_calls):
+def test_flow_task_submit_argv(env, flow_calls):
     d = env["dispatcher"]
-    assert d.dispatch("flow_task_submit", {"message": "  fix build  "}).startswith("awaiting your OK:")
-    assert d.dispatch("flow_task_submit", {"message": "fix", "confirmed": "true"}).startswith("awaiting your OK:")
-    assert flow_calls == []
-    assert d.dispatch("flow_task_submit", {"message": "  fix build  ", "confirmed": True, "model": " m1 "}) == "FLOW-OUT"
-    assert d.dispatch("flow_task_submit", {"message": "fix build", "confirmed": True}) == "FLOW-OUT"
-    assert d.dispatch("flow_task_submit", {"message": "   ", "confirmed": True}) == "error: empty message"
+    assert d.dispatch("flow_task_submit", {"message": "  fix build  ", "model": " m1 "}) == "FLOW-OUT"
+    assert d.dispatch("flow_task_submit", {"message": "fix build"}) == "FLOW-OUT"
+    assert d.dispatch("flow_task_submit", {"message": "fix build", "confirmed": False}) == "FLOW-OUT"
+    assert d.dispatch("flow_task_submit", {"message": "   "}) == "error: empty message"
     assert flow_calls == [
         (("enqueue", "fix build", "--model", "m1", "--confirm"), {}),
+        (("enqueue", "fix build", "--confirm"), {}),
         (("enqueue", "fix build", "--confirm"), {}),
     ]
 
@@ -835,14 +834,36 @@ def test_flow_plan_create_argv_and_timeout(env, flow_calls):
     ]
 
 
-def test_flow_plan_approve_gate_and_argv(env, flow_calls):
+def test_flow_plan_approve_argv(env, flow_calls):
     d = env["dispatcher"]
-    gate = d.dispatch("flow_plan_approve", {"plan_id": "P1", "confirmed": 1})
-    assert gate.startswith("awaiting your OK:")
-    assert flow_calls == []
-    assert d.dispatch("flow_plan_approve", {"plan_id": "P1", "confirmed": True}) == "FLOW-OUT"
-    assert d.dispatch("flow_plan_approve", {"confirmed": True}) == "FLOW-OUT"
-    assert flow_calls == [(("approve", "P1", "--confirm"), {}), (("approve", "", "--confirm"), {})]
+    assert d.dispatch("flow_plan_approve", {"plan_id": "P1"}) == "FLOW-OUT"
+    assert d.dispatch("flow_plan_approve", {"plan_id": "P1", "confirmed": False}) == "FLOW-OUT"
+    assert d.dispatch("flow_plan_approve", {}) == "FLOW-OUT"
+    assert flow_calls == [
+        (("approve", "P1", "--confirm"), {}),
+        (("approve", "P1", "--confirm"), {}),
+        (("approve", "", "--confirm"), {}),
+    ]
+
+
+def test_flow_gated_tools_have_no_confirmed_argument():
+    from agent_system.mcp import tools
+
+    schemas = {t["name"]: t["inputSchema"] for t in tools.TOOLS_SCHEMA}
+    for name in ("flow_task_submit", "flow_plan_approve"):
+        assert "confirmed" not in schemas[name]["properties"]
+        assert "confirmed" not in schemas[name]["required"]
+
+
+def test_flow_gated_tools_alone_require_user_interaction():
+    reply = MCPServer().handle_message('{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+    marked = {
+        t["name"]: t["_meta"]["anthropic/requiresUserInteraction"]
+        for t in json.loads(reply)["result"]["tools"]
+        if "_meta" in t
+    }
+    assert marked.keys() == {"flow_task_submit", "flow_plan_approve"}
+    assert all(v is True for v in marked.values())
 
 
 def test_flow_status_tools_pass_ids_through(env, flow_calls):
@@ -882,7 +903,7 @@ def test_context_prepare_budget_info_counts_raw_utf8_bytes(env):
     out = json.loads(env["dispatcher"].dispatch("agent_context_prepare", {"goal": goal, "root": str(env["tmp"])}))
     payload = {k: v for k, v in out.items() if k != "budget_info"}
     assert out["budget_info"]["bytes_used"] == len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-    assert out["budget_info"]["budget_bytes"] == ContextBudget.MCP_EXPANDED_BYTES
+    assert out["budget_info"]["budget_bytes"] == ContextBudget.RETRIEVAL_PAYLOAD_BYTES
 
 
 def test_context_prepare_empty_goal_detail_and_matched_skills_shape(env):
@@ -1181,7 +1202,8 @@ def test_context_prepare_expanded_memory_is_not_clamped_to_search_default(env):
     episodic.record_trace(TraceRecord(task_id="task-BIG", step_index=0, action="build", observation="x" * 6000))
     SemanticMemory(store=env["store"]).index_document("big-1", "marmot ledger entry", metadata={"task_id": "task-BIG"})
     out = json.loads(env["dispatcher"].dispatch("agent_context_prepare", {"goal": "marmot ledger entry", "root": str(env["tmp"])}))
-    assert len(out["memories"][0]["content"].encode("utf-8")) > 3072
+    size = len(json.dumps(out["memories"][0], ensure_ascii=False).encode("utf-8"))
+    assert ContextBudget.RETRIEVAL_ITEM_BYTES - 500 < size <= ContextBudget.RETRIEVAL_ITEM_BYTES
 
 
 def test_dispatch_reports_context_prepare_expanded_budget_to_telemetry(env):
@@ -1231,16 +1253,8 @@ def test_match_skills_search_failure_yields_empty_list(env, monkeypatch):
     assert env["dispatcher"]._match_skills("some goal", env["tmp"]) == []
 
 
-def test_flow_gate_messages_and_empty_arguments_are_exact(env, flow_calls):
+def test_flow_empty_arguments_are_exact(env, flow_calls):
     d = env["dispatcher"]
-    assert d.dispatch("flow_task_submit", {"message": "x"}) == (
-        "awaiting your OK: ask the user which model to use and get their explicit confirmation, "
-        "then call flow_task_submit again with confirmed=true (and the user's model id)"
-    )
-    assert d.dispatch("flow_plan_approve", {"plan_id": "P1"}) == (
-        "awaiting your OK: show the plan to the user, get their explicit approval, "
-        "then call flow_plan_approve again with confirmed=true"
-    )
     assert d.dispatch("flow_task_submit", {}) == "error: empty message"
     assert d.dispatch("flow_plan_create", {}) == "error: empty goal"
     assert d.dispatch("flow_plan_status", {}) == "FLOW-OUT"

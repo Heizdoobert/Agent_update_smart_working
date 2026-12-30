@@ -48,6 +48,17 @@ def test_no_playbook_adds_nothing() -> None:
     assert wp.launch_args("") == []
 
 
+def test_sub_agents_run_in_the_background() -> None:
+    assert all("run_in_background to true" in wp.brief(name) for name in wp.PLAYBOOKS)
+
+
+def test_a_pushback_stops_the_playbook() -> None:
+    rule = "On PUSHBACK_ALERT start no further step: check its evidence, then correct the brief or refute it with evidence"
+    for name in wp.PLAYBOOKS:
+        assert rule in wp.brief(name) and "if you still disagree, ask the user" in wp.brief(name)
+    assert "no pushback is open" in wp.GO_ON
+
+
 @pytest.mark.parametrize("name", wp.PLAYBOOKS)
 def test_launch_args(name: str) -> None:
     flag, agents, flag2, text = args = wp.launch_args(name)

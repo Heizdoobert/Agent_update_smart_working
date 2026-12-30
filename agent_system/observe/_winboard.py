@@ -6,6 +6,7 @@ the cursor position, the page size and, when nothing is selected, the automatic 
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import json
@@ -13,11 +14,12 @@ import re
 import shlex
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
 
-from agent_system.observe import _wrole, chat
+from agent_system.observe import _wrole, chat, top
+from agent_system.observe._wintui import BAD, BUSY, GOOD, NEEDS, OF_STATE, ROLE
 from agent_system.observe._wrole import GROUPS, TIERS
 from agent_system.observe.chat import Line, clean, clip, wid
 
@@ -62,7 +64,7 @@ class Part:
 
 @dataclasses.dataclass
 class Picker:
-    tab: str = "new"  # new | switch
+    tab: str = "new"  # new | switch | tune (model and effort of one target) | add, rename (a Supervisor; `folder` is the text)
     field: int = 0  # 0 platform, 1 model, 2 folder
     platforms: list[tuple[str, str | None]] = dataclasses.field(default_factory=list)  # name, why it is unavailable
     platform: int = 0
@@ -71,6 +73,11 @@ class Picker:
     folder: str = ""
     open: list[str] = dataclasses.field(default_factory=list)  # labels of the open targets
     row: int = 0
+    # of "tune": `models` and `row` are its list, `efforts` is empty where there is no such setting
+    who: str = ""
+    efforts: list[str] = dataclasses.field(default_factory=list)
+    effort: int = 0
+    apply: Callable[[int, int], None] = lambda row, effort: None
 
 
 class Job(Protocol):
@@ -101,6 +108,7 @@ class Job(Protocol):
 
 
 class App(Protocol):
+    header_width: int  # columns that `header` may take
     v: View
     page: int
     panel_scroll: int
@@ -248,12 +256,14 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
     for role, mine in sorted(by_role.items(), key=lambda kv: (min(2, *map(_urgency, kv[1])), GROUPS.index(kv[0]))):
         counts: Line = []
         for n, word, style in (
-            (sum(bool(j.needs_you) for j in mine), "needs you", "orangeb"),
-            (sum(j.state == "running" and not j.needs_you for j in mine), "running", "green"),
+            (sum(bool(j.needs_you) for j in mine), "needs you", NEEDS + "b"),
+            (sum(j.state == "running" and not j.needs_you for j in mine), "running", BUSY),
             (sum(j.state in ("idle", "stale") and not j.needs_you for j in mine), "idle", "comment"),
-            (sum(j.state in FINISHED and not j.needs_you for j in mine), "done", "comment"),
+            (sum(j.state in FINISHED and not j.needs_you for j in mine), "done", done_colour(mine)),
         ):
-            if n:
+            if n and style == NEEDS + "b":
+                counts += [("  ", ""), (f" {n} {word} ", NEEDS + "_chip")]
+            elif n:
                 counts.append((f"  {n} {word}", style))
         if TIERS.get(role, "") != tier:  # what is urgent goes first, so a tier can come twice
             tier = TIERS.get(role, "")
@@ -266,7 +276,7 @@ def _role_rows(app: App, jobs: Sequence[Job], sel: str | None) -> list[Row]:
             fold += "  shown · Enter folds" if role in app.opened else "  Enter shows"
         if tight and old:
             counts = [c for c in counts if not c[0].endswith("done")] + [("  " + fold, "comment")]
-        out.append(Row(OLD + role if tight and old else "", text=[(role.upper(), "purpleb"), (" ", ""), *counts]))
+        out.append(Row(OLD + role if tight and old else "", text=[(f" {role.upper()} ", ROLE.get(role, "comment") + "_chip"), *counts]))
         sessions: dict[str, list[Job]] = {}
         for j in sorted(shown, key=key):
             sessions.setdefault(getattr(j, "session", ""), []).append(j)
@@ -380,6 +390,41 @@ def _cut(text: str, width: int) -> str:
     return text if wid(text) <= width else clip(text, width - 1) + "…"
 
 
+def _arg(args: Sequence[str], name: str) -> str:
+    return args[args.index(name) + 1] if name in args[:-1] else ""
+
+
+def model_of(conv: object) -> str:
+    """What the CLI reports, else what was asked for, else "default"."""
+    said = str(getattr(conv, "model", "") or "")
+    if not said:
+        if root := getattr(conv, "root", None):  # a sub-agent: its definition names its model
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                said = str(json.loads(_arg(root.extra, "--agents"))[getattr(conv, "role", "")]["model"])
+        else:
+            said = _arg(getattr(conv, "extra", []), "--model")
+    return short_model(said)
+
+
+def short_model(name: str) -> str:
+    """Without "claude-" and the date: the version stays, and a narrow line has room for the folder."""
+    return re.sub(r"^claude-|-20\d{6}$", "", clean(name)) or "default"
+
+
+def setup_of(model: str, effort: str) -> str:
+    return f"{'model default' if model == 'default' else model} · effort {clean(effort) or 'default'}"
+
+
+def tail(path: str, width: int) -> str:
+    """A folder cut from the left, so that its last parts stay."""
+    path = clean(top._tilde(path)) if path else "default"
+    if wid(path) <= width:
+        return path
+    while path and wid(path) >= width:
+        path = path[1:]
+    return "…" + path
+
+
 def _width(segs: Line) -> int:
     return sum(wid(clean(t)) for t, _ in segs)
 
@@ -400,18 +445,26 @@ def _secs(job: Job, now: dt.datetime) -> float | None:
     return v if isinstance(v, (int, float)) else None
 
 
+def done_colour(jobs: Sequence[Job]) -> str:
+    """Green says that it all ended well: with one that failed, was stopped or pushed back among them it does not."""
+    bad = any(j.state in ("failed", "stopped") or getattr(j, "alert", "") for j in jobs)
+    return "comment" if bad else GOOD
+
+
 def _sign(j: Job) -> tuple[str, str, str]:
     """Sign, colour and word of a job's state; the sign always repeats the colour."""
     if j.needs_you:
-        return "!", "orange", "needs you"
+        return "!", NEEDS, "needs you"
+    if getattr(j, "alert", ""):  # before "done": a pushback is no good end. Not `needs_you`, which offers [Y] Merge
+        return "!", BAD, "pushback"
     if j.state == "failed":
-        return "-", "red", "failed"
+        return "-", BAD, "failed"
     if j.state == "stale" or (j.state == "running" and j.quiet is not None):
         return "?", "yel", "stale" if j.state == "stale" else "quiet"
     if j.state == "running":
-        return "*", "green", "running"
+        return "*", BUSY, "running"
     if j.state == "done":
-        return "+", "comment", "done"
+        return "+", GOOD, "done"
     if j.state == "stopped":
         return "x", "comment", "stopped"
     if getattr(j, "turn", ""):
@@ -472,10 +525,6 @@ def gauge(j: Job, frame: int, cells: int = 8) -> tuple[str, str, str]:
     return f"[{' ' * at}=={' ' * (span - at)}]", "", word
 
 
-# the title of a sub-agent by how deep it is, so parent, child and grandchild differ; no colour that tells a state
-_DEPTH = ("cyan", "purple", "pink")
-
-
 def _count(n: int) -> str:
     return f"{n / 1e6:.3g}M" if n >= 999_500 else f"{n / 1000:.0f}k" if n >= 1000 else str(n)
 
@@ -502,28 +551,26 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     used = getattr(j, "used", 0)  # tokens in its context at its last answer; 0 = not known
     ctx = f"{_count(used)} ctx" if used else ""
     # every column has one width, so the bars of all rows stand under each other
-    tint = ("purple" if sign != "!" and j.state == "running" and j.quiet is None else colour) + bg
+    tint = colour + bg
     word = f" {clip(state, 7):<7}" if width >= 80 else ""  # the sign says it too
     tail.append((f" {bar:<10} {percent:>4}{word}" if wide else f" {bar:<6} {percent:>4}", tint))
     if width >= 100:
         tail.append((f" {count:>10}", "comment" + bg))
         tail.append((f" {ctx or '-':>8}", "comment" + bg))
     size = 8 if wide else 6
-    tail.append((f" {clip(_tier(clean(j.model or '')), size):<{size}}", "cyan" + bg))
+    tail.append((f" {clip(_tier(clean(j.model or '')), size):<{size}}", "model" + bg))
     tail.append((f" {_ago(secs) if secs is not None else '':>6}", "comment" + bg))
     tx = end - _width(tail)
     c.put(y, tx, tail, end)
     sign = _ROUND.get(sign, sign + " ") if c.round else sign + " "
-    mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (sign, ("hi" if colour == "yel" else colour + "b") + bg)]
+    bright = "hi" if colour == "yel" else colour + "b" if colour else "bold"
+    mark = [(">" if me else " ", "pinkb" + bg), (row.first, "dark" + bg), (sign, bright + bg)]
     left = c.put(y, x, mark, tx)
     title = clean(j.description or team(j)) if row.title is None else row.title
     turn = getattr(j, "turn", "")
     new = " NEW" if j.new and (j.state in FINISHED or turn) else ""
     strong = me or j.state not in FINISHED or j.new
-    if j.depth:
-        style = _DEPTH[min(j.depth, len(_DEPTH)) - 1] + ("b" if strong else "")
-    else:
-        style = "bold" if strong else "comment"
+    style = ROLE.get(team(j), "" if strong else "comment") + ("b" if strong else "")  # the colour of its role
     left = c.put(
         y,
         left,
@@ -534,9 +581,13 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     if row.where and tx - left >= ROOM:
         left = c.put(y, left, [(f" · {row.where}", "comment" + bg)], tx)
     if j.needs_you:
-        what: Line = [(f"needs you: {j.needs_you if isinstance(j.needs_you, str) else j.now}", "orange")]
+        what: Line = [(f"needs you: {j.needs_you if isinstance(j.needs_you, str) else j.now}", NEEDS)]
+    elif alert := getattr(j, "alert", ""):
+        ids = " ".join(filter(None, (getattr(j, "alert_id", ""), getattr(j, "brief", ""))))
+        reason = next((ln.strip() for ln in alert.split("\n") if ln.strip() and "PUSHBACK_ALERT" not in ln), "")
+        what = [(f"PUSHBACK_ALERT {ids} ", BAD), (reason, BAD)]
     elif j.state in FINISHED:
-        what = [("result: " if j.result else word, "comment"), (j.result, "red" if j.state == "failed" else "")]
+        what = [("result: " if j.result else word, "comment"), (j.result, BAD if j.state == "failed" else "")]
     elif turn:
         what = [("your turn: ", "comment"), (turn, "")]
     elif j.quiet is not None:
@@ -551,7 +602,8 @@ def _job_lines(c: _Canvas, y: int, x: int, width: int, lines: int, row: Row, me:
     if lines < 2:
         said = "".join(t for t, _ in what).split("\n")[0].removeprefix("now: ").removeprefix("result: ")
         if said and tx - left >= ROOM:
-            c.put(y, left, [(f" · {said}", ("orange" if j.needs_you else "comment") + bg)], tx)
+            tint = NEEDS if j.needs_you else BAD if getattr(j, "alert", "") else "comment"
+            c.put(y, left, [(f" · {said}", tint + bg)], tx)
         return
     if ctx and width < 100:
         c.put(y + 1, end - len(ctx), [(ctx, "comment" + bg)], end)
@@ -569,7 +621,7 @@ def _hidden(rows: Sequence[Row]) -> tuple[str, str]:
     run = sum(j.state == "running" and not j.needs_you for j in jobs)
     rest = len(jobs) - needs - run
     text = ", ".join([f"{n} {word}" for n, word in ((needs, "needs you"), (run, "running")) if n] + ([f"{rest} more"] if rest else []))
-    return text or "more", "orangeb" if needs else "comment"
+    return text or "more", NEEDS + "b" if needs else "comment"
 
 
 def _board(c: _Canvas, app: App, jobs: Sequence[Job], job: Job | None, y: int, x: int, width: int, height: int) -> None:
@@ -727,8 +779,8 @@ def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
             one_of = {"run": "ran {n} command", "search": "searched {n} time", "agent": "started {n} helper", "web": "looked up {n} page"}
             parts.append(one_of[kind].format(n=n) + s)
     bad = [(sum(status == st for *_, status in tools), word, style) for st, word, style in _STATUS]
-    mark, style = next(((_MARK[w], s) for n, w, s in bad if n), ("+", "comment"))
-    flags: Line = [(f"  {n} {w}", s) for n, w, s in bad if n]
+    mark, style = next(((_MARK[w], s) for n, w, s in bad if n), ("+", GOOD))
+    flags: Line = [seg for n, w, s in bad if n for seg in (("  ", ""), (f" {n} {w} ", BAD + "_chip" if s == BAD else s))]
     head = f"{mark} {len(tools)} step{'s' if len(tools) > 1 else ''}: "
     hint = "   (Ctrl+O opens)"
     room = width - 2 - len(head) - _width(flags) - len(hint)
@@ -738,20 +790,24 @@ def _summary(tools: tuple[tuple[str, str, str], ...], width: int) -> Line:
     return [("  ", ""), (head, style), (body, "comment"), *flags, (hint, "dim")]
 
 
-_STATUS = (("denied", "denied", "orange"), ("fail", "failed", "red"), ("run", "running", "green"))
+_STATUS = (("denied", "denied", "orange"), ("fail", "failed", BAD), ("run", "running", BUSY))
 _MARK = {"denied": "!", "failed": "-", "running": "*"}
 
 
 @lru_cache(maxsize=8192)
 def _prompt(text: str, width: int, who: str) -> list[Line]:
     body = [ln for raw in text.strip("\n").split("\n") for ln in chat.wrap([(clean(raw), "bold")], width - len(who) - 3)]
-    return [[], *([(f"{who} > " if i == 0 else " " * (len(who) + 3), "pinkb"), *ln] for i, ln in enumerate(body)), []]
+    rows: list[Line] = [[(f"{who} > " if i == 0 else " " * (len(who) + 3), ""), *ln] for i, ln in enumerate(body)]
+    return [[], *([*((t, "bold_row") for t, _ in ln), (" " * (width - _width(ln)), "base_row")] for ln in rows), []]
 
 
-def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str) -> list[list[Line]]:
-    """Line lists in order, mostly the cached ones: only what is visible gets copied."""
+def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str, role: str = "") -> list[list[Line]]:
+    """Line lists in order, mostly the cached ones: only what is visible gets copied.
+
+    With a `role`, what was said at a known time has `[HH:MM] sender ➔ receiver:` above it."""
     out: list[list[Line]] = []
     run: list[chat.Item] = []
+    said = ""  # the last of those headers
 
     def flush() -> None:
         if run:
@@ -769,15 +825,23 @@ def _chat_blocks(items: Sequence[chat.Item], width: int, expand: bool, who: str)
             continue  # a block that has not streamed yet
         else:
             flush()
-            out.append(_prompt(it.text, width, who) if it.kind == "user" else it.lines(width, False))
+            block = _prompt(it.text, width, who) if it.kind == "user" else it.lines(width, False)
+            if role and it.kind in ("user", "text") and (at := it.__dict__.get("at")):
+                asks = "lead" if who == "task" else who
+                sender, to = (asks, role) if it.kind == "user" else (role, asks)
+                head = f"[{time.strftime('%H:%M', time.localtime(at))}] {sender} ➔ {to}:"
+                if head != said:
+                    said, cut = head, int(it.kind == "user")  # below the empty row of a prompt
+                    block = [*block[:cut], [(head, "cyanb")], *block[cut:]]
+            out.append(block)
     flush()
     return out
 
 
 def _step(app: App, it: chat.Item, width: int) -> Line:
     clock, secs = app.timing(it)
-    mark, word, style = {"ok": ("+", "done", "comment"), "fail": ("-", "failed", "red"), "denied": ("!", "denied", "orange")}.get(
-        it.status, ("*", "running", "green")
+    mark, word, style = {"ok": ("+", "done", GOOD), "fail": ("-", "failed", BAD), "denied": ("!", "denied", "orange")}.get(
+        it.status, ("*", "running", BUSY)
     )
     took = "" if secs is None else f" {secs:.1f}s" if secs < 60 else f" {_ago(secs)}"
     tail = f" {word}{took}"
@@ -790,11 +854,11 @@ def _step(app: App, it: chat.Item, width: int) -> Line:
 
 
 _MARKS = {
-    "done": ("+", "comment"),
+    "done": ("+", GOOD),
     "quiet": ("?", "yel"),
-    "running": ("*", "greenb"),
-    "failed": ("-", "redb"),
-    "needs": ("!", "orangeb"),
+    "running": ("*", BUSY + "b"),
+    "failed": ("-", BAD + "b"),
+    "needs": ("!", NEEDS + "b"),
     "stopped": ("x", "comment"),
 }
 
@@ -810,10 +874,13 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     bar = " ".join(filter(None, gauge(job, frame_of(app.v.tick)))) if getattr(job, "progress", None) else ""
     step = clean(str(getattr(job, "step", "") or ""))
     if bar:
-        head.append((f"  {bar}{f' · step {step}' if step and job.state == 'running' else ''}", "purple"))
+        tint = _sign(job)[1]
+        tint = tint if tint in (BUSY, GOOD, BAD, NEEDS) else "purple"  # quiet, stale, stopped: the colour of a bar
+        head.append((f"  {bar}{f' · step {step}' if step and job.state == 'running' else ''}", tint))
     else:
         counts = ((s, sum(p.state == s for p in parts)) for s in _MARKS)
-        head.append(("  " + "  ".join(f"{n} {'needs you' if s == 'needs' else s}" for s, n in counts if n), "comment"))
+        said = [(f"{n} {'needs you' if s == 'needs' else s}", OF_STATE.get(s, "comment")) for s, n in counts if n]
+        head += [("  " + text, style) for text, style in said]
     if height < 24:
         if now is not None and parts[now].title not in step:
             head.append((f"  {parts[now].title}", "comment"))
@@ -832,8 +899,8 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
         title, role = clip(clean(p.title), tw), clip(clean(p.role), rw)
         line: Line = [(f" {sign} ", style), (title + " " * (tw - wid(title)), "bold" if p.state in ("running", "needs") else "comment")]
         if rw:
-            line.append(("  " + role + " " * (rw - wid(role)), "cyan"))
-        line.append((f"  {p.detail}", "red" if p.state == "failed" else ""))
+            line.append(("  " + role + " " * (rw - wid(role)), ROLE.get(clean(p.role), "comment")))
+        line.append((f"  {p.detail}", BAD if p.state == "failed" else ""))
         c.put(y, x, line, end - len(ago))
         c.put(y, end - len(ago), [(ago, "comment")], end)
     if len(parts) > room:
@@ -843,8 +910,12 @@ def _progress(c: _Canvas, app: App, job: Job, y: int, x: int, width: int, height
     return min(len(parts), 7) + 2
 
 
-def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: int, height: int) -> None:
-    """The screen of one session: a line that names it, what was said, and at the end what is said now."""
+def _conversation(
+    c: _Canvas, app: App, job: Job | None, y: int, x: int, width: int, height: int, role: str = "", extra: Sequence[Line] = ()
+) -> None:
+    """The screen of one session: a line that names it, what was said, and at the end what is said now.
+
+    With a `role` it is its chat in the hub: the lines `extra` stand at the end, and Esc is not for the session."""
     v = app.v
     end = x + width
     if not job:
@@ -856,11 +927,12 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
     sign, colour, word = _sign(job)
     secs = _secs(job, dt.datetime.now(dt.UTC))
     head: Line = [(" · ", "comment"), (name, "bold")]
-    for text, style in ((team(job), "purple"), (job.model, "cyan"), (f"{word} {_ago(secs) if secs is not None else ''}".rstrip(), colour)):
+    chips = (f" {team(job)} ", ROLE.get(team(job), "comment") + "_chip"), (f" {word} ", (colour.replace("yel", "") or "comment") + "_chip")
+    for text, style in (chips[0], (job.model, "model"), chips[1], (_ago(secs) if secs is not None else "", "")):
         if text:
-            head += [(" · ", "comment"), (text, style)]
+            head += [(" ", ""), (text, style)]  # a label sets itself apart: no dot, the row is short
     others = sum(bool(j.needs_you) and j.id != job.id for j in app.everyone())
-    right: Line = [(f"  {others} other{'s need' if others > 1 else ' needs'} you", "orangeb")] if others else []
+    right: Line = [(f"  {others} other{'s need' if others > 1 else ' needs'} you", NEEDS + "b")] if others else []
     c.put(y, end - _width(right), right, end)
     title = clean(job.description or team(job)).split("\n")[0]
     room = width - _width(right)
@@ -886,12 +958,16 @@ def _conversation(c: _Canvas, app: App, job: Job | None, y: int, x: int, width: 
         if not tools:
             blocks.append([[("no tool calls yet", "comment")]])
     else:
-        blocks = _chat_blocks(items, width, v.expand, "task" if job.depth else "you")  # a helper's prompt is its parent's
+        who = "task" if job.depth else "you"  # a helper's prompt is its parent's
+        blocks = _chat_blocks(items, width, v.expand, who, role)
         if not items:
-            blocks.append([[("Nothing said yet. Type below and press Enter.", "comment")]])
-        if conv and conv.state == "running" and conv.started:
+            blocks.append([[("Nothing said yet." + ("" if role else " Type below and press Enter."), "comment")]])
+        if extra:
+            blocks.append(list(extra))
+        if conv and conv.busy and conv.started:
             spin = "|/-\\"[frame_of(v.tick) % 4]  # the console fonts lack the round ones
-            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}  (Esc interrupts)", "green")]])
+            esc = "" if role else "  (Esc interrupts)"
+            blocks.append([[(f"{spin} working {_ago(time.monotonic() - conv.started)}{esc}", BUSY)]])
     fixed = sum(map(len, blocks))
     total = fixed + len(tools)
     key = (job.id, app.steps_view, width, v.expand)
@@ -957,10 +1033,21 @@ def _row_text(para: str, a: int, b: int) -> str:
     return clean(para[a:b].replace("\t", " "))
 
 
+def _visible(line: str) -> str:
+    """A request is shown as it will run: what `chat.clean` would swallow whole (escape sequences) stays readable."""
+    return line.removesuffix("\r").replace("\x1b", "␛").replace("\r", "␍")
+
+
+# default-ignorable or blank, yet "printable" for Python: variation selectors, fillers, the empty Braille pattern
+_UNSEEN = re.compile(r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+
+
 def _reveal(line: str) -> str:
     """A permission request hides nothing: what `clean` would drop is named instead."""
     return "".join(
-        "    " if ch == "\t" else ch if ch.isprintable() or unicodedata.category(ch) == "Zs" else f"<U+{ord(ch):04X}>" for ch in line
+        "    " if ch == "\t"
+        else ch if (ch.isprintable() or unicodedata.category(ch) == "Zs") and not _UNSEEN.match(ch) else f"<U+{ord(ch):04X}>"
+        for ch in line
     )
 
 
@@ -968,11 +1055,11 @@ def _panel(c: _Canvas, app: App, p: Panel, y: int, x: int, width: int, height: i
     body = height - 2
     app.panel_scroll = max(0, min(app.panel_scroll, len(rows) - body))
     top = app.panel_scroll
-    title: Line = [(f"(1 of {p.waiting}) " if p.waiting > 1 else "", "orange"), (p.title, "orangeb")]
+    title: Line = [(f"(1 of {p.waiting}) " if p.waiting > 1 else "", NEEDS), (p.title, NEEDS + "b")]
     more: Line = []
     if len(rows) > body:
-        more = [(f"lines {top + 1}-{top + body} of {len(rows)} · PgUp/PgDn", "orangeb")]
-    c.box(y, x, height, width, "orange", title, [("   ".join([*p.options(), p.keys]), "bold")], more or None)
+        more = [(f"lines {top + 1}-{top + body} of {len(rows)} · PgUp/PgDn", NEEDS + "b")]
+    c.box(y, x, height, width, NEEDS, title, [("   ".join([*p.options(), p.keys]), "bold")], more or None)
     for i, text in enumerate(rows[top : top + body]):
         c.put(y + 1 + i, x + 2, [(text, "")], x + width - 2)
     app.panel_drawn(top, min(len(rows), top + body), len(rows), width)
@@ -985,6 +1072,32 @@ def _panel_rows(p: Panel, width: int) -> list[str]:
 
 def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
     w = c.w
+    if p.tab == "tune":
+        hint = "   ".join(["Esc close", "Enter apply", "↑↓ model", *(["←→ effort"] if p.efforts else [])])
+        c.box(y, 0, height, w, "purple", [(_cut(f"model of {p.who}", w - 8), "pinkb")], [(hint, "comment")])
+        body = height - 3  # the last line is for the effort, or says that there is none
+        first = max(0, min(p.row - body // 2, len(p.models) - body))
+        for i, name in enumerate(p.models[first : first + body], first):
+            arrow = ("> " if i == p.row else "  ", "pinkb")
+            c.put(y + 1 + i - first, 2, [arrow, (clean(name), "cyanb" if i == p.row else "")], w - 2)
+        if p.efforts:
+            c.put(y + height - 2, 2, [("effort   ", "purple"), (f"< {p.efforts[p.effort]} >", "cyanb")], w - 2)
+        else:
+            c.put(y + height - 2, 2, [("effort   ", "purple"), ("this platform has none: model only", "comment")], w - 2)
+        return
+    if p.tab in ("add", "rename"):
+        adds = p.tab == "add"
+        hint = f"Esc close   Enter {'add' if adds else 'rename'}" + ("   Tab completes" if adds else "")
+        c.box(y, 0, height, w, "purple", [("add a Supervisor" if adds else "rename the Supervisor", "pinkb")], [(hint, "comment")])
+        text = clean(p.folder)
+        while wid(text) > w - 16:  # keep its end in view
+            text = text[max(1, (wid(text) - w + 16) // 2) :]
+        cx = c.put(y + 1, 2, [(f"> {'folder' if adds else 'name':<9}", "purple"), (text, "bold")], w - 2)
+        app.v.cursor = (y + 1, min(cx, w - 2))
+        about = "its briefs go to the Chief of Staff of this folder. Another folder: Ctrl+U, then type it"
+        for i, (a, b) in enumerate(_layout(about if adds else "at most 24 columns are shown", w - 6)[: max(0, height - 3)]):
+            c.put(y + 2 + i, 4, [((about if adds else "at most 24 columns are shown")[a:b], "comment")], w - 2)
+        return
     keys = ["↑↓ field", "←→ change", "type to edit", "↑ to the tabs"] if p.tab == "new" else ["↑↓ select", "↑ to the tabs"]
     entries = ["Esc close", "Enter choose", *keys, "/team: the roles"]
     while len("   ".join(entries)) > w - 8:
@@ -1054,7 +1167,7 @@ def _completion(c: _Canvas, app: App, hits: Sequence[tuple[str, str]], y: int, h
             c.raw(y + i - first, 0, " " * c.w, "base_row")
         segs: Line = [
             ("> " if me else "  ", "pinkb"),
-            (name if name.startswith("@") else f"/{name}", "cyanb" if me else "cyan"),
+            (name if name.startswith("@") or name.endswith("/") else f"/{name}", "cyanb" if me else "cyan"),
             (f"  {about}", "comment"),
         ]
         c.put(y + i - first, 1, segs, c.w - 1, "_row" if me else "")
@@ -1083,8 +1196,8 @@ def columns(w: int, low: bool = False) -> tuple[int, int, int]:
     BINDING does not fit beside the rest in a low window."""
     if w < WIDE:
         return 0, w, 0
-    left, right = (36, 32) if w >= 150 else (31, 28 if w >= 120 else 0)
-    right = 0 if low else right
+    left = max(26, w * 20 // 100)  # 20% and 22%, but never less than their rows need
+    right = max(28, w * 22 // 100) if w >= 120 and not low else 0
     return left + 1, w - left - 1 - (right + 1 if right else 0), right
 
 

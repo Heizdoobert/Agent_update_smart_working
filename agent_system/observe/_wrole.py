@@ -30,7 +30,8 @@ SHORT = {
     "reviewer": "QA Reviewer",
 }
 TIERS = dict(TEAM.values())  # name -> tier
-GROUPS = (*TIERS, "other")  # headings of the board
+SUPERVISOR = "Supervisor"  # no role of the team: no agent type and no message leads to its heading
+GROUPS = (SUPERVISOR, *TIERS, "other")  # headings of the board
 _HEADING = {
     **{kind: name for kind, (name, _) in TEAM.items()},
     **dict.fromkeys(("lead", "orchestrator"), "Chief of Staff"),
@@ -39,19 +40,30 @@ _HEADING = {
     **dict.fromkeys(("coder", "docs"), "Engineer / Builder"),
     "tester": "Independent Reviewer",
 }
+_ALIAS = {  # other names of a role, in lower case with " " for "-", "_" and "."
+    "engineering lead": "engineering-lead",
+    "eng lead": "engineering-lead",
+    "chief of staff": "chief-of-staff",
+    "qa reviewer": "reviewer",
+    "qa review": "reviewer",
+    "dr eggbot": "eggbot",
+    "researcher": "researcher",
+    "builder": "builder",
+}
 _WORDS = (  # in this order: the first word of the text that is found decides
     ("eggbot", r"eggbot"),
     ("debugger", r"debug\w*|diagnos\w*|root cause"),
-    ("reviewer", r"review\w*|audit\w*|verif(?:y|ies|ication)"),
-    ("planner", r"plan(?:s|ning|ner)?|design\w*|architect\w*"),
+    ("reviewer", r"review\w*|audit\w*|verif(?:y|ies|ication)|validat\w*"),
+    ("planner", r"plan(?:s|ning|ner)?|design\w*|architect\w*|scop(?:e|es|ing)"),
     ("tester", r"test(?:s|ing|er)?|pytest|qa"),
     ("docs", r"docs?|document(?:s|ing|ation)?|readme|changelog"),
-    ("searcher", r"search\w*|find|explor\w*|locat\w*|investigat\w*|research\w*|map|read"),
+    ("searcher", r"search\w*|find|explor\w*|locat\w*|investigat\w*|research\w*|map|read|analy[sz]\w*|inspect\w*|trac(?:e|es|ing)"
+     r"|gather\w*|examin\w*|scan\w*"),
     ("orchestrator", r"orchestrat\w*|delegat\w*|coordinat\w*"),
     (
         "coder",
         r"implement\w*|fix\w*|write|writing|add|adding|build\w*|refactor\w*|cod(?:e|er|ing)|edit\w*|creat\w*|updat\w*"
-        r"|port(?:s|ing)?|migrat\w*",
+        r"|port(?:s|ing)?|migrat\w*|chang\w*|remov\w*|delet\w*|renam\w*|replac\w*|appl(?:y|ies|ying)|patch\w*",
     ),
 )
 _TEST = re.compile(r"\b(pytest|unittest|jest|vitest|(npm|yarn|pnpm|cargo|go|make|dotnet)\s+(run\s+)?test)\b")
@@ -81,9 +93,14 @@ def _word(text: str) -> str:
     return min(found)[2] if found else ""
 
 
+def _alias(name: str) -> str:
+    """The agent type that another name of a role stands for; "" if it is none."""
+    return _ALIAS.get(" ".join(re.sub(r"[-_.]", " ", name.lower()).split()), "")
+
+
 def group(role: str) -> str:
     """The heading a role stands under."""
-    return _HEADING.get(role) or _HEADING.get(_word(role), "other")
+    return _HEADING.get(role) or _HEADING.get(_alias(role) or _word(role), "other")
 
 
 def short(heading: str) -> str:
@@ -98,7 +115,7 @@ def role(agent_type: str, desc: str, tools: Sequence[tuple[str, str]] = ()) -> s
     if "review" in kind:
         return "reviewer"
     kind = re.sub(r"^worker-(opus|sonnet|haiku|fable)$", "worker", kind)  # a model tier, not a job
-    known = {"explore": "searcher", "plan": "planner"}.get(kind)
+    known = _alias(kind) or {"explore": "searcher", "plan": "planner"}.get(kind)
     if known:
         return known
     if kind not in VAGUE:

@@ -41,7 +41,7 @@ and `tests/test_tier2_adversarial.py`. Retained as a tested library surface, not
 37|37|| Polarity Guard | `memory/semantic.py::SemanticMemory._dedupe_or_none` | Keeps near-duplicates separate on negation or antonym conflicts, or when both issue keys exist and differ. |
 38|38|| Per-tool MCP telemetry | `metrics.py::RuntimeTelemetryCollector` | `agent-system metrics --by-tool` reports calls, total/average/maximum bytes, and average/maximum budget utilization per tool in the current process. |
 39|39|| Doctor hardening (schema-v2 + priors-smoke) | `doctor.py` | python>=3.14; `memory-db` = 3 core tables; required `schema-v2` (4 semantic columns); 0-LLM `priors-smoke` |
-40|40|| Doctor CI gate | `.github/workflows/ci.yml` (test job) | `agent-system doctor --json` exits 1 on any required-check failure (Ubuntu/macOS/Windows) |
+40|40|| Doctor CI gate | `.github/workflows/ci.yml` (test job) | `agent-system doctor --json` exits 1 on any required-check failure (Ubuntu/Windows) |
 41|41|
 42|42|## Invariants (do not regress)
 43|43|

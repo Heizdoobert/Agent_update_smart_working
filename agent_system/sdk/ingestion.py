@@ -36,7 +36,7 @@ from pathlib import Path
 
 from agent_system.core.truncator import ContextBudget, StructuralTruncator
 from agent_system.memory import embedder
-from agent_system.memory.semantic import SemanticMemory, checkout_of
+from agent_system.memory.semantic import SemanticMemory, checkout_of, resolve_db_path
 from agent_system.sdk.scanner import MAX_DOC_FILES, MAX_DOC_READ_BYTES, ProjectManifest
 from agent_system.storage.sqlite_store import SQLiteStore
 
@@ -85,13 +85,7 @@ class KnowledgeIngester:
     * ``max_doc_files``  — cap applied to the documentation file list (mirrors
                            ``CodebaseScanner.max_doc_files``).
 
-    ``db_path`` resolution (v0.5.1):
-        * Explicit ``db_path`` provided            → use it.
-        * ``memory_only=False`` and ``db_path=None`` → ``root/.agent/memory.db``
-          (legacy behavior — kept for back-compat with existing tests/callers).
-        * ``memory_only=True``  and ``db_path=None`` → ``None`` → ``SQLiteStore``
-          default (honours ``AGENT_SYSTEM_DB_DIR`` / ``~/.agent_system/agent_system.db``).
-          This avoids creating a stray ``.agent/`` directory in a memory-only run.
+    ``db_path``: see :func:`resolve_db_path`, shared with the CLI and MCP readers.
     """
 
     def __init__(
@@ -105,17 +99,8 @@ class KnowledgeIngester:
         max_doc_files: int = MAX_DOC_FILES,
     ) -> None:
         self.root_path = Path(root_path).resolve()
-        # v0.5.1 db_path resolution:
-        #   - explicit db_path  → use it
-        #   - memory_only + None → None (let SQLiteStore pick default; honors
-        #     AGENT_SYSTEM_DB_DIR / ~/.agent_system/agent_system.db)
-        #   - legacy (memory_only=False + None) → root/.agent/memory.db
-        if db_path is not None:
-            self.db_path: Path | None = Path(db_path).resolve()
-        elif memory_only:
-            self.db_path = None
-        else:
-            self.db_path = self.root_path / ".agent" / "memory.db"
+        # explicit path: pinned now, a later chdir must not move it; None -> resolved at ingest time
+        self.db_path = None if db_path is None else Path(db_path).resolve()
         self.max_rules_bytes = max_rules_bytes
         self.force = force
         self.memory_only = memory_only
@@ -263,7 +248,7 @@ class KnowledgeIngester:
         return data, f"{hashlib.sha256(data).hexdigest()}:{size}"
 
     def _ingest_documentation_to_memory(self, manifest: ProjectManifest) -> tuple[int, int, int]:
-        store = SQLiteStore(db_path=self.db_path)
+        store = SQLiteStore(db_path=resolve_db_path(self.root_path, self.db_path))  # after rules.md is written
         memory = SemanticMemory(store=store)
         checkout = checkout_of(self.root_path)  # git checkout of the root: subdir ingests match repo-root searches
         # Keep parent links already used by readers of checkout-private databases.

@@ -25,13 +25,16 @@ where = ["."]
 include = ["agent_system", "agent_system.*", "skill_hub"]
 
 [tool.setuptools.package-data]
-skill_hub = ["*.md"]  # _wegg reads them beside agent_system
+skill_hub = ["*.md", "licenses/*"]  # _wegg reads them beside agent_system
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+# a hanging test is named and ends the run (pytest >= 9), instead of using up the CI job's time
+faulthandler_timeout = 300
+faulthandler_exit_on_timeout = true
 
 # ── Lint & format gate (module ci-quality + python-floor-314, 2026-11-20) ──
 # Core ruleset E,F,W,I + UP (pyupgrade) is the CI gate.

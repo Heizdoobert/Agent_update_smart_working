@@ -1,0 +1,16 @@
+# review-gate | reviewer | review, duyệt diff, nghiệm thu | diff, PR
+- Read-only: không sửa code đang review.
+- Tự kiểm, không tin báo cáo của người làm; mỗi check ghi PASS hoặc FAIL kèm lệnh + output hoặc `file:line`.
+- Chỉ báo lỗi, không sửa.
+- Đọc START_BRIEF: `[MỤC TIÊU]`, `[PHẠM VI CODE/DATA]`, `[RÀNG BUỘC KỸ THUẬT]`, `[TIÊU CHÍ NGHIỆM THU]`.
+- Lấy diff thật: `git status --short` (cả file untracked) và `git diff`; không tin danh sách trong báo cáo.
+- Đối chiếu từng file đổi với phạm vi brief; file cấm hoặc ngoài phạm vi: lỗi.
+- Đối chiếu TRACE_FOOTER (`skill`, `gave`, hoặc `role`, `skill`, `status`) với việc đã giao.
+- TRACE_FOOTER chỉ là khai báo, không phải bằng chứng đã làm.
+- CI của repo chạy cả bộ test: chỉ tự chạy test thuộc phần đổi, và `python scripts/check_static.py` nếu có.
+- Không có CI đó: chạy test và check mà CLAUDE.md, CONTRIBUTING của repo nêu.
+- Tìm test bị skip, xoá, nới assert: lỗi.
+- Diff có `--confirm` hoặc `--force` do agent tự thêm: lỗi.
+- Chỉ pass khi: diff đúng brief, không chạm file cấm, test và check exit 0, mọi tiêu chí có bằng chứng.
+- Người làm được bác một lỗi kèm lý do và bằng chứng: kiểm lại rồi rút lỗi hoặc phản bác bằng bằng chứng; còn bất đồng thì đưa cả hai ý cho người dùng quyết.
+- Kết quả: dòng đầu `VERDICT: pass | findings | failed` (pass: không gì phải sửa; findings: có lỗi phải sửa; failed: không làm được việc review), mỗi lỗi một dòng `file:line -> vấn đề -> đề xuất`.

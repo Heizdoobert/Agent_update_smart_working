@@ -18,7 +18,7 @@ if sys.platform not in ("win32", "linux"):
 from agent_system.observe import _wclaude, _winlive, _wteam  # noqa: E402
 
 FAKE = r"""
-import json, os, subprocess, sys
+import json, os, queue, subprocess, sys, threading, time
 
 def out(**d):
     print(json.dumps(d), flush=True)
@@ -165,7 +165,7 @@ while True:
         ended("fg", "failed")
         result()
     elif word == "notified":
-        result("old", origin={"kind": "task-notification"}, queued_turn_count=0)
+        result("old", origin={"kind": (text.split() + ["task-notification"])[1]}, queued_turn_count=0)
         out(**echo)
         stream("m1", "mine")
         result()
@@ -245,6 +245,143 @@ while True:
         use("t1", "Bash", {"command": "sleep"})
         read()
         sys.exit(0)
+    elif word == "background":  # the turn ends, the sub-agent goes on; as recorded from claude 2.1.358
+        started("bg", "a1", "p")
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        stream("m1", str(child.pid))
+        result()
+        lines = queue.Queue()
+        def reader():
+            for ln in iter(sys.stdin.readline, ""):
+                lines.put(ln)
+            lines.put("")
+        threading.Thread(target=reader, daemon=True).start()
+        alive = True
+        while line := lines.get():
+            d = json.loads(line)
+            if d["type"] == "user":
+                system("init", model="claude-test")
+                stream("m9", "reply")
+                result()
+            elif d["request"]["subtype"] == "stop_task":
+                ended("bg", "killed")
+                child.kill()
+                alive = False
+                system("init", model="claude-test")  # it opens a turn for the lead by itself
+                try:
+                    more = lines.get(timeout=0.5)
+                except queue.Empty:
+                    stream("m2", "WOKEN")
+                    result(origin={"kind": "task-notification"})
+                    continue
+                if not more:
+                    time.sleep(15)
+                    sys.exit(0)
+                assert json.loads(more)["request"]["subtype"] == "interrupt"
+                out(type="result", subtype="error_during_execution", is_error=True, session_id="S1", errors=["aborted"],
+                    origin={"kind": "task-notification"})
+        if alive:
+            time.sleep(60)  # it does not exit while a sub-agent runs
+        sys.exit(0)
+    elif word == "owed":  # as recorded from claude 2.1.358: N helpers have ended, M run, and the lead waits in its turn (or is idle)
+        _, over, runs, *how = text.split()
+        ends, asks = [f"e{i}" for i in range(int(over))], "idle" not in how
+        hook = next((h for h in how if h != "idle"), "")  # what becomes of the UserPromptSubmit hook, which takes 1.5 s
+        for key in [*ends, *(f"r{i}" for i in range(int(runs)))]:
+            started(key, "tu-" + key, "p")
+        stream("m1", "helpers started")
+        if asks:
+            can_use("q1", "Bash", {"command": "a"})
+        else:
+            result()
+        lines = queue.Queue()
+        def reader():
+            for ln in sys.stdin:
+                lines.put(json.loads(ln))
+            lines.put(None)
+        threading.Thread(target=reader, daemon=True).start()
+        open_, in_turn, owed = True, asks, 0
+        def take(secs):  # True = an interrupt came
+            global open_, owed
+            end = time.monotonic() + secs
+            while open_ and (left := end - time.monotonic()) > 0:
+                try:
+                    d = lines.get(timeout=left)
+                except queue.Empty:
+                    break
+                sub = (d or {}).get("request", {}).get("subtype")
+                if d is None:
+                    open_ = False
+                elif d["type"] == "user":
+                    system("init", model="claude-test")
+                    stream("m8", "reply")
+                    result()
+                elif sub == "stop_task":
+                    ended(d["request"]["task_id"], "killed")
+                    owed += 1
+                elif sub == "interrupt":
+                    return True
+            time.sleep(max(0, end - time.monotonic()))
+            return False
+        for key in ends:
+            ended(key)
+            owed += 1
+        while open_ or owed:
+            if in_turn:
+                if not take(60):
+                    break
+                take(0.05)  # what else was asked for
+                out(type="result", subtype="error_during_execution", is_error=True, session_id="S1", errors=["aborted"])
+                in_turn = False
+            if not owed:
+                take(0.05)
+                continue
+            take(0.1)  # it is not yet in the next turn: an interrupt has no effect
+            owed -= 1  # one turn for each here, and no word on what it took; the real one may join them
+            cut = False
+            if hook:  # it runs before `init`, for each report anew, and an interrupt ends it and the turn
+                system("hook_started", hook_id=f"h{owed}", hook_name="UserPromptSubmit", hook_event="UserPromptSubmit")
+                cut = take(1.5)
+                code, outcome = {"slow": (0, "success"), "timeout": (1, "cancelled"), "fail": (1, "error"), "block": (2, "error")}[hook]
+                system("hook_response", hook_id=f"h{owed}", hook_name="UserPromptSubmit", hook_event="UserPromptSubmit",
+                       stdout="", exit_code=1 if cut else code, outcome="cancelled" if cut else outcome)
+            system("init", model="claude-test")
+            if hook == "block" and not cut:
+                system("informational", content="UserPromptSubmit operation blocked by hook:\\nno",
+                       prompt_submit_outcome={"kind": "blocked_by_hook", "prompt_kept": False, "reason": "no"})
+                result("", num_turns=0, origin={"kind": "task-notification"})
+            elif cut or take(3):
+                out(type="result", subtype="error_during_execution", is_error=True, session_id="S1", errors=["aborted"],
+                    origin={"kind": "task-notification"})
+            else:
+                stream(f"w{owed}", "WOKEN")
+                result(origin={"kind": "peer"})
+        sys.exit(0)
+    elif word == "unanswered":  # a helper ends and no turn follows: the running one took its report
+        started("bg", "a1", "p")
+        ended("bg")
+        stream("m1", "all done")
+        result()
+    elif word == "shell":  # a command of the lead ends after the user has stopped everything
+        system("background_tasks_changed", tasks=[{"task_id": "sh", "task_type": "local_bash", "description": "make all"}])
+        started("bg", "a1", "p")
+        result()
+        read()
+        ended("bg", "killed")
+        ended("sh")
+    elif word == "deaf":  # it does not end its sub-agent when asked
+        started("bg", "a1", "p")
+        stream("m1", "ok")
+        result()
+        time.sleep(60)
+    elif word == "resumed":  # a sub-agent that had ended runs again, and the turn of its lead ends before it does
+        started("bg", "a1", "p")
+        ended("bg")
+        result()
+        read()
+        system("init", model="claude-test")
+        started("bg", "a2", "once more")
+        result()
     elif word == "hang":
         started("bg", "a1", "p")
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -410,8 +547,9 @@ def test_sub_agents_nested_background_and_woken(conv: _winlive.Live) -> None:
     assert fg.state == "failed" and texts(fg) == ["DELTA"] and texts(fg, "user") == ["do fg", "again"]
 
 
-def test_notification_result_does_not_end_the_user_turn(conv: _winlive.Live) -> None:
-    conv.send("notified")
+@pytest.mark.parametrize("origin", ["task-notification", "peer"])
+def test_notification_result_does_not_end_the_user_turn(conv: _winlive.Live, origin: str) -> None:
+    conv.send(f"notified {origin}")
     pump(conv, lambda: any(d["type"] == "result" for d in conv.backend.got))  # type: ignore[attr-defined]
     pump(conv, lambda: idle(conv))
     assert texts(conv) == ["mine"]
@@ -502,6 +640,152 @@ def test_stop_sub_agent_interrupt_and_quit_leaves_no_process(conv: _winlive.Live
     pump(conv, lambda: conv.proc is None)
     assert all(ended(h) for h in handles)
     assert not conv.send("stream")
+
+
+def background(conv: _winlive.Live) -> tuple[int, int]:
+    """A lead that is idle while its sub-agent runs; handles of the CLI and of what the sub-agent started."""
+    conv.send("background")
+    pump(conv, lambda: conv.state == "done")
+    assert conv.busy and conv.kids["bg"].state == "running"
+    main = next(d["pid"] for d in conv.backend.got if "pid" in d)  # type: ignore[attr-defined]
+    handles = handle_of(main), handle_of(int(texts(conv)[0]))
+    assert all(handles)
+    return handles
+
+
+def results(conv: _winlive.Live) -> int:
+    return sum(d.get("type") == "result" for d in conv.backend.got)  # type: ignore[attr-defined]
+
+
+def test_stopped_work_stays_stopped_when_the_cli_opens_a_turn_by_itself(conv: _winlive.Live) -> None:
+    background(conv)
+    conv.stop()
+    pump(conv, lambda: results(conv) == 2 and conv.state != "running")
+    assert conv.state == "stopped" and not conv.busy and "WOKEN" not in texts(conv)
+    conv.send("again")
+    pump(conv, lambda: conv.state == "done")
+    assert "reply" in texts(conv) and results(conv) == 3
+
+
+def test_quit_ends_a_background_sub_agent_of_an_idle_lead(conv: _winlive.Live) -> None:
+    handles = background(conv)
+    began = time.monotonic()
+    conv.quit()
+    pump(conv, lambda: conv.proc is None)
+    assert time.monotonic() - began < 3 and "WOKEN" not in texts(conv)
+    assert all(ended(h) for h in handles)
+
+
+OWED = [(1, 1), (1, 0), (3, 0), (0, 2)]  # helpers that have ended and the lead has not read, and helpers that run
+
+
+def in_a_turn(conv: _winlive.Live, over: int, runs: int) -> None:
+    conv.send(f"owed {over} {runs}")
+    pump(conv, lambda: conv.asks and sum(k.state == "done" for k in conv.kids.values()) == over)
+    assert conv.state == "running" and len(conv.kids) == over + runs
+
+
+@pytest.mark.parametrize("over,runs", OWED)
+def test_quit_does_not_wait_for_the_reports_that_the_lead_has_not_read(conv: _winlive.Live, over: int, runs: int) -> None:
+    in_a_turn(conv, over, runs)
+    began = time.monotonic()
+    conv.quit()
+    pump(conv, lambda: conv.proc is None)
+    assert time.monotonic() - began < 2 and "WOKEN" not in texts(conv)
+
+
+@pytest.mark.parametrize("over,runs", OWED)
+def test_esc_holds_when_the_lead_has_reports_to_read(conv: _winlive.Live, over: int, runs: int) -> None:
+    in_a_turn(conv, over, runs)
+    conv.stop()
+    pump(conv, lambda: results(conv) == 1 + over + runs)
+    assert conv.state == "stopped" and not conv.busy and "WOKEN" not in texts(conv)
+    turn(conv, "again")
+    assert conv.state == "done" and "reply" in texts(conv)
+
+
+def test_a_lead_is_busy_until_the_last_report_is_answered(conv: _winlive.Live) -> None:
+    conv.send("owed 2 0 idle")
+    pump(conv, lambda: conv.kids and all(k.state == "done" for k in conv.kids.values()))
+    states = []
+    pump(conv, lambda: states.append((conv.state, conv.busy)) or results(conv) == 3)
+    assert ("done", True) in states and ("done", False) not in states and texts(conv).count("WOKEN") == 2
+    pump(conv, lambda: not conv.busy, 3)
+    assert conv.state == "done"
+
+
+@pytest.mark.parametrize("hook", ["slow", "fail", "timeout", "block"])
+def test_a_lead_is_busy_while_a_prompt_hook_holds_up_the_turn_for_a_report(conv: _winlive.Live, hook: str) -> None:
+    conv.send(f"owed 2 0 idle {hook}")
+    pump(conv, lambda: conv.kids and all(k.state == "done" for k in conv.kids.values()))
+    states = []
+    pump(conv, lambda: states.append((conv.state, conv.busy)) or results(conv) == 3)
+    assert ("done", False) not in states and texts(conv).count("WOKEN") == (0 if hook == "block" else 2)
+    pump(conv, lambda: not conv.busy, 3)
+    assert conv.state == "done"
+
+
+def in_a_hook(conv: _winlive.Live, over: int) -> None:
+    conv.send(f"owed {over} 0 idle slow")
+    pump(conv, lambda: hooks(conv, "hook_started"))
+
+
+def hooks(conv: _winlive.Live, subtype: str) -> list[Any]:
+    return [d.get("outcome") for d in conv.backend.got if d.get("subtype") == subtype]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("over", [1, 3])
+def test_quit_does_not_wait_for_a_prompt_hook(conv: _winlive.Live, over: int) -> None:
+    in_a_hook(conv, over)
+    began = time.monotonic()
+    conv.quit()
+    pump(conv, lambda: conv.proc is None)
+    assert time.monotonic() - began < 1.4 and set(hooks(conv, "hook_response")) == {"cancelled"}
+
+
+@pytest.mark.parametrize("over", [1, 3])
+def test_esc_ends_a_prompt_hook_and_the_turn_after_it(conv: _winlive.Live, over: int) -> None:
+    in_a_hook(conv, over)
+    conv.stop()
+    pump(conv, lambda: results(conv) == 1 + over)
+    assert conv.state == "stopped" and not conv.busy and hooks(conv, "hook_response") == ["cancelled"] * over
+    turn(conv, "again")
+    assert conv.state == "done" and "reply" in texts(conv) and "WOKEN" not in texts(conv)
+
+
+def test_a_report_that_no_turn_answers_does_not_keep_the_lead_busy(conv: _winlive.Live) -> None:
+    conv.send("unanswered")
+    pump(conv, lambda: conv.state == "done")
+    assert conv.busy
+    pump(conv, lambda: not conv.busy, 3)
+    assert conv.state == "done" and [i.text.split(" · ")[0] for i in conv.items if i.kind == "note"] == ["── DONE"]
+
+
+def test_a_command_that_ends_after_esc_is_named(conv: _winlive.Live) -> None:
+    conv.send("shell")
+    pump(conv, lambda: conv.state == "done")
+    assert "── TURN ENDED, 1 helper still running" in conv.items[-1].text
+    conv.stop()
+    pump(conv, lambda: "ask for its result: make all" in conv.items[-1].text)
+
+
+def test_asked_twice_to_stop_what_does_not_stop_ends_the_process(conv: _winlive.Live) -> None:
+    conv.send("deaf")
+    pump(conv, lambda: conv.state == "done")
+    conv.stop()
+    assert conv.proc and conv.busy
+    conv.stop()
+    pump(conv, lambda: conv.proc is None, 10)
+    assert conv.state == "stopped" and not conv.busy
+
+
+def test_a_sub_agent_that_runs_again_keeps_its_lead_busy(conv: _winlive.Live) -> None:
+    conv.send("resumed")
+    pump(conv, lambda: conv.state == "done" and not conv.busy)
+    assert conv.kids["bg"].state == "done"
+    conv.tell(conv.kids["bg"], "once more")
+    pump(conv, lambda: results(conv) == 2 and conv.state == "done")
+    assert conv.kids["bg"].state == "running" and conv.busy
 
 
 def sent(c: _winlive.Live, word: str) -> None:

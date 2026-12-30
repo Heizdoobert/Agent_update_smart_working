@@ -217,7 +217,7 @@ def test_theme_has_every_style_in_256_and_8_colours() -> None:
         assert all(0 <= c < colors for pair in fake.pairs.values() for c in pair)
         if colors >= 256:  # A_BOLD would turn colour n into n|8
             assert not any(v & fake.A_BOLD for v in st.values())
-        assert set(fake.defined) == (set(range(16, 32)) if change else set())
+        assert set(fake.defined) == (set(range(16, 16 + len(_wintui.PALETTE))) if change else set())
 
 
 # The one-window app, where Ctrl+O gives the screen to another program, as /open does, and leaves a file behind.
@@ -244,11 +244,13 @@ sys.exit(top.main(["--spool", sys.argv[2], "--flow-log", "x=none", "--bridge", "
 
 def painted(con: Any, path: Path) -> int:
     """How many pixels of the window have the theme's background, in a picture as wincon writes it."""
+    from agent_system.observe import _wintui
+
     con.screenshot(path)
     png = path.read_bytes()
     width = int.from_bytes(png[16:20], "big")
     raw = zlib.decompress(png[41 : 41 + int.from_bytes(png[33:37], "big")])
-    line, bg = width * 3 + 1, bytes.fromhex("1e1e2e")
+    line, bg = width * 3 + 1, _wintui.PALETTE["bg"].to_bytes(3, "big")
     return sum(raw[y + x : y + x + 3] == bg for y in range(0, len(raw), line) for x in range(1, line, 3))
 
 

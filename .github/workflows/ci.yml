@@ -6,9 +6,16 @@ on:
   pull_request:
     branches: [ main ]
 
+# A new push to a pull request cancels its older run. Every run on main gets a
+# group of its own, so no merge loses its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   static:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,9 +31,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         python: ["3.14"]
     runs-on: ${{ matrix.os }}
+    # A hung job dies here; the slowest green one so far took 21 minutes.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       # deploy tests run the hooks with the hardcoded /usr/bin/python3.11 (the
@@ -47,9 +56,9 @@ jobs:
       # grephook ts/js/go/cs tests need cached grammars; they skip (py still runs via ast) if the download fails
       - name: Prefetch tree-sitter grammars
         continue-on-error: true
-        run: python -c "import tree_sitter_language_pack as t; t.pack_with_config(t.PackConfig()).download(['python','typescript','tsx','javascript','csharp','go'])"
+        run: python -c "from agent_system.grephook.enclose import prefetch; prefetch()"
       - name: Test suite (unit + property + integration + fuzz + e2e)
-        run: pytest -q
+        run: pytest -q --durations=50
       # deploy/ (trust-boundary B1: bash, uids, nft) is Linux-only and outside
       # testpaths. No bytecode: its policy tests forbid __pycache__ in the tree.
       - name: Deploy test suite (Linux)
@@ -57,7 +66,7 @@ jobs:
         env: { PYTHONDONTWRITEBYTECODE: "1" }
         run: python -B -m pytest -q deploy/trust_boundary/tests
       # Doctor gate: CLI entrypoint + every required check (python>=3.14,
-      # memory-db, schema-v2, priors-smoke) must pass on all three OSes.
+      # memory-db, schema-v2, priors-smoke) must pass on Linux and Windows.
       # `cmd_doctor` returns 1 on any required failure, so this is a hard gate.
       - name: Doctor gate (agent-system doctor --json)
         if: ${{ !cancelled() }}

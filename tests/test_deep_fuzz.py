@@ -72,6 +72,8 @@ def _worker(target: str, case: dict) -> dict:
         assert names == [f"step_{i}" for i in range(len(costs))]
         assert plan.metadata["cost"] == sum(costs)
         return {"kind": "optimal", "cost": plan.metadata["cost"]}
+    if target == "stderr_flood":
+        return {"kind": "flooded"}  # the flood itself is written before READY, in __main__
     if target == "sleep_probe":
         time.sleep(10)
         return {"kind": "unexpected"}
@@ -93,7 +95,10 @@ def _case_deadline(target: str) -> float:
     return 5 if target == "scanner" else 2
 
 
-GROUP_LIMIT = 300  # seconds per target group, replay corpus included
+GROUP_LIMIT = 300  # seconds per target group, replay corpus included, start-up excluded
+# Wall-clock cap per target, start-up included: without it
+# some 100 cases x STARTUP_LIMIT could run for close to an hour.
+TARGET_WALL_CAP = 1500.0
 REAP_LIMIT = 10  # seconds to wait for SIGKILL to take effect
 
 
@@ -116,16 +121,25 @@ def _kill_group(proc: subprocess.Popen) -> None:
         pytest.fail(f"could not reap worker pid {proc.pid} within {REAP_LIMIT}s")
 
 
-def _check_group(group_start: float, target: str, index: int) -> None:
-    if time.monotonic() - group_start > GROUP_LIMIT:
+def _record_startups(record_property, startups: list[float]) -> None:
+    record_property("startup_seconds",
+                    f"count={len(startups)} total={sum(startups):.2f} max={max(startups, default=0):.2f}")
+
+
+def _check_group(group_start: float, target: str, index: int, startups: list[float]) -> None:
+    elapsed = time.monotonic() - group_start
+    if elapsed > TARGET_WALL_CAP:
+        pytest.fail(f"WALL_CAP {target}: {elapsed:.1f}s elapsed (cap {TARGET_WALL_CAP}s) before case {index}")
+    if elapsed - sum(startups) > GROUP_LIMIT:
         pytest.fail(f"INCOMPLETE {target}: group deadline {GROUP_LIMIT}s exceeded before case {index}")
 
 
-def _run(target: str, case: dict, tmp_path: Path, index: int) -> dict:
+def _run(target: str, case: dict, tmp_path: Path, index: int, startups: list[float] | None = None) -> dict:
     deadline = _case_deadline(target)
     env = os.environ.copy()
     env["AGENT_SYSTEM_DB_DIR"] = str(tmp_path / "db")
     env["AGENT_SYSTEM_NO_EMBED"] = "1"
+    spawned = time.monotonic()
     proc = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--worker", target],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -157,6 +171,8 @@ def _run(target: str, case: dict, tmp_path: Path, index: int) -> dict:
         _finish_readers()
         _save_failure(target, case, tmp_path, index, "STARTUP: no READY within limit", returncode=proc.poll())
         pytest.fail(f"STARTUP {target} case {index}: worker not ready; reaped pid {proc.pid}")
+    if startups is not None:
+        startups.append(time.monotonic() - spawned)
 
     # Write stdin from a thread: a child that never reads must not block the parent on a full pipe.
     def _send() -> None:
@@ -223,47 +239,115 @@ def _generated(target: str, rng: random.Random, root: Path, index: int) -> dict:
 
 
 @pytest.mark.parametrize("target", ["mcp", "truncator", "scanner", "graph"])
-def test_corpus_replay(target: str, tmp_path: Path) -> None:
+def test_corpus_replay(target: str, tmp_path: Path, record_property) -> None:
     cases = json.loads(CORPUS.read_text(encoding="utf-8"))[target]
     assert cases, f"empty {target} corpus"
     group_start = time.monotonic()
-    for index, entry in enumerate(cases):
-        _check_group(group_start, target, index)
-        case = dict(entry)
-        if target == "mcp":
-            case["root"] = str(tmp_path)
-        if target == "scanner":
-            case["root"] = str(tmp_path / f"corpus_{index}")
-        _run(target, case, tmp_path, index)
+    startups: list[float] = []
+    try:
+        for index, entry in enumerate(cases):
+            _check_group(group_start, target, index, startups)
+            case = dict(entry)
+            if target == "mcp":
+                case["root"] = str(tmp_path)
+            if target == "scanner":
+                case["root"] = str(tmp_path / f"corpus_{index}")
+            _run(target, case, tmp_path, index, startups)
+    finally:
+        _record_startups(record_property, startups)
 
 
 @pytest.mark.parametrize("target", ["mcp", "truncator", "scanner", "graph"])
-def test_seeded_fuzz(target: str, tmp_path: Path) -> None:
+def test_seeded_fuzz(target: str, tmp_path: Path, record_property) -> None:
     # Replay here too, so -k selection and test ordering cannot skip the corpus.
     # The corpus replay counts against the same group budget as the generated cases:
     # previously it had no aggregate limit, so a stalled mcp corpus could run for minutes.
     group_start = time.monotonic()
-    for index, entry in enumerate(json.loads(CORPUS.read_text(encoding="utf-8"))[target]):
-        _check_group(group_start, target, index)
-        case = dict(entry)
-        if target == "mcp":
-            case["root"] = str(tmp_path)
-        if target == "scanner":
-            case["root"] = str(tmp_path / f"seeded_corpus_{index}")
-        _run(target, case, tmp_path, -index - 1)
+    startups: list[float] = []
+    try:
+        for index, entry in enumerate(json.loads(CORPUS.read_text(encoding="utf-8"))[target]):
+            _check_group(group_start, target, index, startups)
+            case = dict(entry)
+            if target == "mcp":
+                case["root"] = str(tmp_path)
+            if target == "scanner":
+                case["root"] = str(tmp_path / f"seeded_corpus_{index}")
+            _run(target, case, tmp_path, -index - 1, startups)
 
-    rng = random.Random(SEED + ["mcp", "truncator", "scanner", "graph"].index(target))
-    batch_start = group_start
-    batch_size = 5 if target == "scanner" else 10
-    for index in range(100):
-        if index % batch_size == 0:
-            batch_start = time.monotonic()
-        remaining = min(GROUP_LIMIT - (time.monotonic() - group_start),
-                        30 - (time.monotonic() - batch_start))
-        if remaining < _case_deadline(target):
-            pytest.fail(f"INCOMPLETE {target}: group or batch deadline before case {index}")
-        case = _generated(target, rng, tmp_path, index)
-        _run(target, case, tmp_path, index)
+        rng = random.Random(SEED + ["mcp", "truncator", "scanner", "graph"].index(target))
+        batch_start, batch_first = group_start, 0  # batch_first: index into startups where the batch begins
+        batch_size = 5 if target == "scanner" else 10
+        for index in range(100):
+            if index % batch_size == 0:
+                batch_start, batch_first = time.monotonic(), len(startups)
+            _check_group(group_start, target, index, startups)
+            now = time.monotonic()
+            remaining = min(GROUP_LIMIT - (now - group_start - sum(startups)),
+                            30 - (now - batch_start - sum(startups[batch_first:])))
+            if remaining < _case_deadline(target):
+                pytest.fail(f"INCOMPLETE {target}: group or batch deadline before case {index}")
+            case = _generated(target, rng, tmp_path, index)
+            _run(target, case, tmp_path, index, startups)
+    finally:
+        _record_startups(record_property, startups)
+
+
+class _FakeClock:
+    """Stands in for the time module inside this module; only monotonic() is used."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _drive_seeded(target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                  corpus_cost: float, generated_cost: float) -> None:
+    """Run the real test_seeded_fuzz with a fake clock and a stub _run (no children).
+
+    Corpus calls are negative indexes; generated calls are non-negative. A stub call
+    advances the fake clock by its cost. Generated cost is booked as start-up, so it
+    counts toward the wall cap but not toward the case budgets.
+    """
+    clock = _FakeClock()
+    monkeypatch.setattr(sys.modules[__name__], "time", clock)
+
+    def fake_run(target_: str, case: dict, tmp: Path, index: int,
+                 startups: list[float] | None = None) -> dict:
+        cost = corpus_cost if index < 0 else generated_cost
+        clock.now += cost
+        if startups is not None and index >= 0:
+            startups.append(cost)
+        return {"kind": "stub"}
+
+    monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
+    test_seeded_fuzz(target, tmp_path, lambda name, value: None)
+
+
+def test_wall_cap_fires_in_generated_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Corpus is free. Each generated case books 700 s of start-up: the clock reads
+    # 0, 700, 1400, 2100 before cases 0..3, so the cap fires before case 3.
+    with pytest.raises(pytest.fail.Exception,
+                       match=r"^WALL_CAP graph: 2100\.0s elapsed \(cap 1500\.0s\) before case 3$"):
+        _drive_seeded("graph", tmp_path, monkeypatch, corpus_cost=0.0, generated_cost=700.0)
+
+
+def test_wall_cap_fires_in_corpus_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The first corpus case overruns the cap, so the check before corpus case 1 must fire.
+    assert len(json.loads(CORPUS.read_text(encoding="utf-8"))["graph"]) >= 2
+    with pytest.raises(pytest.fail.Exception,
+                       match=r"^WALL_CAP graph: 1600\.0s elapsed \(cap 1500\.0s\) before case 1$"):
+        _drive_seeded("graph", tmp_path, monkeypatch, corpus_cost=TARGET_WALL_CAP + 100.0,
+                      generated_cost=0.0)
+
+
+def test_startup_stderr_flood_is_not_startup_hang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 160 KB on stderr before READY exceeds the 64 KB pipe buffer. If stderr were
+    # drained only after READY, the child would block in write() and hit the cap.
+    # Loaded start-up is about 12 s max, so 20 s is above load and far below a hang.
+    monkeypatch.setattr(sys.modules[__name__], "STARTUP_LIMIT", 20)
+    assert _run("stderr_flood", {}, tmp_path, 0) == {"kind": "flooded"}
 
 
 def test_timeout_probe_reaps_child(tmp_path: Path) -> None:
@@ -284,6 +368,10 @@ if __name__ == "__main__":
         import agent_system.reasoning.astar  # noqa: F401
         import agent_system.reasoning.transition  # noqa: F401
         import agent_system.sdk.scanner  # noqa: F401
+        if sys.argv[2] == "stderr_flood":
+            # Well past the 64 KB pipe buffer before READY, as a noisy import would.
+            sys.stderr.write("E" * 160_000)
+            sys.stderr.flush()
         print("READY", flush=True)
         case = json.loads(sys.stdin.read())
         print(json.dumps(_worker(sys.argv[2], case), ensure_ascii=False))

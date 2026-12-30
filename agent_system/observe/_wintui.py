@@ -15,6 +15,7 @@ from typing import Any
 def keypad(curses: Any) -> dict[int, str]:
     """PDCurses gives the numeric keypad, and Enter with Ctrl or Shift, key codes of their own."""
     names = {"PADENTER": "ENTER", "PADSLASH": "/", "PADSTAR": "*", "PADMINUS": "-", "PADPLUS": "+"}
+    names["ALT_P"] = "TUNE"
     names |= {"CTL_ENTER": "\n", "CTL_PADENTER": "\n", "SHF_PADENTER": "\n"}
     return {getattr(curses, k): v for k, v in names.items() if hasattr(curses, k)}
 
@@ -74,43 +75,60 @@ def forget_colours(scr: Any, other: int, base: int) -> None:
     scr.bkgd(" ", base)
 
 
-# Catppuccin Mocha (catppuccin.com), with the two backgrounds of the hub: a selected row and the gate
+# One meaning, one colour, on neutral greys: first the backgrounds ("sel" a selected row, "gate" a question) and the greys
+# of text and frames, then the states and the roles of the team. All else is white or grey. A state or a role that has to be
+# found at a glance is dark text on its colour: the "_chip" styles.
 PALETTE = {
-    "bg": 0x1E1E2E,
-    "line": 0x313244,
-    "fg": 0xCDD6F4,
-    "comment": 0x9399B2,
-    "cyan": 0x89DCEB,
-    "green": 0xA6E3A1,
-    "orange": 0xFAB387,
-    "pink": 0xF5C2E7,
-    "purple": 0xCBA6F7,
-    "red": 0xF38BA8,
-    "yellow": 0xF9E2AF,
-    "dark": 0x585B70,
-    "border": 0x7F849C,
-    "gold": 0xF5CB7B,
-    "sel": 0x494D7C,
-    "gate": 0x3B3632,
+    "bg": 0x161616,
+    "line": 0x2C2C2C,
+    "sel": 0x393939,
+    "gate": 0x332A12,
+    "fg": 0xF2F2F2,
+    "comment": 0xB4B4B4,
+    "border": 0x808080,
+    "dark": 0x5A5A5A,
+    "gold": 0xFFE03A,
+    "red": 0xFF7A73,
+    "green": 0x3FE06A,
+    "run": 0x4DE3FF,
+    "sup": 0xC58CFF,
+    "cos": 0xFF85C8,
+    "lead": 0x6CA8FF,
+    "build": 0xFF9F43,
+    "qa": 0x2CCFB0,
+    "res": 0xD6B98C,
+    "egg": 0xC3A3C3,
 }
+# where the closest of the 256 colours is not the best one: a red that is no orange, a darker gate
+_X256 = {"red": 210, "gate": 235}
+# the colour of a role by its names, the same on every screen
+ROLE = {"Supervisor": "sup", "Dr. Eggbot": "egg", "Chief of Staff": "cos", "Engineering Lead": "lead", "Researcher": "res"}
+ROLE |= {"Engineer / Builder": "build", "Independent Reviewer": "qa"}
+ROLE |= {"Eggbot": "egg", "CoS": "cos", "Eng Lead": "lead", "Builder": "build", "QA Reviewer": "qa"}
+# the colour of a state, the same on every screen; yellow ("gold") only for what the user has to act on
+BUSY = "run"
+GOOD = "green"
+BAD = "red"
+NEEDS = "gold"
+OF_STATE = {"running": BUSY, "done": GOOD, "failed": BAD, "needs": NEEDS}  # of a job, task or part
 # style name -> colour, bold; every name also comes as name_row and name_bar
 _STYLES = {
     "": ("fg", False),
-    "dim": ("border", False),
+    "dim": ("comment", False),
     "dark": ("dark", False),
     "border": ("border", False),
     "b": ("fg", True),
     "bold": ("fg", True),
-    "pink": ("pink", False),
-    "pinkb": ("pink", True),
-    "yel": ("yellow", False),
-    "yelb": ("yellow", True),
-    "hi": ("yellow", True),
+    "hi": ("fg", True),
     "fail": ("red", True),
-    "code": ("cyan", False),
-    **{n + b: (n, bool(b)) for n in ("green", "orange", "purple", "cyan", "red", "comment", "gold") for b in ("", "b")},
+    "code": ("fg", False),
+    "active": ("fg", True),  # the frame of the active card; bold, so it shows without colour
+    # titles, hints and marks, which tell no state and no role
+    **{n + b: ("fg", bool(b)) for n in ("pink", "yel", "cyan", "orange", "cost") for b in ("", "b")},
+    **{n + b: ("comment", bool(b)) for n in ("purple", "model", "folder") for b in ("", "b")},
+    "purpleb": ("fg", True),
+    **{n + b: (n, bool(b)) for n in (*PALETTE,)[5:] if n not in ("border", "dark") for b in ("", "b")},
 }
-_ON_SEL = ("", "bold", "comment", "green", "purple", "cyan", "gold", "orange", "red")  # what is drawn on a selected row
 _ON_GATE = ("", "bold", "comment", "gold", "goldb", "green", "red")
 
 
@@ -167,7 +185,8 @@ def child_colours(curses: Any) -> Callable[[str], int]:
     if not curses.has_colors():
         return lambda style: _flags(curses, style.split(" ")[3]) if style.startswith("pty ") else 0
     number = _numbers(curses)
-    first, last = 48, min(curses.COLOR_PAIRS, 256) - 1  # `theme` has the lower ones; a pair above 255 does not fit an attribute
+    first = 96 if curses.COLORS >= 256 else 48  # `theme` has the lower ones
+    last = min(curses.COLOR_PAIRS, 256) - 1  # a pair above 255 does not fit an attribute
     pairs: dict[tuple[int, int], int] = {}
 
     def colour(text: str, default: str) -> int:
@@ -231,28 +250,12 @@ def _numbers(curses: Any) -> dict[str, int]:
                 return {name: n for n, name in enumerate(PALETTE, 16)}
             except curses.error:
                 pass
-        return {name: _nearest(rgb) for name, rgb in PALETTE.items()}
-    blue, red, green = curses.COLOR_BLUE, curses.COLOR_RED, curses.COLOR_GREEN
-    cyan, magenta, yellow, white = curses.COLOR_CYAN, curses.COLOR_MAGENTA, curses.COLOR_YELLOW, curses.COLOR_WHITE
-    eight: tuple[int, ...] = (
-        curses.COLOR_BLACK,
-        blue,
-        white,
-        cyan,
-        cyan,
-        green,
-        yellow,
-        magenta,
-        magenta,
-        red,
-        yellow,
-        white,
-        white,
-        yellow,
-        blue,
-    )
-    eight += (curses.COLOR_BLACK,)
-    return dict(zip(PALETTE, eight, strict=True))
+        return {name: _X256.get(name) or _nearest(rgb) for name, rgb in PALETTE.items()}
+    eight = {"bg": curses.COLOR_BLACK, "gate": curses.COLOR_BLACK, "line": curses.COLOR_BLUE, "sel": curses.COLOR_BLUE}
+    eight["run"] = curses.COLOR_CYAN
+    eight |= {"gold": curses.COLOR_YELLOW, "red": curses.COLOR_RED, "green": curses.COLOR_GREEN}
+    eight |= dict.fromkeys(ROLE.values(), curses.COLOR_MAGENTA)  # too few to tell the roles apart
+    return {name: eight.get(name, curses.COLOR_WHITE) for name in PALETTE}
 
 
 def theme(curses: Any) -> dict[str, int]:
@@ -260,9 +263,10 @@ def theme(curses: Any) -> dict[str, int]:
     if not curses.has_colors():
         dim, rev, bold = curses.A_DIM, curses.A_REVERSE, curses.A_BOLD
         # cyan is the frame of the panel that has the keys: many of these terminals have no dim for the others
-        plain = {k: bold if b or c == "cyan" else dim if c in ("comment", "dark", "border") else 0 for k, (c, b) in _STYLES.items()}
+        plain = {k: bold if b else dim if c in ("comment", "dark", "border") else 0 for k, (c, b) in _STYLES.items()}
         plain["base"] = 0
         st = {k + s: a | f for k, a in plain.items() for s, f in (("", 0), ("_bar", 0), ("_gate", 0), ("_row", rev), ("_sel", rev | bold))}
+        st |= {f"{k}_chip{s}": rev | bold for k in _STYLES for s in ("", "_row", "_sel")}
         return {**st, "badge": rev, "tab": rev}
     number = _numbers(curses)
     # PDCurses makes bold by setting bit 8 of the colour number: with 256 colours that is another colour altogether
@@ -280,15 +284,19 @@ def theme(curses: Any) -> dict[str, int]:
 
     st = {}
     for name, (colour, b) in _STYLES.items():
-        for suffix, bg in (("", "bg"), ("_row", "line"), ("_bar", "line")):
+        for suffix, bg in (("", "bg"), ("_row", "line"), ("_bar", "line"), ("_sel", "sel")):
             st[name + suffix] = pair(colour, bg) | (bold if b else 0)
-    for names, bg in ((_ON_SEL, "sel"), (_ON_GATE, "gate")):
-        for name in names:
-            st[f"{name}_{bg}"] = pair(_STYLES[name][0], bg) | (bold if _STYLES[name][1] else 0)
+    for name in ("comment", *(*PALETTE,)[8:]):
+        for bg in ("", "_row", "_sel"):
+            # with 8 colours bold black is dark grey on some consoles
+            st[f"{name}_chip{bg}"] = pair("bg", name) | (bold if curses.COLORS >= 256 else 0)
+    st["code"] = pair("fg", "line")
+    for name in _ON_GATE:
+        st[f"{name}_gate"] = pair(_STYLES[name][0], "gate") | (bold if _STYLES[name][1] else 0)
     return {
         **st,
-        "badge": pair("bg", "pink") | bold,
-        "tab": pair("bg", "purple") | bold,
+        "badge": pair("bg", "fg") | bold,
+        "tab": pair("bg", "fg") | bold,
         "base_sel": pair("fg", "sel"),
         "base_gate": pair("fg", "gate"),
         "base_row": pair("fg", "line"),
