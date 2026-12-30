@@ -11,16 +11,19 @@ here (chat.py) show their text, from memory.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import datetime as dt
 import importlib
 import json
 import os
+import queue
 import re
 import select
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
@@ -135,15 +138,70 @@ class Model:
         self._direct: set[str] = set()  # sessions that are read as their lines come
         self._recent = ""  # what sent an event since then is at work, or was a moment ago
         self.untyped = 0  # characters appended live; the TUI takes them over into its typing effect
+        self._aside: queue.Queue[tuple[list[dict[str, Any]], bool, dict[str, bool]]] | None = None  # from `read_aside`
+        self._flow_ok: dict[str, bool] = {}  # which flow logs that thread could read
+        self._history = False  # history is still on its way from there: nothing is pruned until it is in
+        self.threads: list[threading.Thread] = []  # those of `read_aside`; one that ends is said on the screen
 
     def sources(self) -> list[tuple[str, bool]]:
         out = [
             (f"spool:{os.path.basename(d) if d.startswith('/var') else 'home'}", os.access(d, os.R_OK | os.X_OK)) for d in self.args.spool
         ]
-        out += [(n, os.access(p, os.R_OK)) for n, p in self.args.flow_logs.items()]
+        if self._aside is None:
+            out += [(n, os.access(p, os.R_OK)) for n, p in self.args.flow_logs.items()]
+        else:
+            out += list(self._flow_ok.items())
         if self.args.bridge:
             out.append(("bridge", os.access(os.path.join(self.args.bridge, "reports"), os.R_OK | os.X_OK)))
         return out
+
+    def read_aside(self) -> None:
+        """From now on a thread of its own reads the flow logs: a slow disk must not keep the screen and the keys waiting."""
+        if self._aside is None:
+            self._aside = queue.Queue(4)  # a full one stops the reading until the screen has taken some
+            self._history = True
+            for name, run in (("agent-top-flow", self._read_flows), ("agent-top-look", self._look_aside)):
+                self.threads.append(threading.Thread(target=run, daemon=True, name=name))
+                self.threads[-1].start()
+
+    def _read_flows(self) -> None:
+        assert self._aside is not None
+        args = argparse.Namespace(spool=[], flow_logs=self.args.flow_logs, bridge="")
+        files: dict[str, Any] = {}  # of the flow logs only, and of this thread only
+        ok: dict[str, bool] = {}
+        history = True
+        while True:
+            evs: list[dict[str, Any]] = []
+            moved, now, was = False, ok, history
+            try:
+                evs, new = forwarder.collect(args, {"files": files})
+                moved = any(files.get(p) != st for p, st in new.items())
+                files = {p: s for p, s in {**files, **new}.items() if os.path.exists(p)}
+                now = {n: os.access(p, os.R_OK) for n, p in args.flow_logs.items()}
+                history = history and (bool(evs) or moved)  # the first quiet round: all of it is in
+            except (OSError, ValueError):  # the next round tries again
+                pass
+            if evs or now != ok or history != was:
+                ok = now
+                self._aside.put((evs, history, ok))
+            if not evs and not moved:
+                time.sleep(0.5)
+
+    def _look_aside(self) -> None:
+        while True:
+            with contextlib.suppress(OSError):  # the next round tries again
+                self.aside()
+            time.sleep(0.5)
+
+    def aside(self) -> None:
+        """What else is looked up beside the screen, in a thread of its own: a folder that hangs must not stop the flow logs."""
+
+    def _take_aside(self) -> None:
+        for _ in range(self._aside.qsize() if self._aside else 0):
+            assert self._aside is not None
+            evs, self._history, self._flow_ok = self._aside.get_nowait()
+            for ev in evs:
+                self.ingest(ev)
 
     def poll(self, max_batches: int = 50) -> bool:
         """Read new events. False if the batch limit was hit: call again soon, there may be more."""
@@ -151,8 +209,10 @@ class Model:
             self.look_up_alive()
         since = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=roster.STALE_MIN)
         self._recent, batches = forwarder.iso(since.isoformat()), 0.0
+        self._take_aside()
+        args = self.args if self._aside is None else argparse.Namespace(**{**vars(self.args), "flow_logs": {}})
         while batches < max_batches:
-            evs, new = forwarder.collect(self.args, self.state, self._take)
+            evs, new = forwarder.collect(args, self.state, self._take)
             moved = any(self.state["files"].get(p) != st for p, st in new.items())
             self.state["files"].update(new)
             for ev in evs:
@@ -169,7 +229,8 @@ class Model:
         self.untyped += sum(map(len, self.new)) if self.loaded else 0
         self.new.clear()
         now = forwarder.iso(dt.datetime.now(dt.UTC).isoformat())
-        roster.prune(self.rows, self.pending, now)
+        if not self._history:  # a later part of it may go on with a row that looks old
+            roster.prune(self.rows, self.pending, now)
         roster.sweep(self.rows, now)
         both: tuple[dict[str, Any], ...] = (self.info, self.steps)
         for d in both:
@@ -235,7 +296,7 @@ class Model:
                 for line in got:
                     try:
                         ev = self._event(json.loads(line), uid)
-                    except ValueError:  # that file is another one by now
+                    except (ValueError, RecursionError):  # that file is another one by now, or an odd line
                         continue
                     if ev:
                         self.ingest(ev)
@@ -1047,6 +1108,7 @@ def run_tui(app: App) -> None:
     def loop(scr: Any) -> None:
         if hasattr(curses, "set_escdelay"):  # windows-curses has none
             curses.set_escdelay(25)
+        m.read_aside()
         st = palette()
         other: Callable[[str], int] = lambda _: st[""]  # noqa: E731
         draw = getattr(app, "draw", None)  # the all-in-one-window app
@@ -1064,6 +1126,9 @@ def run_tui(app: App) -> None:
                 if m.poll(2):
                     polled = now
                 v.hide, m.untyped = v.hide + m.untyped, 0
+                for t in [t for t in m.threads if not t.is_alive()]:
+                    m.threads.remove(t)  # said once; `redraw` wipes its traceback off the screen
+                    v.msg, app.redraw, dirty = f"{t.name} stopped: what it reads is out of date, restart agent-top", True, True
             v.hide = 0 if v.scroll or v.chat else max(0, v.hide - max(24, v.hide // 4))
             dirty |= app.pump()
             if sys.platform == "win32" and _wintui.resized(curses, scr):  # KEY_RESIZE can be missed

@@ -309,6 +309,9 @@ class Model(top.Model):
         self.pool = _wpool.Pool()
         super().__init__(spools, flow_logs, bridge)
 
+    def aside(self) -> None:
+        _wpool.refresh()
+
     @property
     def convs(self) -> list[chat.Conv]:
         """Every conversation started here, each root followed by its sub-agents, depth first."""

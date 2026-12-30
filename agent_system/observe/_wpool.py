@@ -151,9 +151,26 @@ def masked(text: str) -> str:
     return redact.mask_text("\n".join(chat.clean(ln) for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))
 
 
-def where(cwd: str) -> str:
-    """The folder of the pool for a work folder; a role in a worktree of its own shares that of the folder it was made for."""
-    real = os.path.normcase(_wtree.home(os.path.realpath(cwd)))
+# ponytail: never shrinks, one entry per folder ever asked about, and `refresh` looks at each; drop the unused ones if that grows
+_REAL: dict[str, str] = {}  # work folder -> the true one; the screen asks in every frame
+
+
+def _real(cwd: str) -> str:
+    _REAL[cwd] = real = os.path.normcase(_wtree.home(os.path.realpath(cwd)))
+    return real
+
+
+def refresh() -> None:
+    """Look up again where the folders that `where` knows lead, so that a renamed one or a changed link is seen. Not for the
+    thread of the screen."""
+    for cwd in list(_REAL):
+        _real(cwd)
+
+
+def where(cwd: str, fresh: bool = False) -> str:
+    """The folder of the pool for a work folder; a role in a worktree of its own shares that of the folder it was made for.
+    Only the first question about a folder looks at the disk, unless `fresh`."""
+    real = (None if fresh else _REAL.get(cwd)) or _real(cwd)
     name = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()[:16]
     return os.path.join(os.path.dirname(_wteam.path()), "pool", name)
 
@@ -539,7 +556,8 @@ class Pool:
             return False
         mine = where(sup.project)
         first = next((k for k, r in self._push.items() if where(r.folder) == mine), "")
-        if not first:
+        # the memory of `where` can be older than a changed link: ask the disk before it is sent
+        if not first or where(self._push[first].folder, True) != where(sup.project, True):
             return False
         run = self._push.pop(first)
         ids = f"alert_id={run.alert_id} brief_id={run.brief} role={run.role} job={chat.clean(run.title)}"
@@ -679,7 +697,7 @@ class Pool:
         """Ask the user, in the conversation of the Supervisor, whether that brief goes to the Chief of Staff. `folder` is the
         pool of an inbox brief, "" = the Supervisor wrote it here; then a new version of an id replaces the old one."""
         brief = _wsuper.brief_id(text)
-        cos = _chiefs(app).get(where(cwd))
+        cos = _chiefs(app, True).get(where(cwd, True))  # the box names the one that `_deliver` would pick now
         to = f"claude #{cos.n}" if cos else "none is open yet: Approve starts one"
         why = f"to the Chief of Staff of {cwd}: {to}"
         if any(r.brief == brief for r in app.m.roots):
@@ -728,7 +746,7 @@ class Pool:
         """Send an approved brief; the only way one reaches a Chief of Staff. "" = it is on its way, else why it is not."""
         if not os.path.isdir(cwd):
             return f"the folder {cwd} is gone"
-        chief = _chiefs(app).get(where(cwd))
+        chief = _chiefs(app, True).get(where(cwd, True))  # a brief goes where the folders lead now
         if not chief:
             chief = app.start_cos(cwd)
             if not chief:
@@ -795,9 +813,9 @@ class Pool:
         return f"waiting, {self.held(app, chief) or 'now'}" if chief else "waiting, none in this folder: /start, playbook team"
 
 
-def _chiefs(app: Any) -> dict[str, Live]:
+def _chiefs(app: Any, fresh: bool = False) -> dict[str, Live]:
     """The pool folder -> the Chief of Staff of it that started last."""
-    return {where(r.cwd): r for r in sorted(app.m.roots, key=lambda r: r.started) if r.team and not r.closing}
+    return {where(r.cwd, fresh): r for r in sorted(app.m.roots, key=lambda r: r.started) if r.team and not r.closing}
 
 
 def cos_folder(app: Any, cwd: str) -> str:
