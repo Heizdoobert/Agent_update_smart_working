@@ -6,7 +6,7 @@ import json
 
 from agent_system.observe import _wplaybook, _wsuper, _wteam
 
-STOP = "STOP: do not continue or guess, and never use --confirm or --force"
+STOP = "skip the wrong part: do not guess, and never use --confirm or --force"
 
 
 def texts(cfg: _wteam.Config, kind: str) -> list[str]:

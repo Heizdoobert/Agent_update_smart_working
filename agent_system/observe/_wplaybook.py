@@ -210,6 +210,7 @@ job asks you to find, such as a defect under review, goes in your normal report 
 - Then report, in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
 reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [better way]."""
 # what every lead is told
+ON_PUSHBACK = f"- On {_wsuper.ALERT} start no further step: {_wsuper.ANSWER}."
 GO_ON = (
     "- While work toward the user's goal remains and no pushback is open, hand out the next task at once. "
     "Do not stop to ask whether to go on: wait for the user only for a decision that is his, and for what he keeps to himself."

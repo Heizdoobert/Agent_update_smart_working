@@ -4,7 +4,7 @@
 ## Thực thi
 - Phạm vi: đúng brief; không thêm file, tính năng, config ngoài brief.
 - Cấm tự thêm `--force`, `--confirm`.
-- Brief sai, thiếu hoặc mâu thuẫn với code/data: dừng, không đoán; báo theo giao thức `PUSHBACK_ALERT`.
+- Brief sai, thiếu ở chỗ quan trọng: bỏ phần sai, không đoán, báo `PUSHBACK_ALERT`. Sai chi tiết: vẫn làm, nêu ra.
 - `.air` cùng tên file `.py`; đủ `params.json` và `params.defaults.json`.
 - Mọi thao tác qua `run_step`; `teardown_app(__file__)` trong `finally`.
 - Nhiều hàm trả False im lặng (cheat, booster): kiểm giá trị trả về rồi mới tin bước xanh.

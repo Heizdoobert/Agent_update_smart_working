@@ -501,7 +501,8 @@ class Model(top.Model):
         if done:
             said = next((i.text for i in reversed(c.items) if i.kind == "text" and i.text.strip()), "")
             result = _first_line(c.error or said)
-        token = (c.secs, len(c.items)) if done else None
+        # a pushback is unread also while a helper keeps its lead busy
+        token = (c.secs, len(c.items)) if done else c.alert_id or c.alert or None
         fresh = not isinstance(c, Kid) or state == "failed" or not seen or clock - seen[1] < FRESH
         needs = (f"allow {asks[0].tool}?" if not asks[0].question else "answer a question") if asks else ""
         if asks and asks[0].held:
@@ -521,7 +522,7 @@ class Model(top.Model):
             quiet=silent if silent > limit and not asks else None,
             idle=0.0 if running else silent,
             result=result,
-            new=done and (fresh or bool(c.alert)) and self.looked.get(c.id) != token,
+            new=(done and fresh or bool(c.alert)) and self.looked.get(c.id) != token,
             alert=c.alert,
             alert_id=c.alert_id,
             brief=c.brief,

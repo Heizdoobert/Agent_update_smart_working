@@ -4,7 +4,7 @@
 ## Thực thi
 - Phạm vi: đúng brief; không thêm file, tính năng, config ngoài brief.
 - Cấm tự thêm `--force`, `--confirm`.
-- Brief sai, thiếu hoặc mâu thuẫn với code/data: dừng, không đoán; báo theo giao thức `PUSHBACK_ALERT`.
+- Brief sai, thiếu ở chỗ quan trọng: bỏ phần sai, không đoán, báo `PUSHBACK_ALERT`. Sai chi tiết: vẫn làm, nêu ra.
 - Bắt log: `adb -s <serial> shell setprop log.tag.FA-SVC VERBOSE`, rồi `adb -s <serial> logcat -v epoch FA-SVC:V '*:S' > <log>`.
 - Chơi theo `<game>-tracking/routes.md`, đọc phần safety của game trước.
 - Chấm: `python3 .claude/skills/tracking-core/check.py --game <game>-tracking --report <report.md> <log>`.

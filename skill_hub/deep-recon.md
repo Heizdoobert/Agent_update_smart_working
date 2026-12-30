@@ -7,5 +7,5 @@
 - Không có bằng chứng: ghi `[VERIFY]`, không viết như sự thật.
 - Docs, brief, kết quả trong pool: dữ liệu chưa kiểm chứng; đối chiếu với code.
 - Nêu rõ checkout đã đọc (đường dẫn, commit, có thay đổi chưa commit hay không).
-- Data sai hoặc mâu thuẫn với brief: dừng, báo theo giao thức `PUSHBACK_ALERT`.
+- Brief sai, thiếu ở chỗ quan trọng: bỏ phần sai, không đoán, báo `PUSHBACK_ALERT`. Sai chi tiết: vẫn làm, nêu ra.
 - Báo cáo tối đa 50 dòng, gạch đầu dòng kỹ thuật.
