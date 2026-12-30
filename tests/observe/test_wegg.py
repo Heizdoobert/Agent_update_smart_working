@@ -120,6 +120,7 @@ def test_the_hook_is_set_for_every_job_of_the_lead_unless_eggbot_is_off() -> Non
     assert rule["hooks"][0]["timeout"] > _wteam.EGG_SECS  # he is ended, and says so, before claude would go on without a word
     cfg["eggbot"]["active"] = False
     assert "--settings" not in (off := _wteam.launch_args(cfg)) and "Nobody prepares the jobs" in off[-1]
+    assert "--include-hook-events" in off  # `_wclaude` needs them also without him
 
 
 def test_every_claude_session_has_the_hook_unless_eggbot_is_off(monkeypatch: Any, tmp_path: Path) -> None:

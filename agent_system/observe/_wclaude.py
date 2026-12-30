@@ -597,6 +597,11 @@ class Claude(_winlive.Driver):
             if uid := next((u for u in sent if said.endswith(sent[u])), ""):
                 conv.add(chat.Item("note", said, status="fail"))
                 self._taken(conv, [uid], "refused")
+        elif sub == "hook_started":
+            # The hooks of a prompt run before `init`, also for a turn that the CLI opens itself, and may take long. Whatever
+            # becomes of them (failed, blocked, timed out, interrupted), `init` and a result follow.
+            if d.get("hook_event") == "UserPromptSubmit":
+                self._woke(conv)
         elif sub == "hook_response":
             self._hook(conv, d)
         elif sub == "permission_denied":

@@ -285,7 +285,8 @@ while True:
         sys.exit(0)
     elif word == "owed":  # as recorded from claude 2.1.358: N helpers have ended, M run, and the lead waits in its turn (or is idle)
         _, over, runs, *how = text.split()
-        ends, asks = [f"e{i}" for i in range(int(over))], how != ["idle"]
+        ends, asks = [f"e{i}" for i in range(int(over))], "idle" not in how
+        hook = next((h for h in how if h != "idle"), "")  # what becomes of the UserPromptSubmit hook, which takes 1.5 s
         for key in [*ends, *(f"r{i}" for i in range(int(runs)))]:
             started(key, "tu-" + key, "p")
         stream("m1", "helpers started")
@@ -337,8 +338,19 @@ while True:
                 continue
             take(0.1)  # it is not yet in the next turn: an interrupt has no effect
             owed -= 1  # one turn for each here, and no word on what it took; the real one may join them
+            cut = False
+            if hook:  # it runs before `init`, for each report anew, and an interrupt ends it and the turn
+                system("hook_started", hook_id=f"h{owed}", hook_name="UserPromptSubmit", hook_event="UserPromptSubmit")
+                cut = take(1.5)
+                code, outcome = {"slow": (0, "success"), "timeout": (1, "cancelled"), "fail": (1, "error"), "block": (2, "error")}[hook]
+                system("hook_response", hook_id=f"h{owed}", hook_name="UserPromptSubmit", hook_event="UserPromptSubmit",
+                       stdout="", exit_code=1 if cut else code, outcome="cancelled" if cut else outcome)
             system("init", model="claude-test")
-            if take(3):
+            if hook == "block" and not cut:
+                system("informational", content="UserPromptSubmit operation blocked by hook:\\nno",
+                       prompt_submit_outcome={"kind": "blocked_by_hook", "prompt_kept": False, "reason": "no"})
+                result("", num_turns=0, origin={"kind": "task-notification"})
+            elif cut or take(3):
                 out(type="result", subtype="error_during_execution", is_error=True, session_id="S1", errors=["aborted"],
                     origin={"kind": "task-notification"})
             else:
@@ -700,6 +712,45 @@ def test_a_lead_is_busy_until_the_last_report_is_answered(conv: _winlive.Live) -
     assert ("done", True) in states and ("done", False) not in states and texts(conv).count("WOKEN") == 2
     pump(conv, lambda: not conv.busy, 3)
     assert conv.state == "done"
+
+
+@pytest.mark.parametrize("hook", ["slow", "fail", "timeout", "block"])
+def test_a_lead_is_busy_while_a_prompt_hook_holds_up_the_turn_for_a_report(conv: _winlive.Live, hook: str) -> None:
+    conv.send(f"owed 2 0 idle {hook}")
+    pump(conv, lambda: conv.kids and all(k.state == "done" for k in conv.kids.values()))
+    states = []
+    pump(conv, lambda: states.append((conv.state, conv.busy)) or results(conv) == 3)
+    assert ("done", False) not in states and texts(conv).count("WOKEN") == (0 if hook == "block" else 2)
+    pump(conv, lambda: not conv.busy, 3)
+    assert conv.state == "done"
+
+
+def in_a_hook(conv: _winlive.Live, over: int) -> None:
+    conv.send(f"owed {over} 0 idle slow")
+    pump(conv, lambda: hooks(conv, "hook_started"))
+
+
+def hooks(conv: _winlive.Live, subtype: str) -> list[Any]:
+    return [d.get("outcome") for d in conv.backend.got if d.get("subtype") == subtype]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("over", [1, 3])
+def test_quit_does_not_wait_for_a_prompt_hook(conv: _winlive.Live, over: int) -> None:
+    in_a_hook(conv, over)
+    began = time.monotonic()
+    conv.quit()
+    pump(conv, lambda: conv.proc is None)
+    assert time.monotonic() - began < 1.4 and set(hooks(conv, "hook_response")) == {"cancelled"}
+
+
+@pytest.mark.parametrize("over", [1, 3])
+def test_esc_ends_a_prompt_hook_and_the_turn_after_it(conv: _winlive.Live, over: int) -> None:
+    in_a_hook(conv, over)
+    conv.stop()
+    pump(conv, lambda: results(conv) == 1 + over)
+    assert conv.state == "stopped" and not conv.busy and hooks(conv, "hook_response") == ["cancelled"] * over
+    turn(conv, "again")
+    assert conv.state == "done" and "reply" in texts(conv) and "WOKEN" not in texts(conv)
 
 
 def test_a_report_that_no_turn_answers_does_not_keep_the_lead_busy(conv: _winlive.Live) -> None:
