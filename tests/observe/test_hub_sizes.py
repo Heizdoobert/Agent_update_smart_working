@@ -213,6 +213,8 @@ def does(a: _wintop.App, hint: str, area: str, was: Any) -> bool:
     if hint == "[Enter] Open":
         return bool(a.open and a.m.roots[0].backend.name == "claude") if area == "platforms" else v.chat
     assert hint == "[↑↓] Choose", hint
+    if area == "supervisor":  # the key moves the mark in the rows of the Supervisors: from the one row to `+ add`
+        return hub.sup_at == _whub.ADD
     return (hub.platform, hub.role, hub.bind, v.sel) != was[1]
 
 

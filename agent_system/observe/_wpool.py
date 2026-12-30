@@ -348,7 +348,7 @@ class Pool:
         # brief sent, not yet taken: key -> (folder, chief, text, name, `tag` of the Supervisor that wrote it)
         # folder "" = written by a Supervisor of this window, and only then is there a tag
         self._flying: dict[str, tuple[str, Live, str, str, str]] = {}
-        self._tried = 0.0  # no brief id could be made: not before this time again
+        self._tried: dict[str, float] = {}  # `tag` -> no id could be made for it: not before this time again
         self._unnamed: set[str] = set()  # `tag` of the Supervisors whose brief waits for an id, so that it is said once
         # of the answers of the Supervisor, not yet asked: (it, the brief or why there is none, is it a brief)
         self._offers: list[tuple[Live, str, bool]] = []
@@ -574,6 +574,9 @@ class Pool:
         is started for it. Only if the author is not known, to the one of its project folder. One that has nobody to take it
         stays queued and holds up no other."""
         sups = [r for r in app.m.roots if r.supervisor and not r.closing]
+        gone = {r.tag for r in app.m.roots if r.supervisor and r.closing}  # nobody takes what is for them
+        for key in [k for k, run in self._push.items() if run.brief_by in gone]:
+            del self._push[key]  # it stays red on the board, and Telegram has its own list
         free = [
             s for s in sups
             if s.state in ("new", "done") and not (s.asks or s.waiting or self._elsewhere(app, s))
@@ -683,7 +686,7 @@ class Pool:
                 sup.add(chat.Item("note", text, status="fail"))
                 app.v.msg = text
                 continue
-            if time.monotonic() < self._tried:
+            if time.monotonic() < self._tried.get(sup.tag, 0.0):
                 self._offers.append((sup, text, True))
                 took = waited  # nothing changed
                 continue
@@ -691,7 +694,7 @@ class Pool:
                 _private(where(sup.project))
                 brief = _wsuper.new_id(os.path.dirname(where(sup.project)))
             except OSError as e:  # the brief is kept and tried again
-                self._tried = time.monotonic() + 1
+                self._tried[sup.tag] = time.monotonic() + 1
                 self._offers.append((sup, text, True))
                 if sup.tag not in self._unnamed:
                     self._unnamed.add(sup.tag)
@@ -736,7 +739,7 @@ class Pool:
                 continue  # it stays where it is
             briefs, bad = self.inbox.read(folder)
             for name, text, key in sorted(briefs, key=lambda b: json.loads(b[2])[1]):  # by mtime: a newer version is last
-                if not (sup := app.supervisor()):  # nowhere to ask: it stays where it is, untaken
+                if not (sup := app.supervisor(chief.cwd)):  # nowhere to ask: it stays where it is, untaken
                     break
                 try:
                     if not self.inbox.claim(folder, name, key, bad):
@@ -766,7 +769,7 @@ class Pool:
         brief = _wsuper.brief_id(text)
         cos = _chiefs(app, True).get(where(cwd, True))  # the box names the one that `_deliver` would pick now
         to = f"claude #{cos.n}" if cos else "none is open yet: Approve starts one"
-        by = "external Supervisor" if folder else f"Supervisor {chat.clean(os.path.basename(sup.project) or sup.project)}"
+        by = "external Supervisor" if folder else f"Supervisor {sup.name}"
         why = f"{by} · to the Chief of Staff of {cwd}: {to}"
         if any(r.brief == brief for r in app.m.roots):
             why = f"THIS ID WAS SENT BEFORE · {why}"

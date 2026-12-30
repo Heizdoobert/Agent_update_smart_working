@@ -64,7 +64,7 @@ class Part:
 
 @dataclasses.dataclass
 class Picker:
-    tab: str = "new"  # new | switch | tune (model and effort of one target)
+    tab: str = "new"  # new | switch | tune (model and effort of one target) | add, rename (a Supervisor; `folder` is the text)
     field: int = 0  # 0 platform, 1 model, 2 folder
     platforms: list[tuple[str, str | None]] = dataclasses.field(default_factory=list)  # name, why it is unavailable
     platform: int = 0
@@ -1087,6 +1087,19 @@ def _picker(c: _Canvas, app: App, p: Picker, y: int, height: int) -> None:
             c.put(y + height - 2, 2, [("effort   ", "purple"), (f"< {p.efforts[p.effort]} >", "cyanb")], w - 2)
         else:
             c.put(y + height - 2, 2, [("effort   ", "purple"), ("this platform has none: model only", "comment")], w - 2)
+        return
+    if p.tab in ("add", "rename"):
+        adds = p.tab == "add"
+        hint = f"Esc close   Enter {'add' if adds else 'rename'}" + ("   Tab completes" if adds else "")
+        c.box(y, 0, height, w, "purple", [("add a Supervisor" if adds else "rename the Supervisor", "pinkb")], [(hint, "comment")])
+        text = clean(p.folder)
+        while wid(text) > w - 16:  # keep its end in view
+            text = text[max(1, (wid(text) - w + 16) // 2) :]
+        cx = c.put(y + 1, 2, [(f"> {'folder' if adds else 'name':<9}", "purple"), (text, "bold")], w - 2)
+        app.v.cursor = (y + 1, min(cx, w - 2))
+        about = "its briefs go to the Chief of Staff of this folder. Another folder: Ctrl+U, then type it"
+        for i, (a, b) in enumerate(_layout(about if adds else "at most 24 columns are shown", w - 6)[: max(0, height - 3)]):
+            c.put(y + 2 + i, 4, [((about if adds else "at most 24 columns are shown")[a:b], "comment")], w - 2)
         return
     keys = ["↑↓ field", "←→ change", "type to edit", "↑ to the tabs"] if p.tab == "new" else ["↑↓ select", "↑ to the tabs"]
     entries = ["Esc close", "Enter choose", *keys, "/team: the roles"]
