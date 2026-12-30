@@ -1153,7 +1153,7 @@ class Hub:
             if 0 <= at < len(keys):
                 self.sup_at = keys[at]
             else:
-                self.area = "platforms" if step < 0 else "roles"
+                self.area, self.sup_at = "platforms" if step < 0 else "roles", ""  # passing through marks none
                 if step > 0:  # down from above the list is its first row, not the one that was marked before
                     self._to_role(0)
         elif self.area == "roles":
@@ -1296,7 +1296,7 @@ class Hub:
     def sup_home(self) -> str:
         """The row that is marked when nobody has chosen one: the last used."""
         keys = self.sup_keys()
-        return self.app.last_sup if self.app.last_sup in keys else keys[0]
+        return next((t for t in (self.sup_at, self.app.last_sup) if t != ADD and t in keys), keys[0])
 
     def sup_cursor(self) -> str:
         return self.sup_at if self.sup_at in self.sup_keys() else self.sup_home()
@@ -1469,6 +1469,13 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
     old = time.time() - PIPE_FRESH
     # a brief that waits needs you wherever the window is: nothing else would count it
     away = sum(bool(j.needs_you) and getattr(j.conv, "supervisor", False) and not here(app, j) for j in jobs)
+    # nor would a pushback of another Supervisor: of a brief, or in its folder
+    folders = {_wpool.where(s.project) for s in open_sups(app)}
+    far = sum(
+        bool(getattr(j, "alert", "") and j.new and not here(app, j))
+        and bool(getattr(j, "brief", "") or ((at := app.folder(j)) and _wpool.where(at) in folders))
+        for j in jobs
+    )
     jobs = [j for j in jobs if here(app, j) and (j.state not in wb.FINISHED or j.new or j.active > old)]
     pipe: Line = []
     for i, (kind, name, style) in enumerate(PIPELINE):
@@ -1480,7 +1487,7 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
             pipe.append((" ➔ " if c.w >= 90 else "➔", "purple" if i == len(PIPELINE) - 1 else "cyan"))
         pipe += [(name + " ", style), (sign, colour)]
     needs = away + sum(bool(j.needs_you) for j in jobs)
-    pushed = sum(bool(getattr(j, "alert", "")) and j.new for j in jobs)
+    pushed = far + sum(bool(getattr(j, "alert", "")) and j.new for j in jobs)
     # sessions that ended their turn and that nobody opened since; the results of helpers are for their lead
     turns = sum(j.new and (wb._own(j) or bool(getattr(j, "turn", ""))) for j in jobs)
     steps = [p for j in jobs if not j.old and (p := getattr(j, "progress", None)) and p[1]]
@@ -1668,6 +1675,10 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
     c.put(y, x + 1, _title(title, "purple", mine), end)
     top_, y = y, y + 1 + gap
     of = {key: (sup, stand) for key, sup, stand in rows}
+    more_line = f"… {hidden} more"
+    if waits := sum(stand[2] == "brief waits" for key, _, stand in rows if key not in shown):
+        said = f"{more_line} · {waits} wait{'s' if waits == 1 else ''}"
+        more_line = said if wid(said) + 3 <= width else more_line
     for key in shown:
         me = mine and key == at
         bg = "_sel" if me else ""
@@ -1675,7 +1686,7 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
             c.raw(y, x, " " * width, "base" + bg)
         if key == ADD:
             if hidden:
-                c.put(y, x + 3, [(f"… {hidden} more", "comment")], end)
+                c.put(y, x + 3, [(more_line, "comment")], end)
                 y, hidden = y + 1, 0
                 if me:
                     c.raw(y, x, " " * width, "base" + bg)
@@ -1703,7 +1714,7 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
             app.v.spots.append((y, x, end, f"sup:{key}"))
             y += 1
     if hidden:
-        c.put(y, x + 3, [(f"… {hidden} more", "comment")], end)
+        c.put(y, x + 3, [(more_line, "comment")], end)
         y += 1
     hub.sup_shown = detail or (not order and room >= body)
     return y - top_ + gap
@@ -2499,7 +2510,7 @@ def _status(c: wb._Canvas, app: Any) -> None:
         hints, gap = [("[↑↓] Choose", "") if h[0] == "[↑/↓] Switch Chat" else h for h in hints], "  "
     # in a narrow window the keys stay, those that matter most the longest
     order = [*(BADGES[k] for k in "EX10D2NRY"), "Ctrl+R", "Ctrl+X", "GPU", "Ollama", "[↑]", "Claude", "[←]", "[Enter]"]
-    if app.hub.armed:  # the keys are what action mode is for: the state of the platforms goes first
+    if app.hub.armed or app.hub.area == "supervisor":  # the keys are what action mode is for: the state of the platforms goes first
         order = ["GPU", "Ollama", "Claude", *order]
     for gone in order:
         if sum(wb._width(ln) + 5 for ln in left) + wb._width(hints) + len(gap) * len(hints) <= c.w - 2:

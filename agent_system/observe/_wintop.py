@@ -933,7 +933,7 @@ class App(top.App):
         v.chat, v.target, v.scroll = bool(job_id), job_id or self.fresh, 0
         v.sel = job_id or v.sel
         if sup := next((r for r in self.m.roots if r.id == job_id and r.supervisor), None):
-            self.last_sup = sup.tag
+            self.last_sup = hub.sup_at = sup.tag
         (v.buf, v.pos), self.hidx = self.drafts.pop(job_id, ("", 0)), len(self.hist)
         hub.area, hub.tab, hub.kanban = "input", 0, False
         self.focus = False
@@ -1560,6 +1560,9 @@ class App(top.App):
         if not m:
             return False
         theirs, name = self._theirs(), m[1]
+        if name in ("rename", "cd", "hub-cd") and (sup := self._in_supervisor()) and sup.closing:
+            v.msg = f"not changed: {sup.name} is closed. /supervisor new opens another"
+            return True
         if name == "rename" and (sup := self._in_supervisor()):
             if self.rename_sup(sup, text[m.end() :]):
                 self._drop_text()
@@ -2502,13 +2505,15 @@ class App(top.App):
         return out
 
     def rename_sup(self, sup: Live, name: str) -> bool:
-        name = name.strip()
+        name, was = chat.clean(name).strip(), f"Supervisor {sup.name} · "
         if not name:
             self.v.msg = f"usage: /rename NAME. It is {sup.name} now"
         elif name.casefold() in ("help", "new", "close"):
             self.v.msg = "help, new and close are commands: choose another name"
         else:
             sup.name, sup.renamed = self._free_name(name, sup), True
+            for ask in sup.asks:  # a box that waits must not name it as another one may be named now
+                ask.why = ask.why.replace(was, f"Supervisor {sup.name} · ", 1)
             self.v.msg = f"renamed: {sup.name}"
             return True
         return False
@@ -2539,7 +2544,7 @@ class App(top.App):
 
     def _supervisor_command(self, arg: str) -> None:
         """`/supervisor new [NAME]`, `close`, `help` or the name of one."""
-        v, word, rest = self.v, arg.split()[0], arg.partition(" ")[2].strip()
+        v, word, rest = self.v, arg.split()[0], chat.clean(arg.partition(" ")[2]).strip()
         if arg == "help":
             self.telegram_help()
         elif word == "new":
@@ -2585,14 +2590,16 @@ class App(top.App):
         v = self.v
         if v.chat and v.target == sup.id:
             self.enter("")
-        self.drafts.pop(sup.id, None)
+        if draft := self.drafts.pop(sup.id, None):  # unsent text of its chat: Up brings it back
+            self.hist.append(draft[0])
+            self.hidx = len(self.hist)
         sup.quit()  # its process ends; `closing`: none is started again
         if not (sup.proc or sup.sid) and _whub.blank(sup):  # nothing to read later
             self.m.roots.remove(sup)
             self.m.gone += 1
             if v.sel == sup.id:
                 v.sel = None
-        self.hub.sup_at = ""
+        self.hub.sup_at = _whub.ADD  # not the next one: a key that is held would close that too
         v.msg = f"closed: {sup.name}"
 
     # -- messages to background sessions --

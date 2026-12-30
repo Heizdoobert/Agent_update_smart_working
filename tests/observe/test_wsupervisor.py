@@ -1945,3 +1945,50 @@ def test_a_brief_without_an_id_holds_up_no_other_supervisor(hub: _wintop.App, tm
         end(s, f"```\n{OWN}```\n")
         hub.pump()
     assert [a.who for a in asked(hub)] == [game]
+
+
+def test_close_is_about_the_marked_row_and_a_held_key_closes_one(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    web = hub.add_supervisor(another(hub, tmp_path, "web"))
+    assert web
+    hub.hub.sup_at = one.tag
+    hub.enter(web.id)  # the last used is the marked one, not one that was marked before
+    hub.enter("")
+    assert hub.hub.sup_marked() is web
+    hub.enter(web.id)
+    hub.feed(["LEFT", "UP"])  # the mark is on `game`, `web` was used last
+    assert hub.hub.sup_marked() is game
+    hub.feed([*"/supervisor close", "\r"])
+    assert game.closing and not one.closing and not web.closing
+    hub.hub.area, hub.hub.sup_at = "supervisor", one.tag
+    hub.feed(["\x18", "\x18", "\x18", "\x18"])
+    assert one.closing and not web.closing
+
+
+def test_a_waiting_box_names_it_anew_and_bare_supervisor_opens_it(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    one, game = two(hub, tmp_path)
+    say(hub, one, "write it")
+    end(one, f"```\n{OWN}```\n")
+    hub.pump()
+    hub.enter(game.id)  # the last used is not the one whose brief waits
+    hub.enter("")
+    send(hub, "/supervisor")
+    assert hub._in_supervisor() is one
+    body = asked(hub)[0].body
+    send(hub, "/rename api")
+    assert asked(hub)[0].why.startswith("Supervisor api · ") and asked(hub)[0].body == body
+
+
+def test_the_top_line_counts_a_pushback_of_another_folder(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    _, game = two(hub, tmp_path)
+    hub.v.cwd = str(tmp_path)
+    say(hub, game, "write it")
+    end(game, f"```\n{OWN}```\n")
+    hub.pump()
+    choose(hub, "DOWN", "ENTER")
+    (cos,) = [r for r in hub.m.roots if r.team]
+    hub.v.cwd = another(hub, tmp_path, "elsewhere")
+    end(cos, "PUSHBACK_ALERT\nno")
+    hub.enter("")
+    hub.pump()
+    assert "1 PUSHBACK" in header_line(hub)
