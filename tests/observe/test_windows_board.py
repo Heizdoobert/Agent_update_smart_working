@@ -83,6 +83,7 @@ class App:
         self.waiting = ""
         self.parts: list[wb.Part] = []
         self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)}, transcript=lambda job: None, roots=[])
+        self.m.pool = SimpleNamespace(waits_of=lambda sup: [])  # no approved brief waits
         self.m.info = {j.id: {"cwd": self.v.cwd} for j in jobs}  # the top line counts only the work of its folder
         self.hub = _whub.Hub(self)
         self.bar = _wbar.Bar(self)
@@ -104,6 +105,9 @@ class App:
 
     def aimed(self) -> str:
         return ""
+
+    def _in_supervisor(self) -> None:
+        return None
 
     def folder(self, job: Job) -> str:
         return ""
