@@ -61,7 +61,8 @@ A brief of the external Supervisor keeps its id as written.
 To choose its model and effort: Alt+P (on its row or in its chat), or in its chat a bare `/model`, `/model NAME`,
 `/effort LEVEL` or a bare `/effort`; also in the panel BINDING & TELEMETRY (Right on its row, or a click on the line with its
 model and effort), where its prompt, rules and tools are shown as fixed. A click in that panel while it does not have the
-keys only gives it the keys and marks the line; a click while it has them is Enter on that line. So it is for a role. `/model NAME`
+keys only gives it the keys and marks the line; a click while it has them is Enter on that line. So it is for a role. The
+clicked line stays in its row, so that a second click there does not reach another one. `/model NAME`
 and `/effort LEVEL` also go while a brief waits: they answer nothing, and a refused one is said in the status line too. `/effort default` resets the effort to the CLI's default. What the CLI accepts is saved in
 `~/.config/agent-top/supervisor.json` (under `$XDG_CONFIG_HOME` if set) and survives a restart.
 

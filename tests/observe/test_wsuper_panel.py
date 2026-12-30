@@ -167,3 +167,30 @@ def test_a_change_reaches_only_the_marked_supervisor(hub: _wintop.App, tmp_path:
     assert second.effort == "max" and not first.effort
     saved = {e["folder"]: (e.get("model", ""), e.get("effort", "")) for e in _wsupers.load()[0]}
     assert saved[second.project] == ("haiku", "max") and saved[first.project] == ("", "")
+
+
+def twice(hub: _wintop.App, kind: str, text: str) -> None:  # noqa: F811
+    """A double click: the same place again, after the next frame."""
+    screen(hub, 44, 160)
+    y, x = next((row, a) for row, a, _, hit in hub.v.spots if hit == f"bind:{kind}:{text}")
+    for _ in range(2):
+        hub._click(y, x)
+        screen(hub, 44, 160)
+
+
+def test_a_double_click_stays_on_its_entry(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    sup = added(hub, tmp_path)
+    twice(hub, "effort", "default")  # the first one gives the keys: the list must not move
+    assert not sup.effort and hub.hub.entries()[hub.hub.bind][:2] == ("effort", "default")
+    hub.hub._look_for("hai")
+    twice(hub, "model", "haiku")  # taking a found one brings the whole list back
+    assert [(e["model"], e.get("effort", "")) for e in _wsupers.load()[0]] == [("haiku", "")] and hub.hub.entries()[hub.hub.bind][:2] == ("model", "haiku")
+    assert hub.hub.area == "binding"
+
+
+def test_alt_p_for_a_closed_supervisor_opens_no_other(hub: _wintop.App, tmp_path: Path) -> None:  # noqa: F811
+    added(hub, tmp_path)
+    press(hub, "RIGHT")
+    hub.hub.of_sup = "gone"
+    hub._tune()
+    assert not hub.picker

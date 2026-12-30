@@ -623,6 +623,7 @@ class Hub:
         self.acting = False  # Esc was pressed on an empty box: the next key may be one of `keys`
         self.pip: set[str] = set()  # kinds of roles that are flagged; only as long as this window
         self._mark = ("start", "")  # the marked entry of BINDING
+        self.held = (("", ""), 0)  # the entry clicked there and the screen row it stood in: it stays under the mouse
         self.find = ""  # what was typed there: only the models with all its words are listed
         self.scan, self.repo = Scan(app.v.cwd), Repo()
         self.cfg, self.bad, self.seen = _wteam.read()
@@ -792,6 +793,8 @@ class Hub:
                 self.show_team()
         if any(e[:2] == (kind, text) for e in self.entries()):
             self._mark = (kind, text)
+            rows = [y for y, _, _, hit in self.app.v.spots if hit == f"bind:{kind}:{text}"]
+            self.held = (self._mark, min(rows))
             if had:
                 self._enter()
 
@@ -2008,6 +2011,8 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
         before = kind
     room = max(0, stop - y)
     first = max(0, min(at - room // 2, len(lines) - room)) if mine else 0
+    if mine and hub.held[0] == hub._mark:  # a second click there must not find another entry
+        first = max(0, at - max(0, min(hub.held[1] - y, room - 1)))
     for i, (line, bg) in enumerate(lines[first : first + room]):
         if i == room - 1 and first + room < len(lines) and not (mine and first + i == at):
             line, bg = [("  …", "comment")], ""
