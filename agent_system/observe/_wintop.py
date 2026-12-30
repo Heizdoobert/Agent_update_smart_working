@@ -840,6 +840,7 @@ class App(top.App):
         self.help = False  # the shortcuts are on the screen
         self.last_sup = ""  # `tag` of the Supervisor that was on the screen last
         self.confirm: _whub.Confirm | None = None
+        self.wait_seen: tuple[Any, float] = (None, 0.0)  # the waiting brief that was drawn, and since when
         self._entered = 0.0  # the last Enter of any kind, and whether it came alone and not from a held key
         self._single = False
         self._stopping: list[Any] | None = None  # job, id, title, end of the wait, output of `claude stop`
@@ -1343,6 +1344,7 @@ class App(top.App):
             return
         ends = f"quit; this ends the {len(self.m.roots)} started here" if self.m.roots else "quit"
         ends += "; a message not sent yet is lost" if self.posts else ""
+        ends += "; an approved brief that waits is not sent" if self.m.pool.waits else ""
         then = "close this without saving" if self.team else "go back to Flow" if v.chat else ends
         did = ""
         if self.help or self.picker or self.bar.state:
@@ -1428,6 +1430,8 @@ class App(top.App):
                 v.msg = "this is a question: type the answer. Esc interrupts the turn"
             elif not v.chat:
                 self.hub.open_row()
+            elif v.chat and (waits := self.m.pool.waits_of(self._in_supervisor())):
+                self._ask_wait(waits[0])
             elif v.chat:
                 v.msg = "another CLI is just being opened: try again in a moment" if self._pending or self.open else self.refusal(v.target)
         elif ask and ask.question:
@@ -1439,10 +1443,31 @@ class App(top.App):
         else:
             self.send()
 
+    def _ask_wait(self, wait: _wpool.Wait) -> None:
+        """What to do with an approved brief that waits."""
+        pool = self.m.pool
+        self.confirm = _whub.Confirm(
+            [f"Brief {wait.brief} is approved and not sent.", pool.waits_for(self, wait)],
+            "Send now",
+            "nothing changed",
+            lambda: wait in pool.waits,
+            lambda: pool.send_now(self, wait),
+            self._asks(),
+            more=(("Take back: send nothing", lambda: pool.take_back(self, wait)),),
+            keep="Keep it waiting",
+        )
+
     def _click(self, y: int, x: int) -> None:
         """On a row of the board: as if it was chosen with the arrows and Enter."""
         hit = next((i for row, a, b, i in self.v.spots if row == y and a <= x < b), "")
-        if hit.startswith("face:"):  # the tabs of the chat of a role
+        if hit.startswith("wait:"):
+            waits, (seen, at) = self.m.pool.waits_of(self._in_supervisor()), self.wait_seen
+            if not waits or waits[0] is not seen or time.monotonic() - at < MIN_SHOWN:  # not the one that was aimed at
+                self.v.msg = "not done: that brief has only just appeared, or is gone. Click again"
+                return
+            self.wait_seen = (None, 0.0)  # the second click of a double click is for no brief
+            (self.m.pool.send_now if hit == "wait:send" else self.m.pool.take_back)(self, seen)
+        elif hit.startswith("face:"):  # the tabs of the chat of a role
             self.hub.show_face(int(hit[5:]))
         elif hit == "flow":  # the last row of the roles
             self.hub.flow()
@@ -1596,8 +1621,11 @@ class App(top.App):
         v, sup, was = self.v, self._in_supervisor(), self.v.cwd
         if sup:
             held = any(a.held for a in sup.asks) or self.m.pool.unnamed(sup)
-            if held or sup.busy or sup.waiting:
+            queued = self.m.pool.waits_of(sup)
+            if held or queued or sup.busy or sup.waiting:
                 why = "a brief waits: answer it first" if held else "wait for its turn to end"
+                if queued and not held:
+                    why = "a brief waits for the CoS: send it or take it back"
                 v.msg = f"not changed, the Supervisor keeps {sup.project}: {why}"
                 return
             v.cwd = sup.project  # a relative path counts from the folder that its header shows
@@ -2566,13 +2594,15 @@ class App(top.App):
 
     def close_sup(self, sup: Live) -> None:
         """End that Supervisor and no other. With a brief that waits, asked or not yet, the user is asked first."""
-        if not (any(a.held for a in sup.asks) or self.m.pool.unnamed(sup)):
+        if not (any(a.held for a in sup.asks) or self.m.pool.unnamed(sup) or self.m.pool.waits_of(sup)):
             self._end_sup(sup)
             return
 
         def run() -> None:
             for ask in [a for a in sup.asks if a.held]:
                 sup.answer(ask, False)  # as Deny: nothing is sent
+            for w in self.m.pool.waits_of(sup):
+                self.m.pool.take_back(self, w)
             self.m.pool._offers = [o for o in self.m.pool._offers if o[0] is not sup]
             self._end_sup(sup)
 
@@ -2949,8 +2979,12 @@ class App(top.App):
     def close(self) -> None:
         """End every process started here; curses has ended by now, so this may print. A second Ctrl+C ends them at once."""
         self.usage.close()
-        for r in self.m.roots:
+        for r in sorted(self.m.roots, key=lambda r: r.supervisor):  # they last: a brief that was queued goes back to them
             r.quit()
+        for w in self.m.pool.waits:  # after that: what was queued is among them
+            later = "its file stays in the inbox and is asked for again" if w.folder else "ask the Supervisor again"
+            with contextlib.suppress(OSError):
+                print(f"Brief {w.brief} was approved and not sent: {later}")
         self.m.pool.save()
         panes = [p for p in (self.pane, *(post.pane for post in self.posts.values())) if p]
         for p in panes:
