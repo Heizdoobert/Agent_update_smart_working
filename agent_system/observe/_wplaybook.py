@@ -210,6 +210,12 @@ or that others see (delete, push, release, deploy, database, settings), a wrong 
 go on. A defect your job asks you to find goes in your normal report and is no pushback.
 - To push back, report in at most {_wsuper.PUSHBACK_LINES} lines: put {_wsuper.ALERT} alone on its own line, \
 reasons on the following lines: [what is wrong] -> [real evidence, file:line or log] -> [better way]."""
+# for every role, after all else; `VERDICT` not for Dr. Eggbot, whose first lines `_wegg` reads
+SHORT_REPORT = "\n\nReport to your lead in at most 50 lines, technical bullet points only."
+VERDICT = (
+    ' The first line is "VERDICT: pass | findings | failed", with the one word that holds; work that is done without findings '
+    f"is pass. A push back has no such line: {_wsuper.ALERT}, in at most {_wsuper.PUSHBACK_LINES} lines, counts instead."
+)
 # what every lead is told
 ON_PUSHBACK = f"- On {_wsuper.ALERT} start no further step: {_wsuper.ANSWER}."
 GO_ON = (
@@ -220,9 +226,8 @@ GO_ON = (
 
 def agents_json() -> str:
     """All roles, for `claude --agents`."""
-    return json.dumps(
-        {k: {"description": r.about, "prompt": r.prompt + FINISH + PROTOCOL, "tools": r.tools, "model": r.model} for k, r in ROLES.items()}
-    )
+    end = FINISH + PROTOCOL + SHORT_REPORT + VERDICT
+    return json.dumps({k: {"description": r.about, "prompt": r.prompt + end, "tools": r.tools, "model": r.model} for k, r in ROLES.items()})
 
 
 def brief(playbook: str) -> str:

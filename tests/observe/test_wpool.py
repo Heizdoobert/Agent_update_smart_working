@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from test_team import Fake, abroad, app, config, press, screen  # noqa: F401
 
-from agent_system.observe import _winlive, _wintop, _wplaybook, _wpool, _wsuper, _wteam, _wtrans, _wtree, chat
+from agent_system.observe import _winlive, _wintop, _wplaybook, _wpool, _wsuper, _wteam, _wteamrun, _wtrans, _wtree, chat
 
 KEY = "sk-ant-api03-" + "a1B2" * 24
 
@@ -231,13 +231,31 @@ def test_the_file_is_private_masked_and_for_one_folder(hub: _wintop.App, config:
     assert len(_wpool.read(str(file.parent))) == 1
 
 
+def test_a_long_result_loses_its_middle_and_says_how_much() -> None:
+    whole = "s" * _wpool.RESULT
+    assert _wpool._cut(whole) == whole
+    cut = _wpool._cut("VERDICT: pass\n" + "x" * 20_000 + "\nopen: the end")
+    gone = len("VERDICT: pass\n\nopen: the end") + 20_000 - _wpool.RESULT
+    assert cut.startswith("VERDICT: pass\n") and cut.endswith("\nopen: the end") and f"[{gone} characters missing here" in cut
+    assert _wpool.RESULT == 8192 and len(cut) < _wpool.RESULT + 100
+
+
+def test_the_longest_results_still_reach_a_reader_and_their_file_is_read(tmp_path: Path) -> None:
+    said = _wpool._cut("語" * 20_000)  # three bytes each
+    runs = [_wpool.Run(f"k{n}", "c", "", "builder", "f", 0.0, state="done", result=said, alert=said, ended=time.time()) for n in range(_wpool.KEEP)]
+    _wpool._write(str(tmp_path), "1.json", "f", runs)
+    assert len(_wpool.read(str(tmp_path))) == _wpool.KEEP
+    assert len(_wpool.digest(runs)[1]) == 2
+    assert len(_wpool.digest(runs, _wteamrun.POOL)[0]) < _wteamrun.POOL + 1000
+
+
 def test_sizes_have_an_end(hub: _wintop.App) -> None:
     for n in range(4):
         job(hub, said=f"{n}" + "x" * 50_000)
     runs = list(hub.m.pool.runs.values())
     assert all(len(r.result) < _wpool.RESULT + 100 for r in runs)
-    text, used = _wpool.digest(runs, 9000)
-    assert used == runs[2:] and len(text) < 10_000
+    text, used = _wpool.digest(runs, 18_000)
+    assert used == runs[2:] and len(text) < 19_000
 
 
 def test_a_command_is_no_job(hub: _wintop.App) -> None:

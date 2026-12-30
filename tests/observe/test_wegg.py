@@ -82,6 +82,14 @@ def test_eggbot_is_told_to_add_no_limit_of_his_own() -> None:
     assert "at most 120 words" in _wegg.TASK and "State no limit, budget" in _wegg.TASK
 
 
+def test_eggbot_still_gets_two_results_of_the_longest(monkeypatch: Any, tmp_path: Path) -> None:
+    said = _wpool._cut("x" * 20_000)
+    runs = [_wpool.Run(f"k{n}", "c", "", "builder", "f", 0.0, state="done", result=said, ended=float(n)) for n in range(3)]
+    monkeypatch.setattr(_wpool, "read", lambda *a: runs)
+    _, read, left = _wegg._results(str(tmp_path))
+    assert (read, left) == (["k2", "k1"], ["k0"])
+
+
 def test_a_default_skill_that_is_not_in_the_hub_is_left_out(monkeypatch: Any, tmp_path: Path) -> None:
     monkeypatch.setattr(_wtail, "HUB", tmp_path)
     monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
@@ -174,7 +182,7 @@ def test_every_session_shares_the_pool_and_a_prompt_only_names_what_is_in_it(mon
     assert ("[agent-top] Results" in str(first)) is False and bool(first) == on
 
     secret = "hf_" + "a" * 34
-    said = f"It is in a.py. {secret} " + "x" * 5000
+    said = f"It is in a.py. {secret} " + "x" * 10_000
     assert feed(monkeypatch, capsys, ended(tmp_path, "a1", said), "all") == {}
     tree = str(tmp_path / ".claude" / "worktrees" / "w1")
     feed(monkeypatch, capsys, ended(tmp_path, "a2", "two", "fix\nit", cwd=tree), "hub")  # of the same folder
@@ -182,7 +190,7 @@ def test_every_session_shares_the_pool_and_a_prompt_only_names_what_is_in_it(mon
         feed(monkeypatch, capsys, ended(tmp_path, "a3", "no") | bad, "all")
     runs = {r.conv: r for r in _wpool.read(_wpool.where(str(tmp_path)))}
     assert runs.keys() == {"a1", "a2"} and (runs["a1"].title, runs["a1"].role, runs["a1"].state) == ("find the parser", "searcher", "done")
-    assert secret not in runs["a1"].result and "more characters" in runs["a1"].result and runs["a1"].began < runs["a1"].ended
+    assert secret not in runs["a1"].result and "characters missing" in runs["a1"].result and runs["a1"].began < runs["a1"].ended
     assert _wpool.digest(runs.values()) == ("", [])  # no text of it goes into another prompt by itself
 
     new = feed(monkeypatch, capsys, ask, "all")["hookSpecificOutput"]["updatedInput"]["prompt"]
