@@ -53,7 +53,7 @@ class Job:
 
 class App:
     pane: Any = None
-    pane_job = pane_hint = ""
+    pane_job = pane_hint = last_sup = ""
     team: Any = None
     confirm: Any = None
     focus = ascii = help = False
@@ -74,6 +74,7 @@ class App:
         self.waiting = ""
         self.parts: list[wb.Part] = []
         self.m = SimpleNamespace(loaded=True, backends={"claude": SimpleNamespace(why=None)}, transcript=lambda job: None, roots=[])
+        self.m.pool = SimpleNamespace(waits=[], waits_of=lambda sup: [])
         self.m.info = {j.id: {"cwd": self.v.cwd} for j in jobs}  # the top line counts only the work of its folder
         self.hub = _whub.Hub(self)
         self.bar = _wbar.Bar(self)
@@ -128,6 +129,9 @@ class App:
 
     def completion(self) -> list[tuple[str, str]]:
         return self.commands
+
+    def _in_supervisor(self) -> None:
+        return None
 
     def header(self) -> str:
         return "claude #1 · opus · D:\\work\\chat"
