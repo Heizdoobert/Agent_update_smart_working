@@ -1653,7 +1653,7 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
             gap, room = 0, max(1, min(body, height - 3))  # it has the keys: it has to be seen
     if room < body and detail and room >= body - 1:
         detail, body = False, body - 1
-    mark = keys.index(at) if at in keys else 0
+    mark = keys.index(at) if mine and at in keys else 0  # without the keys: what needs the user is at the top
     if room >= body:
         first = _first(min(mark, len(rows) - 1), len(rows), SHOWN)
         shown = [*(key for key, _, _ in rows[first : first + SHOWN]), ADD]
@@ -1694,6 +1694,8 @@ def _sup_row(c: wb._Canvas, hub: Hub, r: Rect, gap: int, jobs: Sequence[Any]) ->
             sup = of[key][0]
             model, effort = _sup_choice(sup)
             what = f"{model or 'default'}/{clean(effort) or 'default'}"
+            if not effort and width - 5 - wid(what) < 10:  # a narrow panel: the folder goes before "/default"
+                what = model or "default"
             below = f"{what} {wb.tail(_wpool.bound(app, sup), max(6, width - 5 - wid(what)))}"
             if me:
                 c.raw(y, x, " " * width, "base" + bg)
