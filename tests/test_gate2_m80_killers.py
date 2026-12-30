@@ -287,15 +287,6 @@ def test_cli_doctor_exits_one_when_required_check_fails(isolated, monkeypatch, c
     assert "FAIL  memory-db" in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------- core/contracts.py (90% group)
-
-
-def _report(status, score):
-    from agent_system.core.contracts import CriticReport, CriticStatus, CriticVerdict
-
-    return CriticReport(verdict=CriticVerdict(status=CriticStatus(status), score=score, summary="s"))
-
-
 # ---------------------------------------------------------------- memory/embedder.py (90% group)
 
 def _fastembed_present() -> bool:
