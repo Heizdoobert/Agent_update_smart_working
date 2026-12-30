@@ -245,6 +245,9 @@ class Conv:
         self.todos: Todos | None = {}  # None = only partly known
         # of the Supervisor link (`_wpool`): the PUSHBACK_ALERT of this turn and its id, and the id of the brief it works for
         self.alert = self.alert_id = self.brief = ""
+        # of that brief: the `tag` of the Supervisor that wrote it, its title, and whether it came from outside agent-top
+        self.brief_by = self.brief_title = ""
+        self.brief_external = False
 
     @property
     def id(self) -> str:

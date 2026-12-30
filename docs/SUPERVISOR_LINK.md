@@ -6,8 +6,9 @@ agent-top.** The intake of files is Linux only (it reads `/proc`). Code: `agent_
 
 ## Approve and Deny
 
-- A brief waits as a request in the Supervisor session, and its row shows `WAITING_HUMAN_APPROVAL <brief_id>`. The panel names
-  the folder and the CoS, says if the id was sent before, and shows the whole text, which is exactly what is sent.
+- A brief waits as a request in the Supervisor session, and its row shows `WAITING_HUMAN_APPROVAL <brief_id>`. The panel and
+  the Telegram message name the Supervisor (`Supervisor <name of its project folder>`, or `external Supervisor`), the folder
+  and the CoS, say if the id or the same text was sent before, and show the whole text, which is exactly what is sent.
 - Only a key press answers it. Deny is chosen; Approve takes an arrow and Enter, after the text was on the screen for 0.5 s and
   was scrolled to its end. A held Enter does not count. Esc, quitting agent-top or an end of the CLI send nothing and deny nothing.
 - Deny drops it. A brief file that was denied is written to the ledger and never asked again.
@@ -25,6 +26,14 @@ A brief is read only from what it wrote in a turn that ended well: the line
 that starts with `START_BRIEF`, to the end of the answer, at most 50 lines and 8192 bytes, one per answer. It is not saved: after
 a restart, ask again. Resuming that session from `/history` gives an ordinary session with tools, and nothing of it is offered.
 
+It writes `START_BRIEF <title>` and no id. agent-top gives the id `SB-<date>-<nn>` when it receives the brief, by creating
+`pool/ids/<id>` with `O_EXCL`, so no window and no later start gives it again; an id that the model wrote all the same is
+replaced. The id is in the text that you approve, and the limit of 8192 bytes counts it. If no id can be made, the reason is
+said, the brief is kept and tried again while agent-top runs. A newer brief of the same Supervisor replaces the one of it that
+waits, with a note in its conversation. A brief whose text, the id aside, was sent before is marked
+`THE SAME TEXT WAS SENT BEFORE`; a hash of each sent brief is kept in `pool/supervisor.sent`, so this holds after a restart.
+A brief of the external Supervisor keeps its id as written.
+
 To choose its model and effort: Alt+P (on the `SUPERVISOR` row or in its chat), or in its chat a bare `/model`, `/model NAME`
 or `/effort LEVEL`; `/effort default` resets the effort to the CLI's default. What the CLI accepts is saved in
 `~/.config/agent-top/supervisor.json` (under `$XDG_CONFIG_HOME` if set) and survives a restart.
@@ -38,14 +47,13 @@ brief waits; else it says why not. A relative path there counts from its folder;
 agent-top's, also if claude has a `cd` command of its own. The header, the `SUPERVISOR` row and the area
 above the list show the bound folder. Its process still runs in the empty folder, without tools. A brief that waits counts as
 "need you" on the top line from any folder; its cost counts in the total of its project folder. A file of an inbox goes to the
-folder of its pool, as before. Only a pushback of its project folder is sent to it; one of another folder stays on the board
-and goes to Telegram, and waits until the Supervisor is bound to that folder.
+folder of its pool, as before.
 
 ## Starting another Supervisor
 
 **A second external Supervisor, under its own uid, is not supported.** `/supervisor` beside the external one is the documented
 pair (see the top of this page and the [operator setup](#setup-by-the-operator-agent-top-never-does-this); a machine without
-`/etc/agent-top` has no external one). The pair can reuse a brief id too: no warning is given, and both briefs wait.
+`/etc/agent-top` has no external one). An external brief keeps its id as written, so it can repeat an id; both briefs wait.
 
 One agent-top window has one Supervisor of its own: `/supervisor` opens the one that is there.
 
@@ -63,9 +71,8 @@ An external Supervisor cannot be doubled: there is one `/etc/agent-top/superviso
 
 **Running two is not safe:**
 
-- A brief id is only the `SB-...` token that the model writes. No counter or uniqueness check exists, so two Supervisors, or a
-  restarted one, can reuse `SB-<date>-01`. This was seen on 2026-12-28.
-- A different brief with a reused id silently withdraws the older one that waits (in an inbox, or from the same Supervisor).
+- Ids of briefs written in agent-top are unique across windows; an external brief keeps the id that was written.
+- A different inbox brief with a reused id withdraws the older one that waits, with a note.
 - `THIS ID WAS SENT BEFORE` looks only at the conversations of its own window.
 - A pushback from a session outside agent-top can reach the Supervisor of both windows (read from the code, not tried).
 - Each window has its own CoS, so Approve in the second one can start another CoS in the same folder.
@@ -76,10 +83,8 @@ An external Supervisor cannot be doubled: there is one `/etc/agent-top/superviso
 
 One inbox file is locked (`flock`), so two windows do not send it at the same time.
 
-Support would need, with the owner's approval (none of it is done): a locked shared counter or an id prefix per instance, a
-duplicate check across processes, no silent replacement of a different brief with the same id, and a single Telegram poller.
-The ledger cannot serve as that check: it holds only inode, mtime and content hash keys, no brief id, and `/supervisor` briefs
-never reach it.
+Support would need, with the owner's approval (none of it is done): a single Telegram poller, and a pushback that reaches only
+the window that wrote the brief.
 
 ## The area on the board
 
@@ -94,16 +99,19 @@ click on a row opens its conversation.
 ## Pushbacks
 
 A job that ends with `PUSHBACK_ALERT` is red on the board and counted at the top until it is opened. So is a turn of the Chief
-of Staff of a team that ends with one. The open Supervisor of
-agent-top gets it as a message with `alert_id`, `brief_id`, `role` and job, masked, once, when it is idle and no request waits;
-also those that the hook wrote for claude sessions outside agent-top (ended since agent-top started). None is ever started for
-it. What it answers can hold a brief, which is asked for like any other.
+of Staff of a team that ends with one. The Supervisor of
+agent-top that wrote the brief gets it as a message with `alert_id`, `brief_id`, `role`, job and `brief_title`, masked, once,
+when it is idle and no request waits, also if `/cd` has bound it to another folder since (the message then says so). Only if
+the author is not known, the Supervisor of the project folder of that work gets it, also those that the hook wrote for claude
+sessions outside agent-top (ended since agent-top started). A pushback on an external brief is told to no Supervisor of
+agent-top. One that nobody can take holds up no other: it stays red on the board and goes to Telegram. None is ever started
+for it. What it answers can hold a brief, which is asked for like any other.
 
 ## Brief files
 
 - `<pool>/inbox/*.md`: UTF-8, begins with `START_BRIEF`, at most 50 lines and 8192 bytes. It is asked for as above; once approved
   it goes to the CoS, into its queue while that works. Without a CoS it stays. Anything else is refused and said once, never cut.
-- A new version of a brief id in an inbox withdraws the older one that waits, which is then written to the ledger. Approve
+- A new version of a brief id in an inbox withdraws the older one that waits, with a note; it is written to the ledger. Approve
   of a file that is gone or was changed since it was asked for sends nothing.
 - Taken only if the folder `inbox` and the file belong to the Supervisor uid, neither is writable by group or others, the file
   is a regular file with one name, and no symlink is followed.
