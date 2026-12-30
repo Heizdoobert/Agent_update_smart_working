@@ -72,6 +72,8 @@ def _worker(target: str, case: dict) -> dict:
         assert names == [f"step_{i}" for i in range(len(costs))]
         assert plan.metadata["cost"] == sum(costs)
         return {"kind": "optimal", "cost": plan.metadata["cost"]}
+    if target == "stderr_flood":
+        return {"kind": "flooded"}  # the flood itself is written before READY, in __main__
     if target == "sleep_probe":
         time.sleep(10)
         return {"kind": "unexpected"}
@@ -94,7 +96,7 @@ def _case_deadline(target: str) -> float:
 
 
 GROUP_LIMIT = 300  # seconds per target group, replay corpus included, start-up excluded
-# Wall-clock cap per target, start-up included (as in test_deep_fuzz_r6inst): without it
+# Wall-clock cap per target, start-up included: without it
 # some 100 cases x STARTUP_LIMIT could run for close to an hour.
 TARGET_WALL_CAP = 1500.0
 REAP_LIMIT = 10  # seconds to wait for SIGKILL to take effect
@@ -290,6 +292,64 @@ def test_seeded_fuzz(target: str, tmp_path: Path, record_property) -> None:
         _record_startups(record_property, startups)
 
 
+class _FakeClock:
+    """Stands in for the time module inside this module; only monotonic() is used."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _drive_seeded(target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                  corpus_cost: float, generated_cost: float) -> None:
+    """Run the real test_seeded_fuzz with a fake clock and a stub _run (no children).
+
+    Corpus calls are negative indexes; generated calls are non-negative. A stub call
+    advances the fake clock by its cost. Generated cost is booked as start-up, so it
+    counts toward the wall cap but not toward the case budgets.
+    """
+    clock = _FakeClock()
+    monkeypatch.setattr(sys.modules[__name__], "time", clock)
+
+    def fake_run(target_: str, case: dict, tmp: Path, index: int,
+                 startups: list[float] | None = None) -> dict:
+        cost = corpus_cost if index < 0 else generated_cost
+        clock.now += cost
+        if startups is not None and index >= 0:
+            startups.append(cost)
+        return {"kind": "stub"}
+
+    monkeypatch.setattr(sys.modules[__name__], "_run", fake_run)
+    test_seeded_fuzz(target, tmp_path, lambda name, value: None)
+
+
+def test_wall_cap_fires_in_generated_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Corpus is free. Each generated case books 700 s of start-up: the clock reads
+    # 0, 700, 1400, 2100 before cases 0..3, so the cap fires before case 3.
+    with pytest.raises(pytest.fail.Exception,
+                       match=r"^WALL_CAP graph: 2100\.0s elapsed \(cap 1500\.0s\) before case 3$"):
+        _drive_seeded("graph", tmp_path, monkeypatch, corpus_cost=0.0, generated_cost=700.0)
+
+
+def test_wall_cap_fires_in_corpus_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The first corpus case overruns the cap, so the check before corpus case 1 must fire.
+    assert len(json.loads(CORPUS.read_text(encoding="utf-8"))["graph"]) >= 2
+    with pytest.raises(pytest.fail.Exception,
+                       match=r"^WALL_CAP graph: 1600\.0s elapsed \(cap 1500\.0s\) before case 1$"):
+        _drive_seeded("graph", tmp_path, monkeypatch, corpus_cost=TARGET_WALL_CAP + 100.0,
+                      generated_cost=0.0)
+
+
+def test_startup_stderr_flood_is_not_startup_hang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 160 KB on stderr before READY exceeds the 64 KB pipe buffer. If stderr were
+    # drained only after READY, the child would block in write() and hit the cap.
+    # Loaded start-up is about 12 s max, so 20 s is above load and far below a hang.
+    monkeypatch.setattr(sys.modules[__name__], "STARTUP_LIMIT", 20)
+    assert _run("stderr_flood", {}, tmp_path, 0) == {"kind": "flooded"}
+
+
 def test_timeout_probe_reaps_child(tmp_path: Path) -> None:
     with pytest.raises(pytest.fail.Exception, match="HANG sleep_probe"):
         _run("sleep_probe", {}, tmp_path, 0)
@@ -308,6 +368,10 @@ if __name__ == "__main__":
         import agent_system.reasoning.astar  # noqa: F401
         import agent_system.reasoning.transition  # noqa: F401
         import agent_system.sdk.scanner  # noqa: F401
+        if sys.argv[2] == "stderr_flood":
+            # Well past the 64 KB pipe buffer before READY, as a noisy import would.
+            sys.stderr.write("E" * 160_000)
+            sys.stderr.flush()
         print("READY", flush=True)
         case = json.loads(sys.stdin.read())
         print(json.dumps(_worker(sys.argv[2], case), ensure_ascii=False))
