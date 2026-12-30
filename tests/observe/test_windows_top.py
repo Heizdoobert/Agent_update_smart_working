@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -49,7 +50,9 @@ def test_tui_draws_and_quits_on_ctrl_c_twice(tmp_path: Path) -> None:
 
     cmd = [sys.executable, "-m", "agent_system.observe.top", *argv(tmp_path, spool(tmp_path))]
     with Console(cmd, cols=100, rows=30, env=environ(), pythonpath=ROOT) as con:
-        screen = con.wait_for("older: /history", 60)
+        end = time.monotonic() + 60  # for all of them: a frame can be read while it is half painted
+        for what in ("older: /history", "AGENT HUB", "TEAM ROLES", "new claude conversation"):
+            screen = con.wait_for(what, end - time.monotonic())
         assert "AGENT HUB" in screen and "TEAM ROLES" in screen and "new claude conversation" in screen, screen
         con.keys("^c", "^c")
         assert con.wait(60) == 0

@@ -276,7 +276,7 @@ def test_metrics_json_lists_dashboard_then_runtime_in_fixed_order(capsys: pytest
     ]
 
 
-def test_metrics_by_tool_empty_text_block(capsys: pytest.CaptureFixture[str]) -> None:
+def test_metrics_by_tool_empty_text_block(capsys: pytest.CaptureFixture[str], fresh_telemetry: None) -> None:
     rc, out, _ = run(capsys, ["metrics", "--by-tool"])
     assert rc == 0
     assert out == (
