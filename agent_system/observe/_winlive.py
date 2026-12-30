@@ -287,6 +287,11 @@ class Live(chat.Conv):
         self.closing = False  # and no other may start
 
     @property
+    def lost(self) -> bool:
+        """A Supervisor whose project folder is not there: it is not started."""
+        return self.supervisor and not self.proc and not os.path.isdir(self.project)
+
+    @property
     def busy(self) -> bool:
         """Its turn runs, or has ended while its sub-agents go on in the background or the CLI has their end still to answer."""
         return self.state == "running" or self.helpers > 0 or (self.owed and not self.halted)
@@ -304,7 +309,7 @@ class Live(chat.Conv):
 
     def send(self, prompt: str, shown: str = "") -> bool:
         """Start a turn; while one runs, send it into that turn, or queue it if the CLI cannot take it now."""
-        if self.closing:
+        if self.closing or self.lost:
             return False
         if self.proc and self.state == "running" and not (self.waiting or self.leaving or self.stop_at or self.prep):
             if uid := self.backend.steer(self, prompt):

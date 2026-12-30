@@ -1614,6 +1614,8 @@ def _standing(app: Any, sup: Any, jobs: Sequence[Any], alone: bool) -> tuple[int
         return 0, "needs", "brief waits", NEEDS
     if any(getattr(j, "alert", "") and j.new and mine(j) for j in jobs):
         return 1, "failed", "pushback", BAD
+    if sup and sup.lost:
+        return 2, "failed", "not found", BAD
     if not sup or (sup.state == "new" and not sup.proc):
         return 5, "idle", "not started", "comment"
     if sup.state == "failed":
