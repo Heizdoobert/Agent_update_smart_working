@@ -170,6 +170,11 @@ def chosen() -> dict[str, str]:
                 d = json.loads(f.read(4096))
     except (OSError, ValueError, RecursionError):
         pass
+    return valid(d)
+
+
+def valid(d: object) -> dict[str, str]:
+    """The model and effort that `d` names, "" for what it does not or what is not valid."""
     d = d if isinstance(d, dict) else {}
     model, effort = d.get("model"), d.get("effort")
     ok = isinstance(model, str) and model.lower() != "default" and _MODEL.fullmatch(model.removesuffix("[1m]"))

@@ -285,6 +285,18 @@ class Live(chat.Conv):
         self.idle_at = 0.0  # when its last turn or sub-agent ended
         self.halted = False  # the user stopped work in the background: such a turn is ended at once
         self.closing = False  # and no other may start
+        self.kept = False  # a Supervisor of the last time: nothing but the user starts it
+        self.gone = False  # the last answer of `look`, for the screen
+
+    @property
+    def unstarted(self) -> bool:
+        """A kept one with no conversation yet."""
+        return self.kept and self.state == "new"
+
+    def look(self) -> bool:
+        """Whether this is a Supervisor whose project folder is not there: it is not started. Looks at the disk."""
+        self.gone = self.supervisor and not self.proc and not os.path.isdir(self.project)
+        return self.gone
 
     @property
     def busy(self) -> bool:
@@ -304,7 +316,7 @@ class Live(chat.Conv):
 
     def send(self, prompt: str, shown: str = "") -> bool:
         """Start a turn; while one runs, send it into that turn, or queue it if the CLI cannot take it now."""
-        if self.closing:
+        if self.closing or self.look():
             return False
         if self.proc and self.state == "running" and not (self.waiting or self.leaving or self.stop_at or self.prep):
             if uid := self.backend.steer(self, prompt):
