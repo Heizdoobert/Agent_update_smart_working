@@ -103,6 +103,8 @@ class Console:
         }
         (self.dir / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
         boot = [*_PYTHON, str(HERE), "--boot", str(self.dir)]
+        # Windows keeps the pid of a dead parent and uses pids again, so an older process (pytest) can look like a child
+        self.before = {p[0] for p in _processes()}
         info = subprocess.STARTUPINFO()
         if not visible:
             info.dwFlags, info.wShowWindow = subprocess.STARTF_USESHOWWINDOW, 0
@@ -219,7 +221,7 @@ class Console:
         # wt.exe is left out: it may be what started WindowsTerminal.exe, which the user's own windows then share
         host = self.proc and self.host != "wt" and self.proc.poll() is None
         roots = {self.pid} | ({self.proc.pid} if self.proc and host else set())
-        return _tree(roots)
+        return _tree(roots, self.before)
 
     def returncode(self) -> int | None:
         """The command's exit code, or None while it runs."""
@@ -324,7 +326,8 @@ def _kernel() -> Any:
     return k
 
 
-def _tree(roots: set[int]) -> list[tuple[int, int, str]]:
+def _processes() -> list[tuple[int, int, str]]:
+    """(pid, parent, image) of every process."""
     k = _kernel()
     snap = W.HANDLE(k.CreateToolhelp32Snapshot(2, 0))
     e = _ENTRY(dwSize=C.sizeof(_ENTRY))
@@ -334,11 +337,17 @@ def _tree(roots: set[int]) -> list[tuple[int, int, str]]:
         all_.append((e.pid, e.parent, e.exe))
         ok = k.Process32NextW(snap, C.byref(e))
     k.CloseHandle(snap)
+    return all_
+
+
+def _tree(roots: set[int], before: set[int]) -> list[tuple[int, int, str]]:
+    """The roots and what descends from them, never following a process that was there `before` the console."""
+    all_ = _processes()
     out = [p for p in all_ if p[0] in roots]
     seen = {p[0] for p in out}
     for pid, _, _ in out:  # grows while walked: breadth first
         for p in all_:
-            if p[1] == pid and p[0] not in seen:
+            if p[1] == pid and p[0] not in seen and p[0] not in before:
                 seen.add(p[0])
                 out.append(p)
     return out

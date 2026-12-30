@@ -21,6 +21,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -233,7 +234,7 @@ def test_retry_recovers_from_transient_lock(tmp_path: Path, monkeypatch: pytest.
         lock_observed.set()
         assert released.wait(timeout=2), "lock owner failed to release after retry"
 
-    monkeypatch.setattr("agent_system.storage.sqlite_store.time.sleep", signal_and_wait)
+    monkeypatch.setattr("agent_system.storage.sqlite_store.time", SimpleNamespace(sleep=signal_and_wait))  # not every thread's sleep
 
     def release_owner() -> None:
         assert lock_observed.wait(timeout=2), "waiter never encountered the real lock"
