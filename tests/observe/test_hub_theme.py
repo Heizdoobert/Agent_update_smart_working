@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import sys
 import time
 from pathlib import Path
@@ -89,6 +90,26 @@ def test_of_all_news_the_one_that_needs_you_is_shown(tmp_path: Path) -> None:
     a._waited = 0.0
     a.pump()
     assert a.v.msg == "claude #2 needs you (+1 more)"
+
+
+@pytest.mark.parametrize("w", [80, 120])
+def test_the_title_is_whole_where_curses_holds_a_wide_sign_in_one_cell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, w: int) -> None:
+    """PDCurses (Windows) writes the cells of one attribute in one go, the console moves two columns for the ⚡."""
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")  # no bold with 256 colours: it is another colour there
+        st = _wintui.theme(Curses(256))
+    cells = [(" ", st[""])] * w
+    for y, x, text, style in make(tmp_path, []).draw(30, w):
+        if y == 0:
+            cells[x : x + len(text)] = [(ch, st[style]) for ch in text]
+    screen = [" "] * (w + 8)
+    for _, run in itertools.groupby(enumerate(cells), key=lambda cell: cell[1][1]):
+        at = -1
+        for x, (ch, _) in run:
+            at = x if at < 0 else at
+            screen[at] = ch
+            at += chat.wid(ch)
+    assert "AGENT HUB" in "".join(screen)
 
 
 def _xterm(n: int) -> int:

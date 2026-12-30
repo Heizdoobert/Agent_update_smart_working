@@ -1499,7 +1499,9 @@ def _top(c: wb._Canvas, app: Any, jobs: Sequence[Any], job: Any) -> None:
     scan = app.hub.scan
     repo, branch = wb._cut(scan.repo or "—", 24), wb._cut(scan.branch or "—", 24)
     parts: dict[str, Line] = {
-        "title": [("⚡", ""), (" AGENT HUB", "cyanb")],
+        # PDCurses holds the wide ⚡ in one cell and writes cells of one colour in one go, which moves what follows by one:
+        # the sign keeps a colour of its own
+        "title": [("⚡", "comment"), (" AGENT HUB", "cyanb")],
         "repo": [("📁 " + repo, "")],
         "branch": [(f" ({branch})", "comment")],
         "push": [(f"{pushed} PUSHBACK", BAD + "_chip")] if pushed else [],
