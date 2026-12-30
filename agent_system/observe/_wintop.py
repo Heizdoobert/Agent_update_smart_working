@@ -1196,6 +1196,10 @@ class App(top.App):
             elif k.isprintable():
                 self._insert(k)
 
+    def _searching(self) -> bool:
+        """A typed character may be for the search of BINDING: typed by itself, or the search has or just had a text."""
+        return bool(self.hub.alone or self.hub.find or self.hub.erased)
+
     def _insert(self, k: str) -> None:
         p, self.armed, self.cleared = self.picker, None, False
         listed, self.bar.state = self.bar.state, ""
@@ -1207,7 +1211,7 @@ class App(top.App):
         self.ask_row, self._ask_moved, self._ask_shown = 0, False, False  # who types does not mean the request
         if self.team:
             self.team.insert(k)
-        elif not p and not self.paste and not self.current_ask() and (self.hub.alone or self.hub.find) and self.hub.search(k):
+        elif not p and not self.paste and not self.current_ask() and self._searching() and self.hub.search(k):
             pass
         elif acting and not p and not listed and not self.paste and self.hub.alone and self.hub.press(k):
             pass

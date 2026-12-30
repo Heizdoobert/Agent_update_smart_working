@@ -217,3 +217,52 @@ def test_a_group_that_cannot_be_signalled_ends_nothing(monkeypatch: pytest.Monke
     monkeypatch.setattr(os, "killpg", refuse)
     chat._end_group(proc)
     assert asked == [proc.pid] and proc.wait() == 0
+
+
+_TYPED = """
+import sys
+from pathlib import Path
+from agent_system.observe import _wintop, top
+
+class App(_wintop.App):
+    def feed(self, keys):
+        super().feed(keys)
+        if self.v.buf.endswith("!"):
+            Path(sys.argv[1]).write_text(self.v.buf, encoding="utf-8")
+            self.quit = True
+
+top.run_tui(App(_wintop.Model([], {"flow": "no-log"}, ""), "."))
+"""
+
+
+def test_a_letter_whose_bytes_come_apart_is_not_lost(tmp_path: Path) -> None:
+    env = {**os.environ, "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "TERM": "xterm", "LANG": "C.UTF-8"}
+    env["PYTHONPATH"] = str(REPO)
+    master, slave = os.openpty()
+    argv = [sys.executable, "-c", _TYPED, str(tmp_path / "typed")]
+    child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=tmp_path, start_new_session=True)
+    os.close(slave)
+    said = b""
+
+    def read(secs: float = 0.03) -> None:
+        nonlocal said
+        time.sleep(secs)
+        while select.select([master], [], [], 0)[0]:
+            try:
+                said += os.read(master, 1 << 16)
+            except OSError:  # it has closed its side
+                return
+
+    try:
+        until(lambda: b"?2004h" in said, read)
+        read(0.5)
+        # Telex as an input method sends it: raw letters, Backspace, the new letters. \xff is a broken byte
+        for byte in "d\x7fđuo\x7f\x7fườ".encode() + b"\xffng!":
+            os.write(master, bytes([byte]))
+            read()
+        until(lambda: child.poll() is not None, read)
+    finally:
+        child.kill()
+        child.wait()
+        os.close(master)
+    assert (tmp_path / "typed").read_text("utf-8") == "đường!", said[-2000:]
