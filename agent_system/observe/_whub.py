@@ -1838,8 +1838,10 @@ def _binding(c: wb._Canvas, hub: Hub, r: Rect) -> None:
     y, x, width, stop = y + 1, x + 1, width - 2, y + height - 1
     end, gap, on = x + width, int(height >= 27), own["active"]
     tight = height < 14  # what can be chosen needs the rows
-    name = SHORT[hub.kind] if width < 28 else TEAM[hub.kind][0]  # the long one would push on/off out
-    who: Line = [(f" {name} ", ROLE[TEAM[hub.kind][0]] + "_chip"), ("  on" if on else "  off", "" if on else "comment")]
+    state, name = "  on" if on else "  off", TEAM[hub.kind][0]
+    if len(name) + 2 + len(state) >= width:  # the long name would push on/off out
+        name = SHORT[hub.kind]
+    who: Line = [(f" {name} ", ROLE[TEAM[hub.kind][0]] + "_chip"), (state, "" if on else "comment")]
     if mine and hub.find:  # here it is on the screen in every window, wherever the list stands
         names = hub.models()
         count = f"  {sum(map(hub._found, names))} of {len(names)}"
