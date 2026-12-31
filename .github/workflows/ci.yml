@@ -58,7 +58,8 @@ jobs:
         continue-on-error: true
         run: python -c "from agent_system.grephook.enclose import prefetch; prefetch()"
       - name: Test suite (unit + property + integration + fuzz + e2e)
-        run: pytest -q --durations=50
+        # 4 = the cores of the hosted runners; loadgroup keeps each xdist_group in one worker
+        run: pytest -q --durations=50 -n 4 --dist loadgroup
       # deploy/ (trust-boundary B1: bash, uids, nft) is Linux-only and outside
       # testpaths. No bytecode: its policy tests forbid __pycache__ in the tree.
       - name: Deploy test suite (Linux)

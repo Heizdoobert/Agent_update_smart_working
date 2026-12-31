@@ -17,7 +17,8 @@ from typing import Any
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+# one worker: it sizes and maximizes real console windows on the one desktop, and takes pictures of one
+pytestmark = [pytest.mark.skipif(sys.platform != "win32", reason="Windows only"), pytest.mark.xdist_group("windows_console")]
 
 if sys.platform == "win32":
     sys.path.insert(0, str(Path(__file__).parent))
