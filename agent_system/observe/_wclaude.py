@@ -597,10 +597,12 @@ class Claude(_winlive.Driver):
             if b["tool_use_id"] == r.other:
                 r.other = ""
                 if not refused:  # said when the turn ends: the call with the right text may still come
-                    r.changed = r.said
+                    r.changed = f"{r.changed}\n\n{r.said}".strip()
                     continue
             elif not refused:
                 conv.relayed(r)
+                continue
+            if r.call and r.call != b["tool_use_id"]:
                 continue
             r.call = ""
             if not r.changed:  # the CLI may tell it to call once more

@@ -1053,6 +1053,33 @@ def test_a_changed_text_is_reported_by_what_became_of_it(
     assert ("NOT DELIVERED" in notes(kid)) == (refused is True) and ('\n"hold me"' in notes(kid)) == (refused is False)
 
 
+def test_the_same_text_typed_again_after_a_denial_is_not_reported_lost(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    said(conv, "c1", "hold me", True)
+    assert "NOT DELIVERED" in notes(kid)
+    conv.relay_news = ""  # as the status line takes it
+    assert conv.tell(kid, "hold me")
+    pump(conv, lambda: not conv.mem.get("sent"))
+    said(conv, "c2", "hold me")
+    over(conv)
+    assert notes(kid).split("\n")[-1].startswith("delivered: claude #1 sent it")
+    assert "NOT DELIVERED" not in conv.relay_news and not conv.relays
+
+
+def test_two_messages_merged_into_one_call_are_not_reported_lost(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    assert conv.tell(kid, "hold me too")
+    pump(conv, lambda: not conv.mem.get("sent"))
+    said(conv, "c1", "hold me, and hold me too")
+    over(conv)
+    assert notes(kid).count("CHANGED ON THE WAY") == 2 and "Nothing was sent" not in notes(kid)
+    assert not conv.relays
+
+
 def test_a_process_that_ends_during_the_call_leaves_it_open(
     conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

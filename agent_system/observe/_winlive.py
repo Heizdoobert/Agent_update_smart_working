@@ -367,13 +367,13 @@ class Live(chat.Conv):
 
     def bind(self, call: str, to: object, message: object) -> Relay | None:
         """The relay that this SendMessage call of the main agent carries, word for word."""
-        mine = [r for r in self.relays if not r.call and r.kid.key == to]
+        mine = sorted((r for r in self.relays if not r.call and r.kid.key == to), key=lambda r: r.failed)
         for r in mine:
             if isinstance(message, str) and message.strip() == r.text.strip():
                 r.call = call
                 return r
         if isinstance(message, str):
-            if o := next((o for o in mine if not o.other and not self._pending_prompt(o.prompt)), None):
+            for o in [o for o in mine if not o.other and not self._pending_prompt(o.prompt)]:
                 o.other, o.said = call, message
         return None
 
