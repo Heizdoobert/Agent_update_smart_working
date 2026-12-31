@@ -425,7 +425,8 @@ def _end_tree(proc: subprocess.Popen[bytes]) -> None:
         taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             subprocess.run([taskkill, "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
-        proc.kill()
+        with contextlib.suppress(OSError):  # it may be ending just now
+            proc.kill()
     else:
         with contextlib.suppress(PermissionError, ProcessLookupError):  # macOS: only an exited child is left in it
             os.killpg(proc.pid, signal.SIGKILL)
