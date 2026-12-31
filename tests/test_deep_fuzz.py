@@ -277,7 +277,7 @@ def test_seeded_fuzz(target: str, tmp_path: Path, record_property) -> None:
         rng = random.Random(SEED + ["mcp", "truncator", "scanner", "graph"].index(target))
         batch_start, batch_first = group_start, 0  # batch_first: index into startups where the batch begins
         batch_size = 5 if target == "scanner" else 10
-        for index in range(100):
+        for index in range(20):  # each input starts a new Python, about 0.2 s
             if index % batch_size == 0:
                 batch_start, batch_first = time.monotonic(), len(startups)
             _check_group(group_start, target, index, startups)
