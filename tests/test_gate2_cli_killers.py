@@ -168,16 +168,18 @@ options:
 """,
     "memory": """\
 usage: agent-system memory [-h]
-                           {index,search,recipe-record,recipe-get,rebuild-graph,inbox-add,inbox-import,review} ...
+                           {index,search,recipe-record,recipe-get,rebuild-graph,map,inbox-add,inbox-import,review} ...
 
 positional arguments:
-  {index,search,recipe-record,recipe-get,rebuild-graph,inbox-add,inbox-import,review}
+  {index,search,recipe-record,recipe-get,rebuild-graph,map,inbox-add,inbox-import,review}
     index               Index document into semantic search
     search              BM25 search over semantic memory
     recipe-record       Record recovery recipe
     recipe-get          Lookup recovery recipe
     rebuild-graph       Rebuild similarity edges from stored embeddings
                         (offline)
+    map                 Write short folder notes of a git project (one Haiku
+                        call when it changed)
     inbox-add           Screen one memory proposal and add it to the inbox
     inbox-import        Import JSONL proposals into the inbox
     review              List, show or approve inbox proposals (approving needs
