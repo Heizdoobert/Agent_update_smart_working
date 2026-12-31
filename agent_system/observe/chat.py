@@ -544,5 +544,10 @@ def resolve(argv: list[str]) -> list[str]:
     return [shutil.which(argv[0]) or argv[0], *argv[1:]]
 
 
+def child_env() -> dict[str, str]:
+    """For a CLI that agent-top starts: Glob of Claude Code leaves out what git ignores, unless the user has set otherwise."""
+    return {"CLAUDE_CODE_GLOB_NO_IGNORE": "false", **os.environ}
+
+
 def private_env() -> dict[str, str]:
-    return {**os.environ, "AGENT_EVENTS_DIR": os.devnull}
+    return {**child_env(), "AGENT_EVENTS_DIR": os.devnull}

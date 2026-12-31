@@ -59,6 +59,9 @@ SUPERVISED = (
     f"asking what the goal is, whatever is said above. Hold back only to push back, if evidence shows that it is wrong.\n"
     "- agent-top gives your final answer on such a goal to the Supervisor that wrote it, if that is one of agent-top: say what came "
     "out, what is open and what the owner must decide. End a question to the owner with a question mark.\n"
+    "- The owner's approval of a brief takes the place of flow-task: do not call flow-task for it, do not mention it in your report, and "
+    "write in every order that the role does not call it either. The approval covers only what the brief allows.\n"
+    "- Keep to the team size in the brief, also against the order of work above; if the goal needs more, ask the user and say why.\n"
     f"{ON_PUSHBACK}"
 )
 MAX_FILE = 256 * 1024
