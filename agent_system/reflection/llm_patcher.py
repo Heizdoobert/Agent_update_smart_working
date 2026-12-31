@@ -52,6 +52,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from agent_system.core.contracts import DiagnosticItem
 
@@ -415,6 +417,37 @@ def _reported_cost(payload: dict[str, object]) -> float | None:
     return float(cost)
 
 
+def _end_tree(proc: subprocess.Popen[bytes]) -> None:
+    """End the child and what it started; a .cmd wrapper alone leaves the program behind it running."""
+    if sys.platform == "win32":
+        # ponytail: taskkill follows parent ids, so it misses a process whose parent has already exited;
+        # a job object (as in observe/_winproc.py) would not.
+        taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run([taskkill, "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+        with contextlib.suppress(OSError):  # it may be ending just now
+            proc.kill()
+    else:
+        with contextlib.suppress(PermissionError, ProcessLookupError):  # macOS: only an exited child is left in it
+            os.killpg(proc.pid, signal.SIGKILL)
+
+
+def _run(argv: list[str], *, input: bytes, timeout: float, **kw: Any) -> subprocess.CompletedProcess[bytes]:
+    """``subprocess.run`` with captured output, except that the time limit ends the whole process tree."""
+    proc = subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, **kw
+    )
+    try:
+        stdout, stderr = proc.communicate(input, timeout=timeout)
+    except BaseException:  # the new session does not get the terminal's Ctrl+C, so end it here too
+        _end_tree(proc)
+        # Bounded: a survivor can still hold the pipes. No close then: on Windows it waits for the reader thread.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.communicate(timeout=5)
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 class ClaudePatcher:
     """One-run LLM patcher: at most one `claude -p` call per instance, and the cross-run cap applies.
 
@@ -475,13 +508,14 @@ class ClaudePatcher:
 
     def _ask(self, exe: str, prompt: str) -> tuple[str | None, float | None]:
         """Run the child once. Returns (result text or None, reported cost or None)."""
-        with tempfile.TemporaryDirectory(prefix="llm-patch-") as scratch:
+        # ignore_cleanup_errors: Windows cannot remove the cwd of a process that is still ending
+        with tempfile.TemporaryDirectory(prefix="llm-patch-", ignore_cleanup_errors=True) as scratch:
             try:
-                proc = subprocess.run(
+                proc = _run(
                     [exe, "-p", "--model", self.model, "--output-format", "json", "--no-session-persistence",
                      "--max-budget-usd", str(self.max_usd), "--setting-sources", "project", "--strict-mcp-config",
                      "--disable-slash-commands", "--tools", ""],
-                    input=prompt.encode("utf-8", "surrogatepass"), capture_output=True, timeout=self.timeout,
+                    input=prompt.encode("utf-8", "surrogatepass"), timeout=self.timeout,
                     cwd=scratch, env=_child_env(),
                 )
                 stdout = proc.stdout.decode("utf-8")  # not text=True: that is the ANSI code page on Windows

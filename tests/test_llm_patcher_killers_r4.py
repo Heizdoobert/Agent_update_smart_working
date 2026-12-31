@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -341,8 +342,33 @@ def test_nonzero_exit_note_is_exact(rig: Rig, capsys: pytest.CaptureFixture[str]
 
 def test_timeout_note_is_exact_and_returns_original(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
     rig.reply(ok(FIX), sleep=20)
+    start = time.monotonic()
     assert claude_patcher(timeout=1)(ORIGINAL, DIAG) == ORIGINAL
+    assert time.monotonic() - start < 10  # the fake sleeps 20 s; the rest is room for a slow machine
     assert capsys.readouterr().err == "[llm-patcher] claude invocation failed: TimeoutExpired; keeping original\n"
+
+
+GRANDCHILD_FAKE = """\
+import subprocess, sys, time
+later = "import sys, time; time.sleep(6); open(sys.argv[1], 'w').close()"
+subprocess.Popen([sys.executable, "-c", later, {late!r}])  # it inherits stdout and stderr
+open({started!r}, "w").close()
+time.sleep(20)
+"""
+
+
+def test_timeout_ends_what_the_child_started(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_script: Callable[[Path, str], Path]
+) -> None:
+    started, late = tmp_path / "started", tmp_path / "late"
+    fake = make_script(tmp_path / "spawning-claude", GRANDCHILD_FAKE.format(started=str(started), late=str(late)))
+    monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", str(fake))
+    start = time.monotonic()
+    assert claude_patcher(timeout=3)(ORIGINAL, DIAG) == ORIGINAL
+    assert time.monotonic() - start < 12
+    assert started.exists()
+    time.sleep(6.5)  # past the moment a grandchild that was left alive writes its file
+    assert not late.exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no execute permission bit on Windows")
