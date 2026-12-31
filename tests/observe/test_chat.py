@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import chat, top
+from agent_system.observe import _wclaude, _winlive, chat, top
 
 FIX = Path(__file__).parent / "fixtures"
 posix = pytest.mark.skipif(sys.platform == "win32", reason="process groups and shebang scripts")
@@ -165,6 +165,7 @@ def test_conversation_memory_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_cli_gets_glob_without_ignored_files_unless_the_user_says_otherwise(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CLAUDE_CODE_GLOB_NO_IGNORE", raising=False)
     assert chat.private_env()["CLAUDE_CODE_GLOB_NO_IGNORE"] == "false"
+    assert _wclaude.work(_winlive.Duty("eggbot", "", False, False), "haiku")[1]["CLAUDE_CODE_GLOB_NO_IGNORE"] == "false"  # Dr. Eggbot runs without the rest
     monkeypatch.setenv("CLAUDE_CODE_GLOB_NO_IGNORE", "true")
     assert chat.private_env()["CLAUDE_CODE_GLOB_NO_IGNORE"] == "true"
 
