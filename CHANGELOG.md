@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Changed
+- agent-top: on Claude the Researcher and the Reviewer have no Bash any more. Their shell runs in a bubblewrap box: project and git are read-only, only a temporary folder can be written, keys and logins are hidden, and your `Bash(...)` rules and hooks still apply. **On Linux this needs `bubblewrap`**; without it, and on Windows, the two roles have no shell at all (see README, also for what stays open).
 - agent-top, Flow: Right, Enter and a click on a row always open its conversation inside the hub, also for a background session of claude, running or stopped. What you type there is delivered to that session, and the answer appears in the conversation. The screen of a CLI opens only with `/open` or from PLATFORMS. A message for a session with a running turn is queued (Esc takes it back); while the session waits for your answer nothing is sent. On Windows such a session can be read there, but only its own screen (`/open`) takes text.
 - agent-top: Ctrl+] in the screen of a background session leaves it for good, instead of keeping a second view of it open.
 

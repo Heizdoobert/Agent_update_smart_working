@@ -8,6 +8,8 @@ any kind, also one that edits files (claude 2.1.356 ignores `Agent(name)` there)
 from __future__ import annotations
 
 import contextlib
+import functools
+import glob
 import hashlib
 import json
 import os
@@ -21,8 +23,8 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
 
+from agent_system.observe import _wbox, _wsuper, _wtree, top
 from agent_system.observe import _winboard as wb
-from agent_system.observe import _wsuper, _wtree, top
 from agent_system.observe._winlive import Duty
 from agent_system.observe._wplaybook import EDIT, FINISH, GO_ON, ON_PUSHBACK, PROTOCOL, READ, SHELL, SHORT_REPORT, VERDICT
 from agent_system.observe._wrole import TEAM
@@ -64,8 +66,22 @@ SUPERVISED = (
     "- Keep to the team size in the brief, also against the order of work above; if the goal needs more, ask the user and say why.\n"
     f"{ON_PUSHBACK}"
 )
+# for a role that may run commands but not write files, see `_wbox`; after the saved prompt, so it holds for an old team.json
+LOCKED = """
+Your shell is the tool shell. It is locked: it reads the disk and uses the network, but it writes only below $TMPDIR. "Read-only \
+file system" is that lock, not a fault: do not look for a way around it.
+To build or test, begin with mktemp -d, clone or copy the project into the folder that it prints and work there. A clone has no \
+uncommitted changes: copy the project if they count. $TMPDIR keeps its files between your commands; read files in $TMPDIR with \
+shell, not with Read.
+Docker, sudo, the keys and logins of the user and private git remotes are closed. If a check needs one of them, report it as not \
+done and say what is missing. The files .env and .mcp.json of the project are hidden too: that git shows them as changed is no \
+finding.
+gh has no login here and does not work, also for public repositories: use curl or git."""
+NO_SHELL = """
+You have no shell here: this machine cannot lock one. Work with Read, Grep and Glob. Report each check that needs a command as \
+not done, and name the command."""
 MAX_FILE = 256 * 1024
-MAX_ARG = 130_000  # bytes: Linux takes 131072 for one argument
+MAX_ARG = 131_071  # bytes: Linux takes 131072 for one argument, its closing zero counted
 MAX_LINE = 30_000  # UTF-16 units: Windows takes 32767 for the whole command
 
 Config = dict[str, dict[str, Any]]
@@ -471,6 +487,59 @@ def duty(cfg: Config, kind: str) -> Duty:
     return Duty(kind, text, bool(tools & set(EDIT)), bool(tools & set(SHELL)))
 
 
+def boxed(kind: str) -> bool:
+    """Whether that role may run commands but not write files: on Claude its shell is the locked one."""
+    tools = set(ROLES[kind].tools)
+    return bool(tools & set(SHELL)) and not tools & set(EDIT)
+
+
+@functools.cache
+def unlocked() -> str:
+    """Why this machine cannot lock a shell, "" if it can."""
+    return "no such lock on this system" if sys.platform != "linux" else _wbox.probe()
+
+
+def no_shell(cfg: Config, kinds: Iterable[str] = ()) -> str:
+    """The line for the status bar if roles that are to start get no shell, else "". `kinds`: those, else the team."""
+    who = [k for k in kinds or _members(cfg) if boxed(k) and cfg[k]["active"] and platform(cfg[k]) == "claude"]
+    if not who or not unlocked():
+        return ""
+    return f"{' and '.join(k.capitalize() for k in who)} {'have' if len(who) > 1 else 'has'} no shell: {unlocked()}"
+
+
+def _box(prompt: str) -> dict[str, Any]:
+    """Tools and hooks of a boxed role: the locked shell, or none. Never Bash."""
+    run = {"type": "command", "command": sys.executable, "args": ["-I", os.path.abspath(_wbox.__file__), "guard"]}
+    hooks = [{"matcher": "Read|Grep", "hooks": [{**run, "timeout": 30, "onFailure": "block"}]}]
+    if unlocked():
+        return {"prompt": prompt + NO_SHELL, "tools": READ, "hooks": {"PreToolUse": hooks}}
+    # above the time that the guard gives the user's own hooks
+    hooks.append({"matcher": _wbox.TOOL, "hooks": [{**run, "timeout": 660, "onFailure": "block"}]})
+    server = {"type": "stdio", "command": sys.executable, "args": run["args"][:2], "alwaysLoad": True}
+    return {"prompt": prompt + LOCKED, "tools": (*READ, _wbox.TOOL), "mcpServers": [{_wbox.SERVER: server}],
+            "hooks": {"PreToolUse": hooks}}
+
+
+def sleepers(sid: str) -> list[str]:
+    """`--agents` for a resumed session that has sub-agents of the team: claude keeps only their names, and without a
+    definition a sleeping one wakes with all tools of the session."""
+    from agent_system.observe import _wtrans  # it is slow to load, and only a resume needs it
+
+    found = set()
+    if path := _wtrans.find(sid):
+        for name in glob.glob(os.path.join(glob.escape(path.removesuffix(".jsonl")), "subagents", "**", "*.meta.json"), recursive=True):
+            with contextlib.suppress(OSError, ValueError, AttributeError, TypeError), open(name, "rb") as f:
+                found.add(json.loads(f.read(_wtrans.SMALL)).get("agentType"))
+    if not found & (ROLES.keys() - {CHIEF}):
+        return []
+    cfg = load()[0]
+    kinds = [k for k in ROLES if k != CHIEF and (k in found or (cfg[k]["active"] and platform(cfg[k]) == "claude"))]
+    for k in kinds:
+        if platform(cfg[k]) != "claude":  # moved to another CLI since: its limits still hold here
+            cfg[k] = bound(cfg[k], "claude", ROLES[k].model)
+    return ["--agents", agents_json(cfg, kinds, True)]
+
+
 def agents_json(cfg: Config, kinds: Iterable[str], team: bool = False) -> str:
     """Definitions for `claude --agents`. `team`: as sub-agents; claude makes the worktrees of those itself."""
     out: dict[str, dict[str, Any]] = {}
@@ -482,6 +551,8 @@ def agents_json(cfg: Config, kinds: Iterable[str], team: bool = False) -> str:
             "tools": r.tools,
             "model": cfg[k]["model"],
         }
+        if boxed(k):
+            out[k] |= _box(out[k]["prompt"])
         if "effort" in cfg[k]:
             out[k]["effort"] = cfg[k]["effort"]
         if team and cfg[k].get("worktree"):
@@ -547,6 +618,14 @@ def brief(cfg: Config, pool: str = "") -> str:
     if flow:
         out += ["", "Order of work:", *(f"{i}. {x}" for i, x in enumerate(flow, 1))]
     out += ["", "Rules:", SUPERVISED]
+    if who := " and ".join(k for k in near if boxed(k)):
+        by = "let the builder run" if "builder" in on else "nobody here can run"
+        give = " and give the whole output to the reviewer" if "builder" in on and "reviewer" in on else ""
+        out.append(
+            f"- {who} cannot write to the project, use docker or reach private remotes. If a check needs that, {by} it{give}."
+            if not unlocked() else
+            f"- {who}: no shell on this machine ({unlocked()}): {by} the checks{give}. Tell the user so in your report."
+        )
     if far:
         out += [
             "- A role with a tool of its own is no subagent_type: call its tool, with the whole brief.",
@@ -632,10 +711,11 @@ def limits(kind: str, where: str = "claude") -> str:
         return f"cannot edit files (rules). No commands{' in a team; alone, each asks and can do more' if shell else ''}"
     if not tools:
         return "can do all the session can, also edit files; only told not to"
-    if set(EDIT) & set(tools):
-        say = "can write any file, not only the given ones"
-    else:
-        say = "can write files through the shell; no Edit/Write" if set(SHELL) & set(tools) else "cannot write files"
+    if boxed(kind):
+        if unlocked():
+            return f"cannot write files. NO SHELL, this machine cannot lock it: {unlocked()}. Tools: {', '.join(READ)}"
+        return f"cannot write files, only a temp folder. Shell locked: no docker, keys or logins. Tools: {', '.join(READ)}, shell"
+    say = "can write any file, not only the given ones" if set(EDIT) & set(tools) else "cannot write files"
     return f"{say}. Tools: {', '.join(tools)}"
 
 

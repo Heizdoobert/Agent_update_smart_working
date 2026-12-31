@@ -733,6 +733,8 @@ class Hub:
             app.enter(root.id)
             v.msg = f"{TEAM[self.kind][0]} on {_wteam.PLATFORMS[name]} {own['model']}: type its task, Enter sends it"
             v.msg += _wteam.BEYOND.get(name, "")
+            if none := _wteam.no_shell(cfg, [self.kind]):
+                v.msg = f"{none}. {v.msg}"
             if said := f"in the git worktree {cwd}" if cwd != v.cwd else bad:
                 v.msg = f"{said}. {v.msg}"
             return True
@@ -754,6 +756,8 @@ class Hub:
         for kind, (name, _) in _wteam.away(self.cfg).items():
             if why := _wteam.refusal(kind, name, app.m.backends):
                 v.msg = f"type the goal, but {SHORT[kind]} cannot work on {_wteam.PLATFORMS[name]} now: {why}"
+        if none := _wteam.no_shell(self.cfg):
+            v.msg = f"{none}. {v.msg}"
         return True
 
     def role_setup(self, kind: str) -> tuple[str, str, str]:

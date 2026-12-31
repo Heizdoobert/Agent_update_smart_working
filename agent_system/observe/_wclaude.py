@@ -146,6 +146,7 @@ class Claude(_winlive.Driver):
         if conv.duty:
             argv += conv.extra  # its role, and with it its tools
         else:
+            argv += _wteam.sleepers(conv.sid)
             argv += ["--settings", json.dumps(_wteam.egg_hook("hub"))]
         return [*(argv if conv.supervisor else _wmap.with_hook(argv)), *([f"/{command}"] if command in _OPENS else [])]
 

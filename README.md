@@ -137,9 +137,9 @@ MCP tools: `flow_task_submit` / `flow_task_status`, `flow_plan_create` / `flow_p
 | **Dr. Eggbot** | Prepares each job before its role gets it; repairs prompts | Adds to the brief, never replaces it |
 | **Chief of Staff** | Settles the goal and hands out the work | Told not to write code |
 | **Engineering Lead** | Cuts the work into tasks, each with a check | Has no tool to write files |
-| **Researcher** | Finds facts and reproduces bugs | Told not to change files |
+| **Researcher** | Finds facts and reproduces bugs | Cannot write to the project |
 | **Builder** | Writes the code to the spec | Told to stay in the given files |
-| **Independent Reviewer** | Tests the result and shows proof | Told not to fix it |
+| **Independent Reviewer** | Tests the result and shows proof | Cannot write to the project |
 
 The table is for roles on Claude. Codex and OpenCode have other limits: see [Roles on platforms](#roles-on-platforms).
 
@@ -229,10 +229,14 @@ Each role of [the team](#the-team) can run on Claude, Codex or OpenCode. Choose 
 | Role | Claude | Codex (sandbox) | OpenCode (rules, no sandbox) |
 |---|---|---|---|
 | Dr. Eggbot, Engineering Lead | no edit tools, no shell | cannot write files | cannot edit, no commands |
-| Researcher, Independent Reviewer | no edit tools; a shell, told not to change files | cannot write files; runs commands | cannot edit, no commands |
+| Researcher, Independent Reviewer | no edit tools; a locked shell that writes only a temp folder | cannot write files; runs commands | cannot edit, no commands |
 | Builder | edits and runs commands; asks as Claude is set up | writes in the work folder and `/tmp`, runs commands unasked | edits in the work folder, no commands |
 
 - Before a Codex or OpenCode Builder starts, Claude asks you. The request says what does not hold it.
+- On Claude the Researcher and the Reviewer have no Bash. Their shell is a tool of agent-top that runs in one [bubblewrap](https://github.com/containers/bubblewrap) box for as long as the role lives. **On Linux this needs `bubblewrap`** (`sudo apt install bubblewrap`). Without it, where the system refuses it, and on Windows and macOS, the two roles get no shell at all, only Read, Grep and Glob, and agent-top says so.
+  - In the box the project and git are read-only and only a temporary folder under `/var/tmp` can be written. The home folder is empty except for its entries without a leading dot, a few tool folders and the work folder, so keys and logins are not there. `.env` and `.mcp.json` of the project are hidden: a check that needs them is reported as not done. Docker, sudo and private git remotes are closed. Commits in the box are not signed. Variables whose names look like secrets are removed.
+  - Your `Bash(...)` deny and ask rules and your Bash hooks judge each command of this shell too (read from the managed, user and project settings; not those of plugins).
+  - **What stays open:** services on localhost (a database, n8n, adb) can be reached, as with Bash, and one that writes files or runs commands on request is a way to the project. Network access also means that whatever the role can read it can send out: secrets in other places (a token in a remote address, another file of the project) are not hidden.
 - A job on Codex or OpenCode takes one brief. You can read its session, but not write to it.
 - START opens a session that has one role itself. There a role on Codex or OpenCode can do more, because your yes to a request goes past these limits.
 
