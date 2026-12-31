@@ -2270,7 +2270,7 @@ def test_quitting_says_it_and_a_restart_sends_nothing_by_itself(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(_wintop, "EXIT_SECS", 0)  # no process is there to wait for
+    monkeypatch.setattr(_wintop, "EXIT_SECS", -4)  # no process is there to wait for, nor for the 4 s on top of it
     cos = busy_chief(hub)
     text = approved(hub, "inbox")
     hub.enter("")
