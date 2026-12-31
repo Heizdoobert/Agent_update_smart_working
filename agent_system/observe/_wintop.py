@@ -29,6 +29,7 @@ from agent_system.observe import (
     _wfiles,
     _whub,
     _winboard,
+    _wmap,
     _wpool,
     _wrole,
     _wsuper,
@@ -832,6 +833,7 @@ class App(top.App):
         self.picker: Picker | None = None
         self.team: _wteam.Editor | None = None
         self.hub = _whub.Hub(self)
+        self.maps = _wmap.Maps()
         self.bar = _wbar.Bar(self)
         self.usage = _wusage.Usage(m)
         self.tele: _wtele.Bridge | None = None  # `run` starts it
@@ -2981,6 +2983,7 @@ class App(top.App):
             self._waited = now
             changed |= self.m.look_up_waits()
             news += self._news()
+            changed |= _wmap.tick(self)
         for a in self._asks():
             if "beeped" not in a.__dict__:
                 a.__dict__["beeped"] = True
@@ -3051,6 +3054,7 @@ class App(top.App):
     def close(self) -> None:
         """End every process started here; curses has ended by now, so this may print. A second Ctrl+C ends them at once."""
         self.usage.close()
+        _wmap.stop(self.maps)
         for r in sorted(self.m.roots, key=lambda r: r.supervisor):  # they last: a brief that was queued goes back to them
             r.quit()
         for w in self.m.pool.waits:  # after that: what was queued is among them

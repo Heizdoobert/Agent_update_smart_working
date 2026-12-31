@@ -25,7 +25,7 @@ from functools import lru_cache
 from typing import Any
 
 from agent_system.observe import _winboard as wb
-from agent_system.observe import _wpool, _wsuper, _wteam, _wtree, chat, redact
+from agent_system.observe import _wmap, _wpool, _wsuper, _wteam, _wtree, chat, redact
 from agent_system.observe._winlive import Driver, Live
 from agent_system.observe._wintui import BAD, BUSY, GOOD, NEEDS, OF_STATE, ROLE
 from agent_system.observe._wplaybook import PROTOCOL
@@ -1912,12 +1912,16 @@ def _telemetry(hub: Hub, width: int) -> list[Line]:
     if sup:
         _, _, word, style = _standing(app, sup, app.everyone(), len(open_sups(app)) == 1)
         state = [[("State: ", "comment"), (word, style)]]
+    notes: list[Line] = []
+    if hub.kind == _wteam.CHIEF and job and (said := app.maps.line(_wmap.home(job.conv.cwd if job.conv else folder))):
+        notes = [[("Map: ", "comment"), (wb._cut(clean(said), width - 7), "")]]
     return [
         *state,
         [(place, "comment"), (wb._cut(tree, width - len(place) - 2), "folder")],
         [("Ctx: ", "comment"), (bar, "")],
         [("Tokens: ", "comment"), (tokens, "")],
         [("Cost: ", "comment"), ("—" if cost is None else f"${cost:.2f}", "cost")],
+        *notes,
     ]
 
 

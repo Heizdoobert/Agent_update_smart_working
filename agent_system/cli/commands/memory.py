@@ -15,6 +15,7 @@ from agent_system.memory.inbox import INBOX_DB, inbox_add, inbox_import
 from agent_system.memory.learn_gate import LearnRejected
 from agent_system.memory.review import cmd_review
 from agent_system.memory.semantic import SemanticMemory, checkout_key, checkout_of, git_toplevel, resolve_db_path
+from agent_system.sdk import librarian
 from agent_system.skills.registry import SkillRegistry
 from agent_system.storage.sqlite_store import SQLiteStore
 
@@ -146,6 +147,11 @@ def cmd_memory(args: argparse.Namespace) -> int:
                 return 1
             sys.stderr.write("warning: 0 edges: no checkout has 2 or more items with embeddings.\n")
         sys.stdout.write(f"Rebuilt graph: {nodes} node(s), {edges} edge(s).\n")
+        return 0
+
+    elif args.memory_action == "map":
+        # Exit 0 also for "no git", "locked" and a failed model call: the reason is in "note"
+        sys.stdout.write(json.dumps(librarian.run(args.root), ensure_ascii=False) + "\n")
         return 0
 
     elif args.memory_action == "recipe-record":

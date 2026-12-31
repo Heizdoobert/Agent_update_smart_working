@@ -16,7 +16,7 @@ import time
 import uuid
 from typing import Any
 
-from agent_system.observe import _winlive, _wrole, _wsupers, _wteam, _wusage, chat
+from agent_system.observe import _winlive, _wmap, _wrole, _wsupers, _wteam, _wusage, chat
 
 _ENDED = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped"}  # task status -> kid state
 _BAD = (KeyError, TypeError, ValueError, AttributeError, IndexError)
@@ -116,11 +116,16 @@ class Claude(_winlive.Driver):
         return {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", **super().env(conv), _wteam.HUB: "1"}
 
     def extra(self, conv: _winlive.Live) -> list[str]:
-        """With Dr. Eggbot before every sub-agent, as the team stands now. A team has him already, a role has no sub-agents."""
-        if conv.supervisor or conv.team or conv.duty:
+        """With Dr. Eggbot before every sub-agent, as the team stands now. A team has him already, a role has no sub-agents.
+
+        And with the folder notes of `_wmap`. A Supervisor gets neither.
+        """
+        if conv.supervisor:
             return conv.extra
+        if conv.team or conv.duty:
+            return _wmap.with_hook(conv.extra)
         conv.egg = _wteam.egg(_wteam.read()[0])
-        return [*conv.extra, "--include-hook-events", "--settings", json.dumps(_wteam.egg_hook("hub"))]
+        return _wmap.with_hook([*conv.extra, "--include-hook-events", "--settings", json.dumps(_wteam.egg_hook("hub"))])
 
     def no_window(self, conv: _winlive.Live) -> str:
         return "the Supervisor has no tools, and claude's own window would give it all: talk to it here" if conv.supervisor else ""
@@ -141,7 +146,7 @@ class Claude(_winlive.Driver):
             argv += conv.extra  # its role, and with it its tools
         else:
             argv += ["--settings", json.dumps(_wteam.egg_hook("hub"))]
-        return [*argv, *([f"/{command}"] if command in _OPENS else [])]
+        return [*(argv if conv.supervisor else _wmap.with_hook(argv)), *([f"/{command}"] if command in _OPENS else [])]
 
     def reread(self, conv: _winlive.Live) -> bool:
         from agent_system.observe import _wtrans

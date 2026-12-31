@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - agent-top: Ctrl+] in the screen of a background session leaves it for good, instead of keeping a second view of it open.
 
 ### Added
+- agent-top: short folder notes come with the searches of the agents of its Claude sessions. `agent-system memory map` writes them from the files in git, with one Haiku call when the project changed; agent-top runs it for every git project with a conversation, after the first message and then every 10 minutes. The notes are purpose guesses, marked as such, and are kept in the global memory store (backed up once before the first write). The expected gain is small.
 - `install.sh` installs the `symbols` extra (tree-sitter) and downloads its grammars, so the grep symbol hook also covers ts, js, go and cs on a fresh machine. If that fails, for example offline, the install goes on and says so.
 - agent-top: Dr. Eggbot prepares every prompt for a sub-agent in a Claude session of agent-top, also in playbooks, in a conversation without a team, and follow-ups to a sub-agent. Each one costs one more run (at most 180 s and $0.50); switch him off in BINDING.
 - agent-top: the results of sub-agents of Claude sessions without a team are kept in the pool too. With two hooks in the settings of Claude (see README) this and Dr. Eggbot hold for every Claude session, also outside of agent-top.
