@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
@@ -277,15 +278,28 @@ def relay_mark(sid: str, to: str, text: str) -> str:
     return os.path.join(os.path.dirname(path()), "relays", f"{key}-")
 
 
+def relay_marks(folder: str) -> list[str]:
+    """The names of the marks in `folder`. One older than a day is deleted: a crash left it, no call is to come for it."""
+    names = []
+    with contextlib.suppress(OSError):
+        for name in os.listdir(folder):
+            full = os.path.join(folder, name)
+            with contextlib.suppress(OSError):
+                if time.time() - os.path.getmtime(full) > 86400:
+                    os.unlink(full)
+                else:
+                    names.append(name)
+    return names
+
+
 def relay_taken(sid: str, to: str, text: str) -> bool:
     """Whether agent-top asked for exactly this message. It says so once for each time the user typed it."""
     folder, start = os.path.split(relay_mark(sid, to, text))
-    with contextlib.suppress(OSError):
-        for name in os.listdir(folder):
-            if name.startswith(start):
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(os.path.join(folder, name))
-                    return True
+    for name in relay_marks(folder):
+        if name.startswith(start):
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(folder, name))
+                return True
     return False
 
 

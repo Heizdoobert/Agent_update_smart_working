@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -350,3 +351,12 @@ def test_a_message_that_agent_top_relays_goes_as_it_is(monkeypatch: Any, capsys:
     assert call("why no answer", session_id="S2") and call("why no answer", agent_id="a2")  # not the call that was asked for
     assert call("why no answer") == {} and not mark.exists()
     assert call("why no answer")  # once for each time the user typed it
+
+
+def test_a_mark_older_than_a_day_is_not_accepted() -> None:
+    old = Path(_wclaude._mark("S1", "a1", "old words"))
+    os.utime(old, (1, 1))
+    assert not _wteam.relay_taken("S1", "a1", "old words") and not old.exists()
+    old = Path(_wclaude._mark("S1", "a1", "old words"))
+    os.utime(old, (1, 1))
+    assert Path(_wclaude._mark("S1", "a2", "new words")).exists() and not old.exists()

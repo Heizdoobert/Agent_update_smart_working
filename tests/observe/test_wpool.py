@@ -470,3 +470,9 @@ def test_a_line_to_a_sub_agent_ends_its_turn_only_once_it_is_answered(tmp_path: 
     log = tmp_path / "agent.jsonl"
     log.write_text("".join(json.dumps(x) + "\n" for x in lines))
     assert _wpool._handback(str(log)) == kept
+
+
+def test_news_of_a_relay_reaches_the_status_line(hub: _wintop.App) -> None:
+    conv = add(hub)
+    conv.relay_news = "NOT CONFIRMED to r: a1:\nask"
+    assert hub.pump() and hub.v.msg == "NOT CONFIRMED to r: a1: ask" and not conv.relay_news

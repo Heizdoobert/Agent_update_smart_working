@@ -6,6 +6,7 @@ Permission requests arrive on stdout as `control_request` and are answered on st
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 import os
@@ -362,6 +363,7 @@ class Claude(_winlive.Driver):
             # false = a turn has it or gets it: the CLI names it later
             if (r.get("response") or {}).get("cancelled") and (text := conv.mem.get("sent", {}).pop(uid, None)) is not None:
                 conv.fate(text, "dropped")
+                conv.taken_back(text)
             return
         cmd = conv.mem.get("cmd")
         if cmd and r.get("request_id") == cmd[0]:
@@ -590,8 +592,20 @@ class Claude(_winlive.Driver):
 
     def _came_back(self, conv: _winlive.Live, b: dict[str, Any]) -> None:
         self._egg_over(conv, b["tool_use_id"])
-        for r in [r for r in conv.relays if r.call == b["tool_use_id"]]:
-            conv.relayed(r, _refused(b))
+        for r in [r for r in conv.relays if b["tool_use_id"] in (r.call, r.other)]:
+            refused = _refused(b)
+            if b["tool_use_id"] == r.other:
+                r.other = ""
+                if not refused:  # said when the turn ends: the call with the right text may still come
+                    r.changed = r.said
+                    continue
+            elif not refused:
+                conv.relayed(r)
+                continue
+            r.call = ""
+            if not r.changed:  # the CLI may tell it to call once more
+                conv.relayed(r, refused)
+                conv.relays.append(dataclasses.replace(r, failed=True, mark=_mark(conv.sid, r.kid.key, r.text)))
         if b["tool_use_id"] not in conv.mem.get("away", ()):
             return
         kid, out = conv.kids[b["tool_use_id"]], chat._text(b.get("content") or "")
@@ -778,6 +792,7 @@ def _mark(sid: str, to: str, text: str) -> str:
     name = _wteam.relay_mark(sid, to, text) + secrets.token_hex(4)
     try:
         os.makedirs(os.path.dirname(name), mode=0o700, exist_ok=True)
+        _wteam.relay_marks(os.path.dirname(name))  # to delete the old ones
         with open(name, "x"):
             pass
     except OSError:

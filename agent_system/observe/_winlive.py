@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import glob
 import json
 import math
 import os
@@ -181,6 +182,9 @@ class Ask:
     inbox: tuple[str, str, str] | None = None  # (pool folder, file name, key) of a brief that came as a file
 
 
+MARK_END = 8  # of the name of a mark: only there so that two for the same text can stand
+
+
 @dataclasses.dataclass(eq=False)
 class Relay:
     """A message of the user for a sub-agent that its parent was asked to send, until it is known what became of it."""
@@ -190,7 +194,10 @@ class Relay:
     prompt: str  # what the parent was asked with
     mark: str  # the file that tells the hook of Dr. Eggbot to leave the call as it is (`_wteam.relay_mark`), "" = none
     call: str = ""  # the id of the SendMessage call that carries it
-    other: bool = False  # the parent sent that sub-agent another text instead
+    other: str = ""  # the id of an open call that takes that sub-agent another text instead
+    said: str = ""  # that text
+    changed: str = ""  # such a text that did arrive
+    failed: bool = False  # said so; the CLI may tell the parent to call once more, so this is kept until the turn ends
 
 
 def _never_headless(state: str) -> str:
@@ -282,7 +289,7 @@ class Live(chat.Conv):
         self.commands: dict[str, str] = {}  # what may follow "/" (without it) -> one-line help, as the CLI reported it
         self.kids: dict[str, Kid] = {}  # in order of appearance
         self.relays: list[Relay] = []  # not yet delivered and not yet given up
-        self.undelivered = ""  # the last of those that did not arrive, for the status line
+        self.relay_news = ""  # about the last of those that did not go as typed, for the status line
         self.owner: dict[str, chat.Conv] = {}  # tool call id -> the agent that made it
         self.asks: list[Ask] = []
         self.tasks: dict[str, Task] | None = None  # in the background; None = this CLI does not tell
@@ -365,24 +372,46 @@ class Live(chat.Conv):
             if isinstance(message, str) and message.strip() == r.text.strip():
                 r.call = call
                 return r
-        for r in mine:
-            r.other |= not self._pending_prompt(r.prompt)
+        if isinstance(message, str):
+            if o := next((o for o in mine if not o.other and not self._pending_prompt(o.prompt)), None):
+                o.other, o.said = call, message
         return None
 
-    def relayed(self, r: Relay, why: str = "", sent: str = "Nothing was sent.") -> None:
-        """What became of a relay: `why` it did not arrive, "" = it did."""
+    def _settled(self, r: Relay) -> None:
         self.relays.remove(r)
-        if r.mark:
-            with contextlib.suppress(OSError):
-                os.unlink(r.mark)
+        same = r.mark[:-MARK_END]  # the hook takes any of those with the same text
+        if r.mark and not any(o.mark[:-MARK_END] == same for o in self.relays):
+            for name in glob.glob(glob.escape(same) + "*"):
+                with contextlib.suppress(OSError):
+                    os.unlink(name)
+
+    def relayed(self, r: Relay, why: str = "", unsure: bool = False) -> None:
+        """What became of a relay: `why` it did not arrive (`unsure`: or may have), "" = it did."""
+        self._settled(r)
         via = f"{self.backend.name} #{self.n}"
         if not why:
-            r.kid.add(chat.Item("note", f"delivered: {via} sent it", status="hint"))
+            again = " at the second try: do not send it again" if r.failed else ""
+            r.kid.add(chat.Item("note", f"delivered: {via} sent it{again}", status="hint"))
+            if again:
+                self.relay_news = f"DELIVERED to {r.kid.title} after all: do not send it again"
             return
         who = "the Chief of Staff" if self.team else via
-        then = f"If you still want it, tell {who} in its own chat, in your own words."
-        r.kid.add(chat.Item("note", f"NOT DELIVERED: {why}. {sent} {then}", status="fail"))
-        self.undelivered = f"NOT DELIVERED to {r.kid.title}: {why}. {sent} Tell {who} in its chat."
+        if unsure:
+            head, then = "NOT CONFIRMED", f"It may have arrived. Ask {who} in its own chat before you send it again."
+            short = f"It may have arrived. Ask {who} before you send it again."
+        else:
+            head, then = "NOT DELIVERED", f"Nothing was sent. If you still want it, tell {who} in its own chat, in your own words."
+            short = f"Nothing was sent. Tell {who} in its chat."
+        r.kid.add(chat.Item("note", f"{head}: {why}. {then}", status="fail"))
+        self.relay_news = f"{head} to {r.kid.title}: {why}. {short}"
+
+    def _changed(self, r: Relay) -> None:
+        self._settled(r)
+        via = f"{self.backend.name} #{self.n}"
+        why = f"{via} sent it a changed or another text"
+        note = f"CHANGED ON THE WAY: {why}. See here what it got before you send more:\n{r.changed}"
+        r.kid.add(chat.Item("note", note, status="fail"))
+        self.relay_news = f"CHANGED ON THE WAY to {r.kid.title}: {why}. See its panel before you send more."
 
     def _pending_prompt(self, prompt: str) -> bool:
         """The CLI has not taken it yet."""
@@ -392,12 +421,15 @@ class Live(chat.Conv):
         """A turn or the process has ended: what the parent got and did not send will not be sent."""
         via = f"{self.backend.name} #{self.n}"
         for r in [r for r in self.relays if not self._pending_prompt(r.prompt)]:
-            if r.call:
-                self.relayed(r, "the turn ended before the call was answered", "It may not have arrived.")
+            if r.changed:
+                self._changed(r)
+            elif r.call or r.other:
+                ended = "the turn ended" if self.proc else f"the process of {via} ended"
+                self.relayed(r, f"{ended} before the call was answered", unsure=True)
+            elif r.failed:  # said already
+                self._settled(r)
             elif not self.proc:
                 self.relayed(r, f"the process of {via} ended before it sent it")
-            elif r.other:
-                self.relayed(r, f"{via} sent it another text instead of yours", "Your words were not sent.")
             elif self.state == "done":
                 self.relayed(r, f"{via} ended its turn without sending it")
             else:
@@ -554,8 +586,12 @@ class Live(chat.Conv):
         queued, self.waiting = self.waiting, []
         for _, text in queued:
             self.fate(text, "dropped")
-            for r in [r for r in self.relays if r.prompt == text]:
-                self.relayed(r, f"it was taken back before {self.backend.name} #{self.n} got it")
+            self.taken_back(text)
+
+    def taken_back(self, prompt: str) -> None:
+        """A prompt that the CLI never got: of two with the same words, the later one."""
+        if r := next((r for r in reversed(self.relays) if r.prompt == prompt and not r.call and not r.failed), None):
+            self.relayed(r, f"it was taken back before {self.backend.name} #{self.n} got it")
 
     # -- process --
 
