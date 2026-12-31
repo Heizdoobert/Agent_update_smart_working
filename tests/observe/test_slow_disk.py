@@ -21,7 +21,7 @@ from test_wpool import Said
 
 from agent_system.observe import _wintop, _wpool, forwarder, top
 
-SLOW = 0.5  # seconds for every look at the watched folder
+SLOW = 2.0  # seconds for every look at the watched folder
 
 
 def line(n: int) -> str:
@@ -113,7 +113,7 @@ def test_flow_events_come_whole_in_order_and_once(tmp_path: Path) -> None:
 
     def got(n: int) -> None:
         until(m, lambda: len(m.stream) >= n)
-        time.sleep(0.3)
+        time.sleep(0.8)
         m.poll(2)
         assert seen(m) == [f"flow:flow:task:t{i:05}" for i in range(n)]
 
