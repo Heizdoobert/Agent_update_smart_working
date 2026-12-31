@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Default agent test run: every top-level test file that imports or runs memory,
-# core.truncator, cli or mcp. Fuzz files, tests/observe and the 2000-item stress
+# core.truncator, cli or mcp. Fuzz files, tests/observe and the memory stress
 # test are left out. CI still runs everything. Extra args go to pytest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -42,5 +42,5 @@ xdist=()
 # basetemp stays under /tmp: under $HOME, test_db_path.py would write the real memory.db
 AGENT_SYSTEM_NO_EMBED=1 exec "$py" -m pytest -q -p no:cacheprovider \
   --basetemp="$(mktemp -d /tmp/core-tests.XXXXXX)" \
-  --deselect tests/test_round18_stress.py::test_semantic_memory_2k_items \
+  --deselect tests/test_round18_stress.py::test_semantic_memory_200_items \
   "${xdist[@]}" "${files[@]}" "$@"
