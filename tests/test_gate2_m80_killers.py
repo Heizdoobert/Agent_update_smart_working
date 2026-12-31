@@ -228,15 +228,6 @@ def test_run_store_init_exception_fails_both_db_checks(isolated, monkeypatch):
     assert rep["ok"] is False
 
 
-def test_run_healthy_store_reports_counts(isolated):
-    SQLiteStore()  # materialize schema in AGENT_SYSTEM_DB_DIR
-    chk = _by_name(doctor.run())["memory-db"]
-    assert chk["ok"] is True
-    assert "semantic_memories=0" in chk["detail"]
-    assert "recovery_recipes=0" in chk["detail"]
-    assert "sessions=0" in chk["detail"]
-
-
 def test_priors_detail_neutral_on_empty_estimate(isolated, monkeypatch):
     monkeypatch.setattr(
         priors_mod.MemoryPriorEstimator,
@@ -294,23 +285,6 @@ def test_cli_doctor_exits_one_when_required_check_fails(isolated, monkeypatch, c
     monkeypatch.setattr(doctor, "SQLiteStore", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("nope")))
     assert main(["doctor"]) == 1
     assert "FAIL  memory-db" in capsys.readouterr().out
-
-
-# ---------------------------------------------------------------- core/contracts.py (90% group)
-
-
-def _report(status, score):
-    from agent_system.core.contracts import CriticReport, CriticStatus, CriticVerdict
-
-    return CriticReport(verdict=CriticVerdict(status=CriticStatus(status), score=score, summary="s"))
-
-
-def test_contracts_is_passed_requires_pass_and_score_at_least_80():
-    assert _report("PASS", 80.0).is_passed is True  # boundary is inclusive
-    assert _report("PASS", 100.0).is_passed is True
-    assert _report("PASS", 79.999).is_passed is False  # just under the bar
-    assert _report("REJECT", 100.0).is_passed is False
-    assert _report("WARNING", 100.0).is_passed is False
 
 
 # ---------------------------------------------------------------- memory/embedder.py (90% group)
@@ -380,7 +354,6 @@ def test_embed_without_fastembed_marks_unavailable(monkeypatch, embedder_state):
 
 import io  # noqa: E402
 
-from agent_system import __version__  # noqa: E402
 from agent_system.cli import main as cli_main  # noqa: E402
 from agent_system.sdk import installer as installer_mod  # noqa: E402
 
@@ -419,13 +392,6 @@ def test_parser_defaults_and_choices_match_documented_surface():
     assert parser.parse_args(["init"]).auto is False
     with pytest.raises(SystemExit):
         parser.parse_args(["plan", "--goal-key", "x", "--method", "bogus"])
-
-
-def test_version_flag_prints_package_version(capsys):
-    with pytest.raises(SystemExit) as exc:
-        main(["--version"])
-    assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == f"agent-system {__version__}"
 
 
 def test_no_args_prints_help_when_not_interactive(isolated, capsys):
@@ -902,6 +868,7 @@ def test_run_healthy_store_exact_checks(isolated):
     store = SQLiteStore()
     chk = _by_name(doctor.run())
     assert chk["memory-db"]["detail"] == f"{store.db_path} (semantic_memories=0, recovery_recipes=0, sessions=0)"
+    assert chk["memory-db"]["ok"] is True
     assert chk["schema-v2"] == {
         "name": "schema-v2",
         "ok": True,

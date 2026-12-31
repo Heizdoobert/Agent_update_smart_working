@@ -49,21 +49,6 @@ def test_secret_masked(text: str, secret: str) -> None:
     assert secret not in out and redact.REDACTED in out, out
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "npm_config_registry=x and hf_hub_download",
-        "ssh://git@host.example/r.git",
-        "https://bob@host.example/r.git",
-        "net user bob /delete",
-        "net user bob * /add",
-        "password reset is required",
-    ],
-)
-def test_lookalikes_unchanged(text: str) -> None:
-    assert redact.mask_text(text) == text
-
-
 @pytest.mark.parametrize("prefix", ["     {}\t", "{}:", "{}\u2192", "  {}|"])
 def test_numbered_env_dump(prefix: str) -> None:
     dump = "\n".join(prefix.format(i) + f"VAR{i}=v" for i in range(1, 6))

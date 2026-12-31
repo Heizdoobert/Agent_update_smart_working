@@ -218,6 +218,12 @@ def test_gap_cases_keep_structure() -> None:
         "mysql -h host -P 3306 db and mysql -p",
         "curl -s -o /dev/null http://x",
         "just some normal key press",
+        "npm_config_registry=x and hf_hub_download",
+        "ssh://git@host.example/r.git",
+        "https://bob@host.example/r.git",
+        "net user bob /delete",
+        "net user bob * /add",
+        "password reset is required",
     ],
 )
 def test_ordinary_text_unchanged(text: str) -> None:

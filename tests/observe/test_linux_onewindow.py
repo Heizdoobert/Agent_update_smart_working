@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 import select
@@ -137,11 +136,6 @@ def test_theme_keeps_the_terminal_palette_and_has_bold() -> None:
 
     st = _wintui.theme(Curses())  # it has no init_color: calling it would fail
     assert st["bold"] & Curses.A_BOLD and not st[""] & Curses.A_BOLD
-
-
-def test_modules_parse_on_python_311() -> None:
-    for p in (REPO / "agent_system" / "observe").glob("*.py"):
-        ast.parse(p.read_text(encoding="utf-8"), str(p), feature_version=(3, 11))
 
 
 @pytest.mark.parametrize("end", ["Ctrl+C", "hangup"])

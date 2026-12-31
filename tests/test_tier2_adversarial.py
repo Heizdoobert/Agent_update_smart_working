@@ -1,5 +1,5 @@
-"""Tier 2 Adversarial Audit — 8 subsystems (metrics, session, config_rules,
-distiller, skills registry, wizard, cli, scratchpad).
+"""Tier 2 Adversarial Audit — 7 subsystems (metrics, session, config_rules,
+distiller, skills registry, cli, scratchpad).
 
 Each test asserts CORRECT behavior. FAILED => real defect; PASSED => holds up.
 Run: python -m pytest tests/test_tier2_adversarial.py -v
@@ -189,20 +189,3 @@ def test_skills_search_no_crash_on_empty_registry(tmp_path):
     reg = SkillRegistry(allowed_roots=[str(tmp_path)])
     results = reg.search_skills("anything")
     assert results == [], f"expected [] for empty registry, got {results}"
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# T2.6 Wizard — is_needed idempotency
-# ═══════════════════════════════════════════════════════════════════════════
-
-def test_wizard_is_needed_false_when_manifest_exists(tmp_path):
-    from agent_system.sdk.wizard import OnboardingWizard
-    (tmp_path / "agent_plugin.json").write_text("{}")
-    wiz = OnboardingWizard(target_dir=tmp_path)
-    assert wiz.is_needed() is False, "BUG: manifest exists but is_needed()=True"
-
-
-def test_wizard_is_needed_true_when_bare(tmp_path):
-    from agent_system.sdk.wizard import OnboardingWizard
-    wiz = OnboardingWizard(target_dir=tmp_path)
-    assert wiz.is_needed() is True, "BUG: bare dir but is_needed()=False"

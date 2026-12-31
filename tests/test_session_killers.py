@@ -81,6 +81,6 @@ def test_partial_by_tool_slot_defaults_to_zero(manager: SessionManager) -> None:
     assert state["by_tool"]["t"] == {"bytes": 8, "tokens_est": 2, "calls": 1}
 
 
-@pytest.mark.parametrize(("raw", "expected"), [(0, 0), (1, 1), (3, 1), (4, 1), (7, 1), (8, 2), (-5, 0)])
+@pytest.mark.parametrize(("raw", "expected"), [(0, 0), (1, 1), (3, 1), (4, 1), (7, 1), (8, 2), (-5, 0), (5, 1), (1000, 250)])
 def test_estimate_tokens_exact_values(raw: int, expected: int) -> None:
     assert estimate_tokens(raw) == expected
