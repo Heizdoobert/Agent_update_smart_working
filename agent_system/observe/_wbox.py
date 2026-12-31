@@ -34,7 +34,7 @@ TOOLS = (".gitconfig", ".config/git", ".local/bin", ".local/lib", ".local/opt", 
 # folders that hold keys wherever a variable puts them: they are emptied too, and these names in them are shown again
 MOVED = {"CLAUDE_CONFIG_DIR": ("CLAUDE.md", "skills", "hooks", "jobs/*/tmp"), "XDG_CONFIG_HOME": ("git",), "CODEX_HOME": (),
          "XDG_DATA_HOME": ("uv",)}
-_SECRET = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|_KEY$|API_?KEY|PAT$|_AUTH$|DSN$|^MYSQL_PWD$|_COOKIE$", re.I)
+_SECRET = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|_KEY$|API_?KEY|PAT$|_AUTH$|DSN$|MYSQL_PWD|_COOKIE$", re.I)
 # in a setting that a variable gives to git
 _GIT_SECRET = re.compile(r"extraheader|authorization:|bearer |token|passw|secret|cookie|gh[pousr]_|github_pat_|glpat-", re.I)
 _LOGIN = re.compile(r"://[^/\s:@]*:[^/\s@]+@")  # a password in an address
@@ -77,9 +77,9 @@ def _aliases(path: str) -> list[str]:
 
 
 def _secrets(work: str) -> list[str]:
-    """.env and .mcp.json of the work folder, of its checkout and, from a worktree, of the main one."""
+    """.env and .mcp.json of the work folder, of its checkout, of the main one and of the project around a submodule."""
     main = os.path.dirname(_git(work, "--git-common-dir"))
-    folders = {work, _git(work, "--show-toplevel") or work, main or work}
+    folders = {work, main or work, *(_git(work, x) or work for x in ("--show-toplevel", "--show-superproject-working-tree"))}
     files = [os.path.realpath(p) for f in folders for n in _NAMED if os.path.isfile(p := os.path.join(f, n))]
     return sorted({a for f in files for a in _aliases(f)})
 
@@ -401,7 +401,9 @@ def _hooks(command: str, data: str, cwd: str, settings: dict[str, Any]) -> list[
         if matcher in ("", "*") or not re.fullmatch(matcher, "Bash") or re.fullmatch(matcher, TOOL):
             continue
         for h in group.get("hooks") or ():
-            if h.get("if") and not _rules(command, {"permissions": {"deny": [h["if"]]}}):  # claude runs it only then
+            # a rule cannot judge quotes, $ and the like: claude runs the hook then
+            plain = re.fullmatch(r"[\w\s./:=@,+|&;-]*", command) or not str(h.get("if")).startswith("Bash")
+            if h.get("if") and plain and not _rules(command, {"permissions": {"deny": [h["if"]]}}):  # claude runs it only then
                 continue
             if h.get("type") != "command":
                 said.append(("ask", "a hook of yours on Bash cannot judge this tool"))

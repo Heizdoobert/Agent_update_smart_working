@@ -226,6 +226,9 @@ def test_a_worktree_hides_the_files_of_the_main_checkout(fresh: Path) -> None:
     git("worktree", "add", "-q", str(tree))
     for name in (".env", ".mcp.json"):
         assert judge(tree, "Read", file_path=str(fresh / name)) == "deny", name
+    git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(fresh), "sub")
+    for name in (".env", ".mcp.json"):
+        assert judge(fresh / "sub", "Read", file_path=str(fresh / name)) == "deny", name
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="mounts of Linux")
@@ -303,6 +306,7 @@ def test_a_hook_with_if_runs_only_when_its_rule_matches(fresh: Path) -> None:
     (Path.home() / ".claude" / "settings.json").write_text(json.dumps(settings))
     assert guard(fresh, _wbox.TOOL, command="git log") == ""
     assert guard(fresh, _wbox.TOOL, command="cd x && rm -r y") == "deny"
+    assert guard(fresh, _wbox.TOOL, command="echo $(date)") == "deny"  # claude runs it where the rule cannot tell
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the shell is for Linux")
