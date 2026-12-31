@@ -283,6 +283,9 @@ class Live(chat.Conv):
         # not say which reports a turn has taken, so this holds until the lead has been idle for `WAKE_SECS`.
         self.owed = False
         self.idle_at = 0.0  # when its last turn or sub-agent ended
+        # When a command in the background ended. The CLI answers that with a turn too, but it is no work for Esc or the
+        # state of the conversation: only a brief waits `WAKE_SECS` for it (`_wpool._at_work`).
+        self.shell_at = 0.0
         self.halted = False  # the user stopped work in the background: such a turn is ended at once
         self.closing = False  # and no other may start
         self.kept = False  # a Supervisor of the last time: nothing but the user starts it
@@ -564,6 +567,8 @@ class Live(chat.Conv):
             self._hang_up()
         if self.owed and self.state != "running" and time.monotonic() > self.idle_at + WAKE_SECS:
             self.owed, changed = False, True
+        if self.shell_at and self.state != "running" and time.monotonic() > max(self.idle_at, self.shell_at) + WAKE_SECS:
+            self.shell_at, changed = 0.0, True
         if not self.proc:  # it ended
             if busy and self.state == "done":
                 self.state = "failed"
@@ -577,7 +582,7 @@ class Live(chat.Conv):
                 if task.state == "running":
                     task.state, task.ended = "stopped", time.time()
             self.stop_at, self.kills, self.leaving = 0.0, 0, False
-            self.halted, self.owed, self.hang_up_at = False, False, 0.0
+            self.halted, self.owed, self.hang_up_at, self.shell_at = False, False, 0.0, 0.0
             if not self.closing:
                 self._next()
         return changed
