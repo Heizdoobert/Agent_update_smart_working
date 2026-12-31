@@ -37,7 +37,7 @@ class _Recorder:
 @pytest.fixture
 def fake_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Recorder:
     rec = _Recorder()
-    monkeypatch.setattr(lp.subprocess, "run", rec)
+    monkeypatch.setattr(lp, "_run", rec)
     monkeypatch.setenv("AGENT_SYSTEM_CLAUDE", FAKE)
     monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path / "db"))  # isolate the cross-run spend ledger
     return rec
@@ -92,7 +92,7 @@ def test_cli_argv_pins_model_budget_timeout_and_isolation(fake_run: _Recorder) -
         "--disable-slash-commands", "--tools", "",
     ]
     assert call["timeout"] == 45
-    assert call["capture_output"] is True and isinstance(call["input"], bytes)  # UTF-8 bytes: text mode is the ANSI code page on Windows
+    assert isinstance(call["input"], bytes)  # UTF-8 bytes: text mode is the ANSI code page on Windows
     assert not call.keys() & {"text", "encoding", "universal_newlines"}
     # Line B hardening: the child env is an allow-list; NO_SANDBOX is no longer forwarded to the host binary.
     assert "NO_SANDBOX" not in call["env"]
