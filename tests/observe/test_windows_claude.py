@@ -714,13 +714,14 @@ def test_a_lead_is_busy_until_the_last_report_is_answered(conv: _winlive.Live) -
     assert conv.state == "done"
 
 
-@pytest.mark.parametrize("hook", ["slow", "fail", "timeout", "block"])
+# The program decides when a hook starts, not by how it ends: `fail` and `timeout` would repeat `slow`.
+@pytest.mark.parametrize("hook", ["slow", "block"])
 def test_a_lead_is_busy_while_a_prompt_hook_holds_up_the_turn_for_a_report(conv: _winlive.Live, hook: str) -> None:
-    conv.send(f"owed 2 0 idle {hook}")
+    conv.send(f"owed 1 0 idle {hook}")
     pump(conv, lambda: conv.kids and all(k.state == "done" for k in conv.kids.values()))
     states = []
-    pump(conv, lambda: states.append((conv.state, conv.busy)) or results(conv) == 3)
-    assert ("done", False) not in states and texts(conv).count("WOKEN") == (0 if hook == "block" else 2)
+    pump(conv, lambda: states.append((conv.state, conv.busy)) or results(conv) == 2)
+    assert ("done", False) not in states and texts(conv).count("WOKEN") == (0 if hook == "block" else 1)
     pump(conv, lambda: not conv.busy, 3)
     assert conv.state == "done"
 

@@ -9,6 +9,7 @@ exit-code branches (the install test pins only the CLI output contract).
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import math
@@ -580,16 +581,23 @@ def test_init_memory_only_json_has_null_rules_path(tmp_path: Path, capsys: pytes
     assert payload["memory_only"] is True
 
 
-def test_init_warns_when_documentation_is_truncated(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    from agent_system.sdk.scanner import MAX_DOC_FILES
+def test_init_warns_when_documentation_is_truncated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_system.cli.commands import project
+    from agent_system.sdk.scanner import MAX_DOC_FILES, CodebaseScanner
 
+    assert CodebaseScanner(tmp_path).max_doc_files == MAX_DOC_FILES  # what `init` gets when nothing is set
+    # A limit of 3, not 500: indexing 500 documents takes half a minute on the Windows runner.
+    monkeypatch.setattr(project, "CodebaseScanner", functools.partial(CodebaseScanner, max_doc_files=3))
+    monkeypatch.setattr(project, "MAX_DOC_FILES", 3)
     _make_project(tmp_path)
     docs = tmp_path / "docs"
-    for i in range(MAX_DOC_FILES + 1):
+    for i in range(4):
         (docs / f"d{i:03d}.md").write_text(f"# Doc {i}\n\nbody {i}\n", encoding="utf-8")
     rc, out, _ = run(capsys, ["init", "--auto", "--root", str(tmp_path)])
     assert rc == 0
-    assert f"- WARNING: documentation truncated to {MAX_DOC_FILES} markdown files\n" in out
+    assert "- WARNING: documentation truncated to 3 markdown files\n" in out
 
 
 def test_init_interactive_path_maps_wizard_result_to_exit_code(

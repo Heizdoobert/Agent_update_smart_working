@@ -163,6 +163,7 @@ def make(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     script.write_text(FAKE, encoding="utf-8")
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "log.jsonl"))
     monkeypatch.delenv(oc.VAR, raising=False)
+    monkeypatch.setattr(oc, "RETRY_SECS", 0.2)  # the fake's catalog is ready at once on the second try
     made: list[Live] = []
 
     def new(*extra: str, sid: str = "") -> Live:

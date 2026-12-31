@@ -270,14 +270,23 @@ def test_non_lock_operational_error_surfaces_immediately(temp_db, clock):
     assert clock.sleeps == []
 
 
-def test_real_writer_lock_is_waited_out_then_retried(temp_db):
-    # A second connection holds the writer lock past busy_timeout (5 s), so the
-    # first attempt fails with a genuine "database is locked"; the retry succeeds
-    # once the holder commits. Costs ~5.5 s by design.
+def test_real_writer_lock_is_waited_out_then_retried(temp_db, monkeypatch):
+    # A second connection holds the writer lock past busy_timeout, so the first
+    # attempt fails with a genuine "database is locked"; a retry succeeds once
+    # the holder lets go. The store waits 0.3 s here; that it is 5 s in use is
+    # checked by the pragma tests.
     store = SQLiteStore(temp_db)
+    connect = store.get_connection
+
+    def impatient() -> sqlite3.Connection:
+        conn = connect()
+        conn.execute("PRAGMA busy_timeout=300;")
+        return conn
+
+    monkeypatch.setattr(store, "get_connection", impatient)
     holder = sqlite3.connect(str(temp_db), timeout=0, check_same_thread=False)
     holder.execute("BEGIN IMMEDIATE")
-    release = threading.Timer(5.5, holder.rollback)
+    release = threading.Timer(0.5, holder.rollback)
     release.start()
     try:
         started = time.monotonic()
@@ -287,7 +296,7 @@ def test_real_writer_lock_is_waited_out_then_retried(temp_db):
         release.join()
         holder.close()
     assert result == "wrote"
-    assert elapsed >= 5.0  # the first attempt really blocked on the lock
+    assert elapsed >= 0.3  # the first attempt really blocked on the lock
 
 
 def test_real_writer_lock_released_quickly_needs_no_retry(temp_db, clock):

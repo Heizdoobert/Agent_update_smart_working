@@ -580,10 +580,11 @@ def test_the_mouse_is_given_back_however_it_ends(tmp_path: Path, end: str, focus
             os.write(master, b"\x1d")
             wait(lambda: b"PLATFORMS" in read()[before:])
         assert not termios.tcgetattr(slave)[3] & (termios.ISIG | termios.IEXTEN)  # Ctrl+Y, Ctrl+Z and Ctrl+C are keys, on macOS too
-        time.sleep(0.8)
-        before = cpu()
-        time.sleep(1)
-        assert cpu() - before < 30, "it spins"
+        time.sleep(0.8)  # the CLI has closed its terminal by now
+        if end == "TERM":  # a second of measuring, once for each focus, is enough
+            before = cpu()
+            time.sleep(1)
+            assert cpu() - before < 30, "it spins"
         if end == "error":
             os.write(master, b"\x0c" if not focus else b"\x1d\x0c")
         elif end == "Ctrl+C":

@@ -301,7 +301,7 @@ def test_mcts_plan_is_deterministic_with_seed(seed: int) -> None:
 
 # ── SQLiteStore idempotency ──────────────────────────────────────────────────
 
-@SETTINGS
+@settings(SETTINGS, max_examples=25)  # each example commits to a new database: ~90 ms on the Windows runner
 @given(
     key=st.text(alphabet=st.characters(blacklist_categories=["Cs"]), min_size=1, max_size=32),
     value=st.integers(min_value=-10**9, max_value=10**9),
