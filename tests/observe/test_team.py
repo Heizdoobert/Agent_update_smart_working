@@ -321,7 +321,7 @@ def test_a_role_that_is_off_is_named_nowhere(off: str) -> None:
 @pytest.mark.parametrize(("h", "w"), [(45, 160), (24, 80), (14, 60)])
 def test_binding_claims_no_more_than_the_tools_enforce(app: _wintop.App, h: int, w: int) -> None:
     for kind, role in _wteam.ROLES.items():
-        writes = not role.tools or bool({"Edit", "Write", "Bash", "PowerShell"} & set(role.tools))
+        writes = not role.tools or bool({"Edit", "Write"} & set(role.tools))  # the shell of the others is locked, or not there
         for what in ("", "prompt"):
             bind(app, kind, what)
             rows = screen(app, h, w).split("\n")
@@ -329,7 +329,7 @@ def test_binding_claims_no_more_than_the_tools_enforce(app: _wintop.App, h: int,
             assert _wteam.limits(kind) in text, kind
             assert re.search(r"TOOLS can " if writes else r"TOOLS cannot write files", text), kind
         assert not writes or not re.search("nothing|never|none|stays", role.duty.lower())
-    assert "through the shell; no Edit/Write" in _wteam.limits("reviewer") and "shell" in _wteam.limits("researcher")
+    assert all("cannot write files" in _wteam.limits(k) and "shell" in _wteam.limits(k).lower() for k in ("researcher", "reviewer"))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="its limit is lower")

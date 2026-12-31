@@ -52,6 +52,13 @@ jobs:
           /usr/bin/python3.11 -c 'import sys;print(sys.version)'
       - uses: actions/setup-python@v5
         with: { python-version: "${{ matrix.python }}" }
+      # the locked shell of agent-top (tests/observe/test_wbox.py): Ubuntu refuses the namespaces it needs by default
+      - name: Provide bubblewrap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: pip install -e ".[test,symbols]"
       # grephook ts/js/go/cs tests need cached grammars; they skip (py still runs via ast) if the download fails
       - name: Prefetch tree-sitter grammars

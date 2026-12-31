@@ -718,7 +718,7 @@ def _kind(name: str) -> str:
         return "read"
     if n in ("edit", "write", "multiedit", "notebookedit", "apply_patch", "patch"):
         return "edit"
-    if n in ("bash", "shell", "powershell"):
+    if n in ("bash", "shell", "powershell", "mcp__agent-top-box__shell"):
         return "run"
     if n in ("grep", "glob", "search", "list", "ls"):
         return "search"

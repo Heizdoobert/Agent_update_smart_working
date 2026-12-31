@@ -87,7 +87,7 @@ KEY_NAMES = {
     "\b": "BACKSPACE",
     "\x1b": "ESC",
 }  # what they mean in Claude Code; every other control character does nothing. Ctrl+J, and Ctrl+Enter on Windows, is "\n"
-_SHELL = ("bash", "shell", "powershell", "command", "exec_command")
+_SHELL = ("bash", "shell", "powershell", "command", "exec_command", "mcp__agent-top-box__shell")
 _SID = re.compile(r"S-1-[\d-]+")
 _SESSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]{35}")
 _TELLING = ("command", "file_path", "pattern", "path", "url", "query", "description")
@@ -2471,6 +2471,7 @@ class App(top.App):
             t, (role, team) = self.m.transcript(main), self._role(main)
             be = cast(Driver, self.m.backends["claude"])
             extra = _wteam.solo_args(team, role) if team else list(self.extra.get(be.name, []))
+            extra += [] if role else _wteam.sleepers(sid)
             conv = Live(self.m.number(), be, cwd, extra, self.m.conv_event, sid=sid)
             conv.duty = _wteam.duty(team, role) if team else None
             if t:
@@ -2510,7 +2511,7 @@ class App(top.App):
         conv.trees = conv.team and any(own.get("worktree") for own in cfg.values())
         conv.egg = _wteam.egg(cfg) if conv.team else None
         conv.playbook = "" if conv.team else playbook
-        v.msg = bad
+        v.msg = ". ".join(x for x in (_wteam.no_shell(cfg) if conv.team else "", bad) if x)
         return conv
 
     def sup_of(self, folder: str) -> Live | None:
@@ -2846,7 +2847,8 @@ class App(top.App):
             else:
                 role, team = self._role(next((j for j in self.m.jobs() if j.id == f"main:{sid}"), None))
                 argv = cast(Driver, self.m.backends["claude"]).interactive(sid)
-                self.open = (argv + (_wteam.solo_args(team, role) if team else []), cwd, chat.child_env())
+                more = _wteam.solo_args(team, role) if team else [] if role else _wteam.sleepers(sid)
+                self.open = (argv + more, cwd, chat.child_env())
                 self.why = f"claude without the limits of its role from BINDING ({role})" if role and not team else ""
                 self.pane_job, self.pane_sid = self._lead(job.id), sid
                 if not v.chat:
