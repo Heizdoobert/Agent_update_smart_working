@@ -10,7 +10,8 @@ import pytest
 
 from agent_system.observe import chat
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+# one worker with the real-console tests: it starts and stops real process trees (the break reaches only their own process group)
+pytestmark = [pytest.mark.skipif(sys.platform != "win32", reason="Windows only"), pytest.mark.xdist_group("windows_console")]
 
 SLEEP = "import time; time.sleep(60)"
 FAKE = """

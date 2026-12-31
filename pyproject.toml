@@ -7,7 +7,7 @@ dependencies = ["windows-curses>=2.4.2; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
 embed = ["fastembed>=0.3"]  # semantic memory; without it search falls back to BM25
-test = ["pytest", "hypothesis>=6.100", "mypy", "ruff"]  # property tests + static-gate hook tests need mypy/ruff in the test env
+test = ["pytest", "pytest-xdist", "hypothesis>=6.100", "mypy", "ruff"]  # property tests + static-gate hook tests need mypy/ruff in the test env
 symbols = ["tree-sitter>=0.23", "tree-sitter-language-pack>=2.2"]  # grep symbol hook: ts/js/go/cs; without it only .py works (stdlib ast)
 mutation = ["mutmut>=3.1"]  # mutation testing (test-only, run locally)
 
@@ -32,6 +32,8 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+# registered here too, so that pytest without pytest-xdist does not warn about it
+markers = ["xdist_group(name): one worker runs all tests of a group (pytest-xdist, --dist loadgroup)"]
 # a hanging test is named and ends the run (pytest >= 9), instead of using up the CI job's time
 faulthandler_timeout = 300
 faulthandler_exit_on_timeout = true
