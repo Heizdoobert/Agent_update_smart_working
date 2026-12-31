@@ -2955,6 +2955,8 @@ class App(top.App):
     def pump(self) -> bool:
         changed = any([r.pump() for r in self.m.roots]) | self.hub.pump()
         for root in self.m.roots:  # beside a brief that waits, the chat may not show why a command was refused
+            if root.undelivered:  # said where it was typed
+                self.v.msg, root.undelivered, changed = chat.clean(" ".join(root.undelivered.split())), "", True
             if (why := root.mem.pop("refused", "")) and any(a.held for a in root.asks):
                 self.v.msg, changed = chat.clean(" ".join(why.split())), True
         changed |= self.usage.dirty

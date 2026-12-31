@@ -7,6 +7,7 @@ except the writer thread, which only copies queued bytes to the CLI. Nothing is 
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import math
@@ -180,6 +181,18 @@ class Ask:
     inbox: tuple[str, str, str] | None = None  # (pool folder, file name, key) of a brief that came as a file
 
 
+@dataclasses.dataclass(eq=False)
+class Relay:
+    """A message of the user for a sub-agent that its parent was asked to send, until it is known what became of it."""
+
+    kid: Kid
+    text: str
+    prompt: str  # what the parent was asked with
+    mark: str  # the file that tells the hook of Dr. Eggbot to leave the call as it is (`_wteam.relay_mark`), "" = none
+    call: str = ""  # the id of the SendMessage call that carries it
+    other: bool = False  # the parent sent that sub-agent another text instead
+
+
 def _never_headless(state: str) -> str:
     """The base class calls a denied tool "permission" and advises to leave for the real CLI; here the user was asked."""
     return "done" if state == "permission" else state
@@ -268,6 +281,8 @@ class Live(chat.Conv):
         self.playbook = ""  # a name from _wplaybook; its arguments are part of `extra`
         self.commands: dict[str, str] = {}  # what may follow "/" (without it) -> one-line help, as the CLI reported it
         self.kids: dict[str, Kid] = {}  # in order of appearance
+        self.relays: list[Relay] = []  # not yet delivered and not yet given up
+        self.undelivered = ""  # the last of those that did not arrive, for the status line
         self.owner: dict[str, chat.Conv] = {}  # tool call id -> the agent that made it
         self.asks: list[Ask] = []
         self.tasks: dict[str, Task] | None = None  # in the background; None = this CLI does not tell
@@ -343,6 +358,51 @@ class Live(chat.Conv):
         kid.wake()
         return True
 
+    def bind(self, call: str, to: object, message: object) -> Relay | None:
+        """The relay that this SendMessage call of the main agent carries, word for word."""
+        mine = [r for r in self.relays if not r.call and r.kid.key == to]
+        for r in mine:
+            if isinstance(message, str) and message.strip() == r.text.strip():
+                r.call = call
+                return r
+        for r in mine:
+            r.other |= not self._pending_prompt(r.prompt)
+        return None
+
+    def relayed(self, r: Relay, why: str = "", sent: str = "Nothing was sent.") -> None:
+        """What became of a relay: `why` it did not arrive, "" = it did."""
+        self.relays.remove(r)
+        if r.mark:
+            with contextlib.suppress(OSError):
+                os.unlink(r.mark)
+        via = f"{self.backend.name} #{self.n}"
+        if not why:
+            r.kid.add(chat.Item("note", f"delivered: {via} sent it", status="hint"))
+            return
+        who = "the Chief of Staff" if self.team else via
+        then = f"If you still want it, tell {who} in its own chat, in your own words."
+        r.kid.add(chat.Item("note", f"NOT DELIVERED: {why}. {sent} {then}", status="fail"))
+        self.undelivered = f"NOT DELIVERED to {r.kid.title}: {why}. {sent} Tell {who} in its chat."
+
+    def _pending_prompt(self, prompt: str) -> bool:
+        """The CLI has not taken it yet."""
+        return prompt in self.mem.get("sent", {}).values() or any(p == prompt for _, p in self.waiting)
+
+    def _lost(self) -> None:
+        """A turn or the process has ended: what the parent got and did not send will not be sent."""
+        via = f"{self.backend.name} #{self.n}"
+        for r in [r for r in self.relays if not self._pending_prompt(r.prompt)]:
+            if r.call:
+                self.relayed(r, "the turn ended before the call was answered", "It may not have arrived.")
+            elif not self.proc:
+                self.relayed(r, f"the process of {via} ended before it sent it")
+            elif r.other:
+                self.relayed(r, f"{via} sent it another text instead of yours", "Your words were not sent.")
+            elif self.state == "done":
+                self.relayed(r, f"{via} ended its turn without sending it")
+            else:
+                self.relayed(r, f"the turn of {via} {'was stopped' if self.state == 'stopped' else 'failed'} before it sent it")
+
     def answer(self, ask: Ask, allow: bool, text: str = "") -> None:
         if ask in self.asks:
             self.asks.remove(ask)
@@ -401,6 +461,7 @@ class Live(chat.Conv):
             note = self.items[-1]
             note.text = note.text.replace("DONE", f"TURN ENDED, {n} helper{'s' if n > 1 else ''} still running", 1)
             note.status = "busy"  # the work goes on: the colour of that
+        self._lost()
 
     def release(self) -> None:
         """Deny what is open and let the CLI exit; its job is ended if it takes too long. `proc` becomes None when it is gone.
@@ -493,6 +554,8 @@ class Live(chat.Conv):
         queued, self.waiting = self.waiting, []
         for _, text in queued:
             self.fate(text, "dropped")
+            for r in [r for r in self.relays if r.prompt == text]:
+                self.relayed(r, f"it was taken back before {self.backend.name} #{self.n} got it")
 
     # -- process --
 
@@ -510,7 +573,7 @@ class Live(chat.Conv):
         self.state, self.error, self.started, self.stop_at, self.kills = "running", "", time.monotonic(), 0.0, 0
         self.asked = self.started
         self.emit(self, "Start", "")
-        if self.duty and self.egg and not prompt.startswith("/"):
+        if self.duty and self.egg and not prompt.startswith("/") and not any(r.prompt == prompt for r in self.relays):
             self.prep = self.preparer(self, prompt)  # `pump` goes on
         elif self.proc or self._start():
             self.backend.prompt(self, prompt)
@@ -576,6 +639,7 @@ class Live(chat.Conv):
             self._outbox.put(None)
             self.asks = [a for a in self.asks if a.held]
             self.drop_unread()
+            self._lost()  # also one that was still unread
             for kid in self.kids.values():
                 kid.end("stopped", "" if self.leaving else "its process ended")
             for task in (self.tasks or {}).values():

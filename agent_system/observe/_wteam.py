@@ -8,6 +8,7 @@ any kind, also one that edits files (claude 2.1.356 ignores `Agent(name)` there)
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -265,6 +266,27 @@ def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def path() -> str:
     base = os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if sys.platform == "win32" else "") or ""
     return os.path.join(base if os.path.isabs(base) else os.path.expanduser("~/.config"), "agent-top", "team.json")
+
+
+def relay_mark(sid: str, to: str, text: str) -> str:
+    """How the file of a message that the user typed to a sub-agent begins: `_wclaude` makes one, `_wegg` takes it.
+
+    The name is all it holds: a hash, so no words of the user are kept.
+    """
+    key = hashlib.sha256(json.dumps([sid, to, text.strip()]).encode()).hexdigest()
+    return os.path.join(os.path.dirname(path()), "relays", f"{key}-")
+
+
+def relay_taken(sid: str, to: str, text: str) -> bool:
+    """Whether agent-top asked for exactly this message. It says so once for each time the user typed it."""
+    folder, start = os.path.split(relay_mark(sid, to, text))
+    with contextlib.suppress(OSError):
+        for name in os.listdir(folder):
+            if name.startswith(start):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(folder, name))
+                    return True
+    return False
 
 
 def problem(d: Any) -> str:

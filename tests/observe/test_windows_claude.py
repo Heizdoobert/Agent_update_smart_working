@@ -164,6 +164,16 @@ while True:
         message("assistant", [{"type": "text", "text": "DELTA"}], agent="fg", tu="a1", mid="d")
         ended("fg", "failed")
         result()
+    elif word.startswith("The"):  # the relay prompt of agent-top: one SendMessage for it, or none
+        to, said = text.split('with to "')[1].split('"')[0], text.split("<message>\n")[1].split("\n</message>")[0]
+        if "deny me" in said:
+            use("m1", "SendMessage", {"to": to, "message": said})
+            done("m1", "Permission for this action was denied by the Claude Code auto mode classifier. "
+                 "Reason: [Auto-Mode Bypass]. If you have other tasks, go on. token=sk-ant-" + "a" * 40, True)
+        elif "pass on" in said:
+            use("m" + to, "SendMessage", {"to": to, "message": said})
+            done("m" + to, '{"success": true}')
+        result()
     elif word == "notified":
         result("old", origin={"kind": (text.split() + ["task-notification"])[1]}, queued_turn_count=0)
         out(**echo)
@@ -942,3 +952,46 @@ def test_a_role_goes_along_into_a_resumed_session_and_its_own_window(conv: _winl
     conv.sid, conv.extra, conv.duty = "S1", role, _winlive.Duty("reviewer", "t", False, True)
     assert _wclaude.Claude().launch("S1")[-2:] == ["--resume", "S1"] and be.extra(conv) == role
     assert be.own_window(conv, "") == ["claude", "--resume", "S1", *role]
+
+
+def relay(conv: _winlive.Live, key: str, text: str) -> _winlive.Kid:
+    kid = conv.kid(key, role="r", desc=key)
+    assert conv.tell(kid, text)
+    return kid
+
+
+def notes(kid: _winlive.Kid) -> str:
+    return "\n".join(i.text for i in kid.items if i.kind == "note")
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("deny me", "auto mode blocked it ([Auto-Mode Bypass]). Nothing was sent."),
+        ("keep it", "claude #1 ended its turn without sending it. Nothing was sent."),
+    ],
+)
+def test_a_message_that_did_not_arrive_is_said_where_it_was_typed(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str, why: str
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    turn(conv, "stream")
+    conv.team = True
+    kid = relay(conv, "a1", text)
+    pump(conv, lambda: idle(conv))
+    assert f"NOT DELIVERED: {why} If you still want it, tell the Chief of Staff in its own chat" in notes(kid)
+    assert conv.undelivered.startswith("NOT DELIVERED to r: a1") and why in conv.undelivered
+    assert not conv.relays and not list((tmp_path / "cfg" / "agent-top" / "relays").iterdir())
+
+
+def test_open_relays_of_the_same_text_are_not_mixed_up(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    turn(conv, "stream")
+    conv.egg = ("claude", "haiku")
+    one, two = conv.kid("a1", role="r", desc="one"), relay(conv, "a2", "pass on")
+    assert conv.tell(one, "pass on") and [r.kid.key for r in conv.relays] == ["a2", "a1"]
+    pump(conv, lambda: idle(conv) and not conv.relays)
+    assert "delivered: claude #1 sent it" in notes(one) and "delivered: claude #1 sent it" in notes(two)
+    assert not conv.undelivered and not any(k.startswith("egg:") for k in conv.kids)  # his hook leaves those calls
