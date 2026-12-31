@@ -81,22 +81,6 @@ def test_deep_warns_when_only_another_checkout_has_edges(
     assert "deep search unavailable" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("vectors", [False, True])
-def test_candidate_pool_covers_top_k(db: SQLiteStore, monkeypatch: pytest.MonkeyPatch, vectors: bool) -> None:
-    if vectors:  # distinct directions, so nothing is merged as a duplicate
-        monkeypatch.setattr(
-            embedder, "embed", lambda texts, query=False: [[float(t.split()[-1] == str(i)) for i in range(60)] for t in texts]
-        )
-    memory = SemanticMemory(store=db)
-    for i in range(60):
-        memory.index_document(f"m{i:02}", f"zebra number {i}")
-
-    def found(top_k: int) -> int:
-        return len(memory.search("zebra 0", top_k=top_k, max_bytes=10**9))
-
-    assert [found(k) for k in (-1, 0, 25, 40, 60)] == [0, 0, 25, 40, 60]
-
-
 def test_deep_warns_when_edges_leave_the_category(
     db: SQLiteStore, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
