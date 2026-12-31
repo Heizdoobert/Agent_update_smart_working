@@ -426,6 +426,19 @@ def test_dispatch_records_telemetry_and_session(store: SQLiteStore, collector: R
     assert ta["last_tool"] == "agent_memory_search"
 
 
+def test_dispatch_without_session_id_does_not_record(store: SQLiteStore, collector: RuntimeTelemetryCollector):
+    sm = SessionManager(store=store)
+    dispatcher = CognitiveToolsDispatcher(root_path=".", session_manager=sm, telemetry=collector)
+    dispatcher._store = store
+    SemanticMemory(store=store).index_document("d-nosid", "indexed note without session id")
+
+    dispatcher.dispatch("agent_memory_search", {"query": "indexed note", "top_k": 1})
+
+    assert sm.get_token_accounting("any-sid") is None  # no session id was passed
+    # But telemetry still recorded the dispatch itself.
+    assert collector.snapshot()["mcp_dispatch_count"] == 1
+
+
 def test_dispatch_without_session_manager_still_dispatches(store: SQLiteStore, collector: RuntimeTelemetryCollector):
     # No session_manager wired: dispatch works, telemetry records, no session write.
     dispatcher = CognitiveToolsDispatcher(root_path=".", telemetry=collector)

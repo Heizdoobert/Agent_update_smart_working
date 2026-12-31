@@ -196,6 +196,12 @@ def test_initialized_notification_is_silent_and_logged_to_stderr_only():
     assert server.stderr.getvalue() == "[agent-system:mcp] Client completed MCP initialization.\n"
 
 
+def test_other_notifications_are_silent_and_unlogged():
+    server = _server()
+    assert server.handle_message(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled"})) is None
+    assert server.stderr.getvalue() == ""
+
+
 def test_zero_id_is_a_request_not_a_notification():
     resp = json.loads(_server().handle_message(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "ping"})))
     assert resp == {"jsonrpc": "2.0", "id": 0, "result": {}}
@@ -314,6 +320,11 @@ def test_huge_tool_error_and_name_are_bounded_with_head_and_tail(monkeypatch):
     head = "HEAD" + "e" * 1496
     tail = "e" * 496 + "TAIL"
     assert text == f"Error executing tool '{'t' * 1000}': {head}\n...[498000 characters cut]...\n{tail}"
+
+
+def test_tool_error_secret_is_masked(monkeypatch):
+    text = _error_text(monkeypatch, "bad key sk-" + "A" * 40 + " rejected")
+    assert text == "Error executing tool 'agent_critic': bad key [REDACTED] rejected"
 
 
 @pytest.mark.parametrize("start", [1490, 1497, 1499])

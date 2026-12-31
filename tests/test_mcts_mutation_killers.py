@@ -60,12 +60,37 @@ def test_node_defaults():
     assert n.untried_actions == []
 
 
+def test_node_untried_actions_same_object_and_none_default():
+    acts = [_action("a")]
+    n = MCTSNode(state=StateNode(state_id="s"), untried_actions=acts)
+    assert n.untried_actions is acts
+    assert MCTSNode(state=StateNode(state_id="s"), untried_actions=None).untried_actions == []
+
+
 def test_q_value_exact_ratios():
     n = MCTSNode(state=StateNode(state_id="s"))
     n.visits, n.total_value = 4, 7.0
     assert n.q_value == 1.75
     n.visits, n.total_value = 3, -6.0
     assert n.q_value == -2.0
+
+
+# --------------------------------------------------------------------------
+# plan(): goal at root -> early return, no simulation
+# --------------------------------------------------------------------------
+def test_plan_goal_at_root_exact():
+    planner = MCTSPlanner(StateMachineTransitionModel([]))
+    root = StateNode(state_id="root", attributes={"at_goal": True})
+    plan = planner.plan(root, goal_at, simulations=50, goal_id="g1")
+    assert plan is not None
+    assert plan.steps == []
+    assert plan.total_score == 100.0
+    assert plan.goal_id == "g1"
+    assert plan.metadata["simulations"] == 0
+    assert isinstance(plan.metadata["elapsed_ms"], float)
+    assert plan.rationale.startswith("Initial state already satisfies goal (")
+    assert plan.rationale.endswith("). Steps: 0")
+    assert plan.plan_id.startswith("mcts_plan_")
 
 
 # --------------------------------------------------------------------------
