@@ -54,7 +54,10 @@ End your report with the folder, the branch, and whether the work is committed."
 # after the saved prompt, so it also holds for a team.json with an older one
 SUPERVISED = (
     f"- A message that begins with {_wsuper.BRIEF} is a goal the owner has approved: start on it without delay and without "
-    f"asking what the goal is, whatever is said above. Hold back only to push back, if evidence shows that it is wrong.\n{ON_PUSHBACK}"
+    f"asking what the goal is, whatever is said above. Hold back only to push back, if evidence shows that it is wrong.\n"
+    "- agent-top gives your final answer on such a goal to the Supervisor that wrote it, if that is one of agent-top: say what came "
+    "out, what is open and what the owner must decide. End a question to the owner with a question mark.\n"
+    f"{ON_PUSHBACK}"
 )
 MAX_FILE = 256 * 1024
 MAX_ARG = 130_000  # bytes: Linux takes 131072 for one argument

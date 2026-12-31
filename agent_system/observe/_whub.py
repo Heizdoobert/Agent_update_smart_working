@@ -2424,7 +2424,12 @@ def _pool(c: wb._Canvas, app: Any, job: Any, r: Rect) -> None:
     if pool.why:
         head.append((f"  not saved: {pool.why}", "yel"))
     c.put(y, x, head, x + width)
-    lines: list[Line] = []
+    lines: list[Line] = [
+        [(f"Report of brief {r.brief} ({r.state}): ", "comment"), (pool.reported(app, r), GOOD if r.chief == "received" else BUSY)]
+        for r in reversed(getattr(pool, "reports", {}).values())
+        if _wpool.where(r.folder) == _wpool.where(cwd)
+    ]
+    lines += [[]] if lines else []
     for run in pool.shown(cwd):
         sign, style = SIGNS.get("needs" if run.needs else run.state, ("○", "comment"))
         secs = _clock((run.ended or time.time()) - run.began)
@@ -2876,6 +2881,10 @@ def _supervisor(c: wb._Canvas, app: Any, jobs: Sequence[Any], r: Rect) -> int:
         rows.append((wait.sup.id, [(said, NEEDS + "b" if wait.paused else BUSY)]))
     elif running:
         rows.append((running.id, [(f"brief {running.brief} running · CoS #{running.n}", BUSY)]))
+    if reports := getattr(getattr(app.m, "pool", None), "reports", None):
+        run = next(reversed(reports.values()))
+        to = next((root.id for root in roots if root.supervisor and root.tag == run.brief_by), "")
+        rows.append((to, [(f"brief {run.brief} {run.state} · {app.m.pool.reported(app, run)}", GOOD if run.chief == "received" else BUSY)]))
     if new := [j for j in alerted if j.new]:
         j = max(new, key=lambda j: j.active)
         what = " · ".join(filter(None, (j.alert_id, j.brief, f"{j.role}: {_masked(j.description)}")))

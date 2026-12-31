@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - agent-top on Windows, Flow: each row shows the tokens in the context of its agent, where known, and the titles of sub-agents are coloured by depth.
 - agent-top: `own git worktree` in the BINDING of the Builder (off by default) gives each of its jobs a new git worktree and branch, so that builders do not overwrite each other. Its result names both; agent-top never merges or removes them.
 ### Fixed
+- agent-top: the Supervisor that wrote a brief now gets the final report of the Chief of Staff by itself (also: failed, stopped), so it can discuss the result with you; you no longer paste it. A message to the Supervisor carries one line for each brief that is not over, and the `SUPERVISOR` area and `/pool` say whether it has the report.
 - LLM patcher: the time limit now also ends what `claude` started. On Windows a `claude.cmd` wrapper no longer keeps the call waiting past the limit; on Linux no process is left running behind it.
 - agent-top: the reviewer and the review skills ask for one kind of verdict (pass, findings, failed) and, where CI runs the whole suite, only for the tests of the change.
 - agent-top: a sub-agent outside agent-top that hands its report over with `SubagentHandback` and writes nothing after it now has that report as its result in the pool.
