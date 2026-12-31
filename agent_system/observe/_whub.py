@@ -625,6 +625,7 @@ class Hub:
         self._mark = ("start", "")  # the marked entry of BINDING
         self.held = (("", ""), 0)  # the entry clicked there and the screen row it stood in: it stays under the mouse
         self.find = ""  # what was typed there: only the models with all its words are listed
+        self.erased = False  # Backspace emptied it: the input method sends the whole syllable next, in one read
         self.scan, self.repo = Scan(app.v.cwd), Repo()
         self.cfg, self.bad, self.seen = _wteam.read()
         self.small = False  # the window is too small to show anything
@@ -849,6 +850,7 @@ class Hub:
         """A typed character in BINDING looks for a model; False if it is text for the box at the bottom, or a command."""
         if self.area != "binding" or self.app.v.chat or (not self.find and k in "/@? "):
             return False
+        self.erased = False
         self._look_for((self.find + k)[:100])
         return True
 
@@ -865,6 +867,7 @@ class Hub:
         if self.find:
             rest = {"BACKSPACE": self.find[:-1], "WORD": self.find.rstrip().rpartition(" ")[0]}
             self._look_for(rest.get(k, ""))
+            self.erased = k == "BACKSPACE" and not self.find
         return True
 
     @property

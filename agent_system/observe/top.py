@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -781,6 +782,12 @@ def _uid() -> int | str:
     return os.getuid()
 
 
+def typed(k: str) -> bool:
+    """A character that goes into a text. Also every space: fcitx5-lotus types U+202F and takes it back with a Backspace,
+    which would else delete the letter before it."""
+    return k.isprintable() or unicodedata.category(k) == "Zs"
+
+
 class App:
     """Keys and conversations; no curses in here. Keys are single characters or the names used in `feed`."""
 
@@ -820,7 +827,7 @@ class App:
 
     def _insert(self, k: str) -> None:
         v = self.v
-        if k and (k.isprintable() or k in "\n\t") and len(v.buf) < 100_000:
+        if k and (typed(k) or k in "\n\t") and len(v.buf) < 100_000:
             v.buf, v.pos = v.buf[: v.pos] + k + v.buf[v.pos :], v.pos + 1
 
     def _key(self, k: str) -> None:
@@ -965,6 +972,7 @@ class App:
 
 
 def run_tui(app: App) -> None:
+    import codecs
     import curses
     import locale
     import signal
@@ -1047,6 +1055,9 @@ def run_tui(app: App) -> None:
             sys.stdout.write("\x1b[?2004h")
             sys.stdout.flush()
 
+    # ncurses' get_wch drops a letter whose bytes do not all lie ready, as an input method sends them: read bytes here
+    utf8 = codecs.getincrementaldecoder("utf-8")("ignore")
+
     def keys(scr: Any, wait: int) -> list[str]:
         out: list[str] = []
         if app.pane and app.pane.fd >= 0 and not app.pane.closed:  # what it draws is shown at once
@@ -1054,15 +1065,19 @@ def run_tui(app: App) -> None:
             wait = 0
         scr.timeout(wait)
         while len(out) < 20_000:
-            try:
-                k = scr.get_wch()
+            try:  # PDCurses reads whole letters itself
+                k = scr.get_wch() if sys.platform == "win32" else scr.getch()
             except curses.error:
                 break
             except KeyboardInterrupt:
                 k = "\x03"
+            if k == -1:  # getch has nothing more; get_wch raises instead
+                break
             scr.timeout(0)
+            if isinstance(k, int) and k < 256 and sys.platform != "win32":
+                k = utf8.decode(bytes((k,)))  # "" until the letter is whole
             if isinstance(k, str):
-                out.append(k)
+                out.extend(k)
             elif k == curses.KEY_MOUSE:
                 try:
                     _, x, y, _, b = curses.getmouse()

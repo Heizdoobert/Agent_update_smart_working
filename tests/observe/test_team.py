@@ -633,6 +633,28 @@ def test_typing_in_binding_finds_a_model(config: Path, app: _wintop.App) -> None
     assert app.v.buf == "/" and app.hub.area == "input" and not app.hub.find
 
 
+def test_a_search_whose_first_letter_is_typed_anew_stays_a_search(app: _wintop.App) -> None:
+    app.m.backends["codex"] = Fake("codex", ["gpt"])
+    bind(app, "builder", "Codex CLI (CLI)")
+    press(app, "\r", "d")
+    app.feed(["\x7f", "đ"])  # Telex "dd": Backspace and the letter, often in one read
+    app.feed(["\x7f", "Đ", "ú"])
+    assert app.hub.find == "Đú" and not app.v.buf
+
+
+def test_the_placeholder_of_an_input_method_takes_no_letter_along(app: _wintop.App) -> None:
+    def lotus() -> None:  # "đ" as fcitx5-lotus types it: it takes back its U+202F first
+        for k in ("a", "d", "\u202f", "\x7f", "\x7f", "đ"):
+            app.feed([k])
+
+    lotus()
+    assert app.v.buf == "ađ"
+    app.add_form()
+    app.picker.folder = ""  # type: ignore[union-attr]
+    lotus()
+    assert app.picker and app.picker.folder == "ađ"
+
+
 @pytest.mark.parametrize(("h", "w"), [(45, 160), (30, 100), (24, 80), (14, 60)])
 def test_a_search_is_on_the_screen_at_every_size(app: _wintop.App, h: int, w: int) -> None:
     app.m.backends["codex"] = Fake("codex", [f"gpt-{n}" for n in range(60)])

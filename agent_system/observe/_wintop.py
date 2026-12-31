@@ -1193,8 +1193,12 @@ class App(top.App):
                 self.v.msg = ""
             if k in KEY_NAMES or len(k) > 1:
                 self._key(KEY_NAMES.get(k, k))
-            elif k.isprintable():
+            elif top.typed(k):
                 self._insert(k)
+
+    def _searching(self) -> bool:
+        """A typed character may be for the search of BINDING: typed by itself, or the search has or just had a text."""
+        return bool(self.hub.alone or self.hub.find or self.hub.erased)
 
     def _insert(self, k: str) -> None:
         p, self.armed, self.cleared = self.picker, None, False
@@ -1207,7 +1211,7 @@ class App(top.App):
         self.ask_row, self._ask_moved, self._ask_shown = 0, False, False  # who types does not mean the request
         if self.team:
             self.team.insert(k)
-        elif not p and not self.paste and not self.current_ask() and (self.hub.alone or self.hub.find) and self.hub.search(k):
+        elif not p and not self.paste and not self.current_ask() and self._searching() and self.hub.search(k):
             pass
         elif acting and not p and not listed and not self.paste and self.hub.alone and self.hub.press(k):
             pass
@@ -1221,7 +1225,7 @@ class App(top.App):
             self.hub.area = "input"  # typed text is text, whoever has the keys
             super()._insert(k)
             self.comp_row, self._comp_name = 0, ("", "")
-        elif p.tab in ("new", "add", "rename") and k.isprintable():
+        elif p.tab in ("new", "add", "rename") and top.typed(k):
             if p.field == 1:
                 p.model = (p.model + k)[:100]
             elif p.field == 2:
@@ -2707,7 +2711,7 @@ class App(top.App):
         from agent_system.observe import _wtrans
 
         self.m.waits = _wtrans.waiting()
-        text = "".join(c for c in text if c.isprintable() or c in "\n\t")  # nothing in it may end the paste
+        text = "".join(c for c in text if top.typed(c) or c in "\n\t")  # nothing in it may end the paste
         old = self.posts.get(sid.lower())
         if why := self.refusal(row):
             v.msg = f"not sent: {why}"
