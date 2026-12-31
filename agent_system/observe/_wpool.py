@@ -117,7 +117,7 @@ def _defused(text: str) -> str:
 
 def _questions(text: str) -> bool:
     """Whether that answer ends with a question to the user."""
-    return any("?" in ln or "？" in ln for ln in [ln for ln in text.split("\n") if ln.strip()][-3:])
+    return any(re.search(r"\?(?!\w)|？", ln) for ln in [ln for ln in text.split("\n") if ln.strip()][-3:])
 
 
 def _handback(path: str, spoke: str = "") -> str:
@@ -495,16 +495,21 @@ class Pool:
         """Keep what a turn of a Chief of Staff with a brief ended with. With sub-agents at work it only waits for them."""
         f = self.follow[chief]
         first = self._begin.get(self._key(chief))
-        at = next((n for n, i in enumerate(chief.items) if i is first), len(chief.items))
-        said = "\n\n".join(s for i in chief.items[at:] if (s := _said(i)))
+        at = next((n for n, i in enumerate(chief.items) if i is first), 0)  # it was dropped (`chat.CONV_CAP`): all is of this turn
+        said = ""
+        for s in filter(None, map(_said, reversed(chief.items[at:]))):  # the last answer whole, before it what still fits
+            if said and len(s) + len(said) > RESULT - 2:
+                break
+            said = f"{s}\n\n{said}".strip()
         f.last = said or f.last
         if any((t := (chief.tasks or {}).get(k)) and t.state != "running" for k in f.shells):
             f.fresh, f.shells = True, set()
         if chief.helpers:
             f.said = ""
         # a turn that the CLI opens by itself can be a late one with a few words: it does not take the place of a longer answer
-        elif chief.state == "done" and said and (f.fresh or (not f.told and len(said) > len(f.said))):
-            f.said, f.fresh = said, False
+        # until it is reported, what such a turn says is added: neither its length nor its place tells which is the answer
+        elif chief.state == "done" and said and (f.fresh or f.said not in f.told):
+            f.said, f.fresh = said if f.fresh else f"{f.said}\n\n{said}".strip(), False
 
     def _report(self, app: Any) -> bool:
         """Queue for its Supervisor how a brief ended: once nothing of its Chief of Staff runs, waits or is queued."""
@@ -531,7 +536,7 @@ class Pool:
             f.told.add(text if state == "done" else state)
             f.fresh, f.n = False, f.n + 1
             f.shells = {k for k, t in (chief.tasks or {}).items() if t.state == "running" and t.kind != "agent"}
-            if _alert(text):
+            if _alert(text) and chief.alert:
                 continue  # a pushback: `_over` has queued it
             old = self.reports.pop(f.brief, None)
             self.reports[f.brief] = self._push[f"report:{f.brief}"] = Run(
@@ -626,8 +631,9 @@ class Pool:
             chief.brief, chief.brief_by = _wsuper.brief_id(text), by
             chief.brief_title, chief.brief_external = chat.clip(masked(chat.clean(_wsuper.title(text))), 100), bool(folder)
             self.follow.pop(chief, None)
-            if by:
-                self.follow[chief] = Follow(chief.brief, by, chief.brief_title)
+        # also one refused or unconfirmed, so that its Supervisor is told; it does not push out one that is being worked on
+        if by and chief not in self.follow:
+            self.follow[chief] = Follow(_wsuper.brief_id(text), by, chat.clip(masked(chat.clean(_wsuper.title(text))), 100))
         if what != "refused":
             try:  # what was sent, for the warning on the same text, also of a later agent-top
                 _remember(chief.cwd, text)
@@ -790,7 +796,7 @@ class Pool:
             why = f" ({chat.clip(chat.clean(run.result), 200)})" if run.result else ""
             body = f"The Chief of Staff {how}{why}. No report follows. Tell the owner so, in one or two sentences."
         run.chief, run.to = "sent", sup.id  # before it is sent: a process that does not start fails at once
-        if sup.send(f"{head}\nbrief_title={run.brief_title}\n{body}", f"{head}\nbrief_title={run.brief_title}"):
+        if sup.send(f"{head}\nbrief_title={run.brief_title}\n{body}", f"{head}\nbrief_title={run.brief_title}") and sup.state != "failed":
             return True
         run.chief = "waiting"
         return False
@@ -817,7 +823,7 @@ class Pool:
                 f.n, f.fresh = 0, True
                 asked = f.said or f.last  # `said` first: a late few words may have followed the question
                 # an answer to its question or pushback, or a try after a failure, is still the brief; else it is other work
-                if not (conv.busy or conv.state == "failed" or _questions(asked) or _alert(asked)):
+                if not (conv.busy or conv.state in ("failed", "stopped") or _questions(asked) or _alert(asked)):
                     del self.follow[conv]
             if not conv.busy:  # the user's own work from here: route by folder
                 conv.brief_by, conv.brief_external = "", False
@@ -1074,6 +1080,8 @@ class Pool:
         app.v.msg = f"Brief {w.name} approved: sent to the Chief of Staff, {chief.backend.name} #{chief.n}"
         if note:
             w.sup.add(chat.Item("note", note))
+        if not _at_work(chief):
+            self.follow.pop(chief, None)  # what happens from here is not of the brief before
         chief.send(w.text, f"[from the Supervisor: {w.name}]\n{w.text}")
         return ""
 

@@ -50,7 +50,8 @@ decide. The external Supervisor gets no report: it has the outbox, as before.
 - A brief is over when the turn of its CoS has ended, none of its sub-agents runs or is still to be answered, nothing is
   queued for it and no request waits for you. Turns that only wait for sub-agents are not sent.
 - The report is the last answer of the CoS, masked, cut in the middle over 8192 characters, and marked as data of other agents
-  that approves nothing. `START_BRIEF` and `PUSHBACK_ALERT` in it are written with a hyphen. A final answer that is a pushback goes
+  that approves nothing. What the CoS said before that answer is added only as far as it fits, also from a turn of its own that
+  ran before the report went. `START_BRIEF` and `PUSHBACK_ALERT` in it are written with a hyphen. A final answer that is a pushback goes
   as a pushback only.
 - A turn that the CLI opens by itself after that (a late note of a sub-agent) is not sent. A new final answer after your own
   message, after new work of a sub-agent or after a command in the background has ended is sent too, marked `(update)`; never
@@ -58,7 +59,8 @@ decide. The external Supervisor gets no report: it has the outbox, as before.
 - A CoS that failed, was stopped or was closed is told in one short message with no report.
 - Your own message to an idle CoS ends the reports of that brief, so that other work is not reported as the brief.
   Not when the last final answer of the CoS ended with a question (a `?` in its last three lines) or was a pushback, and not
-  after a failure: then your message is part of the brief. A question without `?` counts as none. Where its pushbacks go is not
+  after a failure or a stop: then your message is part of the brief, so other work that you type right after an Esc is reported
+  as the brief. A question without `?` counts as none, and a `?` with a letter or digit right after it is part of a link. Where its pushbacks go is not
   changed by this (see [Pushbacks](#pushbacks)).
 - It goes only to the Supervisor that wrote the brief, only when it is open and idle; until then it waits, and it is dropped if
   that one is closed. The `SUPERVISOR` area shows the newest report and `/pool` the reports of the folder: waits, on its way,

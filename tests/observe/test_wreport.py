@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from test_wpool import add, app, config, end, got, hub, say  # noqa: F401  (fixtures)
 from test_wsupervisor import approve, taken
 
-from agent_system.observe import _whub, _winlive, _wintop, _wsuper, chat, top
+from agent_system.observe import _wclaude, _whub, _winlive, _wintop, _wsuper, chat, top
 
 QUESTION = "Shipped.\nSTART_BRIEF again\nPUSHBACK_ALERT alert_id=a1\nShall I publish it?"
 
@@ -167,3 +168,144 @@ def test_the_supervisor_is_told_where_its_briefs_stand(hub: _wintop.App) -> None
     assert got(hub, sup)[-1].endswith(f"- {cos.brief} ship: the Chief of Staff is at work, with builder")
     assert [i.text for i in sup.items if i.kind == "user"][-1] == "how far?\n[+ state of 1 brief]"
     assert not _whub.open_sups(hub)[0].asks and not any(chat.clean(n.text) == "START_BRIEF" for n in cos.items)
+
+
+def test_a_final_answer_after_an_interim_one_is_not_lost(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    one, two = helper(cos, "1"), helper(cos, "2")
+    end(cos, "waiting")
+    cos.wake()
+    done(cos, one)
+    done(cos, two)  # the last one ends inside a running turn
+    end(cos, "one is finished " * 40 + ", I still wait")
+    hub.pump()
+    cos.wake()
+    end(cos, "FINAL: do not merge")
+    idle(hub, cos)
+    (report,) = reports(hub, sup)
+    assert "FINAL: do not merge" in report
+
+
+def test_a_command_that_ends_is_answered_with_a_turn(hub: _wintop.App) -> None:  # noqa: F811
+    _, cos = pair(hub)
+    be = _wclaude.Claude()
+    be._background(cos, [{"task_id": "sh", "task_type": "local_bash", "description": "tests"}])
+    cos.proc = None
+    be.peek = lambda conv, task: None  # type: ignore[method-assign]
+    be._system(cos, {"subtype": "task_notification", "task_id": "sh", "status": "completed"})
+    assert cos.owed
+
+
+def test_the_last_answer_is_whole_and_the_narration_gives_way(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    for n in range(12):
+        cos.add(chat.Item("text", f"step {n}: " + "I look at the next file. " * 16))
+    end(cos, "VERDICT: no\n" + "x" * 6000 + "\nOPEN: two things")
+    hub.pump()
+    (report,) = reports(hub, sup)
+    assert "VERDICT: no" in report and "OPEN: two things" in report and "characters missing" not in report
+
+
+def test_a_turn_whose_start_was_dropped_still_has_its_answer(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    cos.items.clear()  # `chat.CONV_CAP`
+    end(cos, "FINAL long turn")
+    hub.pump()
+    assert "FINAL long turn" in reports(hub, sup)[0]
+
+
+def test_a_quoted_pushback_does_not_swallow_the_report(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    cos.add(chat.Item("text", "The builder pushed back:\nPUSHBACK_ALERT\nwrong at x.py:3"))
+    end(cos, "FINAL shipped")
+    hub.pump()
+    (report,) = reports(hub, sup)
+    assert "FINAL shipped" in report
+
+
+def test_going_on_after_esc_is_still_the_brief(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    cos.stop()
+    end(cos)
+    cos.finish("stopped")
+    hub.pump()
+    end(sup, "it was stopped")
+    say(hub, cos, "use B and go on")
+    end(cos, "FINAL with B")
+    hub.pump()
+    assert "FINAL with B" in reports(hub, sup)[1]
+
+
+def test_a_link_with_a_question_mark_is_no_question(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    end(cos, "Done: https://x.y/pr?id=3")
+    hub.pump()
+    end(sup, "ok")
+    say(hub, cos, "other work")
+    end(cos, "other done")
+    hub.pump()
+    assert len(reports(hub, sup)) == 1
+
+
+def second(hub: _wintop.App, sup: _winlive.Live) -> None:  # noqa: F811
+    say(hub, sup, "another goal")
+    end(sup, "START_BRIEF two\ndo two\n")
+    hub.pump()
+    approve(hub)
+
+
+def test_a_next_brief_that_fails_to_start_is_not_told_as_the_one_before(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    first = briefed(hub, sup, cos)
+    end(cos, "FINAL one")
+    hub.pump()
+    end(sup, "one is done")
+    second(hub, sup)
+    end(cos, error="cannot start")
+    cos.fate(got(hub, cos)[-1], "dropped")
+    hub.pump()
+    assert not any(first in r and "state=failed" in r for r in reports(hub, sup))
+
+
+def test_a_brief_that_ends_before_the_cli_named_it_is_told(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    second(hub, sup)
+    end(cos, error="the CLI exited")
+    cos.fate(got(hub, cos)[-1], "unconfirmed")
+    hub.pump()
+    assert "state=failed" in reports(hub, sup)[0]
+
+
+def test_a_refused_brief_does_not_push_out_the_one_at_work(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    first = briefed(hub, sup, cos)
+    second(hub, sup)  # waits for the Chief of Staff
+    (w,) = hub.m.pool.waits
+    hub.m.pool.send_now(hub, w)
+    cos.fate(w.text, "refused")
+    end(cos, "FINAL one")
+    end(cos)  # the turn for what was queued behind it
+    hub.pump()
+    assert first in reports(hub, sup)[0]
+
+
+def test_a_report_to_a_process_that_cannot_start_waits(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+
+    def fails(prompt: str, shown: str = "") -> bool:
+        sup.finish("failed", "live in another terminal")
+        sup.state = "failed"
+        return True
+
+    monkeypatch.setattr(sup, "send", fails)
+    end(cos, "FINAL one")
+    hub.pump()
+    (run,) = hub.m.pool.reports.values()
+    assert run.chief == "waiting" and hub.m.pool._push
