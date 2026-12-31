@@ -270,12 +270,16 @@ class SemanticMemory:
         category: str = "general",
         score: float = 1.0,
         metadata: dict[str, Any] | None = None,
+        merge: bool = True,
     ) -> None:
         """Index a document into semantic memory.
 
         Writes to `semantic_memories` (persistent) + `memories` (legacy/keyword)
         + FTS5; computes an embedding when the embedder is available and runs
         semantic deduplication (cosine >= 0.90 merges into the existing row).
+
+        ``merge=False`` keeps the row apart in both directions: it merges into nothing, and its vector goes
+        only to ``memory_vectors``, so the duplicate scan of no writer (old processes too) can pick it.
         """
         now = time.time()
         meta = dict(metadata or {})
@@ -310,7 +314,7 @@ class SemanticMemory:
             if old_checkout is not None and old_checkout != new_checkout:
                 raise ValueError(f"item id {item_id!r} already belongs to another checkout; use a different id")
 
-        merged_id = self._dedupe_or_none(content, embedding_blob, category, meta, now)
+        merged_id = self._dedupe_or_none(content, embedding_blob, category, meta, now) if merge else None
 
         def _persist(cur: sqlite3.Cursor) -> None:
             # 1. Persistent semantic table
@@ -339,7 +343,7 @@ class SemanticMemory:
                          reinforcement_count, metadata_json, updated_at)
                     VALUES (?, ?, ?, ?, ?, 1, ?, ?);
                     """,
-                    (item_id, content, embedding_blob, source_task_id, source_issue_key, meta_json, now),
+                    (item_id, content, embedding_blob if merge else None, source_task_id, source_issue_key, meta_json, now),
                 )
                 canonical_id = item_id
 
@@ -381,6 +385,19 @@ class SemanticMemory:
                 **{**item.__dict__, "item_id": merged_id, "reinforcement_count": 2}
             )
         self.fallback_bm25.add_document(item)
+
+    def forget(self, item_ids: list[str]) -> None:
+        """Delete these rows from every table, with their graph edges."""
+
+        def _drop(cur: sqlite3.Cursor) -> None:
+            ids = [(i,) for i in item_ids]
+            tables = ["semantic_memories", "memories", "memory_vectors", *(["semantic_fts"] if self.has_fts5 else [])]
+            for table in tables:
+                cur.executemany(f"DELETE FROM {table} WHERE item_id = ?;", ids)
+            if cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'memory_edges';").fetchone():
+                cur.executemany("DELETE FROM memory_edges WHERE ? IN (src, dst);", ids)
+
+        self.store.execute_with_retry(_drop)
 
     def _dedupe_or_none(
         self,

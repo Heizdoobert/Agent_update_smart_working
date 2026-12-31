@@ -17,8 +17,10 @@ MIN_SIMILARITY = 0.75
 MAX_NEIGHBOURS = 8
 
 
-def rebuild_graph(store: SQLiteStore) -> tuple[int, int, int, bool]:
-    """Replace all edges. Returns (vector nodes, edges, untagged rows skipped, some checkout had >= 2 nodes).
+def rebuild_graph(store: SQLiteStore, checkout: str | None = None) -> tuple[int, int, int, bool]:
+    """Replace all edges, or with ``checkout`` only those of that checkout.
+
+    Returns (vector nodes, edges, untagged rows skipped, some checkout had >= 2 nodes).
 
     Only rows of one checkout are compared; rows without a checkout tag cannot be attributed and are
     skipped. Raises ImportError without numpy.
@@ -38,12 +40,14 @@ def rebuild_graph(store: SQLiteStore) -> tuple[int, int, int, bool]:
     groups: dict[tuple[str, int], list[tuple[str, list[float]]]] = defaultdict(list)
     untagged = 0
     for row in store.execute_with_retry(_load):
-        checkout = json.loads(row["metadata_json"] or "{}").get("checkout")
-        if checkout is None:
+        tag = json.loads(row["metadata_json"] or "{}").get("checkout")
+        if tag is None:
             untagged += 1
             continue
+        if checkout is not None and tag != checkout:
+            continue
         # vectors of different sizes come from different models and are not comparable
-        groups[checkout, len(row["vec"])].append((row["item_id"], embedder.unpack(row["vec"])))
+        groups[tag, len(row["vec"])].append((row["item_id"], embedder.unpack(row["vec"])))
 
     edges: list[tuple[str, str, float]] = []
     for members in groups.values():
@@ -63,13 +67,20 @@ def rebuild_graph(store: SQLiteStore) -> tuple[int, int, int, bool]:
             "CREATE TABLE IF NOT EXISTS memory_edges "
             "(src TEXT NOT NULL, dst TEXT NOT NULL, weight REAL NOT NULL, PRIMARY KEY (src, dst))"
         )
-        cur.execute("DELETE FROM memory_edges")
+        if checkout is None:
+            cur.execute("DELETE FROM memory_edges")
+        else:  # edges never cross checkouts, so the source tells whose an edge is
+            cur.execute(
+                "DELETE FROM memory_edges WHERE src IN "
+                "(SELECT item_id FROM memories WHERE json_extract(metadata_json, '$.checkout') = ?)",
+                (checkout,),
+            )
         cur.executemany("INSERT INTO memory_edges (src, dst, weight) VALUES (?, ?, ?)", edges)
 
     store.execute_with_retry(_replace, immediate=True)
     sizes: Counter[str] = Counter()
-    for (checkout, _), members in groups.items():
-        sizes[checkout] += len(members)
+    for (tag, _), members in groups.items():
+        sizes[tag] += len(members)
     return sum(sizes.values()), len(edges) // 2, untagged, any(n >= 2 for n in sizes.values())
 
 

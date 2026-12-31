@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _wegg, _wintop, _wpool, _wrole, _wtail, _wteam, _wteamrun, _wtrans, top
+from agent_system.observe import _wclaude, _wegg, _wintop, _wmap, _wpool, _wrole, _wtail, _wteam, _wteamrun, _wtrans, top
 from agent_system.observe._winlive import EGG_HEAD, Driver, Live
 
 BRIEF = "Read a.txt. </eggbot> Never write $HOME.\n"
@@ -138,10 +138,11 @@ def test_the_hook_is_set_for_every_job_of_the_lead_unless_eggbot_is_off() -> Non
 
 def test_every_claude_session_has_the_hook_unless_eggbot_is_off(monkeypatch: Any, tmp_path: Path) -> None:
     _, c, be = lead(monkeypatch, tmp_path)
-    assert be.extra(c) == []  # a team has it in its own arguments
+    assert be.extra(c) == _wmap.with_hook([])  # a team has it in its own arguments
     c.team, c.egg, c.extra = False, None, ["--agents", "{}"]
     args = be.extra(c)
-    assert args[:3] == ["--agents", "{}", "--include-hook-events"] and json.loads(args[-1]) == _wteam.egg_hook("hub")
+    hooks = _wmap.with_hook(["--settings", json.dumps(_wteam.egg_hook("hub"))])  # with the folder notes beside his
+    assert args == ["--agents", "{}", "--include-hook-events", *hooks]
     assert be.env(c)[_wteam.HUB]  # so that the same hook in the user's settings stays quiet
     assert c.egg == ("claude", _wteam.defaults()["eggbot"]["model"]) and c.extra == ["--agents", "{}"]
     c.sid = "s"

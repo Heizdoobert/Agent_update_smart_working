@@ -14,7 +14,7 @@ from typing import Any, cast
 
 import pytest
 
-from agent_system.observe import _wbar, _wclaude, _whub, _wintop, _wrole, _wteam, _wtrans, chat, forwarder, top
+from agent_system.observe import _wbar, _wclaude, _whub, _wintop, _wmap, _wrole, _wteam, _wtrans, chat, forwarder, top
 from agent_system.observe._winlive import Ask, Driver, Kid, Limit, Live
 
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
@@ -681,7 +681,7 @@ def test_claude_opens_on_the_command_and_nothing_else() -> None:
     from agent_system.observe import _wteam
     from agent_system.observe._wclaude import Claude
 
-    be, egg = Claude(), ["--settings", json.dumps(_wteam.egg_hook("hub"))]  # but Dr. Eggbot is there too
+    be, egg = Claude(), _wmap.with_hook(["--settings", json.dumps(_wteam.egg_hook("hub"))])  # Dr. Eggbot and the folder notes
     conv = Live(1, be, "/w", ["--model", "haiku", "--agents", "{}"], lambda *_: None, sid=SESSION)
     assert be.own_window(conv, "hooks") == ["claude", "--resume", SESSION, *egg, "/hooks"]
     assert be.own_window(conv, "nosuch") == ["claude", "--resume", SESSION, *egg]

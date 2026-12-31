@@ -15,7 +15,7 @@ import pytest
 if sys.platform not in ("win32", "linux"):
     pytest.skip("Windows and Linux only", allow_module_level=True)
 
-from agent_system.observe import _wclaude, _winlive, _wteam  # noqa: E402
+from agent_system.observe import _wclaude, _winlive, _wmap, _wteam  # noqa: E402
 
 FAKE = r"""
 import json, os, queue, subprocess, sys, threading, time
@@ -952,8 +952,9 @@ def test_the_request_for_an_outside_job_is_on_its_row(conv: _winlive.Live) -> No
 def test_a_role_goes_along_into_a_resumed_session_and_its_own_window(conv: _winlive.Live) -> None:
     be, role = conv.backend, ["--model", "haiku", "--agents", "{}", "--agent", "reviewer"]
     conv.sid, conv.extra, conv.duty = "S1", role, _winlive.Duty("reviewer", "t", False, True)
-    assert _wclaude.Claude().launch("S1")[-2:] == ["--resume", "S1"] and be.extra(conv) == role
-    assert be.own_window(conv, "") == ["claude", "--resume", "S1", *role]
+    assert _wclaude.Claude().launch("S1")[-2:] == ["--resume", "S1"]
+    assert be.extra(conv) == _wmap.with_hook(role)  # and the hook of the folder notes
+    assert be.own_window(conv, "") == ["claude", "--resume", "S1", *_wmap.with_hook(role)]
 
 
 def relay(conv: _winlive.Live, key: str, text: str) -> _winlive.Kid:

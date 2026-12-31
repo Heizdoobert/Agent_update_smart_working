@@ -148,6 +148,9 @@ def build_parser() -> argparse.ArgumentParser:
     m_graph = mem_sub.add_parser("rebuild-graph", help="Rebuild similarity edges from stored embeddings (offline)")
     m_graph.add_argument("--root", default=".", help="Workspace whose memory DB is rebuilt (default: cwd)")
 
+    m_map = mem_sub.add_parser("map", help="Write short folder notes of a git project (one Haiku call when it changed)")
+    m_map.add_argument("--root", default=".", help="Project to map (default: cwd; its git root is mapped)")
+
     # Inbox (F-7, GAP-10): screened agent proposals, written only to inbox.db, never to agent_system.db
     m_inbox_add = mem_sub.add_parser("inbox-add", help="Screen one memory proposal and add it to the inbox")
     m_inbox_add.add_argument("--text", required=True, help="Proposed memory text")
