@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent_system.observe import _wclaude, _wcodex, _whub, _winlive, _wintop, _wopencode, _wplaybook, _wrole, _wteam, chat, top
+from agent_system.observe import _wclaude, _wcodex, _whub, _winlive, _wintop, _wopencode, _wplaybook, _wrole, _wsuper, _wteam, chat, top
 
 
 @pytest.fixture(autouse=True)
@@ -304,6 +304,8 @@ def test_an_old_team_file_loads_and_a_start_brief_is_handed_out_all_the_same(con
     assert said.index(old) < said.index(_wteam.SUPERVISED)
     assert "run_in_background to true" in _wteam.brief(_wteam.defaults())
     assert "begins with START_BRIEF" in _wteam.SUPERVISED and "PUSHBACK_ALERT start no further step" in _wteam.SUPERVISED
+    assert "do not call flow-task" in said and "team size in the brief" in said
+    assert "systems in production" in _wsuper.PROMPT and "size of the team" in " ".join(_wsuper.PROMPT.split())
 
 
 @pytest.mark.parametrize("off", _wteam.ROLES)

@@ -79,8 +79,9 @@ def work(duty: _winlive.Duty, model: str) -> tuple[list[str], dict[str, str]]:
     """(command, more environment) of one run that takes its prompt from stdin: here for Dr. Eggbot, who only reads."""
     argv = ["claude", "-p", "--model", model, "--output-format", "json", "--no-session-persistence", "--safe-mode"]
     argv += ["--max-budget-usd", "0.50", "--tools", "Read,Grep,Glob", "--system-prompt", f"You are {duty.kind}, one role of a team."]
-    keep = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")  # who is logged in
-    return argv, {k: os.environ[k] for k in keep if k in os.environ}
+    keep = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_GLOB_NO_IGNORE")  # who is logged in, what Glob leaves out
+    env = chat.child_env()
+    return argv, {k: env[k] for k in keep if k in env}
 
 
 def worked(out: str, err: str, writes: bool) -> tuple[str, str, str]:
