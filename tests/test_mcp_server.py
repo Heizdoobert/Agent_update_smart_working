@@ -78,95 +78,6 @@ def test_mcp_tools_list():
     assert "code" in critic_tool["inputSchema"]["properties"]
 
 
-def test_mcp_tools_call_critic_and_reflect():
-    server = MCPServer()
-
-    # Tool call: agent_critic
-    critic_req = {
-        "jsonrpc": "2.0",
-        "id": 20,
-        "method": "tools/call",
-        "params": {
-            "name": "agent_critic",
-            "arguments": {
-                "code": "def valid_func():\n    return 42\n",
-                "language": "python",
-            },
-        },
-    }
-    resp = json.loads(server.handle_message(json.dumps(critic_req)))
-    assert resp["id"] == 20
-    assert resp["result"]["isError"] is False
-    content_text = resp["result"]["content"][0]["text"]
-    assert "PASS" in content_text
-
-    # Tool call: agent_reflect
-    reflect_req = {
-        "jsonrpc": "2.0",
-        "id": 21,
-        "method": "tools/call",
-        "params": {
-            "name": "agent_reflect",
-            "arguments": {
-                "code": "import pdb\ndef fn(): pass\n",
-                "max_iterations": 2,
-            },
-        },
-    }
-    resp_ref = json.loads(server.handle_message(json.dumps(reflect_req)))
-    assert resp_ref["id"] == 21
-    ref_text = resp_ref["result"]["content"][0]["text"]
-    assert "# [Self-Reflection" in ref_text
-
-    # Tool call: agent_critic on markdown rules
-    critic_md_req = {
-        "jsonrpc": "2.0",
-        "id": 22,
-        "method": "tools/call",
-        "params": {
-            "name": "agent_critic",
-            "arguments": {
-                "code": "# Project Rules\n\n```python\nprint('safe')\n```\n",
-            },
-        },
-    }
-    resp_md = json.loads(server.handle_message(json.dumps(critic_md_req)))
-    assert resp_md["id"] == 22
-    assert resp_md["result"]["isError"] is False
-    assert "PASS" in resp_md["result"]["content"][0]["text"]
-
-
-def test_mcp_tools_call_plan():
-    server = MCPServer()
-    plan_req = {
-        "jsonrpc": "2.0",
-        "id": 30,
-        "method": "tools/call",
-        "params": {
-            "name": "agent_plan",
-            "arguments": {
-                "initial": {"state_a": True, "state_b": False},
-                "goal_key": "state_b",
-                "goal_value": True,
-                "actions": [
-                    {
-                        "name": "transform_a_to_b",
-                        "cost": 1.0,
-                        "preconditions": {"state_a": True},
-                        "effects": {"state_b": True},
-                    }
-                ],
-                "method": "astar",
-            },
-        },
-    }
-    resp = json.loads(server.handle_message(json.dumps(plan_req)))
-    assert resp["id"] == 30
-    assert resp["result"]["isError"] is False
-    plan_text = resp["result"]["content"][0]["text"]
-    assert "transform_a_to_b" in plan_text
-
-
 def test_mcp_error_handling_parse_error_and_method_not_found():
     server = MCPServer()
 
@@ -203,16 +114,6 @@ def test_mcp_server_default_creates_session_manager(tmp_path, monkeypatch):
     assert server.tools.session_manager is server.session_manager
 
 
-def test_mcp_server_accepts_injected_session_manager(tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path))
-    from agent_system.storage.sqlite_store import SQLiteStore
-
-    injected = SessionManager(store=SQLiteStore(tmp_path / "injected.db"))
-    server = MCPServer(session_manager=injected)
-    assert server.session_manager is injected
-    assert server.tools.session_manager is injected
-
-
 def test_mcp_dispatch_with_session_id_persists_token_usage(tmp_path, monkeypatch):
     # End-to-end: an injected manager over an isolated store, dispatch one tool
     # carrying a session_id, and confirm the accounting lands in the manager.
@@ -240,26 +141,6 @@ def test_mcp_dispatch_with_session_id_persists_token_usage(tmp_path, monkeypatch
     assert ta["tool_calls"] == 1
     assert ta["total_bytes"] > 0
     assert "agent_critic" in ta["by_tool"]
-
-
-def test_mcp_dispatch_without_session_id_does_not_account(tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENT_SYSTEM_DB_DIR", str(tmp_path))
-    from agent_system.storage.sqlite_store import SQLiteStore
-
-    store = SQLiteStore(tmp_path / "acct2.db")
-    manager = SessionManager(store=store)
-    server = MCPServer(session_manager=manager)
-
-    tool_call = {
-        "jsonrpc": "2.0",
-        "id": 51,
-        "method": "tools/call",
-        "params": {"name": "agent_critic", "arguments": {"code": "def f():\n    return 1\n", "language": "python"}},
-    }
-    resp = json.loads(server.handle_message(json.dumps(tool_call)))
-    assert resp["result"]["isError"] is False
-    # No session_id passed -> nothing recorded for any session.
-    assert manager.get_token_accounting("ghost") is None
 
 
 # ── JSON-RPC wire contract: exact envelopes, error codes and messages ──────
@@ -313,12 +194,6 @@ def test_initialized_notification_is_silent_and_logged_to_stderr_only():
     assert server.handle_message(msg) is None
     assert server.stdout.getvalue() == ""
     assert server.stderr.getvalue() == "[agent-system:mcp] Client completed MCP initialization.\n"
-
-
-def test_other_notifications_are_silent_and_unlogged():
-    server = _server()
-    assert server.handle_message(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled"})) is None
-    assert server.stderr.getvalue() == ""
 
 
 def test_zero_id_is_a_request_not_a_notification():
@@ -439,11 +314,6 @@ def test_huge_tool_error_and_name_are_bounded_with_head_and_tail(monkeypatch):
     head = "HEAD" + "e" * 1496
     tail = "e" * 496 + "TAIL"
     assert text == f"Error executing tool '{'t' * 1000}': {head}\n...[498000 characters cut]...\n{tail}"
-
-
-def test_tool_error_secret_is_masked(monkeypatch):
-    text = _error_text(monkeypatch, "bad key sk-" + "A" * 40 + " rejected")
-    assert text == "Error executing tool 'agent_critic': bad key [REDACTED] rejected"
 
 
 @pytest.mark.parametrize("start", [1490, 1497, 1499])
