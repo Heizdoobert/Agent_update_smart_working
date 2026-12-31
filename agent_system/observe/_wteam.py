@@ -72,7 +72,7 @@ Your shell is the tool shell. It is locked: it reads the disk and uses the netwo
 file system" is that lock, not a fault: do not look for a way around it.
 To build or test, begin with mktemp -d, clone or copy the project into the folder that it prints and work there. A clone has no \
 uncommitted changes: copy the project if they count. $TMPDIR keeps its files between your commands; read files in $TMPDIR with \
-shell, not with Read.
+shell, not with Read. After a wake or a restart of the shell, $TMPDIR is new and empty.
 Docker, sudo, the keys and logins of the user and private git remotes are closed. If a check needs one of them, report it as not \
 done and say what is missing. The files .env and .mcp.json of the project are hidden too: that git shows them as changed is no \
 finding.

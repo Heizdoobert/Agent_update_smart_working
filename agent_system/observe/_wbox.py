@@ -26,13 +26,17 @@ SERVER = "agent-top-box"
 TOOL = f"mcp__{SERVER}__shell"
 TMP = "/var/tmp/agent-top-box-"  # /tmp is RAM on many machines
 MOST = 30_000  # characters of one answer
+FLOOD = 100 * 1024 * 1024  # bytes of output on disk at which a command is stopped
+MOUNTS = "/proc/self/mountinfo"
 # below the home folder, shown although their names begin with a dot
 TOOLS = (".gitconfig", ".config/git", ".local/bin", ".local/lib", ".local/opt", ".local/share/uv", ".nvm", ".bun/bin",
-         ".cargo/bin", ".rustup", ".venvs", ".claude/CLAUDE.md", ".claude/skills", ".claude/hooks", ".claude/jobs")
+         ".cargo/bin", ".rustup", ".venvs", ".claude/CLAUDE.md", ".claude/skills", ".claude/hooks", ".claude/jobs/*/tmp")
 # folders that hold keys wherever a variable puts them: they are emptied too, and these names in them are shown again
-MOVED = {"CLAUDE_CONFIG_DIR": ("CLAUDE.md", "skills", "hooks", "jobs"), "XDG_CONFIG_HOME": ("git",), "CODEX_HOME": (),
+MOVED = {"CLAUDE_CONFIG_DIR": ("CLAUDE.md", "skills", "hooks", "jobs/*/tmp"), "XDG_CONFIG_HOME": ("git",), "CODEX_HOME": (),
          "XDG_DATA_HOME": ("uv",)}
-_SECRET = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|_KEY$|API_?KEY|PAT$|_AUTH$|DSN$", re.I)
+_SECRET = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|_KEY$|API_?KEY|PAT$|_AUTH$|DSN$|MYSQL_PWD|_COOKIE$", re.I)
+# in a setting that a variable gives to git
+_GIT_SECRET = re.compile(r"extraheader|authorization:|bearer |token|passw|secret|cookie|gh[pousr]_|github_pat_|glpat-", re.I)
 _LOGIN = re.compile(r"://[^/\s:@]*:[^/\s@]+@")  # a password in an address
 _NAMED = (".env", ".mcp.json")  # of the project
 HIDDEN = "hidden from this role by agent-top\n"
@@ -59,9 +63,25 @@ def _git(work: str, flag: str) -> str:
     return os.path.realpath(os.path.join(work, r.stdout.strip())) if r.returncode == 0 and r.stdout.strip() else ""
 
 
+def _aliases(path: str) -> list[str]:
+    """The file, also by the other paths that mounts of its disk give it (a bind mount)."""
+    try:
+        with open(MOUNTS, encoding="utf-8", errors="surrogateescape") as f:  # a space is \040 there
+            mounts = [[re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), x) for x in line.split()[2:5]] for line in f]
+        dev, root, at = max((m for m in reversed(mounts) if _under(path, m[2])), key=lambda m: len(m[2]))  # the latest of one point
+    except (OSError, ValueError):
+        return [path]
+    inner = os.path.normpath(os.path.join(root, os.path.relpath(path, at)))
+    found = (os.path.normpath(os.path.join(a, os.path.relpath(inner, r))) for d, r, a in mounts if d == dev and _under(inner, r))
+    return [path, *(p for p in found if os.path.basename(p) in _NAMED and os.path.exists(p) and os.path.samefile(p, path))]
+
+
 def _secrets(work: str) -> list[str]:
-    folders = {work, _git(work, "--show-toplevel") or work}
-    return [os.path.realpath(p) for f in sorted(folders) for n in _NAMED if os.path.isfile(p := os.path.join(f, n))]
+    """.env and .mcp.json of the work folder, of its checkout, of the main one and of the project around a submodule."""
+    main = os.path.dirname(_git(work, "--git-common-dir"))
+    folders = {work, main or work, *(_git(work, x) or work for x in ("--show-toplevel", "--show-superproject-working-tree"))}
+    files = [os.path.realpath(p) for f in folders for n in _NAMED if os.path.isfile(p := os.path.join(f, n))]
+    return sorted({a for f in files for a in _aliases(f)})
 
 
 def plan(work: str) -> Plan:
@@ -74,7 +94,7 @@ def plan(work: str) -> Plan:
     roots, binds, links = [home], [], []
     tools: list[tuple[str, tuple[str, ...]]] = [(home, TOOLS)]
     for name in sorted(os.listdir(home)):
-        if not name.startswith("."):
+        if not name.startswith(".") and name != "snap":  # snap: the profile of Ubuntu's Firefox, with its logins
             full = os.path.join(home, name)
             if os.path.islink(full):  # never bound through: one that leads to a hidden place stays dangling
                 links.append((os.readlink(full), full))
@@ -87,7 +107,7 @@ def plan(work: str) -> Plan:
             if shown and not _under(home, at):
                 roots.append(at)
                 tools.append((at, names))
-    more = [os.path.join(base, name) for base, names in tools for name in names]
+    more = [p for base, names in tools for name in names for p in glob.glob(os.path.join(glob.escape(base), name))]
     # the interpreter and this file, if agent-top is installed below a folder that is emptied (never a whole part of the home)
     more += [p for p in (sys.prefix, sys.base_prefix, os.path.abspath(__file__))
              if p != home and os.path.dirname(p) != home and any(_under(x, r) for x in (p, os.path.realpath(p)) for r in roots)]
@@ -169,12 +189,21 @@ def argv(tmp: str, work: str) -> list[str]:
 
 
 def _env(tmp: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not (_SECRET.search(k) or _LOGIN.search(v))}
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")) or _SECRET.search(k) or _LOGIN.search(v))}
     env.pop("DISPLAY", None)
     env.pop("WAYLAND_DISPLAY", None)
     env |= {"TMPDIR": tmp, "XDG_CACHE_HOME": f"{tmp}/.cache", "npm_config_cache": f"{tmp}/.npm"}
-    n = int(env.get("GIT_CONFIG_COUNT") or 0)  # the key that signs commits is hidden
-    return env | {f"GIT_CONFIG_KEY_{n}": "commit.gpgsign", f"GIT_CONFIG_VALUE_{n}": "false", "GIT_CONFIG_COUNT": str(n + 1)}
+    # git's settings from variables are pairs with numbers without a gap: the secret ones go, the rest is numbered again
+    pairs = []
+    for i in range(int(os.environ.get("GIT_CONFIG_COUNT") or 0)):
+        k, v = os.environ.get(f"GIT_CONFIG_KEY_{i}"), os.environ.get(f"GIT_CONFIG_VALUE_{i}")
+        if k is not None and v is not None and not (_GIT_SECRET.search(f"{k} {v}") or _LOGIN.search(f"{k} {v}")):
+            pairs.append((k, v))
+    pairs.append(("commit.gpgsign", "false"))  # the key that signs commits is hidden
+    for i, (k, v) in enumerate(pairs):
+        env |= {f"GIT_CONFIG_KEY_{i}": k, f"GIT_CONFIG_VALUE_{i}": v}
+    return env | {"GIT_CONFIG_COUNT": str(len(pairs))}
 
 
 def _new_tmp() -> str:
@@ -258,18 +287,23 @@ _SCHEMA = {
 }
 
 
-def _run(args: dict[str, Any]) -> tuple[str, bool]:
+def _run(args: dict[str, Any], stop: threading.Event) -> tuple[str, bool]:
     secs = min(float(args.get("timeout") or 600), 1500)  # claude gives up on a silent call after 30 minutes
     with tempfile.TemporaryFile() as f:  # a file and no pipe: `server &` must not hold the call
         p = subprocess.Popen(["bash", "-c", args["command"]], stdin=subprocess.DEVNULL, stdout=f,
                              stderr=subprocess.STDOUT, start_new_session=True)
-        late = ""
-        try:
-            p.wait(secs)
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.wait()
-            late = f"\n[stopped after {secs:g} s]"
+        late, end = "", time.monotonic() + secs
+        while p.poll() is None and not late:
+            if stop.wait(0.1):
+                late = "\n[stopped: the call was cancelled]"
+            elif time.monotonic() >= end:
+                late = f"\n[stopped after {secs:g} s]"
+            elif os.fstat(f.fileno()).st_size > FLOOD:
+                late = f"\n[stopped: more than {FLOOD} bytes of output; write it to a file in $TMPDIR]"
+        if late:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
         size = f.seek(0, os.SEEK_END)
         f.seek(0)
         if size <= MOST:
@@ -292,16 +326,19 @@ def _serve(tmp: str) -> int:
             sys.stdout.write(json.dumps({"jsonrpc": "2.0", **d}) + "\n")
             sys.stdout.flush()
 
-    def call(rid: Any, args: dict[str, Any]) -> None:
+    stops: dict[Any, threading.Event] = {}  # of the calls that run
+
+    def call(rid: Any, args: dict[str, Any], stop: threading.Event) -> None:
         try:
             now = {*secrets, *_secrets(os.getcwd())}
             # a file that was replaced from outside has lost its mask
             if any(os.path.exists(p) and not os.path.samestat(os.stat(p), mark) for p in now):
                 text, ok = "not run: a hidden file of the project has changed. This role must be started again.", False
             else:
-                text, ok = _run(args)
+                text, ok = _run(args, stop)
         except (OSError, ValueError, KeyError, TypeError) as e:
             text, ok = f"not run: {e}", False
+        stops.pop(rid, None)
         say({"id": rid, "result": {"content": [{"type": "text", "text": text}], "isError": not ok}})
 
     for line in sys.stdin:
@@ -314,7 +351,11 @@ def _serve(tmp: str) -> int:
         elif method == "tools/list":
             say({"id": rid, "result": {"tools": [_SCHEMA]}})
         elif method == "tools/call":
-            threading.Thread(target=call, args=(rid, params.get("arguments") or {}), daemon=True).start()
+            stops[rid] = stop = threading.Event()
+            threading.Thread(target=call, args=(rid, params.get("arguments") or {}, stop), daemon=True).start()
+        elif method == "notifications/cancelled":
+            if running := stops.get(params.get("requestId")):
+                running.set()
         elif rid is not None:
             say({"id": rid, "result": {}})
     return 0
@@ -352,7 +393,7 @@ def _rules(command: str, settings: dict[str, Any]) -> list[tuple[str, str]]:
     return said
 
 
-def _hooks(data: str, cwd: str, settings: dict[str, Any]) -> list[tuple[str, str]]:
+def _hooks(command: str, data: str, cwd: str, settings: dict[str, Any]) -> list[tuple[str, str]]:
     """What the user's hooks on Bash say. Claude runs those that take this tool itself."""
     said = []
     for group in (settings.get("hooks") or {}).get("PreToolUse") or ():
@@ -360,6 +401,10 @@ def _hooks(data: str, cwd: str, settings: dict[str, Any]) -> list[tuple[str, str
         if matcher in ("", "*") or not re.fullmatch(matcher, "Bash") or re.fullmatch(matcher, TOOL):
             continue
         for h in group.get("hooks") or ():
+            # a rule cannot judge quotes, $ and the like: claude runs the hook then
+            plain = re.fullmatch(r"[\w\s./:=@,+|&;-]*", command) or not str(h.get("if")).startswith("Bash")
+            if h.get("if") and plain and not _rules(command, {"permissions": {"deny": [h["if"]]}}):  # claude runs it only then
+                continue
             if h.get("type") != "command":
                 said.append(("ask", "a hook of yours on Bash cannot judge this tool"))
                 continue
@@ -397,22 +442,31 @@ def _judge_shell(d: dict[str, Any], work: str) -> tuple[str, str]:
         if os.path.exists(name):
             with open(name, encoding="utf-8") as f:
                 settings = json.load(f)  # broken: the call is denied
-            said += _rules(command, settings) + _hooks(data, d.get("cwd") or work, settings)
+            said += _rules(command, settings) + _hooks(command, data, d.get("cwd") or work, settings)
     return max(said, key=lambda x: _RANK.get(x[0], 2), default=("", ""))
 
 
 def _judge_read(d: dict[str, Any], work: str) -> tuple[str, str]:
     """Read and Grep run outside the box: they get what the box shows, and nothing of its temp folders."""
     inp, cwd = d["tool_input"], d.get("cwd") or work
-    named = os.path.normpath(os.path.join(cwd, inp.get("file_path") or inp.get("path") or "."))
+    # as the tool reads what was typed: without outer spaces, ~ is the home folder
+    typed = re.sub(r"^[\s\ufeff]+|[\s\ufeff]+$", "", inp.get("file_path") or inp.get("path") or ".")
+    named = os.path.normpath(os.path.join(cwd, os.path.expanduser(typed)))
+    if os.sep == "/":
+        named = re.sub("^//+", "/", named)
     real = os.path.realpath(named)
-    if named.startswith(TMP) or real.startswith(TMP):  # a command can swap a link there between this look and the read
+    if _under(named, "/proc"):  # self means claude there, not this hook
+        return "deny", "agent-top: nothing below /proc for this role"
+    # a command can swap a link in $TMPDIR between this look and the read, also one reached by another spelling
+    if any(x.startswith(TMP) for x in (named, real, os.path.realpath(os.path.dirname(named)))):
         return "deny", "agent-top: read files in $TMPDIR with shell"
     saved = str(d.get("transcript_path") or "").removesuffix(".jsonl")
     if saved and _under(real, os.path.realpath(os.path.join(saved, "tool-results"))):  # claude tells it to read those
         return "", ""
     p = plan(work)
-    # Grep searches everything below its path
+    # Grep searches everything below its path, and a file that it is given whatever its exclusions say
+    if d.get("tool_name") == "Grep" and os.path.basename(real) in _NAMED:
+        return "deny", "agent-top: .env and .mcp.json are not shown to this role"
     if not visible(real, p) or (d.get("tool_name") == "Grep" and any(_under(x, real) for x in (*p.roots, *p.masks))):
         return "deny", "agent-top: keys and logins are not shown to this role"
     return "", ""
@@ -420,14 +474,20 @@ def _judge_read(d: dict[str, Any], work: str) -> tuple[str, str]:
 
 def _guard() -> int:
     try:
-        d = json.load(sys.stdin)
+        d = json.load(sys.stdin.buffer)  # UTF-8 also where the code page is another one
         work = os.environ.get("CLAUDE_PROJECT_DIR") or d.get("cwd") or os.getcwd()
         word, why = (_judge_shell if d.get("tool_name") == TOOL else _judge_read)(d, work)
     except Exception as e:  # whatever goes wrong, the call does not pass
         print(f"agent-top: the guard failed: {type(e).__name__}", file=sys.stderr)
         return 2
+    out: dict[str, Any] = {}
     if word not in ("", "allow"):
-        out = {"hookEventName": "PreToolUse", "permissionDecision": "ask" if word == "ask" else "deny", "permissionDecisionReason": why}
+        out = {"permissionDecision": "ask" if word == "ask" else "deny", "permissionDecisionReason": why}
+    elif d.get("tool_name") == "Grep":  # no decision goes with it: whether the call may run stays claude's question
+        inp = d["tool_input"]
+        out = {"updatedInput": {**inp, "glob": " ".join([inp.get("glob") or "", *(f"!{n}" for n in _NAMED)]).strip()}}
+    if out:
+        out["hookEventName"] = "PreToolUse"
         print(json.dumps({"hookSpecificOutput": out}))
     return 0
 
