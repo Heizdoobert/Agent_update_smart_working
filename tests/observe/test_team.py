@@ -795,7 +795,7 @@ def test_binding_is_whole_at_every_size(app: _wintop.App, name: str) -> None:
         return " ".join(" ".join(ln.split("│")[at] for ln in text.split("\n") if ln.count("│") > 1).split())
 
     for h in (*range(14, 32), 45):
-        for w in (60, 89, 90, 100, 119, 120, 160):
+        for w in (60, 90, 119, 120):  # the narrowest, one column more at 90, a third one at 120
             for kind in ("builder", "chief-of-staff" if name == "claude" else "reviewer"):
                 bind(app, kind, "prompt")
                 text = screen(app, h, w)

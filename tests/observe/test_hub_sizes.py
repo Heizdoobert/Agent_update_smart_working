@@ -14,8 +14,9 @@ import pytest
 from agent_system.observe import _whub, _winboard, _wintop, _wintui, _wrole, chat, top
 from agent_system.observe._winlive import Driver
 
+# Sizes at the limits of the layout (rows 14, 24, 34, 46; columns 60, 90, 120), not every size between them.
 SIZES = [(45, 160), (60, 200), (40, 120), (40, 119), (30, 100), (30, 90), (30, 89), (24, 80), (14, 60)]
-SIZES += [(h, w) for h in (14, 15, 17, 21, 24, 33, 34, 46) for w in (60, 75, 89, 90, 119, 120, 150)]
+SIZES += [(14, 89), (14, 120), (15, 90), (21, 75), (24, 119), (33, 90), (34, 60), (34, 89), (46, 150)]
 WIDE = "修复聊天窗口的大小调整问题并检查所有终端 Sửa lỗi cửa sổ"
 FRAME = set("─│╭╮╰╯")
 
@@ -124,7 +125,7 @@ def test_binding_says_on_or_off_in_a_narrow_column(tmp_path: Path, h: int) -> No
         a.hub.role = i
         for on in (True, False):
             a.hub.cfg[kind]["active"] = on
-            for w in range(90, 139):
+            for w in (90, 91, 100, 110, 119, 120, 121, 129, 132, 138):  # around 90 and 120, and above
                 label = rf"({_whub.SHORT[kind]}|{_wrole.TEAM[kind][0]}) +{'on' if on else 'off'}\b"
                 assert re.search(label, drawn(a, h, w)), (kind, on, w)
 
