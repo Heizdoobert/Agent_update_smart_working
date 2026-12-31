@@ -164,6 +164,18 @@ while True:
         message("assistant", [{"type": "text", "text": "DELTA"}], agent="fg", tu="a1", mid="d")
         ended("fg", "failed")
         result()
+    elif word.startswith("The"):  # the relay prompt of agent-top: one SendMessage for it, or none
+        to, said = text.split('with to "')[1].split('"')[0], text.split("<message>\n")[1].split("\n</message>")[0]
+        if "hold me" in said:
+            continue  # the test says what the CLI says next
+        if "deny me" in said:
+            use("m1", "SendMessage", {"to": to, "message": said})
+            done("m1", "Permission for this action was denied by the Claude Code auto mode classifier. "
+                 "Reason: [Auto-Mode Bypass]. If you have other tasks, go on. token=sk-ant-" + "a" * 40, True)
+        elif "pass on" in said:
+            use("m" + to, "SendMessage", {"to": to, "message": said})
+            done("m" + to, '{"success": true}')
+        result()
     elif word == "notified":
         result("old", origin={"kind": (text.split() + ["task-notification"])[1]}, queued_turn_count=0)
         out(**echo)
@@ -942,3 +954,174 @@ def test_a_role_goes_along_into_a_resumed_session_and_its_own_window(conv: _winl
     conv.sid, conv.extra, conv.duty = "S1", role, _winlive.Duty("reviewer", "t", False, True)
     assert _wclaude.Claude().launch("S1")[-2:] == ["--resume", "S1"] and be.extra(conv) == role
     assert be.own_window(conv, "") == ["claude", "--resume", "S1", *role]
+
+
+def relay(conv: _winlive.Live, key: str, text: str) -> _winlive.Kid:
+    kid = conv.kid(key, role="r", desc=key)
+    assert conv.tell(kid, text)
+    return kid
+
+
+def notes(kid: _winlive.Kid) -> str:
+    return "\n".join(i.text for i in kid.items if i.kind == "note")
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("deny me", "auto mode blocked it ([Auto-Mode Bypass]). Nothing was sent."),
+        ("keep it", "claude #1 ended its turn without sending it. Nothing was sent."),
+    ],
+)
+def test_a_message_that_did_not_arrive_is_said_where_it_was_typed(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str, why: str
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    turn(conv, "stream")
+    conv.team = True
+    kid = relay(conv, "a1", text)
+    pump(conv, lambda: idle(conv))
+    assert f"NOT DELIVERED: {why} If you still want it, tell the Chief of Staff in its own chat" in notes(kid)
+    assert conv.relay_news.startswith("NOT DELIVERED to r: a1") and why in conv.relay_news
+    assert not conv.relays and not list((tmp_path / "cfg" / "agent-top" / "relays").iterdir())
+
+
+def test_open_relays_of_the_same_text_are_not_mixed_up(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    turn(conv, "stream")
+    conv.egg = ("claude", "haiku")
+    one, two = conv.kid("a1", role="r", desc="one"), relay(conv, "a2", "pass on")
+    assert conv.tell(one, "pass on") and [r.kid.key for r in conv.relays] == ["a2", "a1"]
+    pump(conv, lambda: idle(conv) and not conv.relays)
+    assert "delivered: claude #1 sent it" in notes(one) and "delivered: claude #1 sent it" in notes(two)
+    assert not conv.relay_news and not any(k.startswith("egg:") for k in conv.kids)  # his hook leaves those calls
+
+
+def held(conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> _winlive.Kid:
+    """A relay whose turn goes on: the parent has the prompt and has not called yet."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    turn(conv, "stream")
+    kid = relay(conv, "a1", text)
+    pump(conv, lambda: not conv.mem.get("sent"))
+    return kid
+
+
+def said(conv: _winlive.Live, tid: str, message: str, refused: bool | None = False) -> None:
+    """The parent calls SendMessage; `refused` None = no result comes."""
+    inp = {"to": "a1", "message": message}
+    use = {"type": "tool_use", "id": tid, "name": "SendMessage", "input": inp}
+    conv.backend.read(conv, {"type": "assistant", "message": {"id": tid, "content": [use]}})
+    if refused is None:
+        return
+    back = "auto mode cannot determine the safety of SendMessage right now." if refused else '{"success": true}'
+    result = {"type": "tool_result", "tool_use_id": tid, "content": back, "is_error": refused}
+    conv.backend.read(conv, {"type": "user", "message": {"content": [result]}})
+
+
+def over(conv: _winlive.Live) -> None:
+    conv.backend.read(conv, {"type": "result", "subtype": "success", "is_error": False, "session_id": "S1", "result": "ok"})
+
+
+def test_a_second_call_that_works_takes_the_notice_back(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    said(conv, "c1", "hold me", None)
+    assert _wteam.relay_taken("S1", "a1", "hold me")  # as the hook does for the first call
+    result = {"type": "tool_result", "tool_use_id": "c1", "content": "try again", "is_error": True}
+    conv.backend.read(conv, {"type": "user", "message": {"content": [result]}})
+    assert "NOT DELIVERED" in notes(kid)
+    assert _wteam.relay_taken("S1", "a1", "hold me")  # the second one goes unchanged too
+    said(conv, "c2", "hold me")
+    over(conv)
+    assert "delivered: claude #1 sent it at the second try: do not send it again" in notes(kid)
+    assert conv.relay_news.startswith("DELIVERED to r: a1 after all") and not conv.relays
+
+
+@pytest.mark.parametrize(
+    ("refused", "head"), [(False, "CHANGED ON THE WAY"), (True, "NOT DELIVERED: auto mode blocked it"), (None, "NOT CONFIRMED")]
+)
+def test_a_changed_text_is_reported_by_what_became_of_it(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, refused: bool | None, head: str
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    said(conv, "c1", '"hold me"', refused)
+    over(conv)
+    assert head in notes(kid) and conv.relay_news.startswith(head.split(":")[0]) and not conv.relays
+    assert ("NOT DELIVERED" in notes(kid)) == (refused is True) and ('\n"hold me"' in notes(kid)) == (refused is False)
+
+
+def test_the_same_text_typed_again_after_a_denial_is_not_reported_lost(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    said(conv, "c1", "hold me", True)
+    assert "NOT DELIVERED" in notes(kid)
+    conv.relay_news = ""  # as the status line takes it
+    assert conv.tell(kid, "hold me")
+    pump(conv, lambda: not conv.mem.get("sent"))
+    said(conv, "c2", "hold me")
+    over(conv)
+    assert notes(kid).split("\n")[-1].startswith("delivered: claude #1 sent it")
+    assert "NOT DELIVERED" not in conv.relay_news and not conv.relays
+
+
+def test_two_messages_merged_into_one_call_are_not_reported_lost(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    assert conv.tell(kid, "hold me too")
+    pump(conv, lambda: not conv.mem.get("sent"))
+    said(conv, "c1", "hold me, and hold me too")
+    over(conv)
+    assert notes(kid).count("CHANGED ON THE WAY") == 2 and "Nothing was sent" not in notes(kid)
+    assert not conv.relays
+
+
+def test_a_process_that_ends_during_the_call_leaves_it_open(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    said(conv, "c1", "hold me", None)
+    assert conv.proc
+    conv.proc.kill()
+    pump(conv, lambda: conv.proc is None)
+    assert "NOT CONFIRMED: the process of claude #1 ended before the call was answered" in notes(kid)
+    assert "NOT DELIVERED" not in notes(kid)
+
+
+def test_of_the_same_text_twice_the_one_that_was_not_taken_back_stays(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    assert conv.tell(kid, "hold me")
+    assert len(conv.relays) == 2
+    conv.taken_back(conv.relays[1].prompt)
+    assert len(conv.relays) == 1 and notes(kid).count("taken back") == 1
+    assert _wteam.relay_taken("S1", "a1", "hold me")  # the other one still has its mark
+
+
+def test_the_same_text_twice_keeps_a_mark_for_the_second_call(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    assert conv.tell(kid, "hold me")
+    pump(conv, lambda: not conv.mem.get("sent"))
+    Path(conv.relays[1].mark).unlink()  # the hook takes any of the two for the first call
+    said(conv, "c1", "hold me")
+    assert _wteam.relay_taken("S1", "a1", "hold me")
+    said(conv, "c2", "hold me")
+    assert not conv.relays and notes(kid).count("delivered: claude #1 sent it") == 2
+
+
+def test_a_prompt_that_the_cli_gives_back_is_reported(
+    conv: _winlive.Live, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kid = held(conv, monkeypatch, tmp_path, "hold me")
+    conv.mem["sent"] = {"u1": conv.relays[0].prompt}  # as if the CLI had not taken it yet
+    back = {"subtype": "success", "request_id": "r9", "response": {"cancelled": True}}
+    conv.mem["cancels"] = {"r9": "u1"}
+    conv.backend.read(conv, {"type": "control_response", "response": back})
+    assert "it was taken back before claude #1 got it" in notes(kid) and not conv.relays

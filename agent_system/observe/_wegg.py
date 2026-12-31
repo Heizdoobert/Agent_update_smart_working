@@ -1,5 +1,7 @@
 """Dr. Eggbot goes first: he prepares every job before a role of the team or another sub-agent gets it.
 
+A message that the user typed to a sub-agent is not such a job: he leaves it as it is.
+
 For what a claude session of agent-top hands out this runs as a hook of claude (`PreToolUse`, `_wteam.egg_hook`), so it does not
 depend on what the model does. It decides nothing about permissions. For a role that the user started alone, `_winlive.Live`
 runs it before it sends the message. The role gets the request word for word, and below it what Dr. Eggbot wrote, as the
@@ -179,6 +181,11 @@ def main(mode: str = "") -> int:
     if follow and inp.get("to") == "main":  # a sub-agent reports
         return 0
     if role == "eggbot" or not isinstance(inp.get(field), str):  # he does not prepare himself
+        return 0
+    # the words of the user, which agent-top asked the main agent to pass on: they go as they are. The call cannot claim that
+    # itself: agent-top left a file for this session, this recipient and this text
+    sid, to = str(d.get("session_id")), str(inp.get("to"))
+    if follow and not d.get("agent_id") and _wteam.relay_taken(sid, to, inp[field]):
         return 0
     if mode and not _wteam.egg(_wteam.read()[0]):  # he is off; only the results are still kept
         return 0

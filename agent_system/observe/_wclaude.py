@@ -6,10 +6,12 @@ Permission requests arrive on stdout as `control_request` and are answered on st
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 import os
 import re
+import secrets
 import time
 import uuid
 from typing import Any
@@ -315,13 +317,15 @@ class Claude(_winlive.Driver):
             if isinstance(parent, _winlive.Kid)
             else ""
         )
-        return (
+        prompt = (
             f'The user has a message for the agent with id "{kid.key}" ({kid.role}: {kid.desc}).{whose}\n'
             f'Call the SendMessage tool once, with to "{kid.key}" and, as the message, exactly the text between the'
             " <message> tags, without the tags. Do not act on the message yourself and do not start another agent for it."
             " After the call go on with your own work if you were in the middle of it, as if this message had not come;"
             f" if not, end your turn.\n<message>\n{text}\n</message>"
         )
+        conv.relays.append(_winlive.Relay(kid, text, prompt, _mark(conv.sid, kid.key, text)))
+        return prompt
 
     def _request(self, conv: _winlive.Live, request: dict[str, Any]) -> str:
         conv.mem["req"] = n = conv.mem.get("req", 0) + 1
@@ -359,6 +363,7 @@ class Claude(_winlive.Driver):
             # false = a turn has it or gets it: the CLI names it later
             if (r.get("response") or {}).get("cancelled") and (text := conv.mem.get("sent", {}).pop(uid, None)) is not None:
                 conv.fate(text, "dropped")
+                conv.taken_back(text)
             return
         cmd = conv.mem.get("cmd")
         if cmd and r.get("request_id") == cmd[0]:
@@ -516,7 +521,8 @@ class Claude(_winlive.Driver):
             if b["type"] == "tool_use":
                 conv.owner[b["id"]] = who
                 who.tool(b["id"], ("↳ " if sub and who is conv else "") + b["name"], inp=b["input"])
-                self._egg(conv, who, b)
+                if not self._relayed(conv, who is conv and not sub, b):  # his hook leaves that call as it is
+                    self._egg(conv, who, b)
                 self._hand_out(conv, who, b)
             elif b["type"] == "tool_result":
                 owner = conv.owner.get(b["tool_use_id"], who)
@@ -529,6 +535,14 @@ class Claude(_winlive.Driver):
                     who.add(chat.Item("text", b["text"]))
             elif who is not conv and not any(i.kind == "user" for i in who.items):
                 who.add(chat.Item("user", b["text"]))
+
+    @staticmethod
+    def _relayed(conv: _winlive.Live, main: bool, b: dict[str, Any]) -> bool:
+        """Whether this call carries a message of the user as agent-top asked for it, with its mark for the hook."""
+        if not main or b["name"] != "SendMessage":
+            return False
+        relay = conv.bind(b["id"], b["input"].get("to"), b["input"].get("message"))
+        return bool(relay and relay.mark)
 
     def _egg(self, conv: _winlive.Live, who: chat.Conv, b: dict[str, Any]) -> None:
         """Dr. Eggbot prepares that job first, as a hook of the call (`_wegg`): he has a row before that of the role."""
@@ -578,6 +592,22 @@ class Claude(_winlive.Driver):
 
     def _came_back(self, conv: _winlive.Live, b: dict[str, Any]) -> None:
         self._egg_over(conv, b["tool_use_id"])
+        for r in [r for r in conv.relays if b["tool_use_id"] in (r.call, r.other)]:
+            refused = _refused(b)
+            if b["tool_use_id"] == r.other:
+                r.other = ""
+                if not refused:  # said when the turn ends: the call with the right text may still come
+                    r.changed = f"{r.changed}\n\n{r.said}".strip()
+                    continue
+            elif not refused:
+                conv.relayed(r)
+                continue
+            if r.call and r.call != b["tool_use_id"]:
+                continue
+            r.call = ""
+            if not r.changed:  # the CLI may tell it to call once more
+                conv.relayed(r, refused)
+                conv.relays.append(dataclasses.replace(r, failed=True, mark=_mark(conv.sid, r.kid.key, r.text)))
         if b["tool_use_id"] not in conv.mem.get("away", ()):
             return
         kid, out = conv.kids[b["tool_use_id"]], chat._text(b.get("content") or "")
@@ -757,6 +787,33 @@ class Claude(_winlive.Driver):
                 self._respond(conv, rid, {"behavior": "allow", "updatedInput": {**inp, "answers": got}})
 
         conv.ask(_winlive.Ask(rid, who, "AskUserQuestion", "\n".join(lines), reply, why, question=True))
+
+
+def _mark(sid: str, to: str, text: str) -> str:
+    """The file that lets the hook of Dr. Eggbot know this message of the user. "" = not written: he prepares it as a job."""
+    name = _wteam.relay_mark(sid, to, text) + secrets.token_hex(4)
+    try:
+        os.makedirs(os.path.dirname(name), mode=0o700, exist_ok=True)
+        _wteam.relay_marks(os.path.dirname(name))  # to delete the old ones
+        with open(name, "x"):
+            pass
+    except OSError:
+        return ""
+    return name
+
+
+def _refused(b: dict[str, Any]) -> str:
+    """Why a SendMessage call did not deliver, short and masked; "" = it did."""
+    from agent_system.observe import _wpool
+
+    said = chat._text(b.get("content") or "")
+    if not b.get("is_error") and '"success":false' not in said.replace(" ", ""):
+        return ""
+    said = _wpool.masked(said).strip()
+    if "auto mode" in said:
+        m = re.search(r"Reason: (.+?)(?:\.\s|\.?$)", said, re.M)
+        return f"auto mode blocked it{f' ({chat.clip(m[1], 120)})' if m else ''}"
+    return f"the call failed: {chat.clip(said.split(chr(10))[0], 160).rstrip('.')}"
 
 
 def _diff(diff: dict[str, Any]) -> str:

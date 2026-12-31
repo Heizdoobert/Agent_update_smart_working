@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -332,3 +333,30 @@ def test_claude_as_one_run() -> None:
     assert _wclaude.worked(raw, "", False) == ("hi", "claude-opus-5-6", "$0.0500") and _wclaude.worked("", "", False)[0] == ""
     many = json.dumps([{"type": "system"}, {"type": "result", **json.loads(raw)}])  # `verbose` is on for this user
     assert _wclaude.worked(many, "", False) == _wclaude.worked(raw, "", False) and _wclaude.worked("[]", "", False)[0] == ""
+
+
+def test_a_message_that_agent_top_relays_goes_as_it_is(monkeypatch: Any, capsys: Any) -> None:
+    monkeypatch.setattr(_wteamrun, "run", lambda *a: ("Check line 5.", True))
+
+    def call(message: str, **more: Any) -> dict[str, Any]:
+        raw = {"tool_name": "SendMessage", "tool_use_id": "t1", "session_id": "S1", "tool_input": {"to": "a1", "message": message}}
+        monkeypatch.setattr(_wegg.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(raw | more).encode())))
+        assert _wegg.main() == 0
+        out = capsys.readouterr().out
+        return json.loads(out) if out else {}
+
+    assert call("why no answer")  # the agent's own message
+    mark = Path(_wclaude._mark("S1", "a1", "why no answer"))
+    assert call("why no answer, at once")  # altered
+    assert call("why no answer", session_id="S2") and call("why no answer", agent_id="a2")  # not the call that was asked for
+    assert call("why no answer") == {} and not mark.exists()
+    assert call("why no answer")  # once for each time the user typed it
+
+
+def test_a_mark_older_than_a_day_is_not_accepted() -> None:
+    old = Path(_wclaude._mark("S1", "a1", "old words"))
+    os.utime(old, (1, 1))
+    assert not _wteam.relay_taken("S1", "a1", "old words") and not old.exists()
+    old = Path(_wclaude._mark("S1", "a1", "old words"))
+    os.utime(old, (1, 1))
+    assert Path(_wclaude._mark("S1", "a2", "new words")).exists() and not old.exists()
