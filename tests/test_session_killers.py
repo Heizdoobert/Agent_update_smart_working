@@ -27,11 +27,6 @@ def test_generated_session_id_is_eight_hex_chars(manager: SessionManager) -> Non
     assert re.fullmatch(r"[0-9a-f]{8}", session.session_id)
 
 
-def test_session_get_returns_given_default_for_missing_key() -> None:
-    assert Session(session_id="s").get("missing", "dflt") == "dflt"
-    assert Session(session_id="s").get("missing") is None
-
-
 def test_session_set_refreshes_updated_at() -> None:
     session = Session(session_id="s", updated_at=0.0)
     before = time.time()

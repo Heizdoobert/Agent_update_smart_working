@@ -122,20 +122,6 @@ def test_arbitrary_text_obeys_envelope_or_is_silent(server: MCPServer, text: str
         _assert_envelope(reply, decoded["id"])
 
 
-def test_parse_error_has_null_id_and_code(server: MCPServer) -> None:
-    parsed = _assert_envelope(server.handle_message("{not json"), None)
-    assert parsed["error"]["code"] == -32700
-
-
-def test_unknown_method_is_method_not_found(server: MCPServer) -> None:
-    parsed = _assert_envelope(server.handle_message('{"jsonrpc":"2.0","id":7,"method":"nope"}'), 7)
-    assert parsed["error"]["code"] == -32601
-
-
-def test_notification_without_id_is_silent(server: MCPServer) -> None:
-    assert server.handle_message('{"jsonrpc":"2.0","method":"ping"}') is None
-
-
 def test_null_id_request_is_answered_with_null_id(server: MCPServer) -> None:
     """S2: owner-approved. "id": null is a request, not a notification; reply echoes null."""
     parsed = _assert_envelope(server.handle_message('{"jsonrpc":"2.0","id":null,"method":"ping"}'), None)

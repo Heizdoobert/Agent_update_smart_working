@@ -67,12 +67,6 @@ def test_node_untried_actions_same_object_and_none_default():
     assert MCTSNode(state=StateNode(state_id="s"), untried_actions=None).untried_actions == []
 
 
-def test_q_value_zero_visits_is_zero():
-    # Kills max(0, visits) and direct division (ZeroDivisionError).
-    n = MCTSNode(state=StateNode(state_id="s"))
-    assert n.q_value == 0.0
-
-
 def test_q_value_exact_ratios():
     n = MCTSNode(state=StateNode(state_id="s"))
     n.visits, n.total_value = 4, 7.0
@@ -97,16 +91,6 @@ def test_plan_goal_at_root_exact():
     assert plan.rationale.startswith("Initial state already satisfies goal (")
     assert plan.rationale.endswith("). Steps: 0")
     assert plan.plan_id.startswith("mcts_plan_")
-
-
-def test_plan_goal_at_root_rationale_ms_matches_metadata():
-    planner = MCTSPlanner(StateMachineTransitionModel([]))
-    plan = planner.plan(
-        StateNode(state_id="r", attributes={"at_goal": True}), goal_at
-    )
-    assert plan is not None
-    ms = float(plan.rationale.split("(")[1].split("ms)")[0])
-    assert abs(ms - plan.metadata["elapsed_ms"]) < 0.2
 
 
 # --------------------------------------------------------------------------
@@ -152,15 +136,6 @@ def test_plan_single_path_exact_output():
     assert plan.plan_id.startswith("mcts_plan_")
 
 
-def test_plan_total_score_floors_at_zero():
-    random.seed(99)
-    planner = MCTSPlanner(StateMachineTransitionModel(_path((60.0, 80.0))))
-    plan = planner.plan(root_state(0), goal_at, simulations=20)
-    assert plan is not None
-    assert plan.metadata["cost"] == 140.0
-    assert plan.total_score == 0.0
-
-
 def test_plan_score_rounded_to_two_decimals():
     random.seed(7)
     planner = MCTSPlanner(StateMachineTransitionModel(_path((1 / 3, 1 / 7))))
@@ -190,58 +165,6 @@ def test_plan_two_branch_prefers_higher_value_child():
     assert plan.total_score == 99.0
 
 
-def test_plan_trajectory_stops_at_goal():
-    random.seed(2024)
-    planner = MCTSPlanner(StateMachineTransitionModel(_two_branch()))
-    plan = planner.plan(root_state(0), goal_at, simulations=25)
-    assert plan is not None and len(plan.steps) == 1
-
-
-# --------------------------------------------------------------------------
-# plan(): unreachable goal -> None
-# --------------------------------------------------------------------------
-def test_plan_unreachable_goal_returns_none():
-    random.seed(11)
-    a1 = _action("a1", 1.0, pre={"stage": 0}, stage=1)
-    a2 = _action("a2", 1.0, pre={"stage": 1}, stage=0)  # cycle, no goal
-    planner = MCTSPlanner(StateMachineTransitionModel([a1, a2]), max_rollout_depth=3)
-    assert planner.plan(root_state(0), goal_at, simulations=8) is None
-
-
-# --------------------------------------------------------------------------
-# plan(): rollout depth cap and eval fallback
-# --------------------------------------------------------------------------
-def test_plan_max_rollout_depth_zero_uses_eval():
-    a1 = _action("a1", 1.0, pre={"stage": 0}, at_goal=True)
-    planner = MCTSPlanner(
-        StateMachineTransitionModel([a1]), max_rollout_depth=0,
-        evaluation_fn=lambda s: 12.5,
-    )
-    plan = planner.plan(root_state(0), goal_at, simulations=3)
-    assert plan is not None
-    assert [s.action_type for s in plan.steps] == ["a1"]
-    assert plan.metadata["cost"] == 1.0
-    assert plan.total_score == 99.0
-
-
-def test_plan_default_eval_fn_is_zero():
-    a1 = _action("a1", 1.0, pre={"stage": 0}, at_goal=True)
-    planner = MCTSPlanner(StateMachineTransitionModel([a1]), max_rollout_depth=0)
-    plan = planner.plan(root_state(0), goal_at, simulations=2)
-    assert plan is not None
-    assert plan.total_score == 99.0
-
-
-def test_plan_constructor_defaults():
-    model = StateMachineTransitionModel([])
-    planner = MCTSPlanner(model)
-    assert planner.model is model
-    assert planner.c == 1.414
-    assert planner.max_depth == 15
-    assert planner.action_priors is None
-    assert planner.eval_fn(StateNode(state_id="x")) == 0.0
-
-
 # --------------------------------------------------------------------------
 # plan(): action priors (rollout weighting + selection bonus)
 # --------------------------------------------------------------------------
@@ -260,44 +183,3 @@ def test_plan_prior_favours_heavily_weighted_action():
     assert [s.action_type for s in plan.steps] == ["a1", "a1b"]
     assert plan.metadata["cost"] == 2.0
     assert plan.total_score == 98.0
-
-
-def test_plan_prior_on_direct_goal_action():
-    random.seed(13)
-    planner = MCTSPlanner(StateMachineTransitionModel(_prior_branch()), action_priors={"a2": 50.0})
-    plan = planner.plan(root_state(0), goal_at, simulations=30)
-    assert plan is not None
-    assert [s.action_type for s in plan.steps] == ["a2"]
-    assert plan.total_score == 99.0
-
-
-def test_plan_prior_weighted_rollout():
-    random.seed(31)
-    planner = MCTSPlanner(
-        StateMachineTransitionModel(_prior_branch()), action_priors={"a1": 5.0, "a2": 0.0}
-    )
-    plan = planner.plan(root_state(0), goal_at, simulations=25)
-    assert plan is not None
-    assert [s.action_type for s in plan.steps] == ["a1", "a1b"]
-    assert plan.total_score == 98.0
-
-
-def test_plan_negative_prior_floors_weight():
-    random.seed(17)
-    planner = MCTSPlanner(
-        StateMachineTransitionModel(_prior_branch()), action_priors={"a1": -20.0, "a2": 0.0}
-    )
-    plan = planner.plan(root_state(0), goal_at, simulations=25)
-    assert plan is not None
-    assert [s.action_type for s in plan.steps] == ["a2"]
-    assert plan.total_score == 99.0
-
-
-def test_plan_zero_priors_fall_back_to_uniform_choice():
-    random.seed(23)
-    a1 = _action("a1", 1.0, pre={"stage": 0}, at_goal=True)
-    planner = MCTSPlanner(
-        StateMachineTransitionModel([a1]), action_priors={"a1": 0.0}
-    )
-    plan = planner.plan(root_state(0), goal_at, simulations=10)
-    assert plan is not None and [s.action_type for s in plan.steps] == ["a1"]

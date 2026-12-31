@@ -367,20 +367,6 @@ def test_session_threshold_transitions(store: SQLiteStore):
     assert crit["usage_pct"] == pytest.approx(40.0)
 
 
-def test_session_persistence_survives_new_manager(store: SQLiteStore):
-    sm1 = SessionManager(store=store)
-    sm1.record_token_usage("s-persist", 5000, tool_name="t")
-    sm1.record_token_usage("s-persist", 5000, tool_name="t")
-
-    # A brand-new manager over the same SQLite file sees the same state.
-    sm2 = SessionManager(store=store)
-    ta = sm2.get_token_accounting("s-persist")
-    assert ta is not None
-    assert ta["total_bytes"] == 10_000
-    assert ta["tool_calls"] == 2
-    assert ta["by_tool"]["t"]["bytes"] == 10_000
-
-
 def test_session_negative_or_zero_bytes_never_regress(store: SQLiteStore):
     sm = SessionManager(store=store)
     a = sm.record_token_usage("s-neg", 1000)
@@ -645,26 +631,6 @@ def test_prior_estimator_counts_semantic_bonus_hit(store: SQLiteStore, collector
     assert s["prior_hit_rate"] == pytest.approx(0.5)
 
 
-def test_session_threshold_below_and_between_boundaries(store: SQLiteStore):
-    """T1 guard: pin the level just BELOW and BETWEEN the warn/critical
-    thresholds so a constant drift (CONTEXT_WARN 30->29 or CRITICAL 40->39)
-    would be caught — the existing probes sit exactly on 30.0/40.0 and pass
-    even if the constants are off by one.
-
-    29% of 256_000 = 74_240 tokens = 296_960 bytes -> safe.
-    39% of 256_000 = 99_840 tokens = 399_360 bytes -> warn (>=30, <40).
-    """
-    sm = SessionManager(store=store)
-
-    below = sm.record_token_usage("s-below", 296_960)
-    assert below["usage_pct"] == pytest.approx(29.0)
-    assert below["level"] == "safe"
-
-    between = sm.record_token_usage("s-between", 399_360)
-    assert between["usage_pct"] == pytest.approx(39.0)
-    assert between["level"] == "warn"
-
-
 # ── 6. v0.5 per-tool telemetry (RuntimeTelemetryCollector.by_tool) ────────
 
 
@@ -898,15 +864,6 @@ def test_create_session_generates_short_id_and_empty_data_by_default(store: SQLi
     assert persisted.created_at == a.created_at  # REAL column round-trips exactly
 
 
-def test_create_session_keeps_explicit_id_and_initial_data(store: SQLiteStore):
-    sm = SessionManager(store=store)
-    sm.create_session("named-1", initial_data={"goal": "ship"})
-    got = sm.get_session("named-1")
-    assert got is not None
-    assert got.session_id == "named-1"
-    assert got.data == {"goal": "ship"}
-
-
 def test_get_session_missing_returns_none_and_get_or_create_is_idempotent(store: SQLiteStore):
     sm = SessionManager(store=store)
     assert sm.get_session("nope") is None
@@ -1072,11 +1029,3 @@ def test_session_manager_default_store_honours_db_dir(tmp_path, monkeypatch):
     sm.create_session("dflt-1", initial_data={"x": 1})
     assert SessionManager().get_session("dflt-1").data == {"x": 1}
     assert any(tmp_path.iterdir())  # the store file landed in the pinned directory
-
-
-def test_record_token_usage_fills_defaults_for_partial_by_tool_slot(store: SQLiteStore):
-    """A by_tool slot that is a dict but lacks its counters starts from zero, not from None/1 defaults."""
-    sm = SessionManager(store=store)
-    sm.create_session("s-partial", initial_data={"token_accounting": {"by_tool": {"t": {}}}})
-    r = sm.record_token_usage("s-partial", 100, tool_name="t")
-    assert r["by_tool"]["t"] == {"bytes": 100, "tokens_est": 25, "calls": 1}

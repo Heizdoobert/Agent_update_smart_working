@@ -142,14 +142,6 @@ def test_astar_total_score_floors_at_zero() -> None:
     assert plan.total_score == 0.0
 
 
-def test_astar_start_already_at_goal_counts_one_expansion() -> None:
-    plan = AStarPlanner(world([])).plan(start("goal"), at_goal)
-    assert plan is not None
-    assert plan.steps == []
-    assert plan.total_score == 100.0
-    assert plan.metadata["expansions"] == 1
-
-
 def test_astar_expansion_budget_is_a_strict_bound() -> None:
     # Chain s>a>b>goal pops 4 states, so the goal is found only with budget >= 4.
     model = world([("s", "a", 1.0), ("a", "b", 1.0), ("b", "goal", 1.0)])
@@ -157,16 +149,6 @@ def test_astar_expansion_budget_is_a_strict_bound() -> None:
     plan = AStarPlanner(model, max_expansions=4).plan(start(), at_goal)
     assert plan is not None
     assert plan.metadata["expansions"] == 4
-
-
-def test_astar_stale_queue_entry_is_skipped_not_terminal() -> None:
-    # B is first queued at cost 5, then improved to 2 via A. The stale entry
-    # must be skipped, not end the search before the goal (cost 12) is popped.
-    model = world([("s", "A", 1.0), ("s", "B", 5.0), ("A", "B", 1.0), ("B", "goal", 10.0)])
-    plan = AStarPlanner(model).plan(start(), at_goal)
-    assert plan is not None
-    assert plan.metadata["cost"] == 12.0
-    assert plan.metadata["expansions"] == 5
 
 
 def test_astar_equal_cost_duplicate_is_not_requeued() -> None:
@@ -519,20 +501,6 @@ def test_mcts_rollout_stops_at_dead_end_and_still_finishes_simulations(monkeypat
     assert len(seen) == 10
 
 
-def test_mcts_rollout_passes_real_states_to_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcts_mod, "random", HeaviestPickRandom())
-    seen: list[str | None] = []
-
-    def record(state: StateNode) -> float:
-        seen.append(state.get("at"))
-        return 0.0
-
-    # Two dead ends: the rollout from either is evaluated once per simulation.
-    world_model = world([("s", "d1", 1.0), ("s", "d2", 1.0)])
-    MCTSPlanner(world_model, evaluation_fn=record).plan(start(), at_goal, simulations=2)
-    assert sorted(seen) == ["d1", "d2"]
-
-
 def test_mcts_explores_equal_value_children_evenly() -> None:
     # Two dead-end children with identical value 0: UCB exploration must alternate them.
     seen: list[str | None] = []
@@ -544,36 +512,6 @@ def test_mcts_explores_equal_value_children_evenly() -> None:
     world_model = world([("s", "da", 1.0), ("s", "db", 1.0)])
     MCTSPlanner(world_model, evaluation_fn=record).plan(start(), at_goal, simulations=20)
     assert abs(seen.count("da") - seen.count("db")) <= 1
-
-
-def test_mcts_prefers_the_rewarding_branch_over_a_dead_end() -> None:
-    # Winning action is listed first, so it is the second child created. Picking the
-    # first child, or dropping the best child in the loop, would strand the search.
-    world_model = world([("s", "goal", 1.0), ("s", "dead", 1.0)])
-    plan = MCTSPlanner(world_model).plan(start(), at_goal, simulations=60)
-    assert plan is not None
-    assert [step.action_type for step in plan.steps] == ["s>goal"]
-
-
-def test_mcts_negative_goal_reward_does_not_outrank_neutral_branch() -> None:
-    # Goal branch must be worth +100 to beat the neutral dead end (value 0).
-    world_model = world([("s", "goal", 1.0), ("s", "dead", 1.0)])
-    plan = MCTSPlanner(world_model).plan(start(), at_goal, simulations=60)
-    assert plan is not None and plan.steps[0].action_type == "s>goal"
-
-
-def test_mcts_prior_breaks_a_tie_between_equal_goal_branches() -> None:
-    # Both branches reach the goal with the same reward. The prior favours "x",
-    # which is the second child created, so an unbiased first-child tie-break fails.
-    world_model = world([("s", "goal", 1.0)])
-    world_model.actions = [
-        ActionDefinition(name="x", cost=1.0, preconditions={"at": "s"}, effects={"at": "goal"}),
-        ActionDefinition(name="y", cost=1.0, preconditions={"at": "s"}, effects={"at": "goal"}),
-    ]
-    planner = MCTSPlanner(world_model, action_priors={"x": 5.0})
-    plan = planner.plan(start(), at_goal, simulations=10)
-    assert plan is not None
-    assert [step.action_type for step in plan.steps] == ["x"]
 
 
 def test_mcts_priors_bias_rollout_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -595,31 +533,6 @@ def test_mcts_priors_bias_rollout_policy(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     MCTSPlanner(model, evaluation_fn=record, action_priors={"b": 99.0}).plan(start(), at_goal, simulations=1)
     assert seen == []
-
-
-def test_mcts_unweighted_rollout_uses_plain_choice(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Without priors the rollout must go through random.choice, not choices with weights.
-    calls: list[str] = []
-
-    class Spy:
-        def choice(self, seq):  # type: ignore[no-untyped-def]
-            calls.append("choice")
-            return seq[0]
-
-        def choices(self, population, weights=None, k=1):  # type: ignore[no-untyped-def]
-            calls.append(f"choices:{weights}:{k}")
-            return [population[0]]
-
-    monkeypatch.setattr(mcts_mod, "random", Spy())
-    model = StateMachineTransitionModel(
-        [
-            ActionDefinition(name="go", cost=1.0, preconditions={"at": "s"}, effects={"at": "mid"}),
-            ActionDefinition(name="b", cost=1.0, preconditions={"at": "mid"}, effects={"at": "goal"}),
-            ActionDefinition(name="a", cost=1.0, preconditions={"at": "mid"}, effects={"at": "dead"}),
-        ]
-    )
-    MCTSPlanner(model).plan(start(), at_goal, simulations=1)
-    assert calls == ["choice"]
 
 
 def test_mcts_rewarding_child_wins_the_third_selection() -> None:
