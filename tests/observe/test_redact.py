@@ -274,7 +274,8 @@ def _adversarial() -> str:
 )
 def test_mask_and_pack_are_fast_on_adversarial_input(text: str) -> None:
     """Linear: four times the text takes about four times as long, a quadratic pattern sixteen. A ratio of CPU times, the
-    best of three, holds on a slow or busy runner; the 0.1 s is for what is too short to be measured."""
+    best of three, holds on a slow or busy runner; the 0.5 s is for what is too short to be measured: the Windows clock
+    goes in steps of 0.0156 s."""
     for fn in (redact.mask_text, redact.pack_text):
         best = [float("inf"), float("inf")]
         for _ in range(3):
@@ -282,7 +283,7 @@ def test_mask_and_pack_are_fast_on_adversarial_input(text: str) -> None:
                 t = time.process_time()
                 fn(part)
                 best[n] = min(best[n], time.process_time() - t)
-        assert best[1] < max(8 * best[0], 0.1), (fn.__name__, best)
+        assert best[1] < max(8 * best[0], 0.5), (fn.__name__, best)
 
 
 def test_pack_text_caps_before_masking() -> None:
