@@ -79,7 +79,7 @@ def test_injected_truncator_defect_shrinks_in_disposable_copy(tmp_path: Path) ->
 
     pristine_root = tmp_path / "pristine"
     pristine_root.mkdir()
-    shutil.copytree(source, pristine_root / "agent_system")
+    shutil.copytree(source, pristine_root / "agent_system", ignore=shutil.ignore_patterns("__pycache__"))
     clean = _shrink_probe(pristine_root, env)
     assert clean["example"] is None, "real code must not produce a counterexample"
     assert Path(str(clean["module"])).resolve().is_relative_to(pristine_root.resolve())
@@ -87,7 +87,7 @@ def test_injected_truncator_defect_shrinks_in_disposable_copy(tmp_path: Path) ->
     injected_root = tmp_path / "injected"
     injected_root.mkdir()
     copied = injected_root / "agent_system"
-    shutil.copytree(source, copied)
+    shutil.copytree(source, copied, ignore=shutil.ignore_patterns("__pycache__"))
     module = copied / "core" / "truncator.py"
     original = module.read_text(encoding="utf-8")
     needle = "if len(encoded) <= max_bytes:"
@@ -352,7 +352,7 @@ def test_injected_truncator_defect_shrinks_in_disposable_copy_s2s4(tmp_path: Pat
     """A deliberately reversed byte check shrinks to one multibyte character."""
     source = Path(__file__).resolve().parents[1] / "agent_system"
     copied = tmp_path / "agent_system"
-    shutil.copytree(source, copied)
+    shutil.copytree(source, copied, ignore=shutil.ignore_patterns("__pycache__"))
     module = copied / "core" / "truncator.py"
     original = module.read_text(encoding="utf-8")
     needle = "if len(encoded) <= max_bytes:"
