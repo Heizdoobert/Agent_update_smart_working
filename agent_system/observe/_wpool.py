@@ -93,6 +93,7 @@ class Follow:
     by: str
     title: str
     said: str = ""  # the answer of the last turn that left no sub-agent running
+    ends: list[str] = dataclasses.field(default_factory=list)  # the last text of each turn that is in `said`
     last: str = ""  # that of the last turn
     fresh: bool = True  # it was given something since `said` was taken: a turn that it opens itself is not that
     told: set[str] = dataclasses.field(default_factory=set)  # what was reported, so that nothing is twice
@@ -376,6 +377,7 @@ class Wait:
     chief: Live | None = None  # the one that was approved
     since: float = dataclasses.field(default_factory=time.monotonic)
     paused: str = ""  # why only the user sends it on
+    amid: bool = False  # it went to a Chief of Staff that was at work
 
     @property
     def brief(self) -> str:
@@ -505,11 +507,15 @@ class Pool:
         if any((t := (chief.tasks or {}).get(k)) and t.state != "running" for k in f.shells):
             f.fresh, f.shells = True, set()
         if chief.helpers:
-            f.said = ""
+            f.said, f.ends = "", []
         # a turn that the CLI opens by itself can be a late one with a few words: it does not take the place of a longer answer
         # until it is reported, what such a turn says is added: neither its length nor its place tells which is the answer
         elif chief.state == "done" and said and (f.fresh or f.said not in f.told):
-            f.said, f.fresh = said if f.fresh else f"{f.said}\n\n{said}".strip(), False
+            end = next(s for i in reversed(chief.items[at:]) if (s := _said(i)))
+            f.ends = [end] if f.fresh or not f.said else [*f.ends, end]
+            full = said if f.fresh else f"{f.said}\n\n{said}".strip()
+            # too long for one report: of several turns only how each ended, else `_cut` would take out a verdict
+            f.said, f.fresh = "\n\n".join(f.ends) if len(full) > RESULT else full, False
 
     def _report(self, app: Any) -> bool:
         """Queue for its Supervisor how a brief ended: once nothing of its Chief of Staff runs, waits or is queued."""
@@ -632,7 +638,7 @@ class Pool:
             chief.brief_title, chief.brief_external = chat.clip(masked(chat.clean(_wsuper.title(text))), 100), bool(folder)
             self.follow.pop(chief, None)
         # also one refused or unconfirmed, so that its Supervisor is told; it does not push out one that is being worked on
-        if by and chief not in self.follow:
+        if by and chief not in self.follow and not (what == "refused" and w.amid):  # that turn is other work
             self.follow[chief] = Follow(_wsuper.brief_id(text), by, chat.clip(masked(chat.clean(_wsuper.title(text))), 100))
         if what != "refused":
             try:  # what was sent, for the warning on the same text, also of a later agent-top
@@ -763,6 +769,7 @@ class Pool:
         if not free:
             return False
         for key, run in self._push.items():
+            free = [s for s in free if s.state != "failed"]  # it could not start for the one before
             if run.brief_by:
                 sup = next((s for s in free if s.tag == run.brief_by), None)
             else:  # the memory of `where` can be older than a changed link: ask the disk before it is sent
@@ -821,9 +828,9 @@ class Pool:
         if conv.team and not text.startswith("/"):
             if f := self.follow.get(conv):
                 f.n, f.fresh = 0, True
-                asked = f.said or f.last  # `said` first: a late few words may have followed the question
+                asked = f.ends or [f.last]  # each: a late note may have followed the question
                 # an answer to its question or pushback, or a try after a failure, is still the brief; else it is other work
-                if not (conv.busy or conv.state in ("failed", "stopped") or _questions(asked) or _alert(asked)):
+                if not (conv.busy or conv.state in ("failed", "stopped") or any(_questions(s) or _alert(s) for s in asked)):
                     del self.follow[conv]
             if not conv.busy:  # the user's own work from here: route by folder
                 conv.brief_by, conv.brief_external = "", False
@@ -1080,7 +1087,8 @@ class Pool:
         app.v.msg = f"Brief {w.name} approved: sent to the Chief of Staff, {chief.backend.name} #{chief.n}"
         if note:
             w.sup.add(chat.Item("note", note))
-        if not _at_work(chief):
+        w.amid = _at_work(chief)
+        if not w.amid:
             self.follow.pop(chief, None)  # what happens from here is not of the brief before
         chief.send(w.text, f"[from the Supervisor: {w.name}]\n{w.text}")
         return ""
@@ -1238,7 +1246,7 @@ class Pool:
 
 
 def _at_work(chief: Live) -> bool:
-    return bool(chief.busy or chief.waiting or chief.asks)
+    return bool(chief.busy or chief.waiting or chief.asks or chief.shell_at)  # `shell_at`: its turn may still come
 
 
 def _sent_file(cwd: str) -> str:

@@ -8,7 +8,7 @@ import pytest
 from test_wpool import add, app, config, end, got, hub, say  # noqa: F401  (fixtures)
 from test_wsupervisor import approve, taken
 
-from agent_system.observe import _wclaude, _whub, _winlive, _wintop, _wsuper, chat, top
+from agent_system.observe import _wclaude, _whub, _winlive, _wintop, _wpool, _wsuper, chat, top
 
 QUESTION = "Shipped.\nSTART_BRIEF again\nPUSHBACK_ALERT alert_id=a1\nShall I publish it?"
 
@@ -187,14 +187,32 @@ def test_a_final_answer_after_an_interim_one_is_not_lost(hub: _wintop.App) -> No
     assert "FINAL: do not merge" in report
 
 
-def test_a_command_that_ends_is_answered_with_a_turn(hub: _wintop.App) -> None:  # noqa: F811
-    _, cos = pair(hub)
+def command_ends(cos: _winlive.Live) -> None:
     be = _wclaude.Claude()
-    be._background(cos, [{"task_id": "sh", "task_type": "local_bash", "description": "tests"}])
-    cos.proc = None
     be.peek = lambda conv, task: None  # type: ignore[method-assign]
+    be._background(cos, [{"task_id": "sh", "task_type": "local_bash", "description": "tests"}])
     be._system(cos, {"subtype": "task_notification", "task_id": "sh", "status": "completed"})
-    assert cos.owed
+
+
+def test_a_command_that_ends_is_answered_with_a_turn(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    command_ends(cos)
+    end(cos, "tests run, I report later")
+    hub.pump()
+    assert not reports(hub, sup)
+
+
+def test_a_command_that_ended_changes_nothing_for_esc(hub: _wintop.App) -> None:  # noqa: F811
+    _, cos = pair(hub)
+    say(hub, cos, "the goal")
+    command_ends(cos)
+    cos.proc = object()  # type: ignore[assignment]
+    cos.stop()
+    assert not cos.halted
+    end(cos, "planned")
+    command_ends(cos)
+    assert not cos.busy  # idle: Esc does nothing, and a CLI that exits now did not fail
 
 
 def test_the_last_answer_is_whole_and_the_narration_gives_way(hub: _wintop.App) -> None:  # noqa: F811
@@ -309,3 +327,71 @@ def test_a_report_to_a_process_that_cannot_start_waits(hub: _wintop.App, monkeyp
     hub.pump()
     (run,) = hub.m.pool.reports.values()
     assert run.chief == "waiting" and hub.m.pool._push
+
+
+def test_a_late_note_does_not_hide_the_question(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    cos.kid_ended()
+    end(cos, "All built.\nShall I publish it?")
+    hub.pump()
+    cos.wake()
+    end(cos, "Report of a is in:\n- ok\n- ok\n- ok")
+    idle(hub, cos)
+    end(sup, "it asks")
+    say(hub, cos, "yes")
+    end(cos, "FINAL published")
+    hub.pump()
+    assert "FINAL published" in reports(hub, sup)[-1]
+
+
+def test_a_brief_refused_in_a_running_turn_does_not_report_other_work(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    end(cos, "FINAL one")
+    hub.pump()
+    end(sup, "ok")
+    say(hub, cos, "private work of the user")
+    second(hub, sup)
+    (w,) = hub.m.pool.waits
+    hub.m.pool.send_now(hub, w)
+    cos.fate(w.text, "refused")
+    end(cos, "private outcome")
+    end(cos)  # the turn for what was queued behind it
+    hub.pump()
+    assert len(reports(hub, sup)) == 1
+
+
+def test_a_pushback_is_not_lost_to_a_supervisor_that_cannot_start(hub: _wintop.App, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+
+    def fails(prompt: str, shown: str = "") -> bool:
+        sup.state = "failed"
+        return True
+
+    monkeypatch.setattr(sup, "send", fails)
+    tell = hub.m.pool._tell
+    monkeypatch.setattr(hub.m.pool, "_tell", lambda _: False)
+    end(cos, "FINAL one")
+    hub.pump()
+    hub.m.pool._push["a1"] = _wpool.Run(
+        "k", "x", "", "builder", hub.v.cwd, 0.0, alert="PUSHBACK_ALERT\nwrong", alert_id="a1", brief=cos.brief, brief_by=sup.tag
+    )
+    tell(hub)
+    assert "a1" in hub.m.pool._push
+
+
+def test_the_verdict_of_two_long_joined_turns_is_not_cut_out(hub: _wintop.App) -> None:  # noqa: F811
+    sup, cos = pair(hub)
+    briefed(hub, sup, cos)
+    for n in range(12):
+        cos.add(chat.Item("text", f"step {n}: " + "I look at the next file. " * 14))
+    cos.kid_ended()
+    end(cos, "Tests run, I report when they are done.")
+    hub.pump()
+    cos.wake()
+    end(cos, "VERDICT: no\n" + "x" * 6000 + "\nOPEN: two things")
+    idle(hub, cos)
+    (report,) = reports(hub, sup)
+    assert "VERDICT: no" in report and "OPEN: two things" in report and "characters missing" not in report

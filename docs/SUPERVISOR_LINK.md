@@ -48,17 +48,18 @@ The Supervisor of agent-top that wrote a brief gets its end by itself, as one me
 decide. The external Supervisor gets no report: it has the outbox, as before.
 
 - A brief is over when the turn of its CoS has ended, none of its sub-agents runs or is still to be answered, nothing is
-  queued for it and no request waits for you. Turns that only wait for sub-agents are not sent.
+  queued for it and no request waits for you. Turns that only wait for sub-agents are not sent. After a command in the
+  background has ended, the report waits a second for the turn that the CLI may open for it.
 - The report is the last answer of the CoS, masked, cut in the middle over 8192 characters, and marked as data of other agents
   that approves nothing. What the CoS said before that answer is added only as far as it fits, also from a turn of its own that
-  ran before the report went. `START_BRIEF` and `PUSHBACK_ALERT` in it are written with a hyphen. A final answer that is a pushback goes
-  as a pushback only.
+  ran before the report went; if the turns do not fit together, only the last text of each is taken. `START_BRIEF` and
+  `PUSHBACK_ALERT` in it are written with a hyphen. A final answer that is a pushback goes as a pushback only.
 - A turn that the CLI opens by itself after that (a late note of a sub-agent) is not sent. A new final answer after your own
   message, after new work of a sub-agent or after a command in the background has ended is sent too, marked `(update)`; never
   the same text twice, and at most 5 for a brief without a message of yours to the CoS.
 - A CoS that failed, was stopped or was closed is told in one short message with no report.
 - Your own message to an idle CoS ends the reports of that brief, so that other work is not reported as the brief.
-  Not when the last final answer of the CoS ended with a question (a `?` in its last three lines) or was a pushback, and not
+  Not when a turn in the last report ended with a question (a `?` in its last three lines) or was a pushback, and not
   after a failure or a stop: then your message is part of the brief, so other work that you type right after an Esc is reported
   as the brief. A question without `?` counts as none, and a `?` with a letter or digit right after it is part of a link. Where its pushbacks go is not
   changed by this (see [Pushbacks](#pushbacks)).
@@ -67,7 +68,8 @@ decide. The external Supervisor gets no report: it has the outbox, as before.
   the Supervisor has it. It is not saved: quitting agent-top loses a report that was not sent.
 - When you write to the Supervisor while briefs of it are not over, agent-top adds one line for each to your message: waits for
   your approval, approved and not sent, or the CoS at work and with which roles.
-- Not covered: a second brief sent into a running turn (`Send now`) replaces the first one, whose result comes with the second.
+- Not covered: a second brief sent into a running turn (`Send now`) replaces the first one, whose result comes with the second. A brief sent
+  into a running turn that a hook then refuses is not told to the Supervisor.
 
 ## The Supervisor of agent-top
 
