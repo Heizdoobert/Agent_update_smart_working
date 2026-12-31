@@ -2846,7 +2846,7 @@ class App(top.App):
             else:
                 role, team = self._role(next((j for j in self.m.jobs() if j.id == f"main:{sid}"), None))
                 argv = cast(Driver, self.m.backends["claude"]).interactive(sid)
-                self.open = (argv + (_wteam.solo_args(team, role) if team else []), cwd, dict(os.environ))
+                self.open = (argv + (_wteam.solo_args(team, role) if team else []), cwd, chat.child_env())
                 self.why = f"claude without the limits of its role from BINDING ({role})" if role and not team else ""
                 self.pane_job, self.pane_sid = self._lead(job.id), sid
                 if not v.chat:

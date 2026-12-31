@@ -942,7 +942,7 @@ class App:
         elif job and job.row and job.id.startswith("main:") and job.state == "DONE" and job.row.get("uid") == _uid():
             sid, cwd = job.id[5:], self.m.info.get(job.id, {}).get("cwd", "")
             if len(sid) == 36 and sid.replace("-", "").isalnum() and sid[0] != "-" and os.path.isdir(cwd):
-                self.open = (self.m.backends["claude"].open(sid), cwd, dict(os.environ))
+                self.open = (self.m.backends["claude"].open(sid), cwd, chat.child_env())
             else:
                 v.msg = "its session id or directory is not known"
         else:
