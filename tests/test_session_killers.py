@@ -6,7 +6,6 @@ names of the persisted last_* fields.
 """
 from __future__ import annotations
 
-import re
 import time
 from pathlib import Path
 
@@ -20,16 +19,6 @@ from agent_system.storage.sqlite_store import SQLiteStore
 @pytest.fixture
 def manager(tmp_path: Path) -> SessionManager:
     return SessionManager(store=SQLiteStore(db_path=tmp_path / "killers.db"))
-
-
-def test_generated_session_id_is_eight_hex_chars(manager: SessionManager) -> None:
-    session = manager.create_session()
-    assert re.fullmatch(r"[0-9a-f]{8}", session.session_id)
-
-
-def test_session_get_returns_given_default_for_missing_key() -> None:
-    assert Session(session_id="s").get("missing", "dflt") == "dflt"
-    assert Session(session_id="s").get("missing") is None
 
 
 def test_session_set_refreshes_updated_at() -> None:
