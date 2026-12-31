@@ -181,3 +181,41 @@ def test_graph_edges_of_another_checkout_stay(project: Project) -> None:
         edges = {(r[0], r[1]): r[2] for r in cur.execute("SELECT src, dst, weight FROM memory_edges")}
     assert edges[("other-a", "other-b")] == 0.5 and ("other-b", "other-a") not in edges
     assert (project.id("core"), project.id("web")) in edges
+
+
+def test_a_binary_python_file_and_a_folder_the_answer_leaves_out(project: Project) -> None:
+    project.answers(("core", "Runs one check", "run.py"), ("web", "Serves it", "app.py"))
+    librarian.run(project.root)
+    project.answers(("web", "Serves it", "app.py"))
+    (project.root / "core" / "bin.py").write_bytes(b"import os\0\n")
+    project.commit()
+    assert librarian.run(project.root)["note"] == ""
+    assert "~ Runs one check" in project.rows()[project.id("core")][1]
+
+
+def test_a_failed_file_listing_keeps_the_notes(project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
+    project.answers(("core", "Runs one check", "run.py"))
+    librarian.run(project.root)
+    before = project.rows()
+    project.commit(new__b="x")
+    real = subprocess.run
+
+    def broken(command: list[str], **kw: object) -> object:
+        return real(["false"] if "ls-tree" in command else command, **kw)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(librarian.subprocess, "run", broken)
+    assert "CalledProcessError" in librarian.run(project.root)["note"]
+    assert project.rows() == before and project.calls() == 1
+
+
+def test_no_backup_no_paid_call_and_no_part(project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(librarian.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    assert "disk full" in librarian.run(project.root)["note"]
+    assert project.calls() == 0 and not list(project.db.parent.glob("*.part"))
+
+
+def test_start_files_and_names_with_spaces(project: Project) -> None:
+    project.commit(**{"run": "#!/bin/sh\n", "notes": "x\n", ".hook": "#!/bin/sh\n", "do this__a.py": "x = 1\n"})
+    librarian.run(project.root)
+    assert project.rows()[project.id()][1] == "proj Start: run"
+    assert project.rows()[project.id("do this")][1] == '"do this/" 1 files'

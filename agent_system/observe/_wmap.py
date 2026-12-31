@@ -210,8 +210,8 @@ def tick(app: Any) -> bool:
             _failed(m, now, "agent-system not found")
             return True
         nice = [n] if sys.platform != "win32" and (n := shutil.which("nice")) else []
-        m.out = tempfile.TemporaryFile()  # no pipe that could fill up
         try:
+            m.out = tempfile.TemporaryFile()  # no pipe that could fill up
             m.proc = subprocess.Popen(
                 [*nice, exe, "memory", "map", "--root", folder],
                 stdin=subprocess.DEVNULL,
@@ -255,7 +255,11 @@ def _done(m: Maps, now: float, why: str) -> None:
     m.proc = m.out = None
     if not isinstance(said, dict) or "note" not in said:
         said = {"note": "no answer"}
-    if why := why or str(said.get("note") or ""):
+    why = why or str(said.get("note") or "")
+    if why == "locked":  # the run of another window does the work
+        m.due[m.folder], m.said[m.folder] = now + EVERY, "updating elsewhere"
+        return
+    if why:
         _failed(m, now, why)
         return
     m.wait.pop(m.folder, None)

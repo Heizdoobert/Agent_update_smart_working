@@ -112,6 +112,8 @@ EXPECTED_TABLE: list[tuple[Any, ...]] = [
     ('_StoreAction', ('memory', 'recipe-get'), ('--root',), 'root', False, "'.'", None, None, None, 'Checkout to read (default: cwd)'),
     ('CHOICE', ('memory',), 'rebuild-graph', 'Rebuild similarity edges from stored embeddings (offline)'),
     ('_StoreAction', ('memory', 'rebuild-graph'), ('--root',), 'root', False, "'.'", None, None, None, 'Workspace whose memory DB is rebuilt (default: cwd)'),
+    ('CHOICE', ('memory',), 'map', 'Write short folder notes of a git project (one Haiku call when it changed)'),
+    ('_StoreAction', ('memory', 'map'), ('--root',), 'root', False, "'.'", None, None, None, 'Project to map (default: cwd; its git root is mapped)'),
     ('CHOICE', ('memory',), 'inbox-add', 'Screen one memory proposal and add it to the inbox'),
     ('_StoreAction', ('memory', 'inbox-add'), ('--text',), 'text', True, 'None', None, None, None, 'Proposed memory text'),
     ('_StoreAction', ('memory', 'inbox-add'), ('--source',), 'source', True, 'None', None, None, None, 'Where the proposal came from (session, task id)'),

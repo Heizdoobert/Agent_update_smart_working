@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
@@ -150,3 +151,21 @@ def test_a_run_after_the_first_message_one_at_a_time_and_later_after_failures(mo
         clock[0] += 1
         _wmap.tick(app)
         assert len(Run.all) == runs + 1
+
+
+def test_no_temp_folder_does_not_end_the_window_and_a_lock_is_no_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    conv: Any = SimpleNamespace(backend=SimpleNamespace(name="claude"), supervisor=False, cwd="/a", items=[SimpleNamespace(kind="user")])
+    app: Any = SimpleNamespace(maps=_wmap.Maps(), m=SimpleNamespace(roots=[conv]))
+    monkeypatch.setattr(_wmap.shutil, "which", lambda name: name)
+
+    def none() -> None:
+        raise OSError("no temp folder")
+
+    monkeypatch.setattr(_wmap.tempfile, "TemporaryFile", none)
+    assert _wmap.tick(app) and app.maps.line("/a") == "failed (OSError)"
+    app.maps.folder = "/b"
+    with monkeypatch.context() as said:
+        said.setattr(_wmap, "stop", lambda m: None)
+        app.maps.out = io.BytesIO(b'{"note": "locked"}')
+        _wmap._done(app.maps, 0.0, "")
+    assert app.maps.line("/b") == "updating elsewhere" and app.maps.due["/b"] == _wmap.EVERY

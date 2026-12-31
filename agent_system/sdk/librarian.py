@@ -52,13 +52,20 @@ _SECRET = re.compile(r"auth|secret|credential|passw|token", re.I)
 
 
 def _git(root: Path, *args: str, data: bytes | None = None) -> bytes:
-    """Output of a read-only git command in ``root``; empty when it fails (also: ``grep`` found nothing)."""
+    """Output of a read-only git command in ``root``; raises when it fails.
+
+    Empty instead: ``grep`` found nothing, or ``rev-parse`` found no commit.
+    """
     done = subprocess.run(
         ["git", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
          "-c", "core.quotePath=false", *args],
         cwd=root, input=data, capture_output=True, timeout=60, check=False,
     )
-    return done.stdout if done.returncode == 0 else b""
+    if done.returncode == 0:
+        return done.stdout
+    if args[0] == "rev-parse" or (args[0] == "grep" and done.returncode == 1):
+        return b""
+    raise subprocess.CalledProcessError(done.returncode, f"git {args[0]}")
 
 
 def _usable(path: str) -> bool:
@@ -67,6 +74,11 @@ def _usable(path: str) -> bool:
         redact.sensitive_path(n) or n.lower().startswith(".mcp.json") or ".local." in n or _SECRET.search(n)
         for n in path.split("/")
     )
+
+
+def _quoted(name: str) -> str:
+    """A name with a space is put in quotes: it must not read as words of the note."""
+    return f'"{name}"' if " " in name else name
 
 
 def _folders(paths: list[str]) -> list[str]:
@@ -121,7 +133,7 @@ def _imported_by(root: Path, paths: list[str], folders: list[str]) -> dict[str, 
     """folder -> up to 3 folders outside it that import from it or its subfolders (Python only)."""
     tracked = set(paths)
     dirs = {str(d) for p in paths for d in PurePosixPath(p).parents}
-    found = _git(root, "grep", "-oE", r"^[[:space:]]*(from|import) [A-Za-z_][A-Za-z0-9_.]*", "HEAD", "--", "*.py")
+    found = _git(root, "grep", "-I", "-oE", r"^[[:space:]]*(from|import) [A-Za-z_][A-Za-z0-9_.]*", "HEAD", "--", "*.py")
     uses: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for line in found.decode("utf-8", "replace").splitlines():
         _, path, match = line.split(":", 2)
@@ -142,19 +154,12 @@ def _imported_by(root: Path, paths: list[str], folders: list[str]) -> dict[str, 
     return out
 
 
-def _start_points(files: list[tuple[str, str]]) -> list[str]:
-    ranked: list[tuple[int, int, str]] = []
-    for path, mode in files:
-        depth, name = path.count("/"), path.rsplit("/", 1)[-1]
-        if path.startswith("tests/") or not _usable(path):
-            continue
-        if depth <= 1 and mode == "100755":
-            ranked.append((0, depth, path))
-        elif (depth <= 2 and name in ("__main__.py", "main.py")):
-            ranked.append((1, depth, path))
-        elif depth <= 3 and name == "SKILL.md":
-            ranked.append((2, depth, path))
-    return [p for *_, p in sorted(ranked)[:4]]
+def _start_points(files: list[tuple[str, str]], body: dict[str, bytes]) -> list[str]:
+    """The scripts in the root that begin with ``#!``; only without any, the Python mains near the root."""
+    usable = [p for p, _ in files if _usable(p) and not p.startswith((".", "tests/")) and "/." not in p]
+    scripts = [p for p in usable if "/" not in p and not p.endswith(".md") and body.get(p, b"").startswith(b"#!")]
+    mains = [p for p in usable if p.count("/") <= 2 and p.rsplit("/", 1)[-1] in ("__main__.py", "main.py")]
+    return sorted(scripts or mains, key=lambda p: (p.count("/"), p))[:4]
 
 
 def _facts(root: Path) -> tuple[dict[str, dict[str, Any]], str]:
@@ -185,7 +190,9 @@ def _facts(root: Path) -> tuple[dict[str, dict[str, Any]], str]:
 
         pick[d] = [p for p in sorted(own[d], key=rank) if p in blob and p.endswith((*_SOURCE, ".md", ".toml"))][:4]
     docs = [p for p in paths if p.lower() in _ROOT_DOCS and p in blob]
-    wanted = [*docs, *(p for d in folders for p in pick[d])]
+    # of the root only what can be a command: an executable or a name without extension
+    scripts = [p for p, mode in files if "/" not in p and p in blob and (mode == "100755" or "." not in p)]
+    wanted = list(dict.fromkeys([*docs, *scripts, *(p for d in folders for p in pick[d])]))
     raw = _git(root, "cat-file", "--batch", data="".join(blob[p] + "\n" for p in wanted).encode())
     body: dict[str, bytes] = {}
     at = 0
@@ -197,8 +204,9 @@ def _facts(root: Path) -> tuple[dict[str, dict[str, Any]], str]:
 
     imports = _imported_by(root, paths, folders)
     project = root.name if _NAME.fullmatch(root.name) else "project"
+    start = [_quoted(p) for p in _start_points(files, body)]
     facts: dict[str, dict[str, Any]] = {
-        ".": {"head": project, "label": "Start:", "tail": _start_points(files), "given": set(docs), "max": PROJECT_MAX}
+        ".": {"head": project, "label": "Start:", "tail": start, "given": set(docs), "max": PROJECT_MAX}
     }
     request = [f"ROOT {p}: {_excerpt(p, body[p], 900)}" for p in docs]
     for d in folders:
@@ -212,7 +220,8 @@ def _facts(root: Path) -> tuple[dict[str, dict[str, Any]], str]:
             given.add(short.rsplit("/", 1)[-1])
         total = sum(p.startswith(d + "/") for p in paths)
         facts[d] = {
-            "head": f"{d}/ {total} files", "label": "Imported by:", "tail": imports.get(d, []),
+            "head": f"{_quoted(d + '/')} {total} files", "label": "Imported by:",
+            "tail": [_quoted(u) for u in imports.get(d, [])],
             "given": given, "max": LINE_MAX,
         }
         excerpts = [f"  {p}: {_excerpt(p, body[p], 420 if p.endswith('.md') else 200)}" for p in pick[d]]
@@ -339,16 +348,19 @@ def _backup(db: Path) -> None:
     part = target.with_name(target.name + ".part")
     part.unlink(missing_ok=True)
     os.close(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    source = sqlite3.connect(db, timeout=10)
     try:
-        copy = sqlite3.connect(part)
+        source = sqlite3.connect(db, timeout=10)
         try:
-            source.backup(copy)
+            copy = sqlite3.connect(part)
+            try:
+                source.backup(copy)
+            finally:
+                copy.close()
         finally:
-            copy.close()
+            source.close()
+        os.replace(part, target)
     finally:
-        source.close()
-    os.replace(part, target)
+        part.unlink(missing_ok=True)
 
 
 def _update(top: Path, db: Path, result: dict[str, Any]) -> None:
@@ -370,17 +382,18 @@ def _update(top: Path, db: Path, result: dict[str, Any]) -> None:
     facts, request = _facts(top)
     result["folders"] = len(facts) - 1
     key = hashlib.sha256(f"{SYSTEM}\0{request}".encode()).hexdigest()
+    _backup(db)  # raises: nothing is paid or written without it
+    memory = SemanticMemory(store=SQLiteStore(db))
     failed = ""
-    if key == before.get("key"):
-        rows = {d: mine.get(project if d == "." else f"map:{os.path.normcase(os.path.join(root, d))}") for d in facts}
-        said = {d: (r[2]["purpose"], r[2]["from"]) for d, r in rows.items() if r and r[2].get("purpose")}
-    else:
+    rows = {d: mine.get(project if d == "." else f"map:{os.path.normcase(os.path.join(root, d))}") for d in facts}
+    said = {d: (r[2]["purpose"], r[2]["from"]) for d, r in rows.items() if r and r[2].get("purpose")}
+    if key != before.get("key"):
         objects, result["cost"], failed = _ask(request)
         result["asked"] = len(facts) - 1
-        said = _accept(objects, facts)
+        for obj in objects:  # a folder that the answer does not name keeps its line
+            said.pop(str(obj["part"]).rstrip("/"), None)
+        said.update(_accept(objects, facts))
 
-    _backup(db)  # raises: nothing is written without it
-    memory = SemanticMemory(store=SQLiteStore(db))
     notes = [failed] if failed else []
     keep: set[str] = set()
 
@@ -442,6 +455,6 @@ def run(root: str | Path) -> dict[str, Any]:
                 _update(top.resolve(), home / "agent_system.db", result)
             else:
                 result["note"] = "locked"
-    except (OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
+    except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError, IndexError) as exc:
         result["note"] = f"{type(exc).__name__}: {exc}"[:200]
     return result
