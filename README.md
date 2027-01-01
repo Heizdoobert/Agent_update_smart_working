@@ -112,7 +112,7 @@ Three-tier memory with hybrid retrieval (FTS5 BM25 + optional vectors, RRF fusio
 <details>
 <summary><b>MCP tools and telemetry</b></summary>
 
-All results are cut to a byte budget and stay valid JSON.
+All results are cut to a byte budget. JSON results stay valid JSON; `agent_memory_index` and the two recipe tools answer in plain text.
 
 - **`agent_context_prepare`**: goal to `{memories, matched_skills, budget_info}`, best memory first, second-best last; `detail_level = summary|expanded` (`expanded`, the default, expands parents).
 - **`agent_memory_search`**: `detail_level` / `expand_parents` return parent context, still within the retrieval budget.
