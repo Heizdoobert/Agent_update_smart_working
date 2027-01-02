@@ -48,6 +48,7 @@ def test_loopback_goes_direct(home: Path, url: str) -> None:
     {"ANTHROPIC_BASE_URL": "https://gateway.example.com"}, {"ANTHROPIC_BASE_URL": ""},
     {"ANTHROPIC_BASE_URL": PROXY, "ANTHROPIC_API_KEY": "k"}, {"ANTHROPIC_BASE_URL": PROXY, "ANTHROPIC_AUTH_TOKEN": "k"},
     {"ANTHROPIC_BASE_URL": PROXY, "CLAUDE_CODE_USE_VERTEX": "1"},
+    {"ANTHROPIC_BASE_URL": PROXY, "ANTHROPIC_CUSTOM_HEADERS": "x-litellm-api-key: k"},
 ])
 def test_gateway_and_key_users_stay(home: Path, env: dict[str, str]) -> None:
     put(home / "settings.json", env)
