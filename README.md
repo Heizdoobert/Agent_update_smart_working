@@ -260,6 +260,7 @@ Each role of [the team](#the-team) can run on Claude, Codex or OpenCode. Choose 
 - **Windows:** a platform's own CLI takes the whole terminal until it ends.
 - **macOS:** the hub cannot check whether a session's process is alive. Idle background sessions are only in `/history`, and sessions of other terminals never show `needs you`.
 - Playbooks run on Claude only.
+- **A proxy on this computer as `ANTHROPIC_BASE_URL`:** the runs without hooks (Supervisor, Dr. Eggbot and other one-run roles, usage meter, folder notes) go straight to `https://api.anthropic.com`, unless you log in with `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or `apiKeyHelper`, set `ANTHROPIC_CUSTOM_HEADERS`, use Bedrock, Vertex or Foundry, managed settings set the address, or `claude` on Windows is a `.cmd` file.
 
 ### More details
 

@@ -121,8 +121,8 @@ class Claude(_winlive.Driver):
 
         And with the folder notes of `_wmap`. A Supervisor gets neither.
         """
-        if conv.supervisor:
-            return conv.extra
+        if conv.supervisor:  # it has no hooks: asked at each start, as the settings may have changed
+            return chat.direct(conv.extra, conv.cwd)
         if conv.team or conv.duty:
             return _wmap.with_hook(conv.extra)
         conv.egg = _wteam.egg(_wteam.read()[0])
@@ -429,7 +429,8 @@ class Claude(_winlive.Driver):
         """What /usage shows, without its text. The answer is not used: claude also writes it to the file, with the account."""
         argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
         ask = {"type": "control_request", "request_id": "top-usage", "request": {"subtype": "get_usage", "skip_behaviors": True}}
-        return ([*argv, "--no-session-persistence", "--safe-mode"], [ask]) if self._account else None
+        argv = chat.direct([*argv, "--no-session-persistence", "--safe-mode"], os.path.expanduser("~"))
+        return (argv, [ask]) if self._account else None
 
     def metered(self, d: dict[str, Any]) -> bool:
         return d.get("type") == "control_response"
