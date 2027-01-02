@@ -26,7 +26,7 @@ from typing import Any
 from agent_system.memory.graph import rebuild_graph
 from agent_system.memory.learn_gate import LearnRejected, screen
 from agent_system.memory.semantic import SemanticMemory, checkout_key, git_toplevel
-from agent_system.observe import redact
+from agent_system.observe import chat, redact
 from agent_system.storage.sqlite_store import SQLiteStore
 
 CATEGORY = "project_map"
@@ -264,7 +264,7 @@ def _ask(request: str) -> tuple[list[dict[str, Any]], float, str]:
     try:
         with tempfile.TemporaryDirectory() as empty:
             done = subprocess.run(
-                command, cwd=empty, input=request, capture_output=True, encoding="utf-8", errors="replace",
+                chat.direct(command, empty), cwd=empty, input=request, capture_output=True, encoding="utf-8", errors="replace",
                 timeout=CLAUDE_TIMEOUT, check=False,
             )
     except (OSError, subprocess.SubprocessError) as exc:

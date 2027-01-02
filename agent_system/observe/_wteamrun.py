@@ -52,7 +52,7 @@ class Job:
     def start(self, argv: list[str], env: dict[str, str]) -> subprocess.Popen[bytes] | None:
         pipe = subprocess.PIPE
         popen: Any = subprocess.Popen
-        argv = chat.resolve(argv)
+        argv = chat.resolve(chat.direct(argv, self.cwd or os.getcwd()))
         if sys.platform == "win32":
             popen = _winproc.popen
         elif not shutil.which(argv[0]):

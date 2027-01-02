@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import errno
+import ipaddress
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.parse
 from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
@@ -547,6 +549,95 @@ def resolve(argv: list[str]) -> list[str]:
 def child_env() -> dict[str, str]:
     """For a CLI that agent-top starts: Glob of Claude Code leaves out what git ignores, unless the user has set otherwise."""
     return {"CLAUDE_CODE_GLOB_NO_IGNORE": "false", **os.environ}
+
+
+API = "https://api.anthropic.com"
+# with one of these the login is not for the API itself: a gateway on this machine may be all that takes it
+_NOT_DIRECT = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+               "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS")
+
+
+def _settings(path: str) -> dict[str, Any]:
+    """A settings file of claude; {} if it is not there or broken."""
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            d = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _local_root(cwd: str) -> str:
+    """Where claude also looks for settings.local.json: the root of the repository, of a worktree that of its main checkout."""
+    d = os.path.abspath(cwd)
+    while not os.path.exists(git := os.path.join(d, ".git")):
+        if os.path.dirname(d) == d:
+            return cwd
+        d = os.path.dirname(d)
+    if os.path.isfile(git):
+        with contextlib.suppress(OSError, ValueError), open(git, encoding="utf-8") as f:
+            main, found, _ = f.read(4096).partition("gitdir:")[2].strip().replace("\\", "/").rpartition("/.git/worktrees/")
+            if found:
+                return main
+    return d
+
+
+def _loopback(url: str) -> bool:
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def direct(args: list[str], cwd: str) -> list[str]:
+    """The arguments of a claude run in `cwd`; without hooks (`--safe-mode`) it does not go to a proxy on this machine.
+
+    Such a proxy is started by a hook, so nothing starts it for this run. To call at each start: the settings may change.
+    """
+    # ponytail: a .cmd shim of Windows cannot take JSON (`_winproc`), so it stays as it was; a settings file if someone needs it
+    if "--safe-mode" not in args or (shutil.which("claude") or "").lower().endswith((".cmd", ".bat")):
+        return args
+    out = list(args)
+    at = out.index("--settings") + 1 if "--settings" in out[:-1] else 0
+    try:
+        flag = json.loads(out[at]) if at else {}
+        given = {**flag.get("env", {})}
+    except (ValueError, TypeError, AttributeError):  # a file, or not as claude takes it
+        return args
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    if sys.platform == "win32":
+        system = os.path.join(os.environ.get("ProgramFiles") or r"C:\Program Files", "ClaudeCode")
+    else:
+        system = "/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code"
+    parts = os.path.join(system, "managed-settings.d")
+    extra = []
+    with contextlib.suppress(OSError):
+        extra = [os.path.join(parts, n) for n in sorted(os.listdir(parts)) if n.endswith(".json") and not n.startswith(".")]
+    own = [os.path.join(home, "settings.json"), os.path.join(cwd, ".claude", "settings.json")]
+    own += [os.path.join(d, ".claude", "settings.local.json") for d in (cwd, _local_root(cwd))]
+    managed = [os.path.join(system, "managed-settings.json"), *extra, os.path.join(home, "remote-settings.json")]
+    # lowest first, as claude applies them: the process, user, project, local, --settings, managed
+    forced = [_settings(p) for p in managed]
+    levels = [*(_settings(p) for p in own), flag, *forced]
+    env = dict(os.environ)
+    for d in levels:
+        if isinstance(e := d.get("env"), dict):
+            env.update(e)
+    if any(isinstance(d.get("env"), dict) and "ANTHROPIC_BASE_URL" in d["env"] for d in forced):
+        return args  # no argument wins over it
+    if not _loopback(str(env.get("ANTHROPIC_BASE_URL") or "")):
+        return args
+    if any(env.get(k) for k in _NOT_DIRECT) or any(d.get("apiKeyHelper") for d in levels):
+        return args
+    flag["env"] = {**given, "ANTHROPIC_BASE_URL": API}
+    if at:
+        out[at] = json.dumps(flag)
+    else:
+        out += ["--settings", json.dumps(flag)]
+    return out
 
 
 def private_env() -> dict[str, str]:

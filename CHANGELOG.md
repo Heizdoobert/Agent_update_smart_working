@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- agent-top: runs without hooks (the Supervisor, Dr. Eggbot and other one-run roles, the usage meter, `memory map`) no longer fail with "Connection refused" when `ANTHROPIC_BASE_URL` points to a proxy on this computer that only a hook starts; they go to `https://api.anthropic.com`, unless the login is a key or a cloud provider.
+
 ### Security
 - agent-top, locked shell of Researcher and Reviewer: closed gaps in what it hides. Grep with a `~` path, `~/snap`, `.env` and `.mcp.json` of the main checkout seen from a worktree or by a bind mount's second path, Read in `$TMPDIR` by another spelling, the guard on a non-UTF-8 code page, the rest of `.claude/jobs`, and Grep over the project no longer show keys. Hooks with `if` run only when their rule matches, output is limited to 100 MiB, a cancelled call ends its command, and more secret variables are removed.
 
