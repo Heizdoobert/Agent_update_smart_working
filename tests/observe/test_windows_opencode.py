@@ -316,7 +316,10 @@ def test_a_role_gets_what_it_needs_and_never_more_than_the_user_allows(duty: Dut
     assert effect(got, "edit") == (ok if duty.writes else "deny")
     assert effect(got, "shell") == ("deny" if alone else "ask") and effect(got, "shell", "rm a") == "deny"
     assert {effect(got, a) for a in ("external_directory", "subagent", "webfetch", "some_mcp_tool")} == {"deny"}
-    assert {effect(got, a, r) for a in ("read", "edit") for r in ("../up.txt", "..\\up.txt", "/etc/x", "C:\\x")} == {"deny"}
+    assert {effect(got, a, r) for a in ("read", "edit") for r in ("../up.txt", "..\\up.txt")} == {"deny"}
+    # OpenCode 2.7 asks about a file of the work folder by its absolute path too: a deny that fits either one wins
+    for path in ("/home/u/work/a.py", "C:/Users/u/work/a.py"):
+        assert effect(got, "read", path) == "allow" and effect(got, "edit", path) == effect(got, "edit"), path
     for name in (".opencode/plugins/x.js", "opencode.json", "opencode.jsonc", ".git/hooks/x", ".git", ".mcp.json", ".claude/settings.json"):
         assert effect(got, "edit", name) == effect(got, "edit", "sub/" + name) == "deny", name
     assert {effect(got, "edit", r) for r in (".gitignore", ".github/w.yml", "a/x.opencode")} == {effect(got, "edit")}
@@ -327,6 +330,20 @@ def test_a_role_gets_what_it_needs_and_never_more_than_the_user_allows(duty: Dut
             now = [*have, *oc.role_rules(have, duty.writes, duty.shell, alone)]
             for a in ("edit", "shell", "read"):
                 assert order.index(effect(now, a, "secret1")) <= order.index(effect(have, a, "secret1"))
+
+
+def test_a_job_in_a_worktree_under_a_guarded_name_can_edit_its_files() -> None:
+    top = "C:\\r\\.claude\\worktrees\\agent-top-x"
+    rules = [ALLOW, *oc.role_rules([ALLOW], True, False, True, top)]
+    own = top.replace("\\", "/")
+    # OpenCode asks with the path in the folder and with the absolute one; the last rule that fits either one wins
+    def both(name: str) -> str:
+        fits = [r for r in rules if r["action"] in ("*", "edit") and any(fnmatch.fnmatchcase(p, r["resource"]) for p in (name, f"{own}/{name}"))]
+        return fits[-1]["effect"]
+
+    assert both("a.py") == both("sub/a.py") == "allow"
+    for name in ("opencode.json", ".git", ".claude/settings.json", "sub/.git/hooks/x", "sub/.claude/settings.json"):
+        assert both(name) == "deny", name
 
 
 def test_a_job_runs_once_with_the_role_and_nothing_else(make: Make, tmp_path: Path) -> None:
