@@ -34,7 +34,9 @@ SENTINEL = "agent-top-probe"  # a rule no tool has: once an agent lists it, the 
 ASKED = ("shell", "edit")
 ROLE = "AGENT_TOP_ROLE"  # environment of the launcher: the role of this process, as JSON
 READS = ("read", "grep", "glob")  # all that a role may do besides ASKED, like the tools of `_wteam.ROLES`
-ABOVE = ("..", "../*", "..\\*", "/*", "?:*")  # paths in the work folder are relative; worktrees that a tool may remove are not
+# paths above the work folder; no "/*" or "?:*" here: OpenCode 2.7 also holds a file's absolute path against these rules,
+# so such a pattern denies every file of the work folder. What lies outside the project is external_directory's to deny.
+ABOVE = ("..", "../*", "..\\*")
 # what the next agent or git in that folder runs or obeys. OpenCode compares without case only where the system does
 GUARDED = (".opencode", "opencode.json", "opencode.jsonc", ".claude", ".mcp.json", ".codex", ".agents", ".git")
 PROBE_SECS = 240
@@ -61,7 +63,7 @@ def ask_rules(rules: list[dict[str, str]]) -> list[dict[str, str]]:
     return out
 
 
-def role_rules(rules: list[dict[str, str]], writes: bool, shell: bool, alone: bool) -> list[dict[str, str]]:
+def role_rules(rules: list[dict[str, str]], writes: bool, shell: bool, alone: bool, folder: str = "") -> list[dict[str, str]]:
     """Rules to append after `rules` for a role: nothing but what it needs, and of that only what the user's rules let it do.
 
     `alone`: nobody can answer, so there are no commands at all (OpenCode has no sandbox for them) and an edit is not asked for.
@@ -77,7 +79,14 @@ def role_rules(rules: list[dict[str, str]], writes: bool, shell: bool, alone: bo
         ]
     # in a git repository all of it is "inside" for OpenCode, also what lies above the work folder
     above = [{"action": a, "resource": r, "effect": "deny"} for a in ("read", "edit") for r in ABOVE]
-    settings = [{"action": "edit", "resource": r, "effect": "deny"} for n in GUARDED for r in (n, f"{n}/*", f"*/{n}", f"*/{n}/*")]
+    # a work folder that lies under such a name (a job's .claude/worktrees) would be denied whole by its absolute path:
+    # there the ones below it are named from the folder on
+    own = folder.replace("\\", "/").rstrip("/")
+    below = f"{own}/*" if any(f"/{n}/" in f"{own}/" for n in GUARDED) else "*"
+    names = [r for n in GUARDED for r in (n, f"{n}/*", f"{below}/{n}", f"{below}/{n}/*")]
+    if below != "*":
+        names += [f"{own}/{r}" for n in GUARDED for r in (n, f"{n}/*")]
+    settings = [{"action": "edit", "resource": r, "effect": "deny"} for r in names]
     return [*out, *above, *settings, {"action": "external_directory", "resource": "*", "effect": "deny"}]
 
 
@@ -147,7 +156,7 @@ def main(command: list[str]) -> int:
             agent["permissions"] = [*(agent.get("permissions") or []), *ask_rules(have)]
         if role:
             alone, name = bool(role.get("model")), agent_name(role["kind"])
-            agents[name]["permissions"] = role_rules(rules[name], role["writes"], role["shell"], alone)
+            agents[name]["permissions"] = role_rules(rules[name], role["writes"], role["shell"], alone, os.getcwd())
             if alone:
                 run = ["run", "--standalone", "--agent", name, "--model", role["model"]]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
